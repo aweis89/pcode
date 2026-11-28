@@ -61,6 +61,8 @@ final class PCodeComposerTextView: NSTextView {
     var placeholderColor = NSColor.placeholderTextColor { didSet { needsDisplay = true } }
     /// Moved into a window: the session may have asked for focus before it was mounted.
     var onWindowChange: (() -> Void)?
+    /// First-responder transitions so the composer card can subtly accent its border.
+    var onFocusChange: ((Bool) -> Void)?
 
     /// What `event` does in the composer, or nil for `NSTextView`'s own handling.
     static func action(
@@ -214,6 +216,19 @@ final class PCodeComposerTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         onWindowChange?()
+        onFocusChange?(window?.firstResponder === self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onFocusChange?(true) }
+        return ok
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { onFocusChange?(false) }
+        return ok
     }
 
     /// The caret's line rect in screen coordinates, for anchoring a completion menu.
@@ -260,7 +275,8 @@ final class PCodeComposerEditorView: NSScrollView {
     var onContentHeightChange: ((CGFloat) -> Void)?
     private var typographySubscription: AnyCancellable?
 
-    static let verticalInset: CGFloat = 9
+    static let horizontalInset: CGFloat = 9
+    static let verticalInset: CGFloat = 10
 
     init() {
         textView = PCodeComposerTextView(usingTextLayoutManager: true)
@@ -282,11 +298,11 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.textContainerInset = NSSize(width: 6, height: Self.verticalInset)
+        textView.textContainerInset = NSSize(width: Self.horizontalInset, height: Self.verticalInset)
         textView.textContainer?.widthTracksTextView = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.placeholder = "Message pcode — Enter sends, Shift+Enter adds a line"
+        textView.placeholder = "Message pcode…"
         textView.setAccessibilityLabel("Message")
         documentView = textView
         textView.postsFrameChangedNotifications = true
@@ -343,6 +359,7 @@ struct PCodeComposerEditor: NSViewRepresentable {
     let foreground: NSColor
     let accent: NSColor
     @Binding var contentHeight: CGFloat
+    @Binding var isFocused: Bool
 
     func makeNSView(context: Context) -> PCodeComposerEditorView {
         editor.removeFromSuperview()  // Still in the pane view being torn down.
@@ -351,7 +368,13 @@ struct PCodeComposerEditor: NSViewRepresentable {
             guard abs(height - contentHeight) > 0.5 else { return }
             DispatchQueue.main.async { contentHeight = height }
         }
-        DispatchQueue.main.async { editor.reportHeight() }
+        editor.textView.onFocusChange = { focused in
+            DispatchQueue.main.async { isFocused = focused }
+        }
+        DispatchQueue.main.async {
+            editor.reportHeight()
+            isFocused = editor.textView.window?.firstResponder === editor.textView
+        }
         return editor
     }
 
@@ -360,9 +383,26 @@ struct PCodeComposerEditor: NSViewRepresentable {
     }
 }
 
-/// A native-composer session pane: the transcript, and under it the composer card with its
-/// status strip, trust and failure cards. Mounted on the first frame: nothing here waits
-/// for the session host.
+/// Visual mode of the current draft text for subtle composer border and badge cues.
+enum PCodeComposerDraftMode: Equatable {
+    case normal
+    case shell
+    case command
+
+    static func classify(_ raw: String, catalog: PCodeCommandCatalog) -> Self {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .normal }
+        if PCodeComposerSession.isShellCommand(trimmed) { return .shell }
+        if trimmed.hasPrefix("/"), !PCodeComposerSession.isPathPrompt(trimmed, catalog: catalog) {
+            return .command
+        }
+        return .normal
+    }
+}
+
+/// A native-composer session pane: the transcript above, and below it an opaque composer
+/// tray with an elevated card, integrated toolbar (model, context, files, send mode,
+/// send/stop), and a quiet activity row that appears only while work or a plan is active.
 struct PCodeNativeSessionPaneContent: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var pane: PCodeSessionPane
@@ -370,9 +410,14 @@ struct PCodeNativeSessionPaneContent: View {
     /// False for a live peek: shows the pane without taking its text view.
     var interactive = true
     @State private var contentHeight: CGFloat = 40
-    @State private var footprint: CGFloat = 0
+    @State private var isFocused = false
 
-    private static let cornerRadius: CGFloat = 12
+    /// Aligns the composer's inner text column (`14pt` inset each side) with the
+    /// transcript's `800pt` reading column on wide windows.
+    static let maxCardWidth: CGFloat = PCodeTranscriptDocumentView.maxContentWidth + 28
+    static let horizontalPadding: CGFloat = 16
+    private static let cornerRadius: CGFloat = 14
+    private static let toolbarHeight: CGFloat = 34
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -380,71 +425,147 @@ struct PCodeNativeSessionPaneContent: View {
             foreground: NSColor(ghostty.config.foregroundColor))
     }
 
+    private var colorScheme: ColorScheme {
+        theme.isDark ? .dark : .light
+    }
+
+    private var cardSurfaceColor: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let lifted = base.blended(
+            withFraction: theme.isDark ? 0.075 : 0.65,
+            of: .white) ?? theme.promptBackground
+        return Color(nsColor: lifted)
+    }
+
+    private var draftMode: PCodeComposerDraftMode {
+        PCodeComposerDraftMode.classify(session.draftText, catalog: session.completion.catalog)
+    }
+
+    private var hasDraft: Bool {
+        !session.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var cardBorderColor: Color {
+        switch draftMode {
+        case .shell:
+            return Color.orange.opacity(theme.isDark ? 0.50 : 0.55)
+        case .command:
+            return Color(nsColor: theme.accent).opacity(theme.isDark ? 0.48 : 0.42)
+        case .normal:
+            if isFocused {
+                return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.24 : 0.22)
+            }
+            return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.11 : 0.12)
+        }
+    }
+
+    private var showsActivityStrip: Bool {
+        let status = session.composerStatus
+        return status.busy
+            || status.starting
+            || !session.state.plan.isEmpty
+            || !status.cacheNote.isEmpty
+            || status.steeringPending > 0
+            || status.queued > 0
+            || status.jobs > 0
+            || status.btwRunning > 0
+            || status.btwReady > 0
+    }
+
+    private var activeModel: String {
+        !session.state.model.isEmpty ? session.state.model : pane.modelName
+    }
+
+    private var activeEffort: String {
+        !session.state.effort.isEmpty ? session.state.effort : pane.modelEffort
+    }
+
+    private var activeContext: String {
+        !session.state.context.isEmpty ? session.state.context : pane.contextUsage
+    }
+
     var body: some View {
         GeometryReader { geometry in
-            let horizontal = PCodeDock.horizontalLayout(in: geometry.size.width)
-            let maxEditor = max(40, geometry.size.height * 0.4)
-            ZStack(alignment: .bottomTrailing) {
-                PCodeMainWindowTranscriptView(
-                    sessionID: pane.sessionID,
-                    hostID: session.hostID,
-                    bottomContentInset: footprint,
-                    nativePane: pane)
-                VStack(spacing: PCodeDock.statusStripSpacing) {
-                    cards
-                    if let toast = session.toast {
-                        Text(toast)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.85))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(ghostty.config.backgroundColor)
-                                .shadow(color: .black.opacity(0.25), radius: 6, y: 1))
-                            .transition(.opacity)
+            let maxEditor = max(40, geometry.size.height * 0.36)
+            let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.maxCardWidth)
+            VStack(spacing: 0) {
+                // Upper region: transcript, ending cleanly above the composer tray.
+                GeometryReader { transcriptGeo in
+                    ZStack(alignment: .bottom) {
+                        PCodeMainWindowTranscriptView(
+                            sessionID: pane.sessionID,
+                            hostID: session.hostID,
+                            bottomContentInset: 0,
+                            nativePane: pane)
+
+                        // Soft bottom dissolve so scrolled lines melt into the composer tray.
+                        LinearGradient(
+                            colors: [
+                                ghostty.config.backgroundColor.opacity(0),
+                                ghostty.config.backgroundColor,
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom)
+                            .frame(height: 14)
+                            .allowsHitTesting(false)
                     }
-                    PCodeComposerStatusStrip(
-                        status: session.composerStatus,
-                        startedAt: session.phaseStartedAt,
-                        onToggleSendMode: interactive ? { session.cycleSendMode() } : nil,
-                        onOpenFiles: interactive ? { session.openFilePicker() } : nil,
-                        tasks: session.state.plan,
-                        tasksShown: interactive ? $session.tasksShown : nil)
-                        .padding(.horizontal, PCodeDock.bottomMargin + 4)
-                        .overlay(alignment: .bottomLeading) {
-                            // Above the strip, outside layout: the transcript never moves.
-                            if interactive, session.tasksShown, !session.state.plan.isEmpty {
-                                PCodeTaskListCard(items: session.state.plan)
-                                    .padding(.leading, PCodeDock.bottomMargin)
-                                    .offset(y: -(PCodeDock.statusStripHeight + 6))
-                                    .transition(.opacity)
-                            }
+                    .overlay(alignment: .topTrailing) {
+                        if interactive {
+                            PCodeNativeBtwDrawer(
+                                drawer: session.btwDrawer,
+                                size: transcriptGeo.size)
                         }
-                        .zIndex(1)
-                    card(height: min(maxEditor, contentHeight))
+                    }
+                }
+                .zIndex(0)
+
+                // Lower region: opaque composer tray (popovers overflow upward over the transcript).
+                VStack(spacing: 6) {
+                    cards
+                    if showsActivityStrip {
+                        PCodeNativeActivityStrip(
+                            status: session.composerStatus,
+                            startedAt: session.phaseStartedAt,
+                            tasks: session.state.plan,
+                            tasksShown: interactive ? $session.tasksShown : nil)
+                            .padding(.horizontal, 6)
+                            .overlay(alignment: .bottomLeading) {
+                                if interactive, session.tasksShown, !session.state.plan.isEmpty {
+                                    PCodeTaskListCard(items: session.state.plan)
+                                        .offset(y: -(PCodeDock.statusStripHeight + 6))
+                                        .transition(.opacity)
+                                }
+                            }
+                            .zIndex(2)
+                    }
+                    composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
                             if interactive {
                                 PCodeComposerCompletionLayer(session: session, completion: session.completion)
                             }
                         }
+                        .zIndex(1)
                 }
-                .padding(.bottom, PCodeDock.bottomMargin)
-                .background(GeometryReader { proxy in
-                    Color.clear.preference(key: PCodeComposerFootprintKey.self, value: proxy.size.height)
-                })
-                .frame(width: horizontal.outerWidth)
-                .padding(.trailing, horizontal.trailingInset)
-            }
-            .overlay(alignment: .topTrailing) {
-                // The /btw drawer: full height above the composer card, which keeps the keyboard.
-                if interactive {
-                    PCodeNativeBtwDrawer(
-                        drawer: session.btwDrawer,
-                        size: CGSize(width: geometry.size.width, height: max(0, geometry.size.height - footprint)))
+                .frame(width: cardWidth)
+                .overlay(alignment: .top) {
+                    if let toast = session.toast {
+                        toastPill(toast)
+                            .offset(y: -34)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 }
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity)
+                .background(ghostty.config.backgroundColor)
+                .zIndex(1)
             }
-            .onPreferenceChange(PCodeComposerFootprintKey.self) { footprint = $0 }
+            .background(ghostty.config.backgroundColor)
+            .environment(\.colorScheme, colorScheme)
             .animation(.easeOut(duration: 0.12), value: contentHeight)
             .animation(.easeOut(duration: 0.15), value: session.toast)
+            .animation(.easeOut(duration: 0.14), value: isFocused)
+            .animation(.easeOut(duration: 0.14), value: draftMode)
             .overlay {
                 if interactive, let picker = session.filePicker {
                     PCodeComposerPickerSheet(picker: picker, size: geometry.size)
@@ -453,31 +574,259 @@ struct PCodeNativeSessionPaneContent: View {
         }
     }
 
-    private func card(height: CGFloat) -> some View {
-        Group {
-            if interactive {
-                PCodeComposerEditor(
-                    editor: session.editor,
-                    foreground: theme.foreground,
-                    accent: theme.accent,
-                    contentHeight: $contentHeight)
-            } else {
-                Text(session.editor.textView.string)
-                    .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
-                    .foregroundStyle(ghostty.config.foregroundColor)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, PCodeComposerEditorView.verticalInset)
+    private func composerCard(editorHeight: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        return VStack(spacing: 0) {
+            Group {
+                if interactive {
+                    PCodeComposerEditor(
+                        editor: session.editor,
+                        foreground: theme.foreground,
+                        accent: theme.accent,
+                        contentHeight: $contentHeight,
+                        isFocused: $isFocused)
+                } else {
+                    Text(session.editor.textView.string.isEmpty ? "Message pcode…" : session.editor.textView.string)
+                        .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
+                        .foregroundStyle(
+                            session.editor.textView.string.isEmpty
+                                ? ghostty.config.foregroundColor.opacity(0.38)
+                                : ghostty.config.foregroundColor)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
+                        .padding(.vertical, PCodeComposerEditorView.verticalInset)
+                }
             }
+            .frame(height: editorHeight)
+
+            composerToolbar
         }
-        .frame(height: height)
         .background(
-            RoundedRectangle(cornerRadius: Self.cornerRadius)
-                .fill(Color(nsColor: theme.promptBackground))
-                .shadow(color: .black.opacity(0.28), radius: 18, x: 0, y: -2))
-        .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
-        .padding(.horizontal, PCodeDock.bottomMargin)
-        .padding(.top, PCodeDock.topMargin)
+            shape
+                .fill(cardSurfaceColor)
+                .shadow(
+                    color: .black.opacity(theme.isDark ? 0.28 : 0.08),
+                    radius: theme.isDark ? 12 : 10,
+                    x: 0,
+                    y: theme.isDark ? 3 : 2))
+        .overlay(
+            shape
+                .strokeBorder(cardBorderColor, lineWidth: 1)
+                .allowsHitTesting(false))
+        .contentShape(shape)
+        .onTapGesture {
+            if interactive { session.focus() }
+        }
+    }
+
+    private var composerToolbar: some View {
+        let status = session.composerStatus
+        let modelParts = PCodeSessionMetadataDisplay.splitModel(activeModel)
+        let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(activeEffort)
+        let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(activeContext)
+
+        return HStack(spacing: 6) {
+            if interactive {
+                Button { session.openFilePicker() } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "at")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("File")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Insert a file reference (Cmd+Shift+A)")
+            }
+
+            if !modelParts.name.isEmpty {
+                let modelLabel = HStack(spacing: 3.5) {
+                    Text(modelParts.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let effortLabel {
+                        Text(effortLabel)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.65))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    if interactive {
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.secondary.opacity(0.5))
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                .contentShape(Capsule())
+
+                if interactive {
+                    Button { session.openModelPicker() } label: { modelLabel }
+                        .buttonStyle(.plain)
+                        .help("Switch model (/model) — \(activeModel)")
+                } else {
+                    modelLabel
+                }
+            }
+
+            if draftMode == .shell {
+                modeBadge(icon: "terminal", title: "Shell", tint: .orange)
+            } else if draftMode == .command {
+                modeBadge(icon: "command", title: "Command", tint: Color(nsColor: theme.accent))
+            }
+
+            Spacer(minLength: 8)
+
+            if !activeContext.isEmpty {
+                contextMeter(text: activeContext, ratio: contextRatio)
+            }
+
+            sendModeButton(status: status)
+
+            actionButton
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 7)
+        .frame(height: Self.toolbarHeight)
+    }
+
+    private func modeBadge(icon: String, title: String, tint: Color) -> some View {
+        HStack(spacing: 3.5) {
+            Image(systemName: icon)
+                .font(.system(size: 9.5, weight: .semibold))
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+        }
+        .foregroundStyle(tint.opacity(0.95))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(Capsule(style: .continuous).fill(tint.opacity(theme.isDark ? 0.16 : 0.12)))
+    }
+
+    private func contextMeter(text: String, ratio: Double?) -> some View {
+        let tint: Color = {
+            guard let ratio else { return .secondary }
+            if ratio >= 0.90 { return .red.opacity(0.9) }
+            if ratio >= 0.75 { return .orange.opacity(0.9) }
+            return .secondary
+        }()
+        return HStack(spacing: 5) {
+            if let ratio {
+                let barWidth: CGFloat = 22
+                let fillWidth: CGFloat = ratio > 0 ? max(2, barWidth * ratio) : 0
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(0.10))
+                    if fillWidth > 0 {
+                        Capsule(style: .continuous)
+                            .fill(tint.opacity(0.85))
+                            .frame(width: fillWidth)
+                    }
+                }
+                .frame(width: barWidth, height: 3.5)
+            }
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(tint.opacity(0.85))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 4)
+        .help("Context window usage")
+    }
+
+    @ViewBuilder
+    private func sendModeButton(status: PCodeComposerStatus) -> some View {
+        let labelText = status.sendModeOnce ? "\(status.sendMode) (once)" : status.sendMode
+        let isInterrupt = status.sendMode == "interrupt"
+        let pillTint: Color = isInterrupt
+            ? .orange
+            : (status.sendModeOnce ? Color(nsColor: theme.accent) : .primary)
+        let pill = Text(labelText)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(isInterrupt || status.sendModeOnce ? pillTint.opacity(0.92) : .secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.13 : 0.055)))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(pillTint.opacity(isInterrupt || status.sendModeOnce ? 0.28 : 0.08), lineWidth: 0.5))
+            .contentShape(Capsule())
+
+        if interactive {
+            Button { session.cycleSendMode() } label: { pill }
+                .buttonStyle(.plain)
+                .help("Send mode for the next message (Ctrl+S)")
+        } else {
+            pill
+        }
+    }
+
+    @ViewBuilder
+    private var actionButton: some View {
+        if hasDraft {
+            Button {
+                session.submitCurrentDraft()
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 11.5, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(Color(nsColor: theme.accent)))
+            }
+            .buttonStyle(.plain)
+            .disabled(!interactive)
+            .help("Send (Enter)")
+        } else if session.isBusy {
+            Button {
+                session.cancel()
+                session.focus()
+            } label: {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Color.red.opacity(0.9))
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(Color.red.opacity(theme.isDark ? 0.18 : 0.12)))
+                    .overlay(Circle().strokeBorder(Color.red.opacity(0.35), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .disabled(!interactive)
+            .help("Stop (Ctrl+C)")
+        } else {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 11.5, weight: .bold))
+                .foregroundStyle(Color.primary.opacity(0.28))
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.primary.opacity(0.07)))
+        }
+    }
+
+    private func toastPill(_ toast: String) -> some View {
+        Text(toast)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.88))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(cardSurfaceColor)
+                    .shadow(color: .black.opacity(theme.isDark ? 0.30 : 0.10), radius: 8, y: 2))
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(ghostty.config.foregroundColor.opacity(0.12), lineWidth: 1))
     }
 
     /// Startup states the terminal used to print: trust, a failed start, a failed agent.
@@ -510,6 +859,105 @@ struct PCodeNativeSessionPaneContent: View {
     }
 }
 
+/// Quiet, frameless live-activity row shown above the native composer card only while the
+/// session is busy, has an active plan, has queued/steering/background work, or a cache note.
+private struct PCodeNativeActivityStrip: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+    let status: PCodeComposerStatus
+    let startedAt: Date?
+    var tasks: [PCodePlanItem] = []
+    var tasksShown: Binding<Bool>? = nil
+
+    private var stripColorScheme: ColorScheme {
+        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+    }
+
+    private var activityBadges: [String] {
+        var items: [String] = []
+        if status.steeringPending > 0 { items.append("\(status.steeringPending) steering") }
+        if status.queued > 0 { items.append("\(status.queued) queued") }
+        if status.jobs > 0 { items.append("\(status.jobs) \(status.jobs == 1 ? "job" : "jobs")") }
+        if status.btwRunning > 0 { items.append("\(status.btwRunning) btw running") }
+        if status.btwReady > 0 { items.append("\(status.btwReady) btw ready") }
+        return items
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if status.busy || status.starting {
+                let colors = PCodeGyroSpinner.paletteColors(for: ghostty.config)
+                HStack(spacing: 6) {
+                    PCodeGyroSpinner(
+                        primary: colors.primary,
+                        secondary: colors.secondary,
+                        isLight: stripColorScheme == .light,
+                        compact: true
+                    )
+                    .frame(width: 14, height: 14)
+                    Text(status.phase.isEmpty ? "Working" : status.phase)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary.opacity(0.82))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if let startedAt {
+                        if onScreen {
+                            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                                elapsedLabel(context.date.timeIntervalSince(startedAt))
+                            }
+                        } else {
+                            elapsedLabel(Date().timeIntervalSince(startedAt))
+                        }
+                    }
+                }
+                .layoutPriority(1)
+            }
+
+            if !tasks.isEmpty, let tasksShown {
+                PCodeTaskStripSummary(items: tasks, isPresented: tasksShown)
+                    .layoutPriority(0.5)
+            }
+
+            if !status.cacheNote.isEmpty {
+                Text(status.cacheNote)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.orange.opacity(0.9))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 8)
+
+            if !activityBadges.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
+                        Text(badge)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                    }
+                }
+            }
+        }
+        .frame(height: PCodeDock.statusStripHeight)
+        .environment(\.colorScheme, stripColorScheme)
+    }
+
+    @ViewBuilder
+    private func elapsedLabel(_ elapsed: TimeInterval) -> some View {
+        if elapsed >= 1 {
+            Text(PCodeComposerStatus.formatElapsed(elapsed))
+                .font(.system(size: 11, weight: .regular).monospacedDigit())
+                .foregroundStyle(.secondary.opacity(0.75))
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
 /// The composer's completion menu, hung above the card from where the completed word
 /// starts, in the same rows as the terminal editor's (`PCodeCompletionList`).
 private struct PCodeComposerCompletionLayer: View {
@@ -525,8 +973,7 @@ private struct PCodeComposerCompletionLayer: View {
             let rowHeight = ceil(NSLayoutManager().defaultLineHeight(for: fonts.regular)) + 2 * PCodeCompletionLayer.rowPadding
             let size = Self.size(completion.rows, advance: fonts.advance, rowHeight: rowHeight)
             // The card's text starts at its own inset; the list's text lines up with the word.
-            // The overlay's origin is the card's outer edge, `bottomMargin` left of the text.
-            let x = max(0, PCodeDock.bottomMargin + (session.menuAnchorX() ?? 0)
+            let x = max(0, (session.menuAnchorX() ?? 0)
                 - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding)
             PCodeCompletionList(
                 rows: completion.rows.map { ($0.display, $0.meta) },
@@ -641,11 +1088,6 @@ private struct PCodeNativeBtwDrawer: View {
     }
 }
 
-private struct PCodeComposerFootprintKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
-
 /// A card above the composer for a startup state, with optional buttons.
 private struct PCodeComposerNotice: View {
     @EnvironmentObject var ghostty: Ghostty.App
@@ -686,6 +1128,5 @@ private struct PCodeComposerNotice: View {
         .overlay(
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(isError ? Color.red.opacity(0.45) : ghostty.config.splitDividerColor, lineWidth: 1))
-        .padding(.horizontal, PCodeDock.bottomMargin)
     }
 }

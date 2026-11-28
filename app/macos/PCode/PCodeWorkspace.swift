@@ -5856,8 +5856,11 @@ private struct PCodeActiveSessionTitleContent: View {
         return .secondary
     }
 
+    private var usesNativeComposer: Bool { pane.composer != nil }
     private var hasContext: Bool { !pane.contextUsage.isEmpty }
     private var hasUsage: Bool { !usageWindows.isEmpty }
+    private var showTitlebarModel: Bool { !usesNativeComposer && !modelParts.name.isEmpty }
+    private var showTitlebarContext: Bool { !usesNativeComposer && hasContext }
 
     private var projectPill: some View {
         HStack(spacing: 4) {
@@ -5903,7 +5906,7 @@ private struct PCodeActiveSessionTitleContent: View {
 
     private var trailingCluster: some View {
         HStack(spacing: 6) {
-            if !modelParts.name.isEmpty {
+            if showTitlebarModel {
                 HStack(spacing: 4) {
                     if let provider = modelParts.provider {
                         Text(provider)
@@ -5934,9 +5937,9 @@ private struct PCodeActiveSessionTitleContent: View {
                 )
             }
 
-            if hasContext || hasUsage {
+            if showTitlebarContext || hasUsage {
                 HStack(spacing: 7) {
-                    if hasContext {
+                    if showTitlebarContext {
                         HStack(spacing: 5) {
                             if let ratio = contextRatio {
                                 let barWidth: CGFloat = 24
@@ -5960,7 +5963,7 @@ private struct PCodeActiveSessionTitleContent: View {
                         }
                     }
 
-                    if hasContext && hasUsage {
+                    if showTitlebarContext && hasUsage {
                         Rectangle()
                             .fill(Color.primary.opacity(0.14))
                             .frame(width: 1, height: 9)

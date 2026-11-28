@@ -194,6 +194,19 @@ struct PCodeComposerTests {
         #expect(catalog.handling(for: "/compact") == .session)
     }
 
+    @Test func draftModeClassifiesNormalShellAndCommand() {
+        let cat = catalog()
+        #expect(PCodeComposerDraftMode.classify("", catalog: cat) == .normal)
+        #expect(PCodeComposerDraftMode.classify("   ", catalog: cat) == .normal)
+        #expect(PCodeComposerDraftMode.classify("fix the composer", catalog: cat) == .normal)
+        #expect(PCodeComposerDraftMode.classify("!ls -la", catalog: cat) == .shell)
+        #expect(PCodeComposerDraftMode.classify("!", catalog: cat) == .normal)
+        #expect(PCodeComposerDraftMode.classify("!!", catalog: cat) == .normal)
+        #expect(PCodeComposerDraftMode.classify("/compact", catalog: cat) == .command)
+        #expect(PCodeComposerDraftMode.classify("/model claude", catalog: cat) == .command)
+        #expect(PCodeComposerDraftMode.classify("/tmp/shot.png what is this?", catalog: cat) == .normal)
+    }
+
     // MARK: Completion menu
 
     private func catalog() -> PCodeCommandCatalog {

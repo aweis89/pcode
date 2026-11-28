@@ -77,6 +77,8 @@ final class PCodeComposerSession: ObservableObject {
     /// The host this pane talks to, once spawned or found.
     @Published private(set) var hostID: String?
     @Published private(set) var toast: String?
+    /// Current draft text in the editor, mirrored for reactive composer toolbar state.
+    @Published var draftText = ""
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
 
@@ -758,6 +760,17 @@ final class PCodeComposerSession: ObservableObject {
         let mode = Self.sendModes[(index + 1) % Self.sendModes.count]
         sendModeOnce = mode == sendMode ? nil : mode
         updatePhaseClock()
+    }
+
+    /// Submit whatever is currently typed in the composer (used by the Send button).
+    func submitCurrentDraft() {
+        _ = perform(.submit)
+        focus()
+    }
+
+    /// Open the native model chooser via the session host's `/model` command.
+    func openModelPicker() {
+        send(.command("/model"))
     }
 
     // MARK: Status strip

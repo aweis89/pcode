@@ -9,7 +9,9 @@ extension PCodeComposerSession {
     func wireInput(_ textView: PCodeComposerTextView) {
         textView.isMenuOpen = { [weak self] in self?.completion.isOpen ?? false }
         textView.onTextChange = { [weak self] text, caret in
-            guard let self, !self.settingText else { return }
+            guard let self else { return }
+            if self.draftText != text { self.draftText = text }
+            guard !self.settingText else { return }
             self.completion.update(text: text, caret: caret.location)
         }
         textView.onCaretMove = { [weak self] in
