@@ -909,6 +909,19 @@ struct PCodeNativeSessionPaneContent: View {
 
     /// Startup states the terminal used to print: trust, a failed start, a failed agent.
     @ViewBuilder private var cards: some View {
+        if let approval = session.pendingApproval {
+            let body = [approval.message, approval.detail]
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            PCodeComposerNotice(
+                title: approval.title,
+                detail: body,
+                isError: false,
+                actions: [
+                    (approval.allowLabel, { session.resolveApproval(true) }),
+                    (approval.denyLabel, { session.resolveApproval(false) }),
+                ])
+        }
         switch session.connection {
         case .needsTrust(let key, let code):
             PCodeComposerNotice(
@@ -1213,6 +1226,7 @@ private struct PCodeSandboxPopover: View {
     @ObservedObject var session: PCodeComposerSession
     let colorScheme: ColorScheme
     @State private var grantPath = ""
+    @State private var grantScope: PCodeSandboxGrantScope = .session
 
     private var sandbox: PCodeSandboxState { session.sandboxState }
 
@@ -1235,6 +1249,36 @@ private struct PCodeSandboxPopover: View {
             return "~" + path.dropFirst(home.count)
         }
         return path
+    }
+
+    private var pathSuggestions: [String] {
+        let trimmed = grantPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let query: String
+        let preserveTilde = trimmed.hasPrefix("~")
+        if PCodePathCompleter.isPathQuery(trimmed) {
+            query = trimmed
+        } else {
+            let base = session.state.workspace.isEmpty ? session.directory : session.state.workspace
+            let prefix = base.hasSuffix("/") ? base : base + "/"
+            query = prefix + trimmed
+        }
+        let matches = PCodePathCompleter.directorySuggestions(for: query, limit: 6)
+        return matches.map {
+            PCodePathCompleter.formatPath($0, preserveTilde: preserveTilde || trimmed.hasPrefix("~"))
+        }
+    }
+
+    private func grantBadge(
+        for root: String,
+        sessionGrants: Set<String>,
+        projectGrants: Set<String>,
+        globalGrants: Set<String>
+    ) -> (label: String, color: Color)? {
+        if sessionGrants.contains(root) { return ("session", .green) }
+        if projectGrants.contains(root) { return ("project", .blue) }
+        if globalGrants.contains(root) { return ("global", .purple) }
+        return nil
     }
 
     var body: some View {
@@ -1315,7 +1359,9 @@ private struct PCodeSandboxPopover: View {
                         .foregroundStyle(.secondary)
 
                     if !sandbox.writable.isEmpty {
-                        let grants = Set(sandbox.sessionGrants)
+                        let sGrants = Set(sandbox.sessionGrants)
+                        let pGrants = Set(sandbox.projectGrants)
+                        let gGrants = Set(sandbox.globalGrants)
                         ScrollView {
                             VStack(alignment: .leading, spacing: 3) {
                                 ForEach(sandbox.writable, id: \.self) { root in
@@ -1325,15 +1371,20 @@ private struct PCodeSandboxPopover: View {
                                             .foregroundStyle(.primary.opacity(0.85))
                                             .lineLimit(1)
                                             .truncationMode(.middle)
-                                        if grants.contains(root) {
-                                            Text("session")
+                                        if let badge = grantBadge(
+                                            for: root,
+                                            sessionGrants: sGrants,
+                                            projectGrants: pGrants,
+                                            globalGrants: gGrants
+                                        ) {
+                                            Text(badge.label)
                                                 .font(.system(size: 9, weight: .medium))
-                                                .foregroundStyle(.green)
+                                                .foregroundStyle(badge.color)
                                                 .padding(.horizontal, 4)
                                                 .padding(.vertical, 1)
                                                 .background(
                                                     Capsule(style: .continuous)
-                                                        .fill(Color.green.opacity(0.14)))
+                                                        .fill(badge.color.opacity(0.14)))
                                         }
                                     }
                                 }
@@ -1343,8 +1394,17 @@ private struct PCodeSandboxPopover: View {
                         .frame(maxHeight: 96)
                     }
 
+                    Picker("", selection: $grantScope) {
+                        ForEach(PCodeSandboxGrantScope.allCases) { scope in
+                            Text(scope.label).tag(scope)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+
                     HStack(spacing: 6) {
-                        TextField("Allow path (/allow-writes)…", text: $grantPath)
+                        TextField("Allow path (~/… or /…)", text: $grantPath)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11))
                             .onSubmit(submitGrant)
@@ -1353,18 +1413,49 @@ private struct PCodeSandboxPopover: View {
                             .controlSize(.small)
                             .disabled(grantPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
+
+                    let suggestions = pathSuggestions
+                    if !suggestions.isEmpty {
+                        VStack(alignment: .leading, spacing: 1) {
+                            ForEach(suggestions, id: \.self) { suggestion in
+                                Button {
+                                    grantPath = suggestion.hasSuffix("/") ? suggestion : suggestion + "/"
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "folder")
+                                            .font(.system(size: 9.5))
+                                            .foregroundStyle(.secondary)
+                                        Text(suggestion)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.primary.opacity(0.9))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 3)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.05)))
+                    }
                 }
             }
         }
         .padding(14)
-        .frame(width: 310)
+        .frame(width: 320)
         .environment(\.colorScheme, colorScheme)
     }
 
     private func submitGrant() {
         let trimmed = grantPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        session.allowSandboxWrite(trimmed)
+        session.allowSandboxWrite(trimmed, scope: grantScope)
         grantPath = ""
     }
 }

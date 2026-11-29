@@ -420,6 +420,8 @@ def test_malformed_sandbox_field_types_raise_value_error(tmp_path):
         {"write": [123]},
         {"deny_read": "~/.ssh"},
         {"shell_sandbox": "false"},
+        {"projects": ["/tmp/repo"]},
+        {"projects": {"/tmp/repo": "/tmp/extra"}},
     ):
         sandbox.config_path().write_text(json.dumps(bad))
         with pytest.raises(ValueError):
@@ -444,5 +446,101 @@ def test_remote_profile_locks_sandbox_on(tmp_path, monkeypatch):
         assert info["enabled"] is True
         assert info["locked"] is True
         assert info["default_enabled"] is False
+    finally:
+        remote_profile.activate(None)
+
+
+def test_allow_writes_project_persists_per_repo_in_user_config(repo, tmp_path, monkeypatch):
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    extra = tmp_path / "shared-assets"
+    extra.mkdir()
+    notices = []
+    api = load(repo, monkeypatch, notices)
+    (command,) = api.commands
+    assert command.arguments == ("--project", "--global")
+    assert command.free_arguments is True
+
+    command.handler(f"--project {extra}")
+    key = sandbox.project_key(repo)
+    assert sandbox.load_config()["projects"] == {key: [str(sandbox.real(extra))]}
+    assert sandbox.SESSION_GRANTS == []
+
+    # Project grant allows writes without a session grant.
+    run(repo, api.capabilities(), [("write_file", {"path": str(extra / "ok.txt"), "content": "1"})])
+    assert (extra / "ok.txt").read_text() == "1"
+    info = sandbox.status_dict(repo)
+    assert str(sandbox.real(extra)) in info["project_grants"]
+
+
+def test_run_unsandboxed_prompts_and_respects_approval(repo, tmp_path, monkeypatch):
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    outside = tmp_path / "outside-approved.txt"
+    prompts = []
+    decision = {"allow": False}
+
+    async def fake_confirm(title, message, detail, allow_label, deny_label):
+        prompts.append((title, message, detail))
+        return decision["allow"]
+
+    monkeypatch.setattr(sandbox, "base_roots", lambda workspace: [sandbox.real(workspace)])
+    ui = ExtensionUI(confirm=fake_confirm)
+    api = ExtensionAPI("sandbox", repo, ui)
+    sandbox_ext.setup(api)
+
+    # Denied -> command does not run.
+    results = run(
+        repo,
+        api.capabilities(),
+        [
+            (
+                "run_unsandboxed",
+                {"command": f"echo hi > {outside}", "reason": "needs host tool"},
+            )
+        ],
+    )
+    assert len(prompts) == 1
+    assert "declined" in results[0]
+    assert not outside.exists()
+
+    # Approved -> command runs outside the sandbox once.
+    decision["allow"] = True
+    results = run(
+        repo,
+        api.capabilities(),
+        [
+            (
+                "run_unsandboxed",
+                {"command": f"echo hi > {outside} && echo ran", "reason": "needs host tool"},
+            )
+        ],
+    )
+    assert "Exit code: 0" in results[0] and "ran" in results[0]
+    assert outside.read_text() == "hi\n"
+
+
+def test_run_unsandboxed_blocked_under_remote_profile(repo, monkeypatch):
+    from pcode import remote_profile
+
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    prompted = False
+
+    async def fake_confirm(*args):
+        nonlocal prompted
+        prompted = True
+        return True
+
+    monkeypatch.setattr(sandbox, "base_roots", lambda workspace: [sandbox.real(workspace)])
+    api = ExtensionAPI("sandbox", repo, ExtensionUI(confirm=fake_confirm))
+    sandbox_ext.setup(api)
+
+    remote_profile.activate(remote_profile.RemoteProfile(base="master", deny_read=()))
+    try:
+        results = run(
+            repo,
+            api.capabilities(),
+            [("run_unsandboxed", {"command": "echo no", "reason": "test"})],
+        )
+        assert "disabled in remote sessions" in results[0]
+        assert not prompted
     finally:
         remote_profile.activate(None)

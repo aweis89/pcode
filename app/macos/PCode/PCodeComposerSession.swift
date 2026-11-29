@@ -30,11 +30,62 @@ enum PCodePreferences {
         return URL(fileURLWithPath: base).appendingPathComponent("pcode/preferences.json")
     }
 
-    static func load() -> [String: Any] {
-        guard let data = try? Data(contentsOf: url()),
+    static func load(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: Any] {
+        guard let data = try? Data(contentsOf: url(environment: environment)),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return obj
     }
+
+    static func set(
+        _ key: String,
+        value: Any?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let target = url(environment: environment)
+        var prefs = load(environment: environment)
+        if let value {
+            prefs[key] = value
+        } else {
+            prefs.removeValue(forKey: key)
+        }
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: prefs,
+            options: [.prettyPrinted, .sortedKeys]
+        ) else { return }
+        let dir = target.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var payload = data
+        payload.append(0x0A)
+        try? payload.write(to: target, options: .atomic)
+    }
+}
+
+/// Scope for `/allow-writes` grants from the sandbox popover.
+enum PCodeSandboxGrantScope: String, CaseIterable, Identifiable {
+    case session
+    case project
+    case global
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .session: return "Session"
+        case .project: return "Project"
+        case .global: return "Global"
+        }
+    }
+}
+
+/// One pending yes/no approval request from the session host (for example,
+/// running a command once outside the sandbox).
+struct PCodePendingApproval: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let detail: String
+    let allowLabel: String
+    let denyLabel: String
+    let resolve: (Bool) -> Void
 }
 
 /// One native-composer pane's connection to its session host, and everything the composer
@@ -153,6 +204,8 @@ final class PCodeComposerSession: ObservableObject {
     let history: PCodePromptHistory
     /// The `@` file picker while it is open.
     @Published var filePicker: PCodePicker?
+    /// An inline approval card above the composer (e.g. unsandboxed command request).
+    @Published var pendingApproval: PCodePendingApproval?
     /// Show the plan (Cmd+Shift+K or a click on the strip's summary): the pane opens its
     /// Session Inspector on the Activity tab's Plan section.
     var onShowPlan: (() -> Void)?
@@ -259,6 +312,10 @@ final class PCodeComposerSession: ObservableObject {
         }
         modelPicker?.cancel()
         modelPicker = nil
+        if let approval = pendingApproval {
+            pendingApproval = nil
+            approval.resolve(false)
+        }
         btwDrawer.close()
         client?.close()
         client = nil
@@ -894,12 +951,24 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
-    /// Grant write access to an extra path for this session (or globally).
-    func allowSandboxWrite(_ path: String, global: Bool = false) {
+    /// Grant write access to an extra path for this session, this project, or globally.
+    func allowSandboxWrite(_ path: String, scope: PCodeSandboxGrantScope = .session) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let command = global ? "/allow-writes --global \(trimmed)" : "/allow-writes \(trimmed)"
+        let command: String
+        switch scope {
+        case .session: command = "/allow-writes \(trimmed)"
+        case .project: command = "/allow-writes --project \(trimmed)"
+        case .global: command = "/allow-writes --global \(trimmed)"
+        }
         send(.command(command, marksSent: false))
+    }
+
+    /// Resolve the active inline approval card and clear it.
+    func resolveApproval(_ approved: Bool) {
+        guard let approval = pendingApproval else { return }
+        pendingApproval = nil
+        approval.resolve(approved)
     }
 
     /// Refresh coarse draft indicators only when their values actually change.

@@ -656,6 +656,18 @@ class HostView:
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
         return await self._ask("read_secret", title, prompt, detail)
 
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        detail: str = "",
+        allow_label: str = "Allow",
+        deny_label: str = "Deny",
+    ) -> bool:
+        if remote_profile.active() is not None:
+            return False
+        return bool(await self._ask("confirm", title, message, detail, allow_label, deny_label))
+
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None:
         from pcode.rpc import RemoteError
 

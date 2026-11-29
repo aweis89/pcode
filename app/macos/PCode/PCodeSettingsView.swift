@@ -78,6 +78,7 @@ struct PCodeSettingsView: View {
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
+    @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -157,6 +158,24 @@ struct PCodeSettingsView: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                settingRow("Sandbox") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle("Sandbox new sessions by default", isOn: $sandboxDefaultOn)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .onChange(of: sandboxDefaultOn) { newValue in
+                                PCodePreferences.set("sandbox", value: newValue ? "on" : "off")
+                            }
+                        Text("Limits writes to the repo, caches & temp and hides credential files. Toggleable per session in the composer toolbar.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             Divider()
@@ -179,6 +198,7 @@ struct PCodeSettingsView: View {
         .padding(20)
         .frame(width: 480)
         .onAppear {
+            sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()
                 allFamilies = discovered.all

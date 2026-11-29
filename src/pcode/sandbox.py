@@ -99,6 +99,22 @@ def _cached_base_roots(workspace: Path, locked: bool) -> list[Path]:
     return cached
 
 
+def project_key(workspace: Path) -> str:
+    """Stable key for per-project sandbox grants (shared across all worktrees of a repo)."""
+    from pcode.worktree import repo_scope
+
+    return str(real(repo_scope(workspace)))
+
+
+def project_grants(workspace: Path, config: dict | None = None) -> list[Path]:
+    """Persistent write grants saved for `workspace`'s project in user `sandbox.json`."""
+    data = load_config() if config is None else config
+    projects = data.get("projects") or {}
+    key = project_key(workspace)
+    entries = projects.get(key) or []
+    return [real(entry) for entry in entries]
+
+
 def status_dict(workspace: Path) -> dict:
     """Serializable snapshot of the session's sandbox state for hosts and UI."""
     locked = is_locked()
@@ -108,11 +124,17 @@ def status_dict(workspace: Path) -> dict:
     config_error = ""
     shell_sandbox = True
     writable: list[str] = []
+    global_list: list[str] = []
+    project_list: list[str] = []
     try:
         config = load_config()
         shell_sandbox = True if locked else (config.get("shell_sandbox", True) is not False)
+        global_list = [str(real(entry)) for entry in config.get("write", [])]
+        project_list = [str(path) for path in project_grants(workspace, config=config)]
         current = Policy.build(
-            _cached_base_roots(workspace, locked), config=config, grants=SESSION_GRANTS
+            _cached_base_roots(workspace, locked),
+            config=config,
+            grants=[*project_grants(workspace, config=config), *SESSION_GRANTS],
         )
         writable = [str(root) for root in current.write]
     except (ValueError, subprocess.SubprocessError, OSError) as error:
@@ -125,6 +147,8 @@ def status_dict(workspace: Path) -> dict:
         "shell_sandbox": shell_sandbox,
         "writable": writable,
         "session_grants": [str(path) for path in SESSION_GRANTS],
+        "project_grants": project_list,
+        "global_grants": global_list,
         "config_path": str(config_path()),
         "config_error": config_error,
     }
@@ -185,7 +209,24 @@ def load_config() -> dict:
     shell_sandbox = data.get("shell_sandbox")
     if shell_sandbox is not None and not isinstance(shell_sandbox, bool):
         raise ValueError(f"{path}: 'shell_sandbox' must be a boolean")
+    projects = data.get("projects")
+    if projects is not None:
+        if not isinstance(projects, dict) or not all(
+            isinstance(key, str)
+            and isinstance(entries, list)
+            and all(isinstance(entry, str) for entry in entries)
+            for key, entries in projects.items()
+        ):
+            raise ValueError(f"{path}: 'projects' must be a mapping of project paths to lists")
     return data
+
+
+def _save_config(data: dict) -> None:
+    target = config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    pending = target.with_suffix(".tmp")
+    pending.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    pending.replace(target)
 
 
 def add_global_grant(path: Path) -> None:
@@ -195,11 +236,20 @@ def add_global_grant(path: Path) -> None:
     if str(path) not in write:
         write.append(str(path))
     data["write"] = write
-    target = config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    pending = target.with_suffix(".tmp")
-    pending.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    pending.replace(target)
+    _save_config(data)
+
+
+def add_project_grant(workspace: Path, path: Path) -> None:
+    """Append `path` to `sandbox.json`'s per-project write list for `workspace`'s repo."""
+    data = load_config()
+    projects = {key: list(entries) for key, entries in (data.get("projects") or {}).items()}
+    key = project_key(workspace)
+    entries = [str(entry) for entry in projects.get(key, [])]
+    if str(path) not in entries:
+        entries.append(str(path))
+    projects[key] = entries
+    data["projects"] = projects
+    _save_config(data)
 
 
 def real(path: str | Path, base: Path | None = None) -> Path:

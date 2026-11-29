@@ -6,10 +6,12 @@ Always loaded as a bundled extension; per-session enforcement is controlled by
 `pcode.sandbox`: writes only under the repository, temp, cache and package
 dirs, and paths you grant; reads anywhere except credential files.
 `/allow-writes PATH` grants a directory or file for this session,
-`/allow-writes --global PATH` for every session (saved in `sandbox.json`
+`/allow-writes --project PATH` persistently for this project,
+`/allow-writes --global PATH` for every session (all saved in `sandbox.json`
 beside preferences.json), and `/allow-writes` alone shows the policy.
 """
 
+import asyncio
 from pathlib import Path
 
 from pydantic_ai import ModelRetry
@@ -21,6 +23,7 @@ from pcode.jobs import COMMAND_SANDBOX
 # serves, the other hands local files to a page.
 WRITE_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "save_file"})
 READ_TOOLS = frozenset({"read_file", "list_files", "grep", "upload_file"})
+MAX_UNSANDBOXED_OUTPUT = 32_000
 
 INSTRUCTIONS = (
     "File writes and shell commands run under a write policy: the workspace's "
@@ -28,7 +31,9 @@ INSTRUCTIONS = (
     "granted are writable; pcode's config, `.pcode/` and `.git/hooks/` are not; credential "
     "files are unreadable. A refused write fails with a message or "
     "'Operation not permitted'. Do not work around it; ask the user to run "
-    "`/allow-writes PATH` when a task needs another location."
+    "`/allow-writes [--project|--global] PATH` when a task needs another location, "
+    "or call `run_unsandboxed` with a brief reason when a command genuinely cannot "
+    "run inside the OS sandbox (for example Docker, codesigning, or Keychain access)."
 )
 
 
@@ -38,7 +43,9 @@ def setup(pcode) -> None:
 
     def policy() -> sandbox.Policy:
         """Rebuilt per call, so edits to sandbox.json and new grants apply at once."""
-        return sandbox.Policy.build(base, grants=sandbox.SESSION_GRANTS)
+        config = sandbox.load_config()
+        grants = [*sandbox.project_grants(workspace, config=config), *sandbox.SESSION_GRANTS]
+        return sandbox.Policy.build(base, config=config, grants=grants)
 
     def enforced(load):
         # A broken config blocks the call rather than dropping the policy.
@@ -100,27 +107,87 @@ def setup(pcode) -> None:
 
     def allow_writes(argument: str) -> None:
         text = argument.strip()
-        persist = text == "--global" or text.startswith("--global ")
-        text = text.removeprefix("--global").strip()
+        scope = "session"
+        if text == "--global" or text.startswith("--global "):
+            scope = "global"
+            text = text.removeprefix("--global").strip()
+        elif text == "--project" or text.startswith("--project "):
+            scope = "project"
+            text = text.removeprefix("--project").strip()
         if text.startswith("--"):
-            raise ValueError("Usage: /allow-writes [--global] PATH")
+            raise ValueError("Usage: /allow-writes [--project | --global] PATH")
         if not text:
-            if persist:
-                raise ValueError("Usage: /allow-writes [--global] PATH")
+            if scope != "session":
+                raise ValueError("Usage: /allow-writes [--project | --global] PATH")
             pcode.ui.notify(_summary(policy()))
             return
         # The rest is one path, spaces included.
         path = sandbox.real(text, workspace)
         if not path.exists():
             raise ValueError(f"{path} does not exist.")
-        if persist:
+        if scope == "global":
             sandbox.add_global_grant(path)
             where = "every session"
+        elif scope == "project":
+            sandbox.add_project_grant(workspace, path)
+            where = "this project"
         else:
             if path not in sandbox.SESSION_GRANTS:
                 sandbox.SESSION_GRANTS.append(path)
             where = "this session"
         pcode.ui.notify(f"Writable for {where}: {path}")
+
+    async def run_unsandboxed(
+        command: str,
+        reason: str,
+        cwd: str | None = None,
+        timeout: int = 120,
+    ) -> str:
+        """Ask the user for one-time permission to run a shell command outside the sandbox.
+
+        Use only when a command genuinely cannot run inside the OS sandbox (for
+        example Docker, codesigning, Homebrew, or Keychain access). For ordinary
+        filesystem writes outside the repo, ask the user to run `/allow-writes`.
+        """
+        if sandbox.is_locked():
+            raise ModelRetry("Unsandboxed commands are disabled in remote sessions.")
+        if not sandbox.is_enabled():
+            return "Sandbox is off for this session; run this command with the regular shell tool."
+        directory = sandbox.real(cwd, workspace) if cwd else workspace
+        if not directory.is_dir():
+            raise ModelRetry(f"Working directory does not exist: {directory}")
+        approved = await pcode.ui.confirm(
+            title="Run command outside sandbox?",
+            message=command,
+            detail=f"Directory: {directory}\nReason: {reason}",
+            allow_label="Run once",
+            deny_label="Deny",
+        )
+        if not approved:
+            raise ModelRetry(
+                "The user declined running this command outside the sandbox. "
+                "Stay within the sandbox or ask the user to run it manually with `!command`."
+            )
+        pcode.ui.notify(f"Running outside sandbox: {command}", "info")
+        process = await asyncio.create_subprocess_shell(
+            command,
+            cwd=str(directory),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        capped = max(1, min(int(timeout), 600))
+        try:
+            raw, _ = await asyncio.wait_for(process.communicate(), timeout=capped)
+        except TimeoutError:
+            process.kill()
+            await process.wait()
+            return f"Command timed out after {capped}s."
+        output = raw.decode("utf-8", errors="replace")
+        if len(output) > MAX_UNSANDBOXED_OUTPUT:
+            output = output[:MAX_UNSANDBOXED_OUTPUT] + "\n… (output truncated)"
+        code = process.returncode
+        return f"Exit code: {code}\n{output}" if output else f"Exit code: {code}"
 
     def _summary(current: sandbox.Policy) -> str:
         shell = sandbox.backend() or "unavailable, shell disabled"
@@ -144,9 +211,16 @@ def setup(pcode) -> None:
 
     if sandbox.is_enabled():
         pcode.instructions(INSTRUCTIONS)
+    pcode.tool(run_unsandboxed)
     pcode.register_command(
         "/allow-writes",
-        "Allow writes to a directory or file: this session, or --global for all",
+        "Allow writes to a path: this session, --project for this repo, or --global for all",
         allow_writes,
+        arguments=("--project", "--global"),
+        argument_descriptions={
+            "--project": "Save persistently for this repository",
+            "--global": "Save persistently for every session",
+        },
+        free_arguments=True,
         complete_paths=True,
     )

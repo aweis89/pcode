@@ -927,6 +927,39 @@ class PreviewApp:
         except _PopupSuperseded:
             return None
 
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        detail: str = "",
+        allow_label: str = "Allow",
+        deny_label: str = "Deny",
+    ) -> bool:
+        """Two-choice confirmation sheet; returns False when dismissed or non-interactive."""
+        from pcode.popup_ui import Item
+
+        output, session = self.output, self.prompt_session
+        if output is None or session is None:
+            return False
+        header = "\n".join(part for part in (message, detail) if part)
+        items = [
+            Item(id="allow", label=allow_label),
+            Item(id="deny", label=deny_label),
+        ]
+        try:
+            async with self.popup(
+                output, session, layout="sheet", title=title, pick=True
+            ) as surface:
+                picked = await surface.pick(
+                    items,
+                    title=title,
+                    header=header,
+                    style=session.app.style,
+                )
+        except _PopupSuperseded:
+            return False
+        return picked is not None and picked.id == "allow"
+
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
 
