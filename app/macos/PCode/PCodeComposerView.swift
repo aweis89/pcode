@@ -538,15 +538,16 @@ struct PCodeNativeSessionPaneContent: View {
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
                 VStack(spacing: 6) {
                     cards
-                    if showsActivityStrip {
-                        PCodeNativeActivityStrip(
-                            status: session.composerStatus,
-                            startedAt: session.phaseStartedAt,
-                            tasks: session.state.plan,
-                            onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
-                            .padding(.horizontal, 6)
-                            .zIndex(1)
-                    }
+                    // Always laid out, empty when idle: toggling the row would resize the
+                    // tray and jolt the transcript above it (e.g. as the host starts up).
+                    PCodeNativeActivityStrip(
+                        status: session.composerStatus,
+                        startedAt: session.phaseStartedAt,
+                        tasks: session.state.plan,
+                        onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
+                        .padding(.horizontal, 6)
+                        .accessibilityHidden(!showsActivityStrip)
+                        .zIndex(1)
                     composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
                             if interactive {
@@ -937,8 +938,9 @@ struct PCodeNativeSessionPaneContent: View {
     }
 }
 
-/// Quiet, frameless live-activity row shown above the native composer card only while the
-/// session is busy, has an active plan, has queued/steering/background work, or a cache note.
+/// Quiet, frameless live-activity row above the native composer card. Its height is always
+/// reserved; it has content only while the session is busy, has an active plan, has
+/// queued/steering/background work, or a cache note.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWindowOnScreen) private var onScreen
