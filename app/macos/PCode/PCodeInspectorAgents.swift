@@ -802,7 +802,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     }
 
     /// Extracts an explicit worker handle like `w1` or `w2.1` when present in metadata or report text.
-    static func extractWorkerID(from text: String) -> String? {
+    nonisolated static func extractWorkerID(from text: String) -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
