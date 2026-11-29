@@ -17,7 +17,7 @@ enum PCodeUsageStyle {
     static func relativeUpdatedText(from date: Date?, now: Date) -> String? {
         guard let date else { return nil }
         let elapsed = max(0, Int(now.timeIntervalSince(date)))
-        if elapsed < 45 { return "Updated just now" }
+        if elapsed < 60 { return "Updated just now" }
         let minutes = elapsed / 60
         if minutes < 60 { return "Updated \(minutes)m ago" }
         let hours = minutes / 60
@@ -169,6 +169,7 @@ struct PCodeUsageCard: View {
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let directory: String
+    var maxBodyHeight: CGFloat? = nil
     let dismiss: () -> Void
 
     var body: some View {
@@ -176,6 +177,7 @@ struct PCodeUsageCard: View {
             usageStore: usageStore,
             activeModel: activeModel,
             directory: directory,
+            maxBodyHeight: maxBodyHeight,
             dismiss: dismiss)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -193,6 +195,7 @@ struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let directory: String
+    var maxBodyHeight: CGFloat? = nil
     let dismiss: () -> Void
 
     @State private var clock = Date()
@@ -215,7 +218,7 @@ struct PCodeUsagePopoverView: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 12) {
+            let list = VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
                     if index > 0 {
                         Divider()
@@ -224,6 +227,16 @@ struct PCodeUsagePopoverView: View {
                 }
             }
             .padding(14)
+
+            if let maxBodyHeight {
+                ScrollView(.vertical) {
+                    list
+                }
+                .frame(maxHeight: maxBodyHeight)
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                list
+            }
         }
         .frame(width: 320)
         .onAppear {

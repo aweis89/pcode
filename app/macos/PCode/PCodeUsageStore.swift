@@ -99,6 +99,11 @@ struct PCodeProviderUsage: Equatable, Codable {
     let windows: [PCodeUsageWindow]
     let groups: [PCodeUsageGroup]?
 
+    var hasLimits: Bool {
+        if !windows.isEmpty { return true }
+        return groups?.contains(where: { !$0.windows.isEmpty }) ?? false
+    }
+
     /// The quota windows that apply to `model` (selecting the matching group for Antigravity).
     func windows(forModel model: String) -> [PCodeUsageWindow] {
         if provider == "antigravity", let groups, !groups.isEmpty {
@@ -130,6 +135,7 @@ struct PCodeProviderUsage: Equatable, Codable {
 /// One fetch per provider serves every pane using that provider, with disk caching for
 /// instant startup, recent-provider tracking for multi-provider titlebar pills, and TTL /
 /// failure backoff so multiple panes or logged-out providers never stampede.
+@MainActor
 final class PCodeUsageStore: ObservableObject {
     enum FetchResult: Sendable {
         case success(PCodeProviderUsage)
@@ -144,19 +150,19 @@ final class PCodeUsageStore: ObservableObject {
         var hiddenProviders: Set<String>?
     }
 
-    @Published private(set) var usageByProvider: [String: PCodeProviderUsage] = [:]
+    @Published private(set) var usageByProvider: [String: PCodeProviderUsage]
     @Published private(set) var loadingProviders: Set<String> = []
     @Published private(set) var errorByProvider: [String: String] = [:]
-    @Published private(set) var lastUpdatedByProvider: [String: Date] = [:]
-    @Published private(set) var lastUsedByProvider: [String: Date] = [:]
-    @Published private(set) var hiddenProviders: Set<String> = []
+    @Published private(set) var lastUpdatedByProvider: [String: Date]
+    @Published private(set) var lastUsedByProvider: [String: Date]
+    @Published private(set) var hiddenProviders: Set<String>
 
     static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity"]
     static let supportedProviders: Set<String> = Set(orderedProviders)
     static let defaultRecentWindowDays: Int = 14
     static let defaultCacheKey = "PCodeUsageStoreCache"
 
-    private var lastModelByProvider: [String: String] = [:]
+    private var lastModelByProvider: [String: String]
     private var lastAttempt: [String: Date] = [:]
     private let ttl: TimeInterval
     private let turnRefreshCooldown: TimeInterval
@@ -166,7 +172,7 @@ final class PCodeUsageStore: ObservableObject {
     private let cacheKey: String
     private let fetcher: (String, String, @escaping @Sendable (FetchResult) -> Void) -> Void
 
-    init(
+    nonisolated init(
         ttl: TimeInterval = 180,
         turnRefreshCooldown: TimeInterval = 60,
         failureBackoff: TimeInterval = 120,
@@ -182,7 +188,12 @@ final class PCodeUsageStore: ObservableObject {
         self.cacheDefaults = cacheDefaults
         self.cacheKey = cacheKey
         self.fetcher = fetcher ?? Self.fetchFromCLI
-        loadCache()
+        let decoded = Self.loadPersistedCache(defaults: cacheDefaults, key: cacheKey)
+        self._usageByProvider = Published(initialValue: decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
+        self._lastUpdatedByProvider = Published(initialValue: decoded?.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
+        self._lastUsedByProvider = Published(initialValue: decoded?.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
+        self.lastModelByProvider = decoded?.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
+        self._hiddenProviders = Published(initialValue: (decoded?.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) })
     }
 
     static func provider(forModel model: String) -> String? {
@@ -374,22 +385,23 @@ final class PCodeUsageStore: ObservableObject {
         loadingProviders.insert(provider)
         lastAttempt[provider] = now
         fetcher(provider, directory) { [weak self] result in
-            let apply = {
+            let apply: @MainActor () -> Void = {
                 guard let self else { return }
                 self.loadingProviders.remove(provider)
                 switch result {
                 case .success(let usage):
-                    self.usageByProvider[provider] = usage
-                    self.lastUpdatedByProvider[provider] = now
-                    self.errorByProvider.removeValue(forKey: provider)
-                    self.saveCache()
+                    if usage.hasLimits {
+                        self.usageByProvider[provider] = usage
+                        self.lastUpdatedByProvider[provider] = now
+                        self.errorByProvider.removeValue(forKey: provider)
+                        self.saveCache()
+                    } else {
+                        self.evictProvider(provider, ifUsedAtOrBefore: now)
+                        self.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
+                    }
                 case .failure(let message):
                     if Self.isLoggedOutError(message) {
-                        self.usageByProvider.removeValue(forKey: provider)
-                        self.lastUpdatedByProvider.removeValue(forKey: provider)
-                        self.lastUsedByProvider.removeValue(forKey: provider)
-                        self.lastModelByProvider.removeValue(forKey: provider)
-                        self.saveCache()
+                        self.evictProvider(provider, ifUsedAtOrBefore: now)
                     }
                     if let message, !message.isEmpty {
                         self.errorByProvider[provider] = message
@@ -399,25 +411,31 @@ final class PCodeUsageStore: ObservableObject {
                 }
             }
             if Thread.isMainThread {
-                apply()
+                MainActor.assumeIsolated(apply)
             } else {
-                DispatchQueue.main.async(execute: apply)
+                Task { @MainActor in apply() }
             }
         }
     }
 
+    private func evictProvider(_ provider: String, ifUsedAtOrBefore cutoff: Date) {
+        usageByProvider.removeValue(forKey: provider)
+        lastUpdatedByProvider.removeValue(forKey: provider)
+        if lastUsedByProvider[provider].map({ $0 <= cutoff }) ?? true {
+            lastUsedByProvider.removeValue(forKey: provider)
+            lastModelByProvider.removeValue(forKey: provider)
+        }
+        saveCache()
+    }
+
     // MARK: - Persistence
 
-    private func loadCache() {
-        guard let defaults = cacheDefaults,
-              let data = defaults.data(forKey: cacheKey),
+    nonisolated private static func loadPersistedCache(defaults: UserDefaults?, key: String) -> PersistedCache? {
+        guard let defaults,
+              let data = defaults.data(forKey: key),
               let decoded = try? JSONDecoder().decode(PersistedCache.self, from: data)
-        else { return }
-        usageByProvider = decoded.usageByProvider.filter { Self.supportedProviders.contains($0.key) }
-        lastUpdatedByProvider = decoded.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) }
-        lastUsedByProvider = decoded.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) }
-        lastModelByProvider = decoded.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) }
-        hiddenProviders = (decoded.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) }
+        else { return nil }
+        return decoded
     }
 
     private func saveCache() {
@@ -435,7 +453,7 @@ final class PCodeUsageStore: ObservableObject {
 
     // MARK: - CLI Fetcher
 
-    private static func fetchFromCLI(
+    nonisolated private static func fetchFromCLI(
         provider: String,
         directory: String,
         completion: @escaping @Sendable (FetchResult) -> Void
@@ -478,8 +496,6 @@ final class PCodeUsageStore: ObservableObject {
                         }
                     }
                 }
-                try? stdout.fileHandleForReading.close()
-                try? stderr.fileHandleForReading.close()
                 finish(.failure("Timed out"))
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 35.0, execute: timeout)

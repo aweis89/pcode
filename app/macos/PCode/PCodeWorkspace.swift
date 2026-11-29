@@ -3987,18 +3987,19 @@ struct PCodeWorkspaceView: View {
                 }
 
                 if workspace.usagePopoverShown {
-                    ZStack(alignment: .topTrailing) {
-                        Color.black.opacity(0.001)
-                            .contentShape(Rectangle())
-                            .onTapGesture { workspace.usagePopoverShown = false }
+                    GeometryReader { geo in
+                        ZStack(alignment: .topTrailing) {
+                            Color.black.opacity(0.001)
+                                .contentShape(Rectangle())
+                                .onTapGesture { workspace.usagePopoverShown = false }
 
-                        PCodeUsageCard(
-                            usageStore: workspace.usageStore,
-                            activeModel: workspace.selectedPane?.modelName ?? "",
-                            directory: workspace.selectedPane?.directory ?? NSHomeDirectory(),
-                            dismiss: { workspace.usagePopoverShown = false })
-                            .padding(.top, 6)
-                            .padding(.trailing, 12)
+                            PCodeUsageCardHost(
+                                workspace: workspace,
+                                pane: workspace.selectedPane,
+                                maxBodyHeight: max(180, geo.size.height - 90))
+                                .padding(.top, 6)
+                                .padding(.trailing, 12)
+                        }
                     }
                     .transition(.opacity)
                     .zIndex(20)
@@ -5669,21 +5670,11 @@ private struct PCodeWindowTitleBar: View {
                     )
                     .id(pane.id)
                 } else {
-                    HStack {
-                        Spacer(minLength: leadingClearance)
-                        Text("pcode")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .allowsHitTesting(false)
-                        Spacer(minLength: 16)
-                        PCodeTitleBarUsageButton(
-                            usageStore: workspace.usageStore,
-                            activeModel: "",
-                            clock: Date(),
-                            isPopoverPresented: $workspace.usagePopoverShown)
-                            .padding(.trailing, 12)
-                    }
-                    .onAppear { workspace.window?.title = "pcode" }
+                    PCodeEmptyTitleContent(
+                        workspace: workspace,
+                        usageStore: workspace.usageStore,
+                        leadingClearance: leadingClearance
+                    )
                 }
             }
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
@@ -5832,6 +5823,96 @@ private struct PCodeTitleBarLayout: Layout {
             anchor: .trailing,
             proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
         )
+    }
+}
+
+/// Observes the active pane (when present) so `PCodeUsageCard` updates its Active badge
+/// and provider order live if the pane's model loads or changes while the card is open.
+private struct PCodeUsageCardHost: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let pane: PCodeSessionPane?
+    let maxBodyHeight: CGFloat
+
+    var body: some View {
+        if let pane {
+            PCodeActivePaneUsageCard(workspace: workspace, pane: pane, maxBodyHeight: maxBodyHeight)
+        } else {
+            PCodeUsageCard(
+                usageStore: workspace.usageStore,
+                activeModel: "",
+                directory: NSHomeDirectory(),
+                maxBodyHeight: maxBodyHeight,
+                dismiss: { workspace.usagePopoverShown = false })
+        }
+    }
+}
+
+private struct PCodeActivePaneUsageCard: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+    let maxBodyHeight: CGFloat
+
+    var body: some View {
+        PCodeUsageCard(
+            usageStore: workspace.usageStore,
+            activeModel: pane.modelName,
+            directory: pane.directory,
+            maxBodyHeight: maxBodyHeight,
+            dismiss: { workspace.usagePopoverShown = false })
+    }
+}
+
+/// Title bar content when no session pane is selected: keeps `"pcode"` geometrically
+/// centered while still showing and refreshing recent providers' usage on the right.
+private struct PCodeEmptyTitleContent: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var usageStore: PCodeUsageStore
+    @Environment(\.controlActiveState) private var controlActiveState
+    let leadingClearance: CGFloat
+
+    @State private var usageClock = Date()
+    private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
+    private static let trailingInset: CGFloat = 12
+
+    var body: some View {
+        PCodeTitleBarLayout(
+            leadingInset: leadingClearance,
+            trailingInset: Self.trailingInset,
+            spacing: 12
+        ) {
+            Color.clear.frame(width: 0, height: 1)
+                .allowsHitTesting(false)
+            Text("pcode")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .allowsHitTesting(false)
+            PCodeTitleBarUsageButton(
+                usageStore: usageStore,
+                activeModel: "",
+                clock: usageClock,
+                isPopoverPresented: $workspace.usagePopoverShown)
+        }
+        .padding(.leading, leadingClearance)
+        .padding(.trailing, Self.trailingInset)
+        .onAppear {
+            workspace.window?.title = "pcode"
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
+        }
+        .onChange(of: controlActiveState) { state in
+            if state != .inactive {
+                usageClock = Date()
+                usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
+            }
+        }
+        .onReceive(usageStore.$usageByProvider) { _ in
+            usageClock = Date()
+        }
+        .onReceive(Self.usageRefreshTimer) { _ in
+            guard workspace.windowVisible() else { return }
+            usageClock = Date()
+            usageStore.refreshRecentIfNeeded(activeModel: "", directory: NSHomeDirectory())
+        }
     }
 }
 
@@ -6152,9 +6233,15 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         // can handle it as a single-surface terminal binding, so transcript, diff view,
         // editor, and shell drawer always scale together regardless of focus.
         fontSizeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.window,
-                  let action = PCodeFontSizeShortcut.match(event)
-            else { return event }
+            guard let self, event.window === self.window else { return event }
+            if self.workspace.usagePopoverShown,
+               event.keyCode == 53,
+               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+               (self.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
+                self.workspace.usagePopoverShown = false
+                return nil
+            }
+            guard let action = PCodeFontSizeShortcut.match(event) else { return event }
             switch action {
             case .increase: self.increaseFontSize(self)
             case .decrease: self.decreaseFontSize(self)
@@ -6188,6 +6275,9 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if workspace.usagePopoverShown {
+            workspace.usagePopoverShown = false
+        }
         if workspace.showingDirectoryPicker {
             workspace.showingDirectoryPicker = false
         }
@@ -6239,6 +6329,10 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     /// ⌘W: a picker or popup with the keyboard closes itself; otherwise the
     /// focused shell, or the session (the docked editor stands for its session).
     @IBAction func close(_ sender: Any) {
+        if workspace.usagePopoverShown {
+            workspace.usagePopoverShown = false
+            return
+        }
         if workspace.showingDirectoryPicker {
             workspace.dismissDirectoryPicker()
             return

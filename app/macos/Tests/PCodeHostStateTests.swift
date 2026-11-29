@@ -414,6 +414,7 @@ struct PCodeHostStateTests {
         let resetWindow = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20, resetAt: t0.timeIntervalSince1970 + 2 * 3600 + 15 * 60)
         #expect(resetWindow.resetDescription(now: t0) == "resets in 2h 15m")
         #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(10)) == "Updated just now")
+        #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(50)) == "Updated just now")
         #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(180)) == "Updated 3m ago")
     }
 
@@ -471,6 +472,14 @@ struct PCodeHostStateTests {
         }
         #expect(reloaded.isHidden("claude"))
         #expect(reloaded.windows(forProvider: "openai-codex").isEmpty)
+
+        // Empty-limits success (e.g. Claude without a subscription login) also evicts cached usage.
+        let emptyStore = PCodeUsageStore(ttl: 180, cacheDefaults: nil) { provider, _, done in
+            done(.success(PCodeProviderUsage(provider: provider, windows: [], groups: nil)))
+        }
+        emptyStore.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
+        #expect(emptyStore.windows(forProvider: "claude").isEmpty)
+        #expect(emptyStore.errorByProvider["claude"] == "No Claude Code subscription login.")
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
