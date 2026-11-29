@@ -6,6 +6,8 @@ enum PCodeUsageStyle {
     /// with a day left is fine, 50% on day one is not), else by how full it is.
     static func pace(for window: PCodeUsageWindow, now: Date) -> PCodeUsagePace {
         if let pace = window.pace(now: now) { return pace }
+        // Past its reset, the percent is the old window's; the new one starts empty.
+        if window.hasReset(now: now) { return .onTrack }
         if window.usedPercent >= 90 { return .wellOver }
         if window.usedPercent >= 75 { return .over }
         return .onTrack
@@ -158,8 +160,11 @@ struct PCodeTitleBarUsageButton: View {
                             .foregroundStyle(.secondary.opacity(0.45))
                     }
                     HStack(spacing: 2.5) {
-                        if verbose {
-                            Text(window.displayLabel(now: clock))
+                        // Compact entries drop the static names but keep the weekly
+                        // countdown, which a percent alone cannot be read without.
+                        if let label = verbose
+                            ? window.displayLabel(now: clock) : window.countdownLabel(now: clock) {
+                            Text(label)
                                 .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                                 .foregroundStyle(.secondary.opacity(0.75))
                         }
@@ -458,7 +463,11 @@ struct PCodeUsagePopoverView: View {
                 .frame(height: geo.size.height)
             }
             .frame(height: 4)
-            .help(window.paceDescription(now: clock) ?? "")
         }
+        // On the whole row: the 4pt bar alone is too thin a hover target.
+        .contentShape(Rectangle())
+        .help(window.paceDescription(now: clock) ?? "")
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(window.paceDescription(now: clock) ?? "")
     }
 }

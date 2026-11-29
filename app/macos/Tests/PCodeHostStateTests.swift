@@ -430,16 +430,23 @@ struct PCodeHostStateTests {
         // 3.5 of 7 days left: even pace is 50%.
         #expect(weekly(40, daysLeft: 3.5).evenPacePercent(now: now) == 50)
         #expect(weekly(40, daysLeft: 3.5).pace(now: now) == .onTrack)
-        #expect(weekly(40, daysLeft: 3.5).paceDescription(now: now) == "10% under even pace")
+        #expect(weekly(40, daysLeft: 3.5).paceDescription(now: now) == "10 points under even pace")
         #expect(weekly(54, daysLeft: 3.5).pace(now: now) == .onTrack)
         #expect(weekly(55, daysLeft: 3.5).pace(now: now) == .over)
         #expect(weekly(65, daysLeft: 3.5).pace(now: now) == .wellOver)
-        #expect(weekly(65, daysLeft: 3.5).paceDescription(now: now) == "15% over even pace")
+        #expect(weekly(65, daysLeft: 3.5).paceDescription(now: now) == "15 points over even pace")
+        #expect(weekly(51, daysLeft: 3.5).paceDescription(now: now) == "1 point over even pace")
         #expect(weekly(50, daysLeft: 3.5).paceDescription(now: now) == "On even pace")
 
         // High usage late in the week is on pace; a spent quota never is.
         #expect(weekly(88, daysLeft: 0.7).pace(now: now) == .onTrack)
         #expect(weekly(100, daysLeft: 0.01).pace(now: now) == .wellOver)
+        #expect(weekly(100, daysLeft: 0.01).paceDescription(now: now) == "Limit reached")
+        #expect(weekly(100, daysLeft: 6.9).pace(now: now) == .wellOver)
+
+        // An early burst is too little to call: no warning below a quarter used.
+        #expect(weekly(20, daysLeft: 6.9).pace(now: now) == .onTrack)
+        #expect(weekly(25, daysLeft: 6.9).pace(now: now) == .wellOver)
 
         // The 5h window paces against five hours.
         let session = PCodeUsageWindow(
@@ -452,6 +459,12 @@ struct PCodeHostStateTests {
         #expect(weekly(40, daysLeft: nil).pace(now: now) == nil)
         #expect(weekly(40, daysLeft: -1).pace(now: now) == nil)
         #expect(weekly(40, daysLeft: 9).pace(now: now) == nil)
+        #expect(weekly(40, daysLeft: 0).pace(now: now) == nil)
+        for bad in [Double.nan, .infinity] {
+            let window = PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: 40, resetAt: bad)
+            #expect(window.pace(now: now) == nil)
+            #expect(!window.hasReset(now: now))
+        }
         #expect(weekly(40, daysLeft: 7.05).evenPacePercent(now: now) == 0)
         #expect(
             PCodeUsageWindow(key: "monthly", label: "mo", usedPercent: 40, resetAt: now.timeIntervalSince1970 + day)
@@ -463,6 +476,13 @@ struct PCodeHostStateTests {
         #expect(PCodeUsageStyle.pace(for: weekly(74, daysLeft: nil), now: now) == .onTrack)
         #expect(PCodeUsageStyle.pace(for: weekly(80, daysLeft: nil), now: now) == .over)
         #expect(PCodeUsageStyle.pace(for: weekly(95, daysLeft: nil), now: now) == .wellOver)
+        // Past its reset the percent is stale, not a warning.
+        #expect(PCodeUsageStyle.pace(for: weekly(95, daysLeft: -0.1), now: now) == .onTrack)
+
+        // Only the weekly window has a countdown, which compact pill entries keep.
+        #expect(weekly(40, daysLeft: 3.5).countdownLabel(now: now) == "3d12h")
+        #expect(weekly(40, daysLeft: nil).countdownLabel(now: now) == nil)
+        #expect(session.countdownLabel(now: now) == nil)
     }
 
     @Test @MainActor func usageStoreEvictsOnLogoutAndHonorsHiddenProviders() throws {
