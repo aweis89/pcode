@@ -1247,7 +1247,7 @@ def test_detach_moves_a_session_running_here_into_a_host_and_stays_on_it(tmp_pat
         loop = asyncio.get_running_loop()
         typed = threading.Event()
 
-        def spawn_host(*, model, workspace, resume, session_dir, carry=None):
+        def spawn_host(*, model, workspace, resume, session_dir, sandbox=None, carry=None):
             assert carry is None, "idle, there is no turn to continue"
             # Typed while it moves: lands in this terminal's own queue first.
             loop.call_soon_threadsafe(pipe.send_text, "typed meanwhile\r")
@@ -1315,7 +1315,15 @@ def spawning(tmp_path: Path, loop, hosts: list) -> callable:
     others = iter(["cccc3333", "eeee5555"])
 
     def spawn_host(
-        *, model, workspace, resume, session_dir, fork=False, worktree=False, carry=None
+        *,
+        model,
+        workspace,
+        resume,
+        session_dir,
+        sandbox=None,
+        fork=False,
+        worktree=False,
+        carry=None,
     ):
         identity = "dddd4444" if fork else next(others)
         # Opens the session as the real host does: refused if the terminal still held it.
