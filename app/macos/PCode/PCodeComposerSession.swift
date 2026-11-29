@@ -67,7 +67,11 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     @Published private(set) var connection: Connection = .starting {
-        didSet { if connection != oldValue { updatePhaseClock() } }
+        didSet {
+            guard connection != oldValue else { return }
+            updatePhaseClock()
+            if case .failed(let message) = connection { failWaitingRequests(message) }
+        }
     }
     @Published private(set) var state = PCodeHostClientState()
     @Published private(set) var outbox: [Outgoing] = []
@@ -538,6 +542,9 @@ final class PCodeComposerSession: ObservableObject {
         let sending = outbox
         outbox.removeAll()
         for item in sending { deliver(item, to: client) }
+        let asked = waitingRequests
+        waitingRequests.removeAll()
+        for (method, args, completion) in asked { request(method, args, completion: completion) }
         // Their stand-in rows now wait for the host's echo (or are dropped once it is idle).
         transcript.markLocalPromptsSent()
         updatePhaseClock()
@@ -654,12 +661,25 @@ final class PCodeComposerSession: ObservableObject {
         client?.notify(method, args)
     }
 
-    /// A host call that answers; `completion` runs on main, with an error when not attached.
+    /// A host call that answers; `completion` runs on main. Asked before the host attached,
+    /// it waits for it (whether the host is up yet is not the caller's business), and fails
+    /// only if the host never comes.
     func request(_ method: String, _ args: [Any], completion: @escaping (Any?, String?) -> Void) {
         guard let client, connection == .attached else {
-            return completion(nil, "The session host isn't connected yet.")
+            if case .failed(let message) = connection { return completion(nil, message) }
+            waitingRequests.append((method, args, completion))
+            return
         }
         client.request(method, args) { result, error in DispatchQueue.main.async { completion(result, error) } }
+    }
+
+    /// Requests made before the host attached, sent by `flushOutbox`.
+    private var waitingRequests: [(String, [Any], (Any?, String?) -> Void)] = []
+
+    private func failWaitingRequests(_ message: String) {
+        let asked = waitingRequests
+        waitingRequests.removeAll()
+        for (_, _, completion) in asked { completion(nil, message) }
     }
 
     private func setState(_ next: PCodeHostClientState) {
@@ -716,16 +736,18 @@ final class PCodeComposerSession: ObservableObject {
 
     private func send(_ item: Outgoing) {
         if let client, connection == .attached {
+            if case .submit(let text, _) = item, state.startupPending {
+                // The host holds it as queued until its agent is up; show it as the
+                // message it is, the way one sent before attach shows.
+                transcript.showLocalPrompt(text)
+                transcript.markLocalPromptsSent()
+            }
             deliver(item, to: client)
             return
         }
+        // Commands wait silently too: when the host is up is not the user's concern.
         outbox.append(item)
-        switch item {
-        case .submit(let text, _): transcript.showLocalPrompt(text)
-        case .command(let text):
-            let name = text.split(separator: " ").first.map(String.init) ?? text
-            showToast("\(name) runs once the session has started.")
-        }
+        if case .submit(let text, _) = item { transcript.showLocalPrompt(text) }
         updatePhaseClock()
     }
 
@@ -788,15 +810,23 @@ final class PCodeComposerSession: ObservableObject {
     var composerStatus: PCodeComposerStatus {
         let base = state.composerStatus(sendMode: nextSendMode, sendModeOnce: sendModeOnce != nil)
         guard connection != .attached else { return base }
-        let queued = outbox.count
+        // Starting or reconnecting shows nothing until a message waits on it: then it is
+        // that message's "Starting" phase, and only later ones count as queued.
+        let waiting = outbox.filter { if case .submit = $0 { return true } else { return false } }.count
+        let quiet: Bool
+        switch connection {
+        case .starting, .reconnecting: quiet = true
+        default: quiet = false
+        }
+        let busy = !quiet || waiting > 0
         return PCodeComposerStatus(
-            busy: true,
-            phase: Self.phaseLabel(connection),
+            busy: busy,
+            phase: busy ? Self.phaseLabel(connection) : "",
             sendMode: base.sendMode,
             sendModeOnce: base.sendModeOnce,
-            starting: true,
+            starting: busy,
             steeringPending: 0,
-            queued: queued,
+            queued: quiet ? max(0, waiting - 1) : outbox.count,
             jobs: base.jobs,
             btwRunning: base.btwRunning,
             btwReady: base.btwReady,
@@ -805,10 +835,9 @@ final class PCodeComposerSession: ObservableObject {
 
     static func phaseLabel(_ connection: Connection) -> String {
         switch connection {
-        case .starting: return "Starting"
+        case .starting, .reconnecting: return PCodeComposerStatus.startupPhase
         case .needsTrust: return "Waiting for trust"
         case .attached: return ""
-        case .reconnecting: return "Reconnecting"
         case .failed: return "Session host failed"
         }
     }

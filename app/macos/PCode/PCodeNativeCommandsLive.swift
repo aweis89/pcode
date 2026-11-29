@@ -22,12 +22,8 @@ extension PCodeNativeCommands.Context {
             transcript: { [weak pane] in
                 PCodeNativeCommands.messages(pane?.transcriptScrollView?.transcriptDocumentView.items ?? [])
             },
-            request: { method, args, completion in
-                guard let client else { return completion(nil, "Not connected to the session host yet.") }
-                client.request(method, args) { result, error in
-                    DispatchQueue.main.async { completion(result, error) }
-                }
-            },
+            // The session's own: asked before the host is up, it waits for it.
+            request: { method, args, completion in session.request(method, args, completion: completion) },
             notify: { method, args in client?.notify(method, args) },
             toast: toast,
             present: present,

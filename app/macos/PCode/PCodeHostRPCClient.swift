@@ -389,7 +389,8 @@ struct PCodeHostClientState: Equatable {
     /// The turn status the strip shows, as `PreviewApp.native_composer_payload` words it,
     /// short of what only the terminal editor tracks (tool rows, sub-agents).
     var phase: String {
-        if startupPending { return "Starting" }
+        // Only once a message waits on it: an idle session that is still starting is idle.
+        if startupPending { return busy ? PCodeComposerStatus.startupPhase : "" }
         guard promptState == "running" else { return "" }
         if promptKind != "user", !prompt.isEmpty { return prompt }
         let text = status.trimmingCharacters(in: .whitespaces)
@@ -403,7 +404,9 @@ struct PCodeHostClientState: Equatable {
     var pendingCounts: (steering: Int, queued: Int) {
         guard busy else { return (0, 0) }
         let steering = queuedModes.filter { $0 == "steering" }.count
-        let typed = queuedModes.filter { ["queue", "steering", "interrupt", "shell"].contains($0) }.count
+        var typed = queuedModes.filter { ["queue", "steering", "interrupt", "shell"].contains($0) }.count
+        // While starting, the first message is the one about to run, not one in line.
+        if startupPending, typed > steering { typed -= 1 }
         return (steering, max(0, typed - steering))
     }
 
@@ -411,11 +414,11 @@ struct PCodeHostClientState: Equatable {
     func composerStatus(sendMode: String, sendModeOnce: Bool) -> PCodeComposerStatus {
         let counts = pendingCounts
         return PCodeComposerStatus(
-            busy: busy || promptState == "running" || startupPending,
+            busy: busy || promptState == "running",
             phase: phase,
             sendMode: sendMode,
             sendModeOnce: sendModeOnce,
-            starting: startupPending,
+            starting: startupPending && busy,
             steeringPending: counts.steering,
             queued: counts.queued,
             jobs: jobCount,

@@ -121,7 +121,36 @@ struct PCodeComposerTests {
         state.prompt = "/compact"
         #expect(state.phase == "/compact")
         state.startupPending = true
+        state.busy = true
         #expect(state.phase == "Starting")
+    }
+
+    @Test func startingIsInvisibleUntilAMessageWaitsOnIt() {
+        var state = PCodeHostClientState()
+        state.startupPending = true
+        var status = state.composerStatus(sendMode: "queue", sendModeOnce: false)
+        #expect(!status.busy && !status.starting && status.phase == "")
+
+        // The host holds the first message as queued while it starts: it is about to
+        // run, so only the one after it counts as in line.
+        state.busy = true
+        state.queuedPrompts = ["first", "second"]
+        state.queuedModes = ["queue", "queue"]
+        status = state.composerStatus(sendMode: "queue", sendModeOnce: false)
+        #expect(status.busy && status.starting && status.phase == "Starting")
+        #expect(status.queued == 1)
+    }
+
+    @Test func pendingBubblesSkipMessagesAStandInAlreadyShows() {
+        let pending = [
+            PCodePendingPrompt(id: "q:a#0", text: "a", mode: .queued),
+            PCodePendingPrompt(id: "q:b#0", text: "b", mode: .queued),
+        ]
+        var shown = PCodeLocalPrompt(id: "local-1", text: "a")
+        // Not yet sent: the host cannot be holding it.
+        #expect(PCodeLiveTranscriptController.pending(pending, shownAs: [shown]).map(\.text) == ["a", "b"])
+        shown.sent = true
+        #expect(PCodeLiveTranscriptController.pending(pending, shownAs: [shown]).map(\.text) == ["b"])
     }
 
     @Test func countsSideQuestions() {
