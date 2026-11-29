@@ -33,6 +33,20 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     @Published var humanHandoffReason: String?
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
 
+    // Password-manager fill state. Only item titles and usernames are published; secrets stay in
+    // local variables on their way into the page.
+    @Published var credentialChoices: [PCodeCredentialItem] = []
+    @Published private(set) var isFetchingCredentials = false
+    @Published private(set) var fillStatus: String?
+    @Published private(set) var pageHasLoginForm = false
+
+    /// Installed password-manager CLIs. Resolved once, on first use.
+    private(set) lazy var credentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
+    private var pendingFill: (url: URL, origin: String)?
+    private var lastFilledItemByHost: [String: PCodeCredentialItem] = [:]
+    /// Pages (origin + path) already handed to the user for sign-in, so the agent isn't paused twice.
+    private var authWallHandledPages: Set<String> = []
+
     var errorCount: Int {
         consoleEntries.reduce(0) { count, entry in
             count + ((entry.level == "error" || entry.level == "network") ? 1 : 0)
@@ -128,6 +142,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         messageProxy = nil
         activeAgentActions = 0
         screenshotMaskDepth = 0
+        credentialChoices = []
+        fillStatus = nil
+        pendingFill = nil
+        lastFilledItemByHost.removeAll()
         isWaitingForHuman = false
         isPausedByUser = false
         isAgentDriving = false
@@ -173,6 +191,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
+        clearFillState()
         if let cont = humanContinuation {
             humanContinuation = nil
             cont.resume(returning: "resumed")
@@ -188,6 +207,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
+        clearFillState()
         if let cont = humanContinuation {
             humanContinuation = nil
             cont.resume(returning: "cancelled")
@@ -231,6 +251,24 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return await requestHumanHandoff(reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.")
         }
 
+        let result = await runAgentAction(action, params: params)
+        guard Self.triggersAuthWallCheck(action: action, params: params, result: result) else {
+            return result
+        }
+        return await pauseForAuthWallIfNeeded(after: action, result: result)
+    }
+
+    /// Agent actions after which a newly shown sign-in form pauses the agent for the user.
+    static func triggersAuthWallCheck(action: String, params: [String: Any], result: [String: Any]) -> Bool {
+        guard (result["ok"] as? Bool) == true else { return false }
+        switch action {
+        case "navigate", "click": return true
+        case "type": return (params["submit"] as? Bool) == true
+        default: return false
+        }
+    }
+
+    private func runAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         activeAgentActions += 1
         isAgentDriving = true
         defer {
@@ -426,6 +464,222 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         ]
     }
 
+    // MARK: - Auth Wall
+
+    /// Which sign-in fields the page currently shows. Booleans only; never field values.
+    struct LoginFormShape: Equatable {
+        var origin: String = ""
+        var username = false
+        var password = false
+        var otp = false
+
+        var isAuthWall: Bool { password || otp }
+        var hasFillableFields: Bool { username || password || otp }
+    }
+
+    private func describeLoginForm() async -> LoginFormShape {
+        let raw = await evalBridge(
+            "window.__pcodeBrowser ? window.__pcodeBrowser.describeLoginForm() : {ok: false}",
+            arguments: [:]
+        )
+        guard (raw["ok"] as? Bool) == true else { return LoginFormShape() }
+        return LoginFormShape(
+            origin: (raw["origin"] as? String) ?? "",
+            username: (raw["username"] as? Bool) ?? false,
+            password: (raw["password"] as? Bool) ?? false,
+            otp: (raw["otp"] as? Bool) ?? false
+        )
+    }
+
+    /// Origin + path, so `/login?next=a` and `/login?next=b` count as the same sign-in page.
+    static func authWallKey(for url: URL) -> String {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.query = nil
+        components?.fragment = nil
+        components?.user = nil
+        components?.password = nil
+        return components?.string ?? url.absoluteString
+    }
+
+    /// Wait for a click-triggered navigation or SPA render to settle before looking for a form.
+    private func waitForPageToSettle() async {
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        for _ in 0..<50 where webView.isLoading {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    /// Hands the browser to the user when the agent lands on a sign-in page it hasn't seen yet.
+    private func pauseForAuthWallIfNeeded(after action: String, result: [String: Any]) async -> [String: Any] {
+        if action != "navigate" {
+            await waitForPageToSettle()
+        }
+        let form = await describeLoginForm()
+        guard form.isAuthWall, let url = webView.url else { return result }
+        let key = Self.authWallKey(for: url)
+        guard !authWallHandledPages.contains(key) else { return result }
+        authWallHandledPages.insert(key)
+        pageHasLoginForm = true
+
+        let host = url.host ?? "this page"
+        let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
+        let handoff = await requestHumanHandoff(
+            reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent."
+        )
+        let status = (handoff["status"] as? String) ?? "cancelled"
+        var merged = result
+        merged["auth_wall"] = ["status": status, "host": host]
+        merged["url"] = handoff["url"] ?? currentURLString
+        merged["title"] = handoff["title"] ?? pageTitle
+        merged["has_password_field"] = false
+        if status != "resumed" {
+            merged["ok"] = false
+            merged["error"] = "The user did not complete sign-in on \(host) (handoff \(status))."
+        }
+        return merged
+    }
+
+    // MARK: - Password Manager Fill (user-initiated only)
+
+    /// Toolbar / banner "Fill" button. Pauses the agent, then lists matching logins.
+    func beginFill() {
+        guard !isFetchingCredentials else { return }
+        guard let pageURL = webView.url, ["http", "https"].contains(pageURL.scheme?.lowercased() ?? "") else {
+            fillStatus = "Open a sign-in page first."
+            return
+        }
+        if !isPausedByUser && !isWaitingForHuman {
+            takeControl()
+            humanHandoffReason = "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
+        }
+        credentialChoices = []
+        isFetchingCredentials = true
+        fillStatus = "Looking up logins for \(pageURL.host ?? "this site")…"
+        Task { @MainActor [weak self] in
+            await self?.lookUpCredentials(for: pageURL)
+            self?.isFetchingCredentials = false
+        }
+    }
+
+    func chooseCredential(_ item: PCodeCredentialItem) {
+        credentialChoices = []
+        guard let pending = pendingFill, !isFetchingCredentials else { return }
+        isFetchingCredentials = true
+        Task { @MainActor [weak self] in
+            await self?.fill(item, pending: pending)
+            self?.isFetchingCredentials = false
+        }
+    }
+
+    func dismissCredentialChoices() {
+        credentialChoices = []
+        if fillStatus?.hasPrefix("Choose") == true {
+            fillStatus = nil
+        }
+    }
+
+    private func clearFillState() {
+        credentialChoices = []
+        fillStatus = nil
+        pendingFill = nil
+    }
+
+    private func lookUpCredentials(for pageURL: URL) async {
+        let form = await describeLoginForm()
+        guard form.hasFillableFields, !form.origin.isEmpty else {
+            fillStatus = "No sign-in fields found on this page."
+            return
+        }
+        let pending = (url: pageURL, origin: form.origin)
+        pendingFill = pending
+        let host = pageURL.host?.lowercased() ?? ""
+
+        // OTP step of a login we just filled: reuse that item instead of asking again.
+        if form.otp && !form.password, let remembered = lastFilledItemByHost[host] {
+            await fill(remembered, pending: pending)
+            return
+        }
+
+        var items: [PCodeCredentialItem] = []
+        var errors: [String] = []
+        for provider in credentialProviders {
+            do {
+                items += try await listItemsUnlockingIfNeeded(provider, pageURL: pageURL)
+            } catch {
+                errors.append(error.localizedDescription)
+            }
+        }
+        switch items.count {
+        case 0:
+            fillStatus = errors.first ?? "No saved logins match \(host)."
+        case 1:
+            await fill(items[0], pending: pending)
+        default:
+            credentialChoices = items
+            fillStatus = "Choose a login for \(host)."
+        }
+    }
+
+    private func listItemsUnlockingIfNeeded(
+        _ provider: PCodeCredentialProviderKind,
+        pageURL: URL
+    ) async throws -> [PCodeCredentialItem] {
+        do {
+            return try await PCodeCredentialService.shared.listItems(provider, pageURL: pageURL)
+        } catch PCodeCredentialError.bitwardenLocked {
+            guard let password = PCodeBitwardenUnlockPrompt.askForPassword() else {
+                throw PCodeCredentialError.bitwardenLocked
+            }
+            try await PCodeCredentialService.shared.unlockBitwarden(password: password)
+            return try await PCodeCredentialService.shared.listItems(provider, pageURL: pageURL)
+        }
+    }
+
+    private func fill(_ item: PCodeCredentialItem, pending: (url: URL, origin: String)) async {
+        // The page may have redirected since the user clicked Fill; re-check against the live URL.
+        guard let current = webView.url,
+              PCodeCredentialMatcher.matchesAny(item.urls, pageURL: current)
+        else {
+            fillStatus = "The page changed before filling. Click Fill again."
+            return
+        }
+        let form = await describeLoginForm()
+        guard form.origin == pending.origin else {
+            fillStatus = "The page changed before filling. Click Fill again."
+            return
+        }
+        fillStatus = "Filling from \(item.provider.displayName)…"
+        let secret: PCodeCredentialSecret
+        do {
+            secret = try await PCodeCredentialService.shared.fetchSecret(item, pageURL: current, includeTOTP: form.otp)
+        } catch {
+            fillStatus = error.localizedDescription
+            return
+        }
+        // The bridge refuses unless `location.origin` still equals the origin the user filled for.
+        let result = await evalBridge(
+            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp) : {ok: false, error: 'Browser bridge not ready.'}",
+            arguments: [
+                "origin": pending.origin,
+                "username": secret.username,
+                "password": secret.password,
+                "totp": secret.totp,
+            ]
+        )
+        guard (result["ok"] as? Bool) == true else {
+            fillStatus = (result["error"] as? String) ?? "Could not fill this form."
+            return
+        }
+        lastFilledItemByHost[current.host?.lowercased() ?? ""] = item
+        let filled = (result["filled"] as? [String]) ?? []
+        let what = filled.isEmpty ? "credentials" : filled.joined(separator: ", ")
+        fillStatus = "Filled \(what) from \(item.provider.displayName). Submit the form, then click Resume Agent."
+    }
+
+    private func refreshLoginFormState() async {
+        pageHasLoginForm = await describeLoginForm().hasFillableFields
+    }
+
     private func evalBridge(_ body: String, arguments: [String: Any]) async -> [String: Any] {
         let view = webView
         do {
@@ -545,6 +799,11 @@ extension PCodeInspectorBrowserStore: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         Task { @MainActor in
             self.syncNavigationState(from: webView)
+            // A new document: any picker or fill status belongs to the old page.
+            self.credentialChoices = []
+            self.fillStatus = nil
+            self.pendingFill = nil
+            self.pageHasLoginForm = false
         }
     }
 
@@ -552,6 +811,9 @@ extension PCodeInspectorBrowserStore: WKNavigationDelegate {
         Task { @MainActor in
             self.syncNavigationState(from: webView)
             self.resolveNavigation(.success(()), matching: navigation)
+            if !self.credentialProviders.isEmpty {
+                await self.refreshLoginFormState()
+            }
         }
     }
 
@@ -865,7 +1127,140 @@ extension PCodeInspectorBrowserStore {
         return targets;
       }
 
+      // ---- Sign-in form detection and password-manager fill ----
+      var otpHintRe = /(otp|totp|2fa|mfa|one.?time|verification.?code|security.?code|auth.?code|passcode)/i;
+      var userHintRe = /(user|email|e-mail|login|account|identifier)/i;
+      var textLikeTypes = { text: 1, email: 1, tel: 1, number: 1 };
+
+      function inputType(el) {
+        return (el.getAttribute('type') || 'text').toLowerCase();
+      }
+      function autocompleteOf(el) {
+        return (el.getAttribute('autocomplete') || '').toLowerCase();
+      }
+      function hintsOf(el) {
+        return [
+          el.getAttribute('name') || '',
+          el.getAttribute('id') || '',
+          el.getAttribute('aria-label') || '',
+          el.getAttribute('placeholder') || ''
+        ].join(' ');
+      }
+      function isTextLike(el) {
+        return !!textLikeTypes[inputType(el)];
+      }
+      function isBefore(a, b) {
+        return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }
+
+      // Finds the username, current-password, and OTP fields a password manager should fill.
+      // Signup/change-password forms (only `new-password` fields) yield no password field.
+      function findLoginFields() {
+        var inputs = Array.prototype.filter.call(document.querySelectorAll('input'), function(el) {
+          return !el.disabled && !el.readOnly && isVisible(el);
+        });
+        var hasNewPassword = inputs.some(function(el) {
+          return inputType(el) === 'password' && autocompleteOf(el).indexOf('new-password') !== -1;
+        });
+        var currentPasswords = inputs.filter(function(el) {
+          return inputType(el) === 'password' && autocompleteOf(el).indexOf('new-password') === -1;
+        });
+        var password = currentPasswords.filter(function(el) {
+          return autocompleteOf(el).indexOf('current-password') !== -1;
+        })[0] || currentPasswords[0] || null;
+
+        var otp = null;
+        var otpBoxes = [];
+        for (var i = 0; i < inputs.length && !otp; i++) {
+          var el = inputs[i];
+          if (el === password || !isTextLike(el)) continue;
+          if (autocompleteOf(el).indexOf('one-time-code') !== -1 || otpHintRe.test(hintsOf(el))) otp = el;
+        }
+        var singles = inputs.filter(function(el) { return isTextLike(el) && el.maxLength === 1; });
+        if (otp && otp.maxLength === 1) {
+          otpBoxes = singles.filter(function(el) {
+            return el.parentElement === otp.parentElement
+              || (el.parentElement && otp.parentElement && el.parentElement.parentElement === otp.parentElement.parentElement);
+          });
+        } else if (!otp && singles.length >= 4 && singles.length <= 8) {
+          otp = singles[0];
+          otpBoxes = singles;
+        }
+
+        var username = null;
+        var candidates = inputs.filter(function(el) {
+          var t = inputType(el);
+          return (t === 'text' || t === 'email' || t === 'tel') && el !== otp && otpBoxes.indexOf(el) === -1
+            && !otpHintRe.test(hintsOf(el)) && autocompleteOf(el).indexOf('one-time-code') === -1;
+        });
+        function looksLikeUsername(el) {
+          var ac = autocompleteOf(el);
+          return ac.indexOf('username') !== -1 || ac.indexOf('email') !== -1 || inputType(el) === 'email'
+            || (userHintRe.test(hintsOf(el)) && !/search/i.test(hintsOf(el)));
+        }
+        if (password) {
+          var before = candidates.filter(function(el) {
+            return isBefore(el, password) && (!password.form || el.form === password.form);
+          });
+          username = before.filter(looksLikeUsername).pop() || before.pop() || null;
+        } else if (!otp && !hasNewPassword) {
+          // Username-first flows (Google, Microsoft, Okta): only an explicit username/email field.
+          username = candidates.filter(looksLikeUsername)[0] || null;
+        }
+
+        if (password) tainted.add(password);
+        if (otp) tainted.add(otp);
+        otpBoxes.forEach(function(el) { tainted.add(el); });
+        return { username: username, password: password, otp: otp, otpBoxes: otpBoxes };
+      }
+
       window.__pcodeBrowser = {
+        describeLoginForm: function() {
+          var f = findLoginFields();
+          return {
+            ok: true,
+            origin: window.location.origin,
+            username: !!f.username,
+            password: !!f.password,
+            otp: !!f.otp
+          };
+        },
+        // Called only from the native Fill button. Every target is tainted before its value is
+        // written, and nothing read back from the page is returned.
+        fillCredentials: function(expectedOrigin, username, password, totp) {
+          if (window.location.origin !== expectedOrigin) {
+            return { ok: false, error: 'The page changed before filling. Click Fill again.' };
+          }
+          var f = findLoginFields();
+          var filled = [];
+          if (f.username && username) {
+            tainted.add(f.username);
+            setNativeValue(f.username, String(username));
+            filled.push('username');
+          }
+          if (f.password && password) {
+            tainted.add(f.password);
+            setNativeValue(f.password, String(password));
+            filled.push('password');
+          }
+          if (f.otp && totp) {
+            var code = String(totp);
+            if (f.otpBoxes.length > 1) {
+              for (var i = 0; i < f.otpBoxes.length; i++) {
+                tainted.add(f.otpBoxes[i]);
+                setNativeValue(f.otpBoxes[i], code.charAt(i));
+              }
+            } else {
+              tainted.add(f.otp);
+              setNativeValue(f.otp, code);
+            }
+            filled.push('one-time code');
+          }
+          if (filled.length === 0) {
+            return { ok: false, error: 'This login has nothing to fill on this page.' };
+          }
+          return { ok: true, filled: filled };
+        },
         hasPasswordField: function() {
           var inputs = document.querySelectorAll('input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"]');
           for (var i = 0; i < inputs.length; i++) {

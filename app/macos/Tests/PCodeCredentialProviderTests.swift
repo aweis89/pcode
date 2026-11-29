@@ -1,0 +1,237 @@
+import AppKit
+import Foundation
+import Testing
+import WebKit
+@testable import Ghostty
+
+struct PCodeCredentialProviderTests {
+    private func url(_ raw: String) -> URL { URL(string: raw)! }
+
+    @Test
+    func matcherAcceptsSameHostAndSubdomains() {
+        let page = url("https://www.github.com/login")
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://github.com", pageURL: page))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://www.github.com/session", pageURL: url("https://github.com/login")))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "github.com", pageURL: page))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "login.example.com", pageURL: url("https://login.example.com/")))
+    }
+
+    @Test
+    func matcherRejectsLookalikesDowngradesAndPorts() {
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://github.com", pageURL: url("https://evilgithub.com/login")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://github.com", pageURL: url("https://github.com.evil.io/login")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://login.example.com", pageURL: url("https://example.com/")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://github.com", pageURL: url("http://github.com/login")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "http://localhost:3000", pageURL: url("http://localhost:4000/")))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "http://localhost:3000", pageURL: url("http://localhost:3000/login")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "com", pageURL: url("https://github.com/")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "androidapp://com.github", pageURL: url("https://github.com/")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://github.com", pageURL: url("about:blank")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "", pageURL: url("https://github.com/")))
+    }
+
+    @Test
+    func parsesOnePasswordListFilteringByHost() throws {
+        let json = """
+        [
+          {"id": "a1", "title": "GitHub", "additional_information": "octocat",
+           "urls": [{"primary": true, "href": "https://github.com"}]},
+          {"id": "b2", "title": "Lookalike", "additional_information": "x",
+           "urls": [{"href": "https://evilgithub.com"}]},
+          {"id": "c3", "title": "No URL"}
+        ]
+        """
+        let items = try PCodeCredentialParser.onePasswordList(Data(json.utf8), pageURL: url("https://github.com/login"))
+        #expect(items.map(\.itemID) == ["a1"])
+        #expect(items.first?.username == "octocat")
+        #expect(items.first?.provider == .onePassword)
+    }
+
+    @Test
+    func parsesOnePasswordItemSecrets() throws {
+        let json = """
+        {"id": "a1", "urls": [{"href": "https://github.com"}], "fields": [
+          {"id": "notesPlain", "purpose": "NOTES", "value": "ignore"},
+          {"id": "username", "type": "STRING", "purpose": "USERNAME", "value": "octocat"},
+          {"id": "password", "type": "CONCEALED", "purpose": "PASSWORD", "value": "hunter2"},
+          {"id": "otp", "type": "OTP", "value": "otpauth://totp/x", "totp": "123456"}
+        ]}
+        """
+        let parsed = try PCodeCredentialParser.onePasswordItem(Data(json.utf8))
+        #expect(parsed.secret.username == "octocat")
+        #expect(parsed.secret.password == "hunter2")
+        #expect(parsed.secret.totp == "123456")
+        #expect(parsed.urls == ["https://github.com"])
+    }
+
+    @Test
+    func parsesBitwardenListAndItem() throws {
+        let list = """
+        [
+          {"id": "bw1", "name": "GitHub", "type": 1,
+           "login": {"username": "octocat", "password": "hunter2", "uris": [{"match": null, "uri": "https://github.com"}]}},
+          {"id": "note", "name": "Secure note", "type": 2}
+        ]
+        """
+        let items = try PCodeCredentialParser.bitwardenList(Data(list.utf8), pageURL: url("https://github.com/login"))
+        #expect(items.map(\.itemID) == ["bw1"])
+        #expect(items.first?.username == "octocat")
+
+        let item = """
+        {"id": "bw1", "login": {"username": "octocat", "password": "hunter2", "totp": "JBSWY3DPEHPK3PXP",
+         "uris": [{"uri": "github.com"}]}}
+        """
+        let parsed = try PCodeCredentialParser.bitwardenItem(Data(item.utf8))
+        #expect(parsed.secret.password == "hunter2")
+        #expect(parsed.secret.totp.isEmpty)
+        #expect(parsed.hasTOTP)
+        #expect(parsed.urls == ["github.com"])
+
+        #expect(PCodeCredentialParser.bitwardenStatus(Data(#"{"status":"locked"}"#.utf8)) == "locked")
+    }
+
+    @Test
+    func invalidJSONThrows() {
+        #expect(throws: PCodeCredentialError.invalidOutput(.onePassword)) {
+            try PCodeCredentialParser.onePasswordList(Data("nope".utf8), pageURL: URL(string: "https://x.com")!)
+        }
+    }
+
+    @Test
+    func summarizesOnePasswordStderr() {
+        let stderr = "[ERROR] 2026/11/29 10:00:00 You are not currently signed in.\nmore"
+        #expect(PCodeCredentialService.summarize(stderr: stderr) == "You are not currently signed in.")
+        #expect(PCodeCredentialService.summarize(stderr: "") == "command failed")
+    }
+
+    // MARK: - JS bridge, run in a real WKWebView
+
+    @MainActor
+    private func loadPage(_ html: String) async throws -> PCodeInspectorBrowserStore {
+        let store = PCodeInspectorBrowserStore()
+        store.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        store.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/login")!)
+        for _ in 0..<100 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if !store.webView.isLoading, store.webView.url != nil { break }
+        }
+        return store
+    }
+
+    @MainActor
+    private func bridge(_ store: PCodeInspectorBrowserStore, _ body: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
+        let raw = try await store.webView.callAsyncJavaScript(
+            "return (\(body));",
+            arguments: args,
+            in: nil,
+            contentWorld: PCodeInspectorBrowserStore.agentWorld
+        )
+        return (raw as? [String: Any]) ?? [:]
+    }
+
+    @MainActor
+    private func pageValue(_ store: PCodeInspectorBrowserStore, _ id: String) async throws -> String {
+        let raw = try await store.webView.callAsyncJavaScript(
+            "return document.getElementById(id).value;",
+            arguments: ["id": id],
+            in: nil,
+            contentWorld: .page
+        )
+        return (raw as? String) ?? ""
+    }
+
+    @Test @MainActor
+    func bridgeFillsLoginFormAndRedactsFilledFields() async throws {
+        let store = try await loadPage("""
+        <form>
+          <input id="q" type="search" name="search" placeholder="Search">
+          <input id="user" type="text" name="login" autocomplete="username">
+          <input id="pass" type="password" autocomplete="current-password">
+          <button>Sign in</button>
+        </form>
+        """)
+        let shape = try await bridge(store, "window.__pcodeBrowser.describeLoginForm()")
+        #expect(shape["origin"] as? String == "https://example.com")
+        #expect(shape["username"] as? Bool == true)
+        #expect(shape["password"] as? Bool == true)
+        #expect(shape["otp"] as? Bool == false)
+
+        let refused = try await bridge(
+            store,
+            "window.__pcodeBrowser.fillCredentials(origin, 'u', 'p', '')",
+            ["origin": "https://evil.example"]
+        )
+        #expect(refused["ok"] as? Bool == false)
+        #expect(try await pageValue(store, "pass") == "")
+
+        let filled = try await bridge(
+            store,
+            "window.__pcodeBrowser.fillCredentials(origin, 'octocat', 'hunter2', '')",
+            ["origin": "https://example.com"]
+        )
+        #expect(filled["ok"] as? Bool == true)
+        #expect(filled["filled"] as? [String] == ["username", "password"])
+        #expect(try await pageValue(store, "user") == "octocat")
+        #expect(try await pageValue(store, "pass") == "hunter2")
+        #expect(try await pageValue(store, "q") == "")
+
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let elements = (snapshot["elements"] as? String) ?? ""
+        #expect(!elements.contains("octocat"))
+        #expect(!elements.contains("hunter2"))
+        #expect(elements.contains("[REDACTED]"))
+    }
+
+    @Test @MainActor
+    func bridgeFillsSplitOTPBoxesAndSkipsSignupForms() async throws {
+        let otpStore = try await loadPage("""
+        <div><span><input id="d0" maxlength="1"></span><span><input id="d1" maxlength="1"></span>
+        <span><input id="d2" maxlength="1"></span><span><input id="d3" maxlength="1"></span>
+        <span><input id="d4" maxlength="1"></span><span><input id="d5" maxlength="1"></span></div>
+        """)
+        let shape = try await bridge(otpStore, "window.__pcodeBrowser.describeLoginForm()")
+        #expect(shape["otp"] as? Bool == true)
+        #expect(shape["username"] as? Bool == false)
+        let filled = try await bridge(
+            otpStore,
+            "window.__pcodeBrowser.fillCredentials(origin, 'octocat', 'hunter2', '123456')",
+            ["origin": "https://example.com"]
+        )
+        #expect(filled["filled"] as? [String] == ["one-time code"])
+        #expect(try await pageValue(otpStore, "d0") == "1")
+        #expect(try await pageValue(otpStore, "d5") == "6")
+
+        let signup = try await loadPage("""
+        <form><input id="email" type="email"><input id="pw" type="password" autocomplete="new-password"></form>
+        """)
+        let signupShape = try await bridge(signup, "window.__pcodeBrowser.describeLoginForm()")
+        #expect(signupShape["password"] as? Bool == false)
+        #expect(signupShape["username"] as? Bool == false)
+        _ = try await bridge(
+            signup,
+            "window.__pcodeBrowser.fillCredentials(origin, 'octocat', 'hunter2', '')",
+            ["origin": "https://example.com"]
+        )
+        #expect(try await pageValue(signup, "pw") == "")
+    }
+
+    @Test @MainActor
+    func authWallKeyIgnoresQueryAndFragment() {
+        let a = PCodeInspectorBrowserStore.authWallKey(for: url("https://github.com/login?return_to=%2Fa#x"))
+        let b = PCodeInspectorBrowserStore.authWallKey(for: url("https://github.com/login?return_to=%2Fb"))
+        #expect(a == b)
+        #expect(a == "https://github.com/login")
+    }
+
+    @Test @MainActor
+    func authWallCheckRunsAfterNavigationClicksAndSubmits() {
+        let ok: [String: Any] = ["ok": true]
+        let failed: [String: Any] = ["ok": false]
+        #expect(PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "navigate", params: [:], result: ok))
+        #expect(PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "click", params: [:], result: ok))
+        #expect(PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "type", params: ["submit": true], result: ok))
+        #expect(!PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "type", params: ["submit": false], result: ok))
+        #expect(!PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "snapshot", params: [:], result: ok))
+        #expect(!PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "navigate", params: [:], result: failed))
+    }
+}

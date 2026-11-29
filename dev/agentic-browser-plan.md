@@ -104,9 +104,21 @@ The core security invariant: **credentials never enter the model context—not v
 
 ### v2 — 1Password / Bitwarden Autofill & Auth Wall Auto-Detection
 
-- Native toolbar button **"Fill from 1Password / Bitwarden"** using `op` / `bw` / `rbw` matched strictly by `URL.host`.
-- Automatic auth-wall detection (pause before agent actions if a newly loaded page presents a login/OTP form).
-- TOTP autofill and passkey/OAuth helper polish.
+Shipped pieces (`PCodeCredentialProvider.swift`, `PCodeInspectorBrowserStore.swift`):
+
+- **Providers:** `op` (1Password CLI, unlocked through the desktop app / Touch ID) and `bw` (Bitwarden CLI). The app resolves binaries itself (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.local/bin`, `$PATH`) because GUI apps don't get the login shell's `PATH`. `rbw` is not wired yet.
+  - `op item list --categories Login --format json` gives titles and `urls` without secrets; `op item get <id> --format json` is fetched only once the user picks an item (it includes the live `totp` code).
+  - `bw list items --url <page>` and `bw get totp <id>`. If `BW_SESSION` isn't in the app's environment and the vault is locked, the app asks for the master password in a native secure prompt, passes it to `bw unlock --passwordenv` (never argv), and keeps the session key in memory only.
+- **Host matching (`PCodeCredentialMatcher`):** an item URL matches when the page host equals the item host or is a subdomain of it (a leading `www.` on the item is ignored). An `https` item never fills an `http` page, and a port in the item URL must match. The item is matched again against the live URL right before injection, and the JS bridge refuses unless `location.origin` still equals the origin the user filled for (guards against a redirect between picking and filling).
+- **Fill flow (user only):** a key button in the Browser toolbar (and a prominent **Fill** button in the banner when the page shows a login form). Clicking it pauses the agent first (same gate as Take Control), lists matching logins (auto-fills when there is exactly one, otherwise a picker shows title + username), fetches the secret, and injects it in the agent `WKContentWorld`. Secrets never cross the host RPC; the agent has no fill tool.
+- **What gets filled:** the bridge's `describeLoginForm()` reports which of username / password / OTP fields are visible so only what's needed is used. Username-first flows (fill username only), password step, and OTP step (single field or a row of `maxlength=1` boxes) all work. A `new-password`-only form (signup / change password) is never filled. The last item filled per host is remembered in memory so the OTP step is one click.
+- **Tainting:** every filled element (username included) is added to the tainted `WeakSet` before its value is written, so snapshots show `[REDACTED]` and screenshots mask it.
+- **Auth-wall auto-pause:** after an agent `navigate`, `click`, or `type` with `submit`, the store checks for a visible password/OTP field. If one is found and that page (origin + path) hasn't already been handed off, the action blocks in the human-handoff state ("Sign-in required on host...") until the user resumes or cancels. The tool result carries `auth_wall: {status}` and the Python tools tell the model what happened. A page is handed off once; an agent that keeps going there is not paused again.
+
+Not yet:
+
+- `rbw` provider, passkeys (`WKWebView` passkey support needs the app's associated-domains entitlement), and filling inside cross-origin iframes (main frame only for now).
+- A per-session toggle to turn auth-wall auto-pause off (for testing a local login form, say).
 
 ### v3 — Localhost Dev-Loop & Power Features
 

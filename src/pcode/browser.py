@@ -894,8 +894,37 @@ PANE_BROWSER_INSTRUCTIONS = (
     "Password, OTP, and sensitive fields are redacted from snapshots and masked in "
     "screenshots. Never ask the user to paste credentials in chat or attempt to type "
     "into password fields: call `browser_request_human(reason)` instead so the user "
-    "can sign in directly in the side pane and click Resume Agent."
+    "can sign in directly in the side pane and click Resume Agent.\n"
+    "When an action lands on a new sign-in page, the pane pauses on its own and "
+    "hands the page to the user, who signs in (often with their password manager) "
+    "and resumes you. Fields they filled stay `[REDACTED]`; that is expected, so "
+    "don't try to read or re-enter them."
 )
+
+
+def _auth_wall_note(result: dict[str, Any]) -> str:
+    """Explain an automatic sign-in pause reported by the side pane, if any."""
+    auth_wall = result.get("auth_wall")
+    if not isinstance(auth_wall, dict):
+        return ""
+    host = auth_wall.get("host") or "the site"
+    url = result.get("url") or ""
+    title = result.get("title") or "(untitled)"
+    return (
+        f"\nA sign-in page on {host} paused the browser and the user signed in. "
+        f"Current page: {url} — {title}. Take a fresh `browser_snapshot` before acting."
+    )
+
+
+def _pane_error(result: dict[str, Any]) -> str:
+    return f"Error: {result.get('error') or 'Side-pane browser action failed.'}"
+
+
+def _pane_result(result: dict[str, Any], message: str) -> str:
+    """Format a side-pane action result, including auth-wall pauses."""
+    if not result.get("ok"):
+        return _pane_error(result)
+    return message + _auth_wall_note(result)
 
 
 def pane_browser_capability(pcode: Any):
@@ -908,8 +937,7 @@ def pane_browser_capability(pcode: Any):
     async def _call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await pcode.ui.browser_action(action, params or {})
 
-    def _format_error(result: dict[str, Any]) -> str:
-        return f"Error: {result.get('error') or 'Side-pane browser action failed.'}"
+    _format_error = _pane_error
 
     async def browser_navigate(url: str) -> str:
         """Open a URL in Pcode.app's side-pane browser and wait for it to load.
@@ -920,6 +948,8 @@ def pane_browser_capability(pcode: Any):
         result = await _call("navigate", {"url": url})
         if not result.get("ok"):
             return _format_error(result)
+        if result.get("auth_wall"):
+            return _pane_result(result, f"Loaded {url}.")
         title = result.get("title") or "(untitled)"
         final_url = result.get("url") or url
         note = f"Loaded {final_url} — {title}"
@@ -978,9 +1008,7 @@ def pane_browser_capability(pcode: Any):
             ref: Element ref such as `@e3` (or `e3`).
         """
         result = await _call("click", {"ref": ref})
-        if not result.get("ok"):
-            return _format_error(result)
-        return str(result.get("message") or f"Clicked {ref}.")
+        return _pane_result(result, str(result.get("message") or f"Clicked {ref}."))
 
     async def browser_type(ref: str, text: str, submit: bool = False) -> str:
         """Type text into an input or textarea identified by its `@eN` ref.
@@ -993,9 +1021,7 @@ def pane_browser_capability(pcode: Any):
             submit: Press Enter / submit the enclosing form when True.
         """
         result = await _call("type", {"ref": ref, "text": text, "submit": submit})
-        if not result.get("ok"):
-            return _format_error(result)
-        return str(result.get("message") or f"Typed into {ref}.")
+        return _pane_result(result, str(result.get("message") or f"Typed into {ref}."))
 
     async def browser_scroll(direction: str = "down", amount: int = 500) -> str:
         """Scroll the side-pane browser viewport.

@@ -106,6 +106,10 @@ struct PCodeInspectorBrowserView: View {
                     .fill(Color.primary.opacity(0.06))
             )
 
+            if !store.credentialProviders.isEmpty {
+                fillButton
+            }
+
             if store.isWaitingForHuman || store.isPausedByUser {
                 Button("Resume Agent") {
                     store.resumeAgent()
@@ -147,10 +151,29 @@ struct PCodeInspectorBrowserView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.orange)
 
-            Text(store.humanHandoffReason ?? "Agent paused. Interact with the page, then click Resume Agent.")
-                .font(.system(size: 11.5))
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(store.humanHandoffReason ?? "Agent paused. Interact with the page, then click Resume Agent.")
+                    .font(.system(size: 11.5))
+                    .lineLimit(2)
+                if let status = store.fillStatus {
+                    Text(status)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if store.pageHasLoginForm && !store.credentialProviders.isEmpty {
+                Button {
+                    store.beginFill()
+                } label: {
+                    Label(fillLabel, systemImage: "key.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(store.isFetchingCredentials)
+            }
 
             Button("Resume Agent") {
                 store.resumeAgent()
@@ -168,6 +191,75 @@ struct PCodeInspectorBrowserView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(Color.orange.opacity(0.12))
+    }
+
+    private var fillLabel: String {
+        store.credentialProviders.count == 1
+            ? "Fill from \(store.credentialProviders[0].displayName)"
+            : "Fill"
+    }
+
+    private var fillButton: some View {
+        Button {
+            store.beginFill()
+        } label: {
+            Group {
+                if store.isFetchingCredentials {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 11, weight: .medium))
+                }
+            }
+            .frame(width: 22, height: 22)
+        }
+        .buttonStyle(.plain)
+        .disabled(store.isFetchingCredentials || store.currentURLString.isEmpty)
+        .help(fillLabel + " (pauses the agent; it never sees the filled values)")
+        .popover(
+            isPresented: Binding(
+                get: { !store.credentialChoices.isEmpty },
+                set: { if !$0 { store.dismissCredentialChoices() } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            credentialPicker
+        }
+    }
+
+    private var credentialPicker: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Choose a login")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 2)
+            ForEach(store.credentialChoices) { item in
+                Button {
+                    store.chooseCredential(item)
+                } label: {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(item.title)
+                            .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
+                        Text(item.username.isEmpty
+                            ? item.provider.displayName
+                            : "\(item.username) · \(item.provider.displayName)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(8)
+        .frame(width: 260)
     }
 
     private var emptyStateOverlay: some View {

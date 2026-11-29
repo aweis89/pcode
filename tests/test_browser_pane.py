@@ -167,6 +167,53 @@ def test_pane_browser_tools_dispatch_and_handle_screenshot(tmp_path):
     asyncio.run(scenario())
 
 
+def test_pane_browser_tools_report_auth_wall_pauses():
+    fake_action = AsyncMock(
+        side_effect=[
+            {
+                "ok": True,
+                "url": "https://github.com/dashboard",
+                "title": "Dashboard",
+                "auth_wall": {"status": "resumed", "host": "github.com"},
+            },
+            {
+                "ok": True,
+                "message": "Clicked @e2 (a).",
+                "url": "https://github.com/settings",
+                "title": "Settings",
+                "auth_wall": {"status": "resumed", "host": "github.com"},
+            },
+            {
+                "ok": False,
+                "error": "The user did not complete sign-in on github.com (handoff cancelled).",
+                "auth_wall": {"status": "cancelled", "host": "github.com"},
+            },
+            {"ok": True, "message": "Typed into @e3 and submitted."},
+        ]
+    )
+    ui = ExtensionUI(browser_action=fake_action)
+    tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
+
+    async def scenario():
+        nav = await tools["browser_navigate"].function("https://github.com/login")
+        assert "user signed in" in nav
+        assert "https://github.com/dashboard" in nav
+        assert "browser_request_human" not in nav
+
+        click = await tools["browser_click"].function("@e2")
+        assert click.startswith("Clicked @e2")
+        assert "Settings" in click
+
+        cancelled = await tools["browser_click"].function("@e4")
+        assert cancelled.startswith("Error:")
+        assert "did not complete sign-in" in cancelled
+
+        typed = await tools["browser_type"].function("@e3", "query", True)
+        assert typed == "Typed into @e3 and submitted."
+
+    asyncio.run(scenario())
+
+
 def test_extension_ui_browser_action_fallback_and_worker_inheritance(tmp_path, fresh_state):
     ui = ExtensionUI()
     result = asyncio.run(ui.browser_action("open"))
