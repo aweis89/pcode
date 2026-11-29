@@ -3352,7 +3352,7 @@ class SessionController:
         mcp = getattr(self.runtime, "mcp", None)
         if enabled := sorted(getattr(mcp, "enabled", ()) or ()):
             rows.append(("MCP", ", ".join(enabled)))
-        return rows
+        return rows + self.context_overview()
 
     def overhead_overview(self) -> list[tuple[str, str]]:
         """Attribute the fixed part of the prompt: instructions, assets, tool schemas.
@@ -3538,36 +3538,43 @@ class SessionController:
     # --- Startup and new conversations ---
 
     def show_startup_context(self) -> None:
-        """Report repository instructions and skills, each line only once.
+        """Warn about extensions that failed to load, each only once.
 
-        A model switch re-runs this because starting without a model leaves
-        nothing to report until a runtime exists. Repeating lines the
-        transcript already carries is just noise, so only new ones print.
+        What did load (instructions, skills, extensions) is the same at every
+        launch and lands wherever startup happens to finish, often mid-replay,
+        so it lives in `/status` instead. A model switch re-runs this, hence
+        the dedup.
         """
-        lines = []
-        summary = getattr(self.runtime, "startup_context", None)
-        if summary is not None:
-            lines.extend(summary())
-        if self.skill_command_names:
-            lines.append("Skill commands: " + ", ".join(self.skill_command_names))
-        warnings = []
-        if self.extensions is not None:
-            for extension, line in zip(
-                self.extensions.extensions, self.extensions.report(self.workspace), strict=True
-            ):
-                # Shipped defaults, and extensions the user turned off, are not news
-                # at every launch; /extensions lists them.
-                if not extension.enabled or (extension.loaded and extension.scope == "bundled"):
-                    continue
-                (lines if extension.loaded else warnings).append("Extension " + line)
-        for line in lines + warnings:
-            if line in self._startup_context_shown:
+        if self.extensions is None:
+            return
+        for extension, line in zip(
+            self.extensions.extensions, self.extensions.report(self.workspace), strict=True
+        ):
+            if not extension.enabled or extension.loaded:
                 continue
-            self._startup_context_shown.add(line)
-            if line in warnings:
+            line = "Extension " + line
+            if line not in self._startup_context_shown:
+                self._startup_context_shown.add(line)
                 self.view.warning(line)
-            else:
-                self.view.retained_note(line)
+
+    def context_overview(self) -> list[tuple[str, str]]:
+        """`/status` rows for what this session loaded beyond pcode's defaults."""
+        rows = []
+        files = getattr(self.runtime, "instruction_files", None)
+        if files is not None and (labels := files()):
+            rows.append(("Instructions", ", ".join(labels)))
+        if self.skill_command_names:
+            rows.append(("Skills", ", ".join(self.skill_command_names)))
+        if self.extensions is not None:
+            # Shipped defaults are not news; /extensions lists everything.
+            names = [
+                extension.name
+                for extension in self.extensions.extensions
+                if extension.enabled and extension.loaded and extension.scope != "bundled"
+            ]
+            if names:
+                rows.append(("Extensions", ", ".join(names)))
+        return rows
 
     def warn_without_credentials(self) -> None:
         """Say so at startup, not on the first prompt.

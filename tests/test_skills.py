@@ -322,8 +322,7 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
     assert "asks for MCP unconfigured, not configured in" in output
 
 
-def test_startup_summary_lists_skill_commands(tmp_path):
+def test_status_lists_skill_commands(tmp_path):
     write_skill(tmp_path, ".claude", "review")
     app = make_app(tmp_path, model="test:model")
-    app.controller.show_startup_context()
-    assert "Skill commands: /skill:review" in app.transcript.console.file.getvalue()
+    assert ("Skills", "/skill:review") in app.controller.context_overview()
