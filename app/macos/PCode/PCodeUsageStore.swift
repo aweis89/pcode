@@ -2,7 +2,7 @@ import Combine
 import Foundation
 
 /// One quota window (e.g. `5h` or `wk`) for a subscription provider.
-struct PCodeUsageWindow: Equatable, Decodable, Identifiable {
+struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     let key: String
     let label: String
     let usedPercent: Int
@@ -34,7 +34,46 @@ struct PCodeUsageWindow: Equatable, Decodable, Identifiable {
         return label
     }
 
+    /// Human-readable window name for the usage popover.
+    var popoverLabel: String {
+        switch key {
+        case "5h": return "Session (5h)"
+        case "weekly": return "Weekly"
+        default: return label
+        }
+    }
+
+    /// Relative reset text for the usage popover (e.g. `resets in 2h 14m`).
+    func resetDescription(now: Date = Date()) -> String? {
+        guard let resetAt,
+              let formatted = Self.readableDuration(resetAt - now.timeIntervalSince1970)
+        else { return nil }
+        return "resets in \(formatted)"
+    }
+
     static func compactDuration(_ seconds: TimeInterval) -> String? {
+        guard let parts = durationParts(seconds) else { return nil }
+        if parts.days > 0 {
+            return parts.hours > 0 ? "\(parts.days)d\(parts.hours)h" : "\(parts.days)d"
+        }
+        if parts.hours > 0 {
+            return parts.minutes > 0 ? "\(parts.hours)h\(parts.minutes)m" : "\(parts.hours)h"
+        }
+        return "\(max(parts.minutes, 1))m"
+    }
+
+    static func readableDuration(_ seconds: TimeInterval) -> String? {
+        guard let parts = durationParts(seconds) else { return nil }
+        if parts.days > 0 {
+            return parts.hours > 0 ? "\(parts.days)d \(parts.hours)h" : "\(parts.days)d"
+        }
+        if parts.hours > 0 {
+            return parts.minutes > 0 ? "\(parts.hours)h \(parts.minutes)m" : "\(parts.hours)h"
+        }
+        return "\(max(parts.minutes, 1))m"
+    }
+
+    private static func durationParts(_ seconds: TimeInterval) -> (days: Int, hours: Int, minutes: Int)? {
         guard seconds.isFinite, seconds > 0 else { return nil }
         let rawMinutes = seconds / 60
         guard rawMinutes < Double(Int.max) else { return nil }
@@ -42,24 +81,20 @@ struct PCodeUsageWindow: Equatable, Decodable, Identifiable {
         let days = totalMinutes / 1440
         let hours = (totalMinutes % 1440) / 60
         let minutes = totalMinutes % 60
-        if days > 0 {
-            return hours > 0 ? "\(days)d\(hours)h" : "\(days)d"
-        }
-        if hours > 0 {
-            return minutes > 0 ? "\(hours)h\(minutes)m" : "\(hours)h"
-        }
-        return "\(max(minutes, 1))m"
+        return (days, hours, minutes)
     }
 }
 
 /// A model-family quota group (used by Antigravity: Gemini vs. Claude/GPT).
-struct PCodeUsageGroup: Equatable, Decodable {
+struct PCodeUsageGroup: Equatable, Codable, Identifiable {
     let name: String
     let windows: [PCodeUsageWindow]
+
+    var id: String { name }
 }
 
 /// Decoded payload from `pcode --usage-json <provider>`.
-struct PCodeProviderUsage: Equatable, Decodable {
+struct PCodeProviderUsage: Equatable, Codable {
     let provider: String
     let windows: [PCodeUsageWindow]
     let groups: [PCodeUsageGroup]?
@@ -90,33 +125,62 @@ struct PCodeProviderUsage: Equatable, Decodable {
 }
 
 /// App-wide cache of subscription quota percentages (`claude`, `openai-codex`, `antigravity`)
-/// for the native window titlebar.
+/// for the native window titlebar and usage popover.
 ///
-/// One fetch per provider serves every pane using that provider, with TTL and
+/// One fetch per provider serves every pane using that provider, with disk caching for
+/// instant startup, recent-provider tracking for multi-provider titlebar pills, and TTL /
 /// failure backoff so multiple panes or logged-out providers never stampede.
 final class PCodeUsageStore: ObservableObject {
+    enum FetchResult: Sendable {
+        case success(PCodeProviderUsage)
+        case failure(String?)
+    }
+
+    private struct PersistedCache: Codable {
+        var usageByProvider: [String: PCodeProviderUsage]
+        var lastUpdatedByProvider: [String: Date]
+        var lastUsedByProvider: [String: Date]
+        var lastModelByProvider: [String: String]
+    }
+
     @Published private(set) var usageByProvider: [String: PCodeProviderUsage] = [:]
+    @Published private(set) var loadingProviders: Set<String> = []
+    @Published private(set) var errorByProvider: [String: String] = [:]
+    @Published private(set) var lastUpdatedByProvider: [String: Date] = [:]
+    @Published private(set) var lastUsedByProvider: [String: Date] = [:]
 
-    static let supportedProviders: Set<String> = ["claude", "openai-codex", "antigravity"]
+    static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity"]
+    static let supportedProviders: Set<String> = Set(orderedProviders)
+    static let defaultRecentWindowDays: Int = 14
+    static let defaultCacheKey = "PCodeUsageStoreCache"
 
-    private var lastSuccess: [String: Date] = [:]
+    private var lastModelByProvider: [String: String] = [:]
     private var lastAttempt: [String: Date] = [:]
-    private var inFlight: Set<String> = []
     private let ttl: TimeInterval
     private let turnRefreshCooldown: TimeInterval
     private let failureBackoff: TimeInterval
-    private let fetcher: (String, String, @escaping @Sendable (PCodeProviderUsage?) -> Void) -> Void
+    private let recentWindowSeconds: TimeInterval
+    private let cacheDefaults: UserDefaults?
+    private let cacheKey: String
+    private let fetcher: (String, String, @escaping @Sendable (FetchResult) -> Void) -> Void
 
     init(
         ttl: TimeInterval = 180,
         turnRefreshCooldown: TimeInterval = 60,
         failureBackoff: TimeInterval = 120,
-        fetcher: ((String, String, @escaping @Sendable (PCodeProviderUsage?) -> Void) -> Void)? = nil
+        recentWindowDays: Int = PCodeUsageStore.defaultRecentWindowDays,
+        cacheDefaults: UserDefaults? = .standard,
+        cacheKey: String = PCodeUsageStore.defaultCacheKey,
+        fetcher: ((String, String, @escaping @Sendable (FetchResult) -> Void) -> Void)? = nil
     ) {
         self.ttl = ttl
         self.turnRefreshCooldown = turnRefreshCooldown
         self.failureBackoff = failureBackoff
+        self.recentWindowSeconds = TimeInterval(max(1, recentWindowDays)) * 86_400
+        self.cacheDefaults = cacheDefaults
+        self.cacheKey = cacheKey
         self.fetcher = fetcher ?? Self.fetchFromCLI
+        loadCache()
     }
 
     static func provider(forModel model: String) -> String? {
@@ -126,39 +190,169 @@ final class PCodeUsageStore: ObservableObject {
         return provider
     }
 
-    func windows(forModel model: String) -> [PCodeUsageWindow] {
-        guard let provider = Self.provider(forModel: model),
-              let usage = usageByProvider[provider]
-        else { return [] }
-        return usage.windows(forModel: model)
+    static func displayName(for provider: String) -> String {
+        switch provider {
+        case "claude": return "Claude Code"
+        case "openai-codex": return "Codex"
+        case "antigravity": return "Antigravity"
+        default: return provider
+        }
     }
 
-    /// Refresh the provider's quota in the background when the cache is missing or stale.
+    static func shortName(for provider: String) -> String {
+        switch provider {
+        case "claude": return "Claude"
+        case "openai-codex": return "Codex"
+        case "antigravity": return "AGY"
+        default: return provider
+        }
+    }
+
+    /// Record that the user has a session on `model` so its provider is automatically
+    /// included in the multi-provider titlebar pill for `recentWindowDays`.
+    func recordUsage(forModel model: String, now: Date = Date()) {
+        guard let provider = Self.provider(forModel: model) else { return }
+        let previousUsed = lastUsedByProvider[provider]
+        let previousModel = lastModelByProvider[provider]
+        let usedChanged = previousUsed.map { abs(now.timeIntervalSince($0)) >= 60 } ?? true
+        let modelChanged = previousModel != model
+        guard usedChanged || modelChanged else { return }
+        lastUsedByProvider[provider] = now
+        lastModelByProvider[provider] = model
+        saveCache()
+    }
+
+    /// Providers to display in the titlebar: the active pane's provider first (if supported),
+    /// followed by any other provider used within `recentWindowSeconds` in canonical order.
+    func recentProviders(activeModel: String, now: Date = Date()) -> [String] {
+        var result: [String] = []
+        let activeProvider = Self.provider(forModel: activeModel)
+        if let activeProvider {
+            result.append(activeProvider)
+        }
+        for provider in Self.orderedProviders where provider != activeProvider {
+            if let lastUsed = lastUsedByProvider[provider],
+               now.timeIntervalSince(lastUsed) <= recentWindowSeconds {
+                result.append(provider)
+            }
+        }
+        return result
+    }
+
+    /// All providers for the popover: active provider first (if supported), then the rest in canonical order.
+    func popoverProviders(activeModel: String) -> [String] {
+        let activeProvider = Self.provider(forModel: activeModel)
+        var result: [String] = []
+        if let activeProvider {
+            result.append(activeProvider)
+        }
+        for provider in Self.orderedProviders where provider != activeProvider {
+            result.append(provider)
+        }
+        return result
+    }
+
+    func windows(forModel model: String) -> [PCodeUsageWindow] {
+        guard let provider = Self.provider(forModel: model) else { return [] }
+        return windows(forProvider: provider, activeModel: model)
+    }
+
+    func windows(forProvider provider: String, activeModel: String? = nil) -> [PCodeUsageWindow] {
+        guard let usage = usageByProvider[provider] else { return [] }
+        if let activeModel, Self.provider(forModel: activeModel) == provider {
+            return usage.windows(forModel: activeModel)
+        }
+        return usage.windows(forModel: lastModelByProvider[provider] ?? "")
+    }
+
+    func isStale(provider: String, now: Date = Date()) -> Bool {
+        guard let updated = lastUpdatedByProvider[provider] else { return true }
+        return now.timeIntervalSince(updated) >= ttl
+    }
+
+    var latestUpdate: Date? {
+        lastUpdatedByProvider.values.max()
+    }
+
+    var isRefreshingAny: Bool {
+        !loadingProviders.isEmpty
+    }
+
+    /// Refresh the active model's provider in the background when the cache is missing or stale.
     func refreshIfNeeded(
         forModel model: String,
         directory: String,
         afterTurn: Bool = false,
         now: Date = Date()
     ) {
+        recordUsage(forModel: model, now: now)
         guard let provider = Self.provider(forModel: model) else { return }
-        guard !inFlight.contains(provider) else { return }
-        if let attempt = lastAttempt[provider],
-           lastSuccess[provider].map({ attempt > $0 }) ?? true {
-            if now.timeIntervalSince(attempt) < failureBackoff { return }
-        } else if let success = lastSuccess[provider] {
-            let minAge = afterTurn ? turnRefreshCooldown : ttl
-            if now.timeIntervalSince(success) < minAge { return }
+        refreshProvider(provider, directory: directory, afterTurn: afterTurn, force: false, now: now)
+    }
+
+    /// Refresh the active provider and all recently-used providers when missing or stale.
+    func refreshRecentIfNeeded(
+        activeModel: String,
+        directory: String,
+        afterTurn: Bool = false,
+        now: Date = Date()
+    ) {
+        recordUsage(forModel: activeModel, now: now)
+        let activeProvider = Self.provider(forModel: activeModel)
+        for provider in recentProviders(activeModel: activeModel, now: now) {
+            refreshProvider(
+                provider,
+                directory: directory,
+                afterTurn: afterTurn && provider == activeProvider,
+                force: false,
+                now: now)
+        }
+    }
+
+    /// Refresh all supported providers (used when opening the popover or clicking Refresh).
+    func refreshAll(directory: String, force: Bool = false, now: Date = Date()) {
+        for provider in Self.orderedProviders {
+            refreshProvider(provider, directory: directory, afterTurn: false, force: force, now: now)
+        }
+    }
+
+    private func refreshProvider(
+        _ provider: String,
+        directory: String,
+        afterTurn: Bool,
+        force: Bool,
+        now: Date
+    ) {
+        guard Self.supportedProviders.contains(provider) else { return }
+        guard !loadingProviders.contains(provider) else { return }
+        if !force {
+            if let attempt = lastAttempt[provider],
+               lastUpdatedByProvider[provider].map({ attempt > $0 }) ?? true {
+                if now.timeIntervalSince(attempt) < failureBackoff { return }
+            } else if let success = lastUpdatedByProvider[provider] {
+                let minAge = afterTurn ? turnRefreshCooldown : ttl
+                if now.timeIntervalSince(success) < minAge { return }
+            }
         }
 
-        inFlight.insert(provider)
+        loadingProviders.insert(provider)
         lastAttempt[provider] = now
         fetcher(provider, directory) { [weak self] result in
             let apply = {
                 guard let self else { return }
-                self.inFlight.remove(provider)
-                if let result {
-                    self.usageByProvider[provider] = result
-                    self.lastSuccess[provider] = now
+                self.loadingProviders.remove(provider)
+                switch result {
+                case .success(let usage):
+                    self.usageByProvider[provider] = usage
+                    self.lastUpdatedByProvider[provider] = now
+                    self.errorByProvider.removeValue(forKey: provider)
+                    self.saveCache()
+                case .failure(let message):
+                    if let message, !message.isEmpty {
+                        self.errorByProvider[provider] = message
+                    } else if self.usageByProvider[provider] == nil {
+                        self.errorByProvider[provider] = "Unavailable"
+                    }
                 }
             }
             if Thread.isMainThread {
@@ -169,10 +363,37 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
+    // MARK: - Persistence
+
+    private func loadCache() {
+        guard let defaults = cacheDefaults,
+              let data = defaults.data(forKey: cacheKey),
+              let decoded = try? JSONDecoder().decode(PersistedCache.self, from: data)
+        else { return }
+        usageByProvider = decoded.usageByProvider.filter { Self.supportedProviders.contains($0.key) }
+        lastUpdatedByProvider = decoded.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) }
+        lastUsedByProvider = decoded.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) }
+        lastModelByProvider = decoded.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) }
+    }
+
+    private func saveCache() {
+        guard let defaults = cacheDefaults else { return }
+        let payload = PersistedCache(
+            usageByProvider: usageByProvider,
+            lastUpdatedByProvider: lastUpdatedByProvider,
+            lastUsedByProvider: lastUsedByProvider,
+            lastModelByProvider: lastModelByProvider)
+        if let data = try? JSONEncoder().encode(payload) {
+            defaults.set(data, forKey: cacheKey)
+        }
+    }
+
+    // MARK: - CLI Fetcher
+
     private static func fetchFromCLI(
         provider: String,
         directory: String,
-        completion: @escaping @Sendable (PCodeProviderUsage?) -> Void
+        completion: @escaping @Sendable (FetchResult) -> Void
     ) {
         DispatchQueue.global(qos: .utility).async {
             var isDir: ObjCBool = false
@@ -187,13 +408,14 @@ final class PCodeUsageStore: ObservableObject {
             proc.currentDirectoryURL = URL(fileURLWithPath: dir)
             proc.environment = ProcessInfo.processInfo.environment.merging(launch.env) { _, new in new }
             let stdout = Pipe()
+            let stderr = Pipe()
             proc.standardOutput = stdout
-            proc.standardError = FileHandle.nullDevice
+            proc.standardError = stderr
             proc.standardInput = FileHandle.nullDevice
 
             let lock = NSLock()
             var finished = false
-            let finish: @Sendable (PCodeProviderUsage?) -> Void = { result in
+            let finish: @Sendable (FetchResult) -> Void = { result in
                 lock.lock()
                 let first = !finished
                 finished = true
@@ -212,7 +434,8 @@ final class PCodeUsageStore: ObservableObject {
                     }
                 }
                 try? stdout.fileHandleForReading.close()
-                finish(nil)
+                try? stderr.fileHandleForReading.close()
+                finish(.failure("Timed out"))
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 35.0, execute: timeout)
             defer { timeout.cancel() }
@@ -220,19 +443,41 @@ final class PCodeUsageStore: ObservableObject {
             do {
                 try proc.run()
             } catch {
-                finish(nil)
+                finish(.failure("Could not run pcode"))
                 return
             }
 
+            let stderrBox = LockBox<Data>(Data())
+            let stderrGroup = DispatchGroup()
+            stderrGroup.enter()
+            DispatchQueue.global(qos: .utility).async {
+                stderrBox.set((try? stderr.fileHandleForReading.readToEnd()) ?? Data())
+                stderrGroup.leave()
+            }
+
             let data = (try? stdout.fileHandleForReading.readToEnd()) ?? Data()
+            stderrGroup.wait()
             proc.waitUntilExit()
-            guard proc.terminationStatus == 0,
-                  let decoded = try? JSONDecoder().decode(PCodeProviderUsage.self, from: data)
-            else {
-                finish(nil)
+
+            if proc.terminationStatus == 0,
+               let decoded = try? JSONDecoder().decode(PCodeProviderUsage.self, from: data) {
+                finish(.success(decoded))
                 return
             }
-            finish(decoded)
+
+            let errText = String(data: stderrBox.get(), encoding: .utf8)?
+                .split(whereSeparator: \.isNewline)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .first(where: { !$0.isEmpty })
+            finish(.failure(errText))
         }
     }
+}
+
+private final class LockBox<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+    init(_ value: Value) { self.value = value }
+    func set(_ newValue: Value) { lock.lock(); value = newValue; lock.unlock() }
+    func get() -> Value { lock.lock(); defer { lock.unlock() }; return value }
 }

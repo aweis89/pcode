@@ -114,6 +114,8 @@ extension PCodeNativeCommands {
             _ = session.requestRelaunch(isManual: true)
         case .btw:
             session.openBtw()
+        case .usage:
+            MainActor.assumeIsolated { workspace?.showUsagePopover() }
         }
     }
 

@@ -264,16 +264,21 @@ struct PCodeHostStateTests {
 
     @Test @MainActor func usageStoreCachesAndHonorsCooldowns() {
         var fetches: [String] = []
-        var nextResult: PCodeProviderUsage? = PCodeProviderUsage(
+        var nextResult: PCodeUsageStore.FetchResult = .success(PCodeProviderUsage(
             provider: "claude",
             windows: [
                 PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 6),
                 PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: 9),
             ],
-            groups: nil)
-        var pendingCompletion: (@Sendable (PCodeProviderUsage?) -> Void)?
+            groups: nil))
+        var pendingCompletion: (@Sendable (PCodeUsageStore.FetchResult) -> Void)?
         var holdNext = false
-        let store = PCodeUsageStore(ttl: 180, turnRefreshCooldown: 60, failureBackoff: 120) { provider, _, done in
+        let store = PCodeUsageStore(
+            ttl: 180,
+            turnRefreshCooldown: 60,
+            failureBackoff: 120,
+            cacheDefaults: nil
+        ) { provider, _, done in
             fetches.append(provider)
             if holdNext {
                 pendingCompletion = done
@@ -290,6 +295,7 @@ struct PCodeHostStateTests {
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
         #expect(fetches == ["claude"])
         #expect(store.windows(forModel: "claude:claude-sonnet").map(\.label) == ["5h", "wk"])
+        #expect(store.errorByProvider["claude"] == nil)
 
         // Within TTL (and within turnRefreshCooldown), does not refetch.
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(30))
@@ -297,9 +303,10 @@ struct PCodeHostStateTests {
         #expect(fetches.count == 1)
 
         // After a turn past turnRefreshCooldown (60s), refetches; if it fails, enforces failureBackoff (120s).
-        nextResult = nil
+        nextResult = .failure("Timed out")
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(90))
         #expect(fetches.count == 2)
+        #expect(store.errorByProvider["claude"] == "Timed out")
         // Must back off for 120s after the failed refresh even though prior success is >60s old.
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(150))
         #expect(fetches.count == 2)
@@ -309,7 +316,105 @@ struct PCodeHostStateTests {
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(220))
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(221))
         #expect(fetches.count == 3)
-        pendingCompletion?(nil)
+        #expect(store.loadingProviders.contains("claude"))
+        pendingCompletion?(.failure(nil))
+        #expect(!store.loadingProviders.contains("claude"))
+    }
+
+    @Test @MainActor func usageStorePersistsCacheAndTracksRecentProviders() throws {
+        let suiteName = "PCodeUsageStoreTest.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let store1 = PCodeUsageStore(
+            ttl: 180,
+            recentWindowDays: 7,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache"
+        ) { provider, _, done in
+            switch provider {
+            case "claude":
+                done(.success(PCodeProviderUsage(
+                    provider: "claude",
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 42)],
+                    groups: nil)))
+            case "antigravity":
+                done(.success(PCodeProviderUsage(
+                    provider: "antigravity",
+                    windows: [],
+                    groups: [
+                        PCodeUsageGroup(name: "Gemini", windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 10)]),
+                        PCodeUsageGroup(name: "Claude / GPT", windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 55)]),
+                    ])))
+            default:
+                done(.failure("Not logged in"))
+            }
+        }
+
+        store1.refreshIfNeeded(forModel: "antigravity:claude-opus", directory: "/tmp", now: t0)
+        store1.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(120))
+        #expect(store1.recentProviders(activeModel: "claude:claude-sonnet", now: t0.addingTimeInterval(120)) == ["claude", "antigravity"])
+
+        // Fresh store loads persisted usage and last-used model immediately without fetching.
+        var fetches: [String] = []
+        let store2 = PCodeUsageStore(
+            ttl: 180,
+            recentWindowDays: 7,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache"
+        ) { provider, _, done in
+            fetches.append(provider)
+            done(.failure("unexpected"))
+        }
+        #expect(fetches.isEmpty)
+        #expect(store2.windows(forProvider: "claude").map(\.usedPercent) == [42])
+        // Remembers the last Antigravity model (Claude / GPT group = 55%) even when another provider is active.
+        #expect(store2.windows(forProvider: "antigravity", activeModel: "claude:claude-sonnet").map(\.usedPercent) == [55])
+        // After 8 days, Antigravity ages out of the 7-day recent window while active Claude remains.
+        let eightDaysLater = t0.addingTimeInterval(8 * 86_400)
+        #expect(store2.recentProviders(activeModel: "claude:claude-sonnet", now: eightDaysLater) == ["claude"])
+        #expect(store2.isStale(provider: "claude", now: eightDaysLater))
+    }
+
+    @Test @MainActor func usageStoreRefreshAllAndForceBypassesBackoff() {
+        var fetches: [String] = []
+        var failClaude = true
+        let store = PCodeUsageStore(
+            ttl: 180,
+            failureBackoff: 120,
+            cacheDefaults: nil
+        ) { provider, _, done in
+            fetches.append(provider)
+            if provider == "claude", failClaude {
+                done(.failure("Not logged in"))
+            } else {
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20)],
+                    groups: nil)))
+            }
+        }
+        let t0 = Date(timeIntervalSince1970: 5_000)
+        store.refreshAll(directory: "/tmp", force: false, now: t0)
+        #expect(fetches == ["claude", "openai-codex", "antigravity"])
+        #expect(store.errorByProvider["claude"] == "Not logged in")
+
+        // Non-forced refresh within TTL/backoff does nothing.
+        store.refreshAll(directory: "/tmp", force: false, now: t0.addingTimeInterval(10))
+        #expect(fetches.count == 3)
+
+        // Forced refresh refetches all three and clears the error once Claude succeeds.
+        failClaude = false
+        store.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(10))
+        #expect(fetches.count == 6)
+        #expect(store.errorByProvider["claude"] == nil)
+        #expect(store.windows(forProvider: "claude").map(\.usedPercent) == [20])
+
+        let resetWindow = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20, resetAt: t0.timeIntervalSince1970 + 2 * 3600 + 15 * 60)
+        #expect(resetWindow.resetDescription(now: t0) == "resets in 2h 15m")
+        #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(10)) == "Updated just now")
+        #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(180)) == "Updated 3m ago")
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {

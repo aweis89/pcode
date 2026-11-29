@@ -1486,6 +1486,15 @@ final class PCodeWorkspace: ObservableObject {
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
     let usageStore = PCodeUsageStore()
+    @Published var usagePopoverShown = false
+
+    func toggleUsagePopover() {
+        usagePopoverShown.toggle()
+    }
+
+    func showUsagePopover() {
+        usagePopoverShown = true
+    }
     /// Whether the workspace window is on screen; set by its controller.
     var windowVisible: () -> Bool = { false }
     /// The same, for SwiftUI views (`pcodeWindowOnScreen`); kept current by `syncOcclusion`.
@@ -3976,6 +3985,24 @@ struct PCodeWorkspaceView: View {
                     PCodeProjectLauncher(workspace: workspace, mode: .overlay)
                         .transition(.opacity)
                 }
+
+                if workspace.usagePopoverShown {
+                    ZStack(alignment: .topTrailing) {
+                        Color.black.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .onTapGesture { workspace.usagePopoverShown = false }
+
+                        PCodeUsageCard(
+                            usageStore: workspace.usageStore,
+                            activeModel: workspace.selectedPane?.modelName ?? "",
+                            directory: workspace.selectedPane?.directory ?? NSHomeDirectory(),
+                            dismiss: { workspace.usagePopoverShown = false })
+                            .padding(.top, 6)
+                            .padding(.trailing, 12)
+                    }
+                    .transition(.opacity)
+                    .zIndex(20)
+                }
             }
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -4006,6 +4033,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("") { workspace.selectedPane?.composer?.openModelPicker() }
                     .keyboardShortcut("l", modifiers: .command)
+                Button("") { workspace.toggleUsagePopover() }
+                    .keyboardShortcut("u", modifiers: [.command, .shift])
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -5628,6 +5657,7 @@ private struct PCodeWindowTitleBar: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             ghostty.config.backgroundColor
+                .allowsHitTesting(false)
 
             Group {
                 if let pane = workspace.selectedPane {
@@ -5644,7 +5674,14 @@ private struct PCodeWindowTitleBar: View {
                         Text("pcode")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.secondary)
+                            .allowsHitTesting(false)
                         Spacer(minLength: 16)
+                        PCodeTitleBarUsageButton(
+                            usageStore: workspace.usageStore,
+                            activeModel: "",
+                            clock: Date(),
+                            isPopoverPresented: $workspace.usagePopoverShown)
+                            .padding(.trailing, 12)
                     }
                     .onAppear { workspace.window?.title = "pcode" }
                 }
@@ -5655,10 +5692,10 @@ private struct PCodeWindowTitleBar: View {
             Rectangle()
                 .fill(ghostty.config.splitDividerColor.opacity(0.65))
                 .frame(height: 1)
+                .allowsHitTesting(false)
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
-        .allowsHitTesting(false)
     }
 }
 
@@ -5848,19 +5885,8 @@ private struct PCodeActiveSessionTitleContent: View {
         return .secondary
     }
 
-    private var usageWindows: [PCodeUsageWindow] {
-        usageStore.windows(forModel: pane.modelName)
-    }
-
-    private func usageAccentColor(for usedPercent: Int) -> Color {
-        if usedPercent >= 90 { return .red.opacity(0.9) }
-        if usedPercent >= 75 { return .orange.opacity(0.9) }
-        return .secondary
-    }
-
     private var usesNativeComposer: Bool { pane.composer != nil }
     private var hasContext: Bool { !pane.contextUsage.isEmpty }
-    private var hasUsage: Bool { !usageWindows.isEmpty }
     private var showTitlebarModel: Bool { !usesNativeComposer && !modelParts.name.isEmpty }
     private var showTitlebarContext: Bool { !usesNativeComposer && hasContext }
 
@@ -5891,6 +5917,7 @@ private struct PCodeActiveSessionTitleContent: View {
             Capsule(style: .continuous)
                 .fill(Color.primary.opacity(0.06))
         )
+        .allowsHitTesting(false)
     }
 
     private var titleCluster: some View {
@@ -5904,6 +5931,7 @@ private struct PCodeActiveSessionTitleContent: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
+        .allowsHitTesting(false)
     }
 
     private var trailingCluster: some View {
@@ -5937,61 +5965,30 @@ private struct PCodeActiveSessionTitleContent: View {
                     Capsule(style: .continuous)
                         .fill(Color.primary.opacity(0.06))
                 )
+                .allowsHitTesting(false)
             }
 
-            if showTitlebarContext || hasUsage {
-                HStack(spacing: 7) {
-                    if showTitlebarContext {
-                        HStack(spacing: 5) {
-                            if let ratio = contextRatio {
-                                let barWidth: CGFloat = 24
-                                let fillWidth: CGFloat = ratio > 0 ? max(2, barWidth * ratio) : 0
-                                ZStack(alignment: .leading) {
-                                    Capsule(style: .continuous)
-                                        .fill(Color.primary.opacity(0.10))
-                                    if fillWidth > 0 {
-                                        Capsule(style: .continuous)
-                                            .fill(contextAccentColor.opacity(0.8))
-                                            .frame(width: fillWidth)
-                                    }
-                                }
-                                .frame(width: barWidth, height: 3.5)
-                            }
-                            Text(pane.contextUsage)
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                .foregroundStyle(contextAccentColor)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-
-                    if showTitlebarContext && hasUsage {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.14))
-                            .frame(width: 1, height: 9)
-                    }
-
-                    if hasUsage {
-                        HStack(spacing: 5) {
-                            ForEach(Array(usageWindows.enumerated()), id: \.offset) { index, window in
-                                if index > 0 {
-                                    Text("·")
-                                        .font(.system(size: 10, weight: .regular))
-                                        .foregroundStyle(.secondary.opacity(0.45))
-                                }
-                                HStack(spacing: 2.5) {
-                                    Text(window.displayLabel(now: usageClock))
-                                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                                        .foregroundStyle(.secondary.opacity(0.75))
-                                    Text("\(window.usedPercent)%")
-                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(usageAccentColor(for: window.usedPercent))
-                                }
+            if showTitlebarContext {
+                HStack(spacing: 5) {
+                    if let ratio = contextRatio {
+                        let barWidth: CGFloat = 24
+                        let fillWidth: CGFloat = ratio > 0 ? max(2, barWidth * ratio) : 0
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.10))
+                            if fillWidth > 0 {
+                                Capsule(style: .continuous)
+                                    .fill(contextAccentColor.opacity(0.8))
+                                    .frame(width: fillWidth)
                             }
                         }
+                        .frame(width: barWidth, height: 3.5)
+                    }
+                    Text(pane.contextUsage)
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(contextAccentColor)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
@@ -5999,8 +5996,15 @@ private struct PCodeActiveSessionTitleContent: View {
                     Capsule(style: .continuous)
                         .fill(Color.primary.opacity(0.06))
                 )
-                .layoutPriority(1)
+                .allowsHitTesting(false)
             }
+
+            PCodeTitleBarUsageButton(
+                usageStore: usageStore,
+                activeModel: pane.modelName,
+                clock: usageClock,
+                isPopoverPresented: $workspace.usagePopoverShown)
+                .layoutPriority(1)
         }
     }
 
@@ -6020,19 +6024,19 @@ private struct PCodeActiveSessionTitleContent: View {
             syncWindowTitle()
             wasRunning = pane.activity == .running
             usageClock = Date()
-            usageStore.refreshIfNeeded(forModel: pane.modelName, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
         }
         .onChange(of: title) { _ in syncWindowTitle() }
         .onChange(of: projectName) { _ in syncWindowTitle() }
         .onChange(of: pane.modelName) { model in
             usageClock = Date()
-            usageStore.refreshIfNeeded(forModel: model, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.directory)
         }
         .onChange(of: pane.activity) { activity in
             if wasRunning, activity != .running {
                 usageClock = Date()
-                usageStore.refreshIfNeeded(
-                    forModel: pane.modelName,
+                usageStore.refreshRecentIfNeeded(
+                    activeModel: pane.modelName,
                     directory: pane.directory,
                     afterTurn: true)
             }
@@ -6041,7 +6045,7 @@ private struct PCodeActiveSessionTitleContent: View {
         .onChange(of: controlActiveState) { state in
             if state != .inactive {
                 usageClock = Date()
-                usageStore.refreshIfNeeded(forModel: pane.modelName, directory: pane.directory)
+                usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
             }
         }
         .onReceive(usageStore.$usageByProvider) { _ in
@@ -6050,7 +6054,7 @@ private struct PCodeActiveSessionTitleContent: View {
         .onReceive(Self.usageRefreshTimer) { _ in
             guard workspace.windowVisible() else { return }
             usageClock = Date()
-            usageStore.refreshIfNeeded(forModel: pane.modelName, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
         }
     }
 
