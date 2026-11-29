@@ -233,14 +233,11 @@ my email" or "file this in the tracker" possible, and it's also the risky mode:
 the agent can act as every account that browser is signed in to. See
 [the browser](tools.md#browser-per-conversation).
 
-## Plan in Obsidian, drive from Gmail
+## Drive from Gmail
 
-- **[`/plan --obsidian`](obsidian.md):** Writes plans into org-scoped Obsidian
-  vaults with a desktop bridge plugin. Edit a plan or drop `> [!comment]`
-  callouts in Obsidian and pcode receives a diff on the next turn.
-- **[`pcode --email-listen`](email.md):** Kick off and continue locked-down,
-  sandboxed worktree sessions from Gmail on your phone, then take over at a
-  terminal with `pcode --attach`.
+[`pcode --email-listen`](email.md) lets you kick off and continue locked-down,
+sandboxed worktree sessions from Gmail on your phone, then take over at a
+terminal with `pcode --attach`.
 
 ## Built on Pydantic AI
 
@@ -272,7 +269,6 @@ custom [keybindings](keybindings.md), and per-repository settings. See
   [a shell for long-running work](guide/shell.md),
   [parallel agents](guide/parallel.md), [extending pcode](guide/extending.md).
 - Workflows: [manager mode](manager.md),
-  [planning in Obsidian](obsidian.md),
   [email remote control](email.md),
   [conversation tree](conversation-tree.md),
   [side questions](side-questions.md).
