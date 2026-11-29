@@ -927,9 +927,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             }
         }
         scrollView.transcriptDocumentView.onInspectFile = { path, startLine, endLine in
-            guard let composer,
-                  let pane = PCodeWorkspaceController.existing?.workspace.pane(for: composer)
-            else { return }
+            guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
