@@ -82,6 +82,25 @@ def _suspended(before: tuple[float, float], after: tuple[float, float], threshol
     return gap >= threshold and after[1] - before[1] < BUSY_SHARE * gap
 
 
+def _before_stop(samples: Counter, sampled, resampled, stopped_here: bool):
+    """The samples and end of a stall cut short by a stop: up to the last sample before it.
+
+    That is the latest sample unless only a SIGCONT revealed the stop and that
+    sample followed an overrun wait (`resampled`). The handler runs on the loop
+    thread, which may not have had the GIL back yet when the watcher woke, and
+    pre-stop CPU spent by a stall the watcher waited out can hide the stop from
+    the CPU test. That wait held the stop, and that sample came after the resume.
+    """
+    if stopped_here or resampled is None:
+        return samples, sampled
+    stack, before = resampled
+    samples = samples.copy()
+    samples[stack] -= 1
+    if not samples[stack]:
+        del samples[stack]
+    return samples, before
+
+
 def _on_main_thread() -> bool:
     return threading.current_thread() is threading.main_thread()
 
@@ -212,6 +231,9 @@ class StallWatch:
         # of that poll, after the resume marker was read, and is then noticed
         # only on the next poll, whose start is already past it.
         sampled = None
+        # (stack, previous `sampled`) when the latest sample followed a wait that
+        # overran by `threshold`: a stop may have been in it (see `_before_stop`).
+        resampled = None
         samples: Counter[tuple[str, ...]] = Counter()
         context: dict = {}
         settled = None  # The late beat last accounted for.
@@ -230,19 +252,22 @@ class StallWatch:
             if self._stop.wait(timeout):
                 break
             now = time.monotonic()
+            overran = now - waited[0] >= self.threshold
             continued = self._continued
             signalled = continued is not None and continued != seen
             seen = continued
-            if signalled or _suspended(waited, (now, time.process_time()), self.threshold):
+            stopped_here = _suspended(waited, (now, time.process_time()), self.threshold)
+            if signalled or stopped_here:
                 # The loop may resume mid-callback, so sampling it now would
                 # blame that callback for the pause. A stall already under way
                 # is written as far as it got.
-                if samples:
-                    self._write(sampled - stalled, samples, context, mark, ended=sampled)
+                kept, ended = _before_stop(samples, sampled, resampled, stopped_here)
+                if kept:
+                    self._write(ended - stalled, kept, context, mark, ended=ended)
                 # The handler's reading is the resume itself; `now` can be well
                 # after it when the resumed loop holds the GIL.
                 resumed = max(resumed, continued) if signalled else now
-                stalled, samples, context = None, Counter(), {}
+                stalled, samples, context, resampled = None, Counter(), {}, None
             late = self._late
             if late is not None and late[0] != settled:
                 settled = late[0]
@@ -252,7 +277,7 @@ class StallWatch:
                 busy = time.process_time() - cpu >= BUSY_SHARE * (now - wall)
                 if lateness >= self.threshold and (samples or busy):
                     self._write(lateness, samples, context or self._context(), mark)
-                stalled, samples, context = None, Counter(), {}
+                stalled, samples, context, resampled = None, Counter(), {}, None
             due = self._due
             start = None if due is None else max(due, resumed)
             overdue = start is not None and now >= start + self.threshold
@@ -265,7 +290,9 @@ class StallWatch:
                     while frame is not None and len(stack) < FRAMES_KEPT:
                         stack.append(_where(frame))
                         frame = frame.f_back
-                    samples[tuple(stack)] += 1
+                    key = tuple(stack)
+                    samples[key] += 1
+                    resampled = (key, sampled) if overran else None
                     sampled = now
             # Hold the mark while overdue: the first poll after a GIL-held stall
             # can run before the heartbeat does, with the loop already idle.
@@ -276,11 +303,13 @@ class StallWatch:
             # Stopped mid-stall: the loop is late by at least this much, up to
             # the last sample if the process was suspended since.
             now = time.monotonic()
-            suspended = self._continued != seen or _suspended(
-                waited, (now, time.process_time()), self.threshold
-            )
-            ended = sampled if suspended else now
-            self._write(ended - stalled, samples, context, mark, ended=ended)
+            stopped_here = _suspended(waited, (now, time.process_time()), self.threshold)
+            if stopped_here or self._continued != seen:
+                samples, ended = _before_stop(samples, sampled, resampled, stopped_here)
+            else:
+                ended = now
+            if samples:
+                self._write(ended - stalled, samples, context, mark, ended=ended)
 
     def _next_wait(self, sampling: bool, settled, resumed: float) -> float:
         """While the next beat is not yet due, sleep until it could first be overdue.
