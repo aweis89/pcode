@@ -311,6 +311,24 @@ def test_ancestor_instructions_refresh_between_runs_not_within_run(tmp_path):
     asyncio.run(run())
 
 
+def test_status_names_the_files_the_last_run_loaded_without_rescanning(tmp_path, monkeypatch):
+    from pcode.live import AgentRuntime
+
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    (tmp_path / "AGENTS.md").write_text("guidance")
+    agent = create_agent("test", tmp_path)
+    runtime = AgentRuntime(agent)
+    assert runtime.instruction_files() == ["AGENTS.md"]
+    (tmp_path / "CLAUDE.md").write_text("more guidance")
+    # /status blocks the event loop, so it does not walk the disk again...
+    with patch.object(AutomaticRepoContext, "preload") as preload:
+        assert runtime.instruction_files() == ["AGENTS.md"]
+    preload.assert_not_called()
+    # ...but a run's own discovery reaches it through the shared holder.
+    agent.run_sync("hi")
+    assert runtime.instruction_files() == ["CLAUDE.md", "AGENTS.md"]
+
+
 @pytest.mark.parametrize("walk_up", ["on", "off"])
 @pytest.mark.parametrize("nested", ["off", "pointer", "contents"])
 @pytest.mark.parametrize("worker", [False, True], ids=["main", "worker"])

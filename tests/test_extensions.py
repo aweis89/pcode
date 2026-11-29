@@ -127,6 +127,26 @@ def test_failures_are_reported_not_raised(tmp_path):
     assert [c.name for c in loaded.commands] == ["/hello"]
 
 
+def test_startup_warns_once_about_failures_and_status_lists_the_rest(tmp_path):
+    write_extension(
+        user_extension_dir(), "broken", "def setup(pcode):\n    raise RuntimeError('boom')\n"
+    )
+    write_extension(user_extension_dir(), "fine", GREETER)
+    output = StringIO()
+    app = PreviewApp(console=Console(file=output, width=200), workspace=tmp_path)
+    app.extensions = load_extensions(tmp_path)
+
+    app.controller.show_startup_context()
+    assert "Extension broken" in output.getvalue()
+    assert "fine" not in output.getvalue()
+    output.seek(0)
+    output.truncate()
+    # A model switch re-runs it; the warning is not repeated.
+    app.controller.show_startup_context()
+    assert output.getvalue() == ""
+    assert app.controller.context_overview() == [("Extensions", "fine")]
+
+
 def test_bad_tool_schema_fails_at_load(tmp_path):
     write_extension(
         user_extension_dir(),
