@@ -167,6 +167,8 @@ final class PCodeComposerSession: ObservableObject {
     lazy var btwDrawer = PCodeDrawer(onFocusInput: { [weak self] in self?.focus() })
     /// The model picker open for this pane's host (`choose_model`), cancelled with the pane.
     var modelPicker: PCodePicker?
+    /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
+    var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// When busy was set before the host confirmed it; cleared by the host's own `busy`.
     private var optimisticBusySince: Date?
     /// How long a stopped host (or its `/restart` successor) gets to come back.

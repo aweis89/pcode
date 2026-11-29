@@ -707,6 +707,7 @@ class BrowserState:
     def __init__(self) -> None:
         self.enabled = False
         self.attach = False
+        self.pane = False
         self.session: Any = None
         self.toolset: Any = None
         self.cdp_url: str | None = None
@@ -830,6 +831,7 @@ class BrowserState:
         process, self.process = self.process, None
         self.cdp_url = None
         self.attach = False
+        self.pane = False
         try:
             if session is not None and armed:
                 await session.__aexit__(None, None, None)
@@ -855,6 +857,8 @@ class BrowserState:
         """One line for `/browser status`."""
         if not self.enabled:
             return "off"
+        if self.pane:
+            return "on, Pcode.app side-pane browser"
         if self.cdp_url is None:
             how = "Playwright's Chromium (no Chrome found; Google sign-in will refuse it)"
         elif self.attached:
@@ -878,3 +882,183 @@ def _head(text: str, max_chars: int) -> str:
     if len(marker) >= max_chars:
         return text[:max_chars]
     return f"{text[: max_chars - len(marker)]}{marker}"
+
+
+PANE_BROWSER_INSTRUCTIONS = (
+    "You have access to Pcode.app's embedded side-pane browser (`WKWebView`), visible "
+    "next to the conversation. Use `browser_navigate` to load a URL, `browser_snapshot` "
+    "to inspect interactive elements with stable `@eN` refs, `browser_click` and "
+    "`browser_type` to act by ref, `browser_scroll` to move through the page, "
+    "`browser_screenshot` to see the rendered page, and `browser_console_logs` to "
+    "inspect console output, JS errors, and failed network requests.\n"
+    "Password, OTP, and sensitive fields are redacted from snapshots and masked in "
+    "screenshots. Never ask the user to paste credentials in chat or attempt to type "
+    "into password fields: call `browser_request_human(reason)` instead so the user "
+    "can sign in directly in the side pane and click Resume Agent."
+)
+
+
+def pane_browser_capability(pcode: Any):
+    """Capability exposing Pcode.app's side-pane WKWebView browser over host RPC."""
+    import base64
+
+    from pydantic_ai import BinaryContent, ToolReturn
+    from pydantic_ai.capabilities import Capability
+
+    async def _call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        return await pcode.ui.browser_action(action, params or {})
+
+    def _format_error(result: dict[str, Any]) -> str:
+        return f"Error: {result.get('error') or 'Side-pane browser action failed.'}"
+
+    async def browser_navigate(url: str) -> str:
+        """Open a URL in Pcode.app's side-pane browser and wait for it to load.
+
+        Args:
+            url: Full URL (e.g. `http://localhost:3000` or `https://example.com`).
+        """
+        result = await _call("navigate", {"url": url})
+        if not result.get("ok"):
+            return _format_error(result)
+        title = result.get("title") or "(untitled)"
+        final_url = result.get("url") or url
+        note = f"Loaded {final_url} — {title}"
+        if result.get("has_password_field"):
+            note += (
+                "\nNote: this page contains a password/sign-in field. "
+                "Call `browser_request_human` if sign-in is required."
+            )
+        return note
+
+    async def browser_snapshot() -> str:
+        """Return a compact interactive DOM snapshot (`@e1`, `@e2`, ...) and page text.
+
+        Sensitive fields (passwords, OTPs, payment fields, human-filled inputs) are
+        always returned as `[REDACTED]`.
+        """
+        result = await _call("snapshot")
+        if not result.get("ok"):
+            return _format_error(result)
+        url = result.get("url") or ""
+        title = result.get("title") or "(untitled)"
+        elements = result.get("elements") or ""
+        text = result.get("text") or ""
+        parts = [f"URL: {url}", f"Title: {title}"]
+        if elements:
+            parts.append(f"Interactive elements:\n{elements}")
+        if text:
+            parts.append(f"Visible text:\n{text}")
+        return _head("\n\n".join(parts), 16_000)
+
+    async def browser_screenshot() -> Any:
+        """Capture a PNG screenshot of the side-pane browser viewport.
+
+        Sensitive and password fields are automatically masked before capture.
+        """
+        result = await _call("screenshot")
+        if not result.get("ok"):
+            return _format_error(result)
+        encoded = result.get("png_base64")
+        if not isinstance(encoded, str) or not encoded:
+            return "Error: side-pane browser returned an empty screenshot."
+        try:
+            png = base64.b64decode(encoded)
+        except ValueError as error:
+            return f"Error: invalid screenshot data ({error})."
+        url = result.get("url") or ""
+        return ToolReturn(
+            f"Screenshot captured from side-pane browser. URL: {url}",
+            content=[BinaryContent(data=png, media_type="image/png")],
+        )
+
+    async def browser_click(ref: str) -> str:
+        """Click an element identified by its `@eN` ref from `browser_snapshot`.
+
+        Args:
+            ref: Element ref such as `@e3` (or `e3`).
+        """
+        result = await _call("click", {"ref": ref})
+        if not result.get("ok"):
+            return _format_error(result)
+        return str(result.get("message") or f"Clicked {ref}.")
+
+    async def browser_type(ref: str, text: str, submit: bool = False) -> str:
+        """Type text into an input or textarea identified by its `@eN` ref.
+
+        Refuses password, OTP, and tainted fields — use `browser_request_human` for logins.
+
+        Args:
+            ref: Element ref such as `@e5`.
+            text: Text to enter into the field.
+            submit: Press Enter / submit the enclosing form when True.
+        """
+        result = await _call("type", {"ref": ref, "text": text, "submit": submit})
+        if not result.get("ok"):
+            return _format_error(result)
+        return str(result.get("message") or f"Typed into {ref}.")
+
+    async def browser_scroll(direction: str = "down", amount: int = 500) -> str:
+        """Scroll the side-pane browser viewport.
+
+        Args:
+            direction: One of `down`, `up`, `top`, `bottom`.
+            amount: Pixels to scroll for `up` or `down`.
+        """
+        result = await _call("scroll", {"direction": direction, "amount": amount})
+        if not result.get("ok"):
+            return _format_error(result)
+        return str(result.get("message") or f"Scrolled {direction}.")
+
+    async def browser_console_logs(clear: bool = False) -> str:
+        """Read buffered console messages, JS errors, and failed fetch/XHR requests.
+
+        Args:
+            clear: Clear the buffer after reading when True.
+        """
+        result = await _call("console_logs", {"clear": clear})
+        if not result.get("ok"):
+            return _format_error(result)
+        entries = result.get("entries") or []
+        if not entries:
+            return "No console messages or errors recorded."
+        lines = []
+        for entry in entries:
+            if isinstance(entry, dict):
+                level = str(entry.get("level") or "log").upper()
+                msg = str(entry.get("message") or "")
+                lines.append(f"[{level}] {msg}")
+            else:
+                lines.append(str(entry))
+        return _head("\n".join(lines), 12_000)
+
+    async def browser_request_human(reason: str) -> str:
+        """Pause and hand control of the side-pane browser to the user.
+
+        Use this whenever a page needs sign-in, 2FA/OTP, a passkey, a CAPTCHA,
+        or manual confirmation. Blocks until the user clicks Resume Agent or Cancel.
+
+        Args:
+            reason: Short explanation shown in the browser pane banner.
+        """
+        result = await _call("request_human", {"reason": reason})
+        if not result.get("ok"):
+            return _format_error(result)
+        url = result.get("url") or ""
+        title = result.get("title") or "(untitled)"
+        status = result.get("status") or "resumed"
+        return f"Human handoff {status}. Current page: {url} — {title}"
+
+    return Capability(
+        id="browser",
+        tools=[
+            browser_navigate,
+            browser_snapshot,
+            browser_screenshot,
+            browser_click,
+            browser_type,
+            browser_scroll,
+            browser_console_logs,
+            browser_request_human,
+        ],
+        instructions=PANE_BROWSER_INSTRUCTIONS,
+    )

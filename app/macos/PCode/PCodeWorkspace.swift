@@ -971,6 +971,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
+    let browserStore: PCodeInspectorBrowserStore
     /// Wired by `PCodeLiveTranscriptPane` so the Tree tab can scroll the active transcript to a turn.
     var onScrollToTurn: ((String) -> Void)?
 
@@ -1034,7 +1035,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 PCodeInspectorFilesStore(sessionDirectory: directory),
                 PCodeInspectorAgentsStore(),
                 PCodeInspectorCommandsStore(),
-                PCodeConversationTreeStore(sessionID: sessionID)
+                PCodeConversationTreeStore(sessionID: sessionID),
+                PCodeInspectorBrowserStore()
             )
         }
         self.inspectorState = inspectorBundle.0
@@ -1043,6 +1045,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         self.agentsStore = inspectorBundle.3
         self.commandsStore = inspectorBundle.4
         self.treeStore = inspectorBundle.5
+        self.browserStore = inspectorBundle.6
         hostSubscription = $sessionID
             .combineLatest(PCodeHostWatcher.shared.$statuses)
             .map { sessionID, statuses in sessionID.flatMap { statuses[$0] } }
@@ -1056,6 +1059,17 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolve()
             }
         if let composer {
+            let browserStore = self.browserStore
+            let inspectorState = self.inspectorState
+            composer.onBrowserAction = { action, params, completion in
+                Task { @MainActor in
+                    if action == "open" || action == "navigate" || action == "request_human" || action == "screenshot" {
+                        inspectorState.openBrowser()
+                    }
+                    let result = await browserStore.performRPCAction(action, params: params)
+                    completion(result)
+                }
+            }
             observeComposer(composer)
         } else if let surface {
             observeSurface(surface)
@@ -1182,6 +1196,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     deinit {
         readyFallbackWork?.cancel()
         readySafetyWork?.cancel()
+        let browser = browserStore
+        Task { @MainActor in
+            browser.teardown()
+        }
     }
 
     /// Publish the title and activity the resolver settles on, and announce a finished turn.
@@ -3544,6 +3562,8 @@ final class PCodeWorkspace: ObservableObject {
         let wasSelected = (selected == pane.id)
         panes[index] = fresh
         if let surface = pane.surface { PCode.retire(surface) }
+        pane.composer?.onBrowserAction = nil
+        pane.browserStore.teardown()
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
@@ -3597,6 +3617,8 @@ final class PCodeWorkspace: ObservableObject {
         let sessionID = pane.sessionID
         if let shell = pane.shell { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
+        pane.composer?.onBrowserAction = nil
+        pane.browserStore.teardown()
         pane.composer?.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {
@@ -4140,6 +4162,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("4", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.tree) }
                     .keyboardShortcut("5", modifiers: [.command, .option])
+                Button("") { workspace.selectInspectorTab(.browser) }
+                    .keyboardShortcut("6", modifiers: [.command, .option])
                 Button("") { workspace.openQuickFilePicker() }
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }

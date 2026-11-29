@@ -25,7 +25,12 @@ import asyncio
 from pathlib import Path
 
 from pcode import sandbox
-from pcode.browser import STATE, TAB_MARK, show_remote_debugging_toggle
+from pcode.browser import (
+    STATE,
+    TAB_MARK,
+    pane_browser_capability,
+    show_remote_debugging_toggle,
+)
 
 DELEGATE_INSTRUCTIONS = (
     "A `browser` sub-agent shares the same browser window and login. Delegate to it "
@@ -304,6 +309,28 @@ def _subagent(pcode, toolset):
     )
 
 
+PANE_SUBAGENT_INSTRUCTIONS = (
+    "You drive Pcode.app's embedded side-pane browser through the tools available to you "
+    "and report back concisely: what you found, what worked, what failed, and the final URL. "
+    "Do not narrate each step. If a page needs a login, 2FA, or CAPTCHA, call "
+    "`browser_request_human(reason)` rather than guessing credentials."
+)
+
+
+def _pane_subagent(pcode):
+    from pydantic_ai import Agent
+
+    return Agent(
+        name="browser",
+        description=(
+            "Drive Pcode.app's embedded side-pane browser through a multi-step task "
+            "and report the outcome"
+        ),
+        instructions=PANE_SUBAGENT_INSTRUCTIONS,
+        capabilities=[pane_browser_capability(pcode)],
+    )
+
+
 def setup(pcode) -> None:
     def turn_on() -> None:
         pcode.ui.request_reload()  # Waits out a running turn; refuses with no live session.
@@ -315,14 +342,24 @@ def setup(pcode) -> None:
 
     def browser(argument: str) -> None:
         argument = argument.strip() or "status"
-        if argument == "launch":
-            if STATE.session is not None:
+        if argument == "pane":
+            if STATE.session is not None or STATE.pane:
+                raise ValueError("A browser is already open; /browser off first.")
+            STATE.pane = True
+            try:
+                turn_on()
+            except ValueError:
+                STATE.pane = False
+                raise
+            _spawn(_open_pane())
+        elif argument == "launch":
+            if STATE.session is not None or STATE.pane:
                 raise ValueError("A browser is already open; /browser off first.")
             turn_on()
             STATE.open()
             _spawn(_launch())
         elif argument == "attach":
-            if STATE.session is not None:
+            if STATE.session is not None or STATE.pane:
                 raise ValueError("A browser is already open; /browser off first.")
             STATE.attach = True
             try:
@@ -351,12 +388,47 @@ def setup(pcode) -> None:
         elif argument == "off":
             if not STATE.enabled:
                 raise ValueError("The browser is already off.")
+            was_pane = STATE.pane
             pcode.ui.request_reload()
             # The reload's `setup` closes it: a running turn keeps the tools until then.
             STATE.enabled = False
+            STATE.pane = False
+            if was_pane:
+                _spawn(_cancel_pane_handoff())
             pcode.ui.notify("Browser off; it closes as its tools leave.")
         else:
-            pcode.ui.notify(f"Browser {STATE.describe()}. /browser launch|attach|off.")
+            pcode.ui.notify(f"Browser {STATE.describe()}. /browser pane|launch|attach|off.")
+
+    async def _cancel_pane_handoff() -> None:
+        try:
+            await pcode.ui.browser_action("cancel_handoff", {})
+        except Exception:  # noqa: BLE001 - best-effort UI cleanup on /browser off.
+            pass
+
+    async def _open_pane() -> None:
+        try:
+            result = await pcode.ui.browser_action("open", {})
+            if not result.get("ok"):
+                if STATE.pane:
+                    STATE.pane = False
+                    STATE.enabled = False
+                    try:
+                        pcode.ui.request_reload()
+                    except ValueError:
+                        pass
+                pcode.ui.notify(
+                    str(result.get("error") or "Could not open side-pane browser."),
+                    "warning",
+                )
+        except Exception as error:  # noqa: BLE001
+            if STATE.pane:
+                STATE.pane = False
+                STATE.enabled = False
+                try:
+                    pcode.ui.request_reload()
+                except ValueError:
+                    pass
+            pcode.ui.notify(f"Side-pane browser error: {error}", "error")
 
     async def _launch() -> None:
         try:
@@ -367,10 +439,11 @@ def setup(pcode) -> None:
 
     pcode.register_command(
         "/browser",
-        "A real browser the model can drive; `launch` opens Chrome, `attach` joins yours",
+        "A real browser the model can drive: `pane` (Pcode.app), `launch` (Chrome), `attach`",
         browser,
-        arguments=("launch", "attach", "off", "status"),
+        arguments=("pane", "launch", "attach", "off", "status"),
         argument_descriptions={
+            "pane": "Use Pcode.app's embedded side-pane WKWebView browser",
             "launch": "Open pcode's own Chrome window, with its own logins",
             "attach": "Join Chrome, Chromium, or Edge, logins included; needs remote debugging on",
             "off": "Close the browser and remove the tools",
@@ -383,6 +456,11 @@ def setup(pcode) -> None:
     if not STATE.enabled:
         if not pcode.is_worker and STATE.session is not None:
             _spawn(STATE.close())  # `/browser off`, now that no agent holds the tools.
+        return
+    if STATE.pane:
+        pcode.add_capability(pane_browser_capability(pcode))
+        pcode.instructions(DELEGATE_INSTRUCTIONS)
+        pcode.subagent(_pane_subagent(pcode), timeout_seconds=900)
         return
     toolset = STATE.open()
     pcode.add_capability(_capability(pcode, toolset))

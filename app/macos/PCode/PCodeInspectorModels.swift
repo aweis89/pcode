@@ -9,6 +9,7 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
     case agents
     case commands
     case tree
+    case browser
 
     var id: String { rawValue }
 
@@ -19,6 +20,7 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         case .agents: return "Agents"
         case .commands: return "Commands"
         case .tree: return "Tree"
+        case .browser: return "Browser"
         }
     }
 
@@ -29,6 +31,7 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         case .agents: return "person.2"
         case .commands: return "terminal"
         case .tree: return "point.3.connected.trianglepath.dotted"
+        case .browser: return "globe"
         }
     }
 }
@@ -585,6 +588,11 @@ final class PCodeInspectorState: ObservableObject {
 
     func openTree() {
         activeTab = .tree
+        isOpen = true
+    }
+
+    func openBrowser() {
+        activeTab = .browser
         isOpen = true
     }
 

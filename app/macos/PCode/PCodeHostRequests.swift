@@ -50,6 +50,16 @@ enum PCodeHostRequests {
         case "read_asides":
             PCodeNativeCommands.readAsides(context: .live(session: session, client: client))
             client.reply(id: id, result: nil)
+        case "browser_action":
+            let action = (args.first as? String) ?? (kwargs["action"] as? String) ?? ""
+            let params = (args.count > 1 ? args[1] as? [String: Any] : nil) ?? (kwargs["params"] as? [String: Any]) ?? [:]
+            guard let handler = session.onBrowserAction else {
+                client.reply(id: id, result: ["ok": false, "error": "No side-pane browser is attached to this session."])
+                return
+            }
+            handler(action, params) { result in
+                client.reply(id: id, result: result)
+            }
         default:
             client.replyError(id: id, type: "PermissionError", message: "\(method) is not supported by Pcode.app's composer.")
         }
