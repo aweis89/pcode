@@ -771,6 +771,7 @@ final class PCodeComposerSession: ObservableObject {
 
     /// Open the native model chooser via the session host's `/model` command.
     func openModelPicker() {
+        guard modelPicker == nil else { return }
         send(.command("/model"))
     }
 

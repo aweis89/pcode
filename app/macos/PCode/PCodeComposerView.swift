@@ -693,7 +693,7 @@ struct PCodeNativeSessionPaneContent: View {
                 if interactive {
                     Button { session.openModelPicker() } label: { modelLabel }
                         .buttonStyle(.plain)
-                        .help("Switch model (/model) — \(activeModel)")
+                        .help("Switch model (⌘L / /model) — \(activeModel)")
                 } else {
                     modelLabel
                 }

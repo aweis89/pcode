@@ -4004,6 +4004,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("") { workspace.selectedPane?.composer?.openModelPicker() }
+                    .keyboardShortcut("l", modifiers: .command)
             }
             .opacity(0)
             .allowsHitTesting(false)
