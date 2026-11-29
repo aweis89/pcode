@@ -651,19 +651,34 @@ class HostView:
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None:
         from pcode.rpc import RemoteError
 
-        client = self._host.running_command or self._host.latest_client()
-        if client is None:
+        candidates: list[_Client] = []
+        for client in (
+            self._host.running_command,
+            self._host.latest_client(),
+            *self._host.clients.values(),
+        ):
+            if client is not None and not client.headless and client not in candidates:
+                candidates.append(client)
+        if not candidates:
             return {
                 "ok": False,
                 "error": "The side-pane browser requires an attached Pcode.app window.",
             }
-        try:
-            result = await client.peer.request("browser_action", action, params or {})
-        except (ConnectionError, RemoteError) as error:
-            return {"ok": False, "error": str(error)}
-        if isinstance(result, dict):
-            return result
-        return {"ok": False, "error": "Unexpected reply from Pcode.app."}
+        last_error = "The side-pane browser requires Pcode.app."
+        for client in candidates:
+            try:
+                result = await client.peer.request("browser_action", action, params or {})
+            except (ConnectionError, RemoteError) as error:
+                last_error = str(error)
+                continue
+            if isinstance(result, dict):
+                if result.get("ok") is False and "requires Pcode.app" in str(
+                    result.get("error", "")
+                ):
+                    last_error = str(result["error"])
+                    continue
+                return result
+        return {"ok": False, "error": last_error}
 
 
 class SessionHost:

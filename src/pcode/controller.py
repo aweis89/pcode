@@ -3121,7 +3121,7 @@ class SessionController:
             ExtensionUI(
                 self._extension_notice,
                 self.request_extension_reload,
-                browser_action=self.view.browser_action,
+                browser_action=getattr(self.view, "browser_action", None),
             ),
             session_dir=self.session_dir,
         )

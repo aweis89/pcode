@@ -42,10 +42,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     private var _webView: WKWebView?
     private var messageProxy: ScriptMessageProxy?
     private var popupWindows: [NSWindow] = []
+    private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+    private var activeNavigation: WKNavigation?
     private var navigationContinuation: CheckedContinuation<Result<Void, Error>, Never>?
     private var navigationTimeoutTask: Task<Void, Never>?
     private var humanContinuation: CheckedContinuation<String, Never>?
     private var pauseWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var activeAgentActions = 0
+    private var screenshotMaskDepth = 0
 
     /// Lazily constructed so sessions that never open the Browser tab pay zero WebKit startup cost.
     var webView: WKWebView {
@@ -66,7 +70,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         controller.add(proxy, name: Self.consoleHandlerName)
 
         // Page-world hook: captures console output, uncaught errors, and failed fetch/XHR status
-        // codes without touching cookies, storage, or Authorization headers.
+        // codes while stripping query strings, OAuth fragments, userinfo, and Bearer tokens.
         let consoleScript = WKUserScript(
             source: Self.consoleHookJS,
             injectionTime: .atDocumentStart,
@@ -94,14 +98,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return view
     }
 
-    deinit {
-        // Weak proxy avoids retain cycles; cleanup continuations if deallocated directly.
-        if let webView = _webView {
-            webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
-        }
-    }
-
-    /// Tear down pending continuations and popups when the owning pane closes.
+    /// Tear down pending continuations, popups, and WebKit handlers when the owning pane closes.
     func teardown() {
         resolveNavigation(.failure(BrowserError.cancelled))
         if let cont = humanContinuation {
@@ -113,10 +110,24 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         for waiter in waiters {
             waiter.resume(returning: false)
         }
+        for (_, observer) in popupCloseObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        popupCloseObservers.removeAll()
         for window in popupWindows {
             window.close()
         }
         popupWindows.removeAll()
+        if let view = _webView {
+            view.stopLoading()
+            view.navigationDelegate = nil
+            view.uiDelegate = nil
+            view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
+            _webView = nil
+        }
+        messageProxy = nil
+        activeAgentActions = 0
+        screenshotMaskDepth = 0
         isWaitingForHuman = false
         isPausedByUser = false
         isAgentDriving = false
@@ -141,6 +152,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func reloadOrStop() {
         if isLoading {
             webView.stopLoading()
+            resolveNavigation(.failure(BrowserError.cancelled))
         } else {
             webView.reload()
         }
@@ -155,11 +167,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         if humanHandoffReason == nil {
             humanHandoffReason = "Paused by you. Interact with the page, then click Resume Agent."
         }
-        setHumanTaintingActive(true)
     }
 
     func resumeAgent() {
-        setHumanTaintingActive(false)
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
@@ -175,7 +185,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     func cancelHumanHandoff() {
-        setHumanTaintingActive(false)
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
@@ -202,8 +211,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             ]
         }
 
-        // If the user clicked Take Control, hold incoming agent actions until they click Resume.
-        if action != "request_human" && isPausedByUser {
+        if action == "cancel_handoff" {
+            cancelHumanHandoff()
+            return ["ok": true]
+        }
+
+        // Hold incoming agent actions while the user has control or a handoff is active.
+        if action != "request_human" && (isPausedByUser || isWaitingForHuman) {
             let resumed = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
                 pauseWaiters.append(cont)
             }
@@ -217,8 +231,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return await requestHumanHandoff(reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.")
         }
 
+        activeAgentActions += 1
         isAgentDriving = true
-        defer { isAgentDriving = false }
+        defer {
+            activeAgentActions = max(0, activeAgentActions - 1)
+            isAgentDriving = activeAgentActions > 0
+        }
 
         switch action {
         case "navigate":
@@ -284,12 +302,18 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
         let outcome: Result<Void, Error> = await withCheckedContinuation { cont in
             self.navigationContinuation = cont
+            let nav = view.load(URLRequest(url: url))
+            self.activeNavigation = nav
             self.navigationTimeoutTask?.cancel()
             self.navigationTimeoutTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(Self.navigationTimeoutSeconds * 1_000_000_000))
-                self?.resolveNavigation(.failure(BrowserError.timeout))
+                do {
+                    try await Task.sleep(nanoseconds: UInt64(Self.navigationTimeoutSeconds * 1_000_000_000))
+                } catch {
+                    return
+                }
+                guard let self, self.activeNavigation === nav else { return }
+                self.resolveNavigation(.failure(BrowserError.timeout))
             }
-            view.load(URLRequest(url: url))
         }
 
         syncNavigationState(from: view)
@@ -326,44 +350,58 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     private func takeScreenshot() async -> [String: Any] {
         let view = webView
+        // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
+        for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
         guard view.bounds.width > 0, view.bounds.height > 0 else {
             return ["ok": false, "error": "Browser view is not laid out yet."]
         }
 
-        // Mask sensitive/tainted inputs before snapshot so passwords or OTPs never reach a vision model.
-        _ = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(true) : {ok: true}",
+        // Fail closed: never capture an unmasked screenshot if the masking bridge cannot run.
+        let maskResult = await evalBridge(
+            "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(true) : {ok: false, error: 'Browser bridge not ready.'}",
             arguments: [:]
         )
-        defer {
-            Task { @MainActor [weak self] in
-                _ = await self?.evalBridge(
-                    "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
-                    arguments: [:]
-                )
-            }
+        guard (maskResult["ok"] as? Bool) == true else {
+            return [
+                "ok": false,
+                "error": (maskResult["error"] as? String) ?? "Could not mask sensitive fields before screenshot.",
+            ]
         }
+        screenshotMaskDepth += 1
 
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = true
 
+        let output: [String: Any]
         do {
             let image = try await view.takeSnapshot(configuration: config)
-            guard let tiff = image.tiffRepresentation,
-                  let bitmap = NSBitmapImageRep(data: tiff),
-                  let png = bitmap.representation(using: .png, properties: [:])
-            else {
-                return ["ok": false, "error": "Could not encode screenshot PNG."]
+            if let tiff = image.tiffRepresentation,
+               let bitmap = NSBitmapImageRep(data: tiff),
+               let png = bitmap.representation(using: .png, properties: [:])
+            {
+                output = [
+                    "ok": true,
+                    "url": currentURLString,
+                    "title": pageTitle,
+                    "png_base64": png.base64EncodedString(),
+                ]
+            } else {
+                output = ["ok": false, "error": "Could not encode screenshot PNG."]
             }
-            return [
-                "ok": true,
-                "url": currentURLString,
-                "title": pageTitle,
-                "png_base64": png.base64EncodedString(),
-            ]
         } catch {
-            return ["ok": false, "error": "Screenshot failed: \(error.localizedDescription)"]
+            output = ["ok": false, "error": "Screenshot failed: \(error.localizedDescription)"]
         }
+
+        screenshotMaskDepth = max(0, screenshotMaskDepth - 1)
+        if screenshotMaskDepth == 0 {
+            _ = await evalBridge(
+                "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
+                arguments: [:]
+            )
+        }
+        return output
     }
 
     private func requestHumanHandoff(reason: String) async -> [String: Any] {
@@ -374,7 +412,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         isWaitingForHuman = true
         humanHandoffReason = reason
-        setHumanTaintingActive(true)
 
         let status = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             self.humanContinuation = cont
@@ -387,16 +424,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             "title": pageTitle,
             "error": status == "resumed" ? NSNull() : "Human handoff \(status).",
         ]
-    }
-
-    private func setHumanTaintingActive(_ active: Bool) {
-        guard _webView != nil else { return }
-        Task { @MainActor [weak self] in
-            _ = await self?.evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.setHumanActive(active) : {ok: true}",
-                arguments: ["active": active]
-            )
-        }
     }
 
     private func evalBridge(_ body: String, arguments: [String: Any]) async -> [String: Any] {
@@ -443,7 +470,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         canGoForward = webView.canGoForward
     }
 
-    private func resolveNavigation(_ result: Result<Void, Error>) {
+    private func resolveNavigation(_ result: Result<Void, Error>, matching navigation: WKNavigation? = nil) {
+        if let navigation, let active = activeNavigation, navigation !== active {
+            return
+        }
+        activeNavigation = nil
         navigationTimeoutTask?.cancel()
         navigationTimeoutTask = nil
         if let cont = navigationContinuation {
@@ -455,14 +486,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Normalize user- or agent-supplied URLs:
     /// - `localhost:3000` / `127.0.0.1:8080` -> `http://...`
     /// - bare hostnames (`example.com/path`) -> `https://...`
-    /// - explicit `http://`, `https://`, `about:` preserved.
+    /// - explicit `http://`, `https://`, `about:` (case-insensitive) preserved.
     static func normalizeURL(_ raw: String) -> URL? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("about:") {
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("about:") {
             return URL(string: trimmed)
         }
-        let lower = trimmed.lowercased()
         let isLocal = lower == "localhost"
             || lower.hasPrefix("localhost:")
             || lower.hasPrefix("localhost/")
@@ -476,12 +507,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         case timeout
         case cancelled
         case superseded
+        case contentProcessTerminated
 
         var errorDescription: String? {
             switch self {
             case .timeout: return "Page load timed out."
-            case .cancelled: return "Browser closed."
+            case .cancelled: return "Navigation cancelled."
             case .superseded: return "Navigation superseded by a newer request."
+            case .contentProcessTerminated: return "Browser WebContent process terminated."
             }
         }
     }
@@ -518,7 +551,7 @@ extension PCodeInspectorBrowserStore: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             self.syncNavigationState(from: webView)
-            self.resolveNavigation(.success(()))
+            self.resolveNavigation(.success(()), matching: navigation)
         }
     }
 
@@ -529,7 +562,7 @@ extension PCodeInspectorBrowserStore: WKNavigationDelegate {
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 return
             }
-            self.resolveNavigation(.failure(error))
+            self.resolveNavigation(.failure(error), matching: navigation)
         }
     }
 
@@ -540,7 +573,13 @@ extension PCodeInspectorBrowserStore: WKNavigationDelegate {
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
                 return
             }
-            self.resolveNavigation(.failure(error))
+            self.resolveNavigation(.failure(error), matching: navigation)
+        }
+    }
+
+    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        Task { @MainActor in
+            self.resolveNavigation(.failure(BrowserError.contentProcessTerminated))
         }
     }
 }
@@ -555,10 +594,16 @@ extension PCodeInspectorBrowserStore: WKUIDelegate {
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
         MainActor.assumeIsolated {
-            // Simple target="_blank" links without window features stay in-pane; OAuth popups
-            // (or explicit window.open calls) open a child window sharing the same data store.
-            if navigationAction.targetFrame == nil && windowFeatures.width == nil && windowFeatures.height == nil,
-               let url = navigationAction.request.url
+            // Simple <a target="_blank" href="https://..."> link clicks without window features
+            // stay in-pane; script-opened popups (OAuth / window.open) get a child window sharing
+            // the same WKWebViewConfiguration and WKWebsiteDataStore.
+            if navigationAction.navigationType == .linkActivated,
+               navigationAction.targetFrame == nil,
+               windowFeatures.width == nil,
+               windowFeatures.height == nil,
+               let url = navigationAction.request.url,
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https")
             {
                 webView.load(URLRequest(url: url))
                 return nil
@@ -582,34 +627,68 @@ extension PCodeInspectorBrowserStore: WKUIDelegate {
             window.center()
             window.makeKeyAndOrderFront(nil)
             self.popupWindows.append(window)
+
+            let key = ObjectIdentifier(window)
+            let observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.willCloseNotification,
+                object: window,
+                queue: .main
+            ) { [weak self, weak window] _ in
+                Task { @MainActor [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.removePopupWindow(window)
+                }
+            }
+            self.popupCloseObservers[key] = observer
             return popupWebView
         }
     }
 
     nonisolated func webViewDidClose(_ webView: WKWebView) {
         Task { @MainActor in
-            if let idx = self.popupWindows.firstIndex(where: { $0.contentView === webView }) {
-                let window = self.popupWindows.remove(at: idx)
+            if let window = self.popupWindows.first(where: { $0.contentView === webView }) {
+                self.removePopupWindow(window)
                 window.close()
             }
         }
+    }
+
+    private func removePopupWindow(_ window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        if let observer = popupCloseObservers.removeValue(forKey: key) {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        popupWindows.removeAll(where: { $0 === window })
     }
 }
 
 // MARK: - Injected JavaScript
 
 extension PCodeInspectorBrowserStore {
-    /// Page-world console and failed-request capture. Never reads cookies, storage, or auth headers.
+    /// Page-world console and failed-request capture.
+    /// Strips query strings, OAuth fragments, URL userinfo, and Bearer/Authorization tokens.
     static let consoleHookJS = #"""
     (function() {
       if (window.__pcodeConsoleHooked) return;
       window.__pcodeConsoleHooked = true;
+      var secretTokenRe = /\b(Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*)/gi;
+      function scrubText(s) {
+        return String(s || '').replace(secretTokenRe, '[REDACTED_TOKEN]');
+      }
+      function scrubUrl(raw) {
+        try {
+          var u = new URL(String(raw || ''), window.location.href);
+          return u.origin + u.pathname;
+        } catch (_) {
+          return String(raw || '').split(/[?#]/)[0];
+        }
+      }
       function emit(level, message) {
         try {
           if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pcodeConsole) {
             window.webkit.messageHandlers.pcodeConsole.postMessage({
               level: String(level || 'log'),
-              message: String(message || '')
+              message: scrubText(message)
             });
           }
         } catch (_) {}
@@ -629,7 +708,7 @@ extension PCodeInspectorBrowserStore {
         };
       });
       window.addEventListener('error', function(e) {
-        emit('error', (e.message || 'Script error') + (e.filename ? ' (' + e.filename + ':' + e.lineno + ')' : ''));
+        emit('error', (e.message || 'Script error') + (e.filename ? ' (' + scrubUrl(e.filename) + ':' + e.lineno + ')' : ''));
       });
       window.addEventListener('unhandledrejection', function(e) {
         var reason = e.reason;
@@ -639,7 +718,7 @@ extension PCodeInspectorBrowserStore {
         var origFetch = window.fetch;
         window.fetch = function(input, init) {
           var url = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-          var cleanUrl = url.split('?')[0];
+          var cleanUrl = scrubUrl(url);
           return origFetch.apply(this, arguments).then(function(resp) {
             if (resp && resp.status >= 400) {
               emit('network', 'fetch ' + resp.status + ' ' + cleanUrl);
@@ -655,7 +734,7 @@ extension PCodeInspectorBrowserStore {
         var origOpen = XMLHttpRequest.prototype.open;
         var origSend = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function(method, url) {
-          this.__pcodeUrl = String(url || '').split('?')[0];
+          this.__pcodeUrl = scrubUrl(url);
           return origOpen.apply(this, arguments);
         };
         XMLHttpRequest.prototype.send = function() {
@@ -677,31 +756,47 @@ extension PCodeInspectorBrowserStore {
       if (window.__pcodeBrowser) return;
       var refs = new Map();
       var tainted = new WeakSet();
-      var humanActive = false;
       var savedMasks = [];
-      var sensitiveRe = /(passw|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token)/i;
+      var sensitiveRe = /(passw|passcode|otp|totp|2fa|mfa|pin|cvv|cvc|card.?num|secret|token|verification.?code|security.?code|auth.?code)/i;
 
       function isSensitive(el) {
         if (!el || el.nodeType !== 1) return false;
         if (tainted.has(el)) return true;
         var tag = (el.tagName || '').toLowerCase();
-        if (tag !== 'input' && tag !== 'textarea') return false;
+        var isEditable = tag === 'input' || tag === 'textarea' || el.isContentEditable;
+        if (!isEditable) return false;
         var type = (el.getAttribute('type') || '').toLowerCase();
-        if (type === 'password') return true;
-        var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-        if (ac.indexOf('password') !== -1 || ac.indexOf('one-time-code') !== -1 || ac.indexOf('cc-') !== -1) {
+        if (type === 'password') {
+          tainted.add(el);
           return true;
         }
-        var nameId = (el.getAttribute('name') || '') + ' ' + (el.getAttribute('id') || '');
-        if (sensitiveRe.test(nameId)) return true;
+        var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+        if (ac.indexOf('password') !== -1 || ac.indexOf('one-time-code') !== -1 || ac.indexOf('cc-') !== -1) {
+          tainted.add(el);
+          return true;
+        }
+        var hints = [
+          el.getAttribute('name') || '',
+          el.getAttribute('id') || '',
+          el.getAttribute('aria-label') || '',
+          el.getAttribute('placeholder') || ''
+        ].join(' ');
+        if (sensitiveRe.test(hints)) {
+          tainted.add(el);
+          return true;
+        }
         return false;
       }
 
-      document.addEventListener('input', function(e) {
-        if (humanActive && e.target && e.target.nodeType === 1) {
+      // Unconditionally taint any element the user types into directly (e.isTrusted),
+      // surviving page navigations and "Show password" type toggles.
+      function onTrustedEdit(e) {
+        if (e.isTrusted && e.target && e.target.nodeType === 1) {
           tainted.add(e.target);
         }
-      }, true);
+      }
+      document.addEventListener('input', onTrustedEdit, true);
+      document.addEventListener('change', onTrustedEdit, true);
 
       function isVisible(el) {
         if (!el || !el.getBoundingClientRect) return false;
@@ -722,6 +817,11 @@ extension PCodeInspectorBrowserStore {
         }
         var placeholder = el.getAttribute('placeholder');
         if (placeholder) return placeholder.trim();
+        var tag = (el.tagName || '').toLowerCase();
+        // Never read innerText/textContent from inputs, textareas, or sensitive/tainted elements.
+        if (tag === 'input' || tag === 'textarea' || isSensitive(el)) {
+          return '';
+        }
         var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
         return text.slice(0, 80);
       }
@@ -746,42 +846,61 @@ extension PCodeInspectorBrowserStore {
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
+      function collectMaskTargets() {
+        var targets = [];
+        var all = document.querySelectorAll('input, textarea, [contenteditable="true"], iframe');
+        for (var i = 0; i < all.length; i++) {
+          var el = all[i];
+          if (!isVisible(el)) continue;
+          var tag = (el.tagName || '').toLowerCase();
+          if (tag === 'iframe') {
+            // Mask cross-origin iframes (e.g., Stripe/Auth0/Okta login/payment embeds) during capture.
+            var sameOrigin = false;
+            try { sameOrigin = !!el.contentDocument; } catch (_) { sameOrigin = false; }
+            if (!sameOrigin) targets.push(el);
+          } else if (isSensitive(el)) {
+            targets.push(el);
+          }
+        }
+        return targets;
+      }
+
       window.__pcodeBrowser = {
-        setHumanActive: function(active) {
-          humanActive = !!active;
-          return { ok: true };
-        },
         hasPasswordField: function() {
           var inputs = document.querySelectorAll('input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"]');
           for (var i = 0; i < inputs.length; i++) {
-            if (isVisible(inputs[i])) return { ok: true, has_password_field: true };
+            if (isVisible(inputs[i])) {
+              tainted.add(inputs[i]);
+              return { ok: true, has_password_field: true };
+            }
           }
           return { ok: true, has_password_field: false };
         },
         setSensitiveMask: function(mask) {
           if (mask) {
-            savedMasks = [];
-            var all = document.querySelectorAll('input, textarea');
-            for (var i = 0; i < all.length; i++) {
-              var el = all[i];
-              if (isSensitive(el) && isVisible(el)) {
-                savedMasks.push({
-                  el: el,
-                  filter: el.style.filter,
-                  color: el.style.color,
-                  textShadow: el.style.textShadow
-                });
-                el.style.filter = 'blur(8px)';
-                el.style.color = 'transparent';
-                el.style.textShadow = 'none';
-              }
+            if (savedMasks.length > 0) return { ok: true };
+            var targets = collectMaskTargets();
+            for (var i = 0; i < targets.length; i++) {
+              var el = targets[i];
+              savedMasks.push({
+                el: el,
+                filter: [el.style.getPropertyValue('filter'), el.style.getPropertyPriority('filter')],
+                color: [el.style.getPropertyValue('color'), el.style.getPropertyPriority('color')],
+                fill: [el.style.getPropertyValue('-webkit-text-fill-color'), el.style.getPropertyPriority('-webkit-text-fill-color')],
+                shadow: [el.style.getPropertyValue('text-shadow'), el.style.getPropertyPriority('text-shadow')]
+              });
+              el.style.setProperty('filter', 'blur(12px)', 'important');
+              el.style.setProperty('color', 'transparent', 'important');
+              el.style.setProperty('-webkit-text-fill-color', 'transparent', 'important');
+              el.style.setProperty('text-shadow', 'none', 'important');
             }
           } else {
             for (var j = 0; j < savedMasks.length; j++) {
               var item = savedMasks[j];
-              item.el.style.filter = item.filter;
-              item.el.style.color = item.color;
-              item.el.style.textShadow = item.textShadow;
+              item.el.style.setProperty('filter', item.filter[0], item.filter[1]);
+              item.el.style.setProperty('color', item.color[0], item.color[1]);
+              item.el.style.setProperty('-webkit-text-fill-color', item.fill[0], item.fill[1]);
+              item.el.style.setProperty('text-shadow', item.shadow[0], item.shadow[1]);
             }
             savedMasks = [];
           }
@@ -793,6 +912,7 @@ extension PCodeInspectorBrowserStore {
           var nodes = document.querySelectorAll(selector);
           var lines = [];
           var idx = 1;
+          var hiddenEditables = [];
           for (var i = 0; i < nodes.length && idx <= 120; i++) {
             var el = nodes[i];
             if (!isVisible(el)) continue;
@@ -800,23 +920,35 @@ extension PCodeInspectorBrowserStore {
             refs.set(ref, el);
             var tag = el.tagName.toLowerCase();
             var role = el.getAttribute('role') || (tag === 'input' ? 'input:' + (el.type || 'text') : tag);
+            var sensitive = isSensitive(el);
             var lbl = labelFor(el);
             var valPart = '';
-            if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-              if (isSensitive(el)) {
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable) {
+              if (sensitive) {
                 valPart = ' value=[REDACTED]';
+                if (el.isContentEditable) {
+                  hiddenEditables.push({ el: el, vis: el.style.visibility });
+                  el.style.visibility = 'hidden';
+                }
               } else if (el.type === 'checkbox' || el.type === 'radio') {
                 valPart = el.checked ? ' checked' : ' unchecked';
-              } else if (el.value) {
+              } else if (tag !== 'div' && el.value) {
                 valPart = ' value=' + JSON.stringify(String(el.value).slice(0, 60));
               }
             }
             lines.push(ref + ' [' + role + '] ' + (lbl ? JSON.stringify(lbl) : '""') + valPart);
           }
-          var bodyText = (document.body && document.body.innerText ? document.body.innerText : '')
-            .replace(/\n{3,}/g, '\n\n')
-            .trim()
-            .slice(0, 4000);
+          var bodyText = '';
+          try {
+            bodyText = (document.body && document.body.innerText ? document.body.innerText : '')
+              .replace(/\n{3,}/g, '\n\n')
+              .trim()
+              .slice(0, 4000);
+          } finally {
+            for (var k = 0; k < hiddenEditables.length; k++) {
+              hiddenEditables[k].el.style.visibility = hiddenEditables[k].vis;
+            }
+          }
           return {
             ok: true,
             url: window.location.href,
@@ -836,6 +968,10 @@ extension PCodeInspectorBrowserStore {
         type: function(ref, text, submit) {
           var el = resolveRef(ref);
           if (!el) return { ok: false, error: 'Unknown ref ' + ref + '. Run browser_snapshot first.' };
+          var tag = (el.tagName || '').toLowerCase();
+          if (tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) {
+            return { ok: false, error: 'Element ' + ref + ' (' + tag + ') is not a text input.' };
+          }
           if (isSensitive(el)) {
             return {
               ok: false,

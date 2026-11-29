@@ -1043,14 +1043,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolve()
             }
         if let composer {
-            composer.onBrowserAction = { [weak self] action, params, completion in
-                Task { @MainActor [weak self] in
-                    guard let self else {
-                        completion(["ok": false, "error": "Session pane closed."])
-                        return
+            let browserStore = self.browserStore
+            let inspectorState = self.inspectorState
+            composer.onBrowserAction = { action, params, completion in
+                Task { @MainActor in
+                    if action == "open" || action == "navigate" || action == "request_human" || action == "screenshot" {
+                        inspectorState.openBrowser()
                     }
-                    self.inspectorState.openBrowser()
-                    let result = await self.browserStore.performRPCAction(action, params: params)
+                    let result = await browserStore.performRPCAction(action, params: params)
                     completion(result)
                 }
             }
@@ -3453,6 +3453,8 @@ final class PCodeWorkspace: ObservableObject {
         let wasSelected = (selected == pane.id)
         panes[index] = fresh
         if let surface = pane.surface { PCode.retire(surface) }
+        pane.composer?.onBrowserAction = nil
+        pane.browserStore.teardown()
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
@@ -3506,6 +3508,8 @@ final class PCodeWorkspace: ObservableObject {
         let sessionID = pane.sessionID
         if let shell = pane.shell { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
+        pane.composer?.onBrowserAction = nil
+        pane.browserStore.teardown()
         pane.composer?.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {

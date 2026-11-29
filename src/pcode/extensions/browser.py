@@ -309,6 +309,14 @@ def _subagent(pcode, toolset):
     )
 
 
+PANE_SUBAGENT_INSTRUCTIONS = (
+    "You drive Pcode.app's embedded side-pane browser through the tools available to you "
+    "and report back concisely: what you found, what worked, what failed, and the final URL. "
+    "Do not narrate each step. If a page needs a login, 2FA, or CAPTCHA, call "
+    "`browser_request_human(reason)` rather than guessing credentials."
+)
+
+
 def _pane_subagent(pcode):
     from pydantic_ai import Agent
 
@@ -318,7 +326,7 @@ def _pane_subagent(pcode):
             "Drive Pcode.app's embedded side-pane browser through a multi-step task "
             "and report the outcome"
         ),
-        instructions=SUBAGENT_INSTRUCTIONS,
+        instructions=PANE_SUBAGENT_INSTRUCTIONS,
         capabilities=[pane_browser_capability(pcode)],
     )
 
@@ -380,23 +388,46 @@ def setup(pcode) -> None:
         elif argument == "off":
             if not STATE.enabled:
                 raise ValueError("The browser is already off.")
+            was_pane = STATE.pane
             pcode.ui.request_reload()
             # The reload's `setup` closes it: a running turn keeps the tools until then.
             STATE.enabled = False
             STATE.pane = False
+            if was_pane:
+                _spawn(_cancel_pane_handoff())
             pcode.ui.notify("Browser off; it closes as its tools leave.")
         else:
             pcode.ui.notify(f"Browser {STATE.describe()}. /browser pane|launch|attach|off.")
+
+    async def _cancel_pane_handoff() -> None:
+        try:
+            await pcode.ui.browser_action("cancel_handoff", {})
+        except Exception:  # noqa: BLE001 - best-effort UI cleanup on /browser off.
+            pass
 
     async def _open_pane() -> None:
         try:
             result = await pcode.ui.browser_action("open", {})
             if not result.get("ok"):
+                if STATE.pane:
+                    STATE.pane = False
+                    STATE.enabled = False
+                    try:
+                        pcode.ui.request_reload()
+                    except ValueError:
+                        pass
                 pcode.ui.notify(
                     str(result.get("error") or "Could not open side-pane browser."),
                     "warning",
                 )
         except Exception as error:  # noqa: BLE001
+            if STATE.pane:
+                STATE.pane = False
+                STATE.enabled = False
+                try:
+                    pcode.ui.request_reload()
+                except ValueError:
+                    pass
             pcode.ui.notify(f"Side-pane browser error: {error}", "error")
 
     async def _launch() -> None:

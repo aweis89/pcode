@@ -79,6 +79,22 @@ def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fr
     assert fresh_state.pane is False
 
 
+def test_browser_pane_rolls_back_when_app_unavailable(tmp_path, fresh_state):
+    reloads: list[bool] = []
+    notices: list[tuple[str, str]] = []
+    ui = ExtensionUI(
+        lambda text, level: notices.append((text, level)),
+        lambda: reloads.append(True),
+    )
+    _, ext = _load_browser(tmp_path, ui)
+    (command,) = ext.commands
+
+    command.handler("pane")
+    assert fresh_state.enabled is False
+    assert fresh_state.pane is False
+    assert any(level == "warning" and "Pcode.app" in text for text, level in notices)
+
+
 def test_pane_browser_tools_dispatch_and_handle_screenshot(tmp_path):
     png_bytes = b"\x89PNG\r\n\x1a\nfakepng"
     fake_action = AsyncMock(
