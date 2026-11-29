@@ -418,6 +418,53 @@ struct PCodeHostStateTests {
         #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(180)) == "Updated 3m ago")
     }
 
+    @Test func usageWindowPaceComparesUsageWithEvenSpending() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let day = 86_400.0
+        func weekly(_ used: Int, daysLeft: Double?) -> PCodeUsageWindow {
+            PCodeUsageWindow(
+                key: "weekly", label: "wk", usedPercent: used,
+                resetAt: daysLeft.map { now.timeIntervalSince1970 + $0 * day })
+        }
+
+        // 3.5 of 7 days left: even pace is 50%.
+        #expect(weekly(40, daysLeft: 3.5).evenPacePercent(now: now) == 50)
+        #expect(weekly(40, daysLeft: 3.5).pace(now: now) == .onTrack)
+        #expect(weekly(40, daysLeft: 3.5).paceDescription(now: now) == "10% under even pace")
+        #expect(weekly(54, daysLeft: 3.5).pace(now: now) == .onTrack)
+        #expect(weekly(55, daysLeft: 3.5).pace(now: now) == .over)
+        #expect(weekly(65, daysLeft: 3.5).pace(now: now) == .wellOver)
+        #expect(weekly(65, daysLeft: 3.5).paceDescription(now: now) == "15% over even pace")
+        #expect(weekly(50, daysLeft: 3.5).paceDescription(now: now) == "On even pace")
+
+        // High usage late in the week is on pace; a spent quota never is.
+        #expect(weekly(88, daysLeft: 0.7).pace(now: now) == .onTrack)
+        #expect(weekly(100, daysLeft: 0.01).pace(now: now) == .wellOver)
+
+        // The 5h window paces against five hours.
+        let session = PCodeUsageWindow(
+            key: "5h", label: "5h", usedPercent: 50, resetAt: now.timeIntervalSince1970 + 4 * 3_600)
+        #expect(session.evenPacePercent(now: now).map { Int($0.rounded()) } == 20)
+        #expect(session.pace(now: now) == .wellOver)
+
+        // No pace without a usable reset: missing, past, further off than the window
+        // is long, or a window of unknown length.
+        #expect(weekly(40, daysLeft: nil).pace(now: now) == nil)
+        #expect(weekly(40, daysLeft: -1).pace(now: now) == nil)
+        #expect(weekly(40, daysLeft: 9).pace(now: now) == nil)
+        #expect(weekly(40, daysLeft: 7.05).evenPacePercent(now: now) == 0)
+        #expect(
+            PCodeUsageWindow(key: "monthly", label: "mo", usedPercent: 40, resetAt: now.timeIntervalSince1970 + day)
+                .pace(now: now) == nil)
+
+        // The style colours by pace when known, else by how full the window is.
+        #expect(PCodeUsageStyle.pace(for: weekly(88, daysLeft: 0.7), now: now) == .onTrack)
+        #expect(PCodeUsageStyle.pace(for: weekly(30, daysLeft: 6.5), now: now) == .wellOver)
+        #expect(PCodeUsageStyle.pace(for: weekly(74, daysLeft: nil), now: now) == .onTrack)
+        #expect(PCodeUsageStyle.pace(for: weekly(80, daysLeft: nil), now: now) == .over)
+        #expect(PCodeUsageStyle.pace(for: weekly(95, daysLeft: nil), now: now) == .wellOver)
+    }
+
     @Test @MainActor func usageStoreEvictsOnLogoutAndHonorsHiddenProviders() throws {
         let suiteName = "PCodeUsageStoreHideTest.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

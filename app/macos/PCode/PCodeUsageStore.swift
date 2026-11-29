@@ -1,6 +1,17 @@
 import Combine
 import Foundation
 
+/// How a quota window's usage compares with spending it evenly until the reset.
+enum PCodeUsagePace: Equatable {
+    case onTrack
+    case over
+    case wellOver
+
+    /// Percentage points above even pace at which usage counts as `over` / `wellOver`.
+    static let overMargin = 5.0
+    static let wellOverMargin = 15.0
+}
+
 /// One quota window (e.g. `5h` or `wk`) for a subscription provider.
 struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     let key: String
@@ -49,6 +60,43 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
               let formatted = Self.readableDuration(resetAt - now.timeIntervalSince1970)
         else { return nil }
         return "resets in \(formatted)"
+    }
+
+    /// The window's length, for the keys whose length is known.
+    var length: TimeInterval? {
+        switch key {
+        case "5h": return 5 * 3_600
+        case "weekly": return 7 * 86_400
+        default: return nil
+        }
+    }
+
+    /// The percent that even spending would have used by `now` (0...100), which is also
+    /// how far through the window `now` is. Nil without a usable future reset time.
+    func evenPacePercent(now: Date = Date()) -> Double? {
+        guard let resetAt, let length, resetAt.isFinite else { return nil }
+        let remaining = resetAt - now.timeIntervalSince1970
+        // A reset further away than the window is long is not this window's reset;
+        // the slack absorbs clock skew right after a reset.
+        guard remaining > 0, remaining <= length * 1.02 else { return nil }
+        return max(0, 1 - remaining / length) * 100
+    }
+
+    /// Usage relative to even pace; nil when the pace is unknown.
+    func pace(now: Date = Date()) -> PCodeUsagePace? {
+        guard let expected = evenPacePercent(now: now) else { return nil }
+        let ahead = Double(usedPercent) - expected
+        if usedPercent >= 100 || ahead >= PCodeUsagePace.wellOverMargin { return .wellOver }
+        if ahead >= PCodeUsagePace.overMargin { return .over }
+        return .onTrack
+    }
+
+    /// Tooltip for the pace tick (e.g. `12% over even pace`).
+    func paceDescription(now: Date = Date()) -> String? {
+        guard let expected = evenPacePercent(now: now) else { return nil }
+        let ahead = Int((Double(usedPercent) - expected).rounded())
+        if ahead == 0 { return "On even pace" }
+        return "\(abs(ahead))% \(ahead > 0 ? "over" : "under") even pace"
     }
 
     static func compactDuration(_ seconds: TimeInterval) -> String? {
