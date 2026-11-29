@@ -648,6 +648,23 @@ class HostView:
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
         return await self._ask("read_secret", title, prompt, detail)
 
+    async def browser_action(self, action: str, params: dict | None = None) -> dict | None:
+        from pcode.rpc import RemoteError
+
+        client = self._host.running_command or self._host.latest_client()
+        if client is None:
+            return {
+                "ok": False,
+                "error": "The side-pane browser requires an attached Pcode.app window.",
+            }
+        try:
+            result = await client.peer.request("browser_action", action, params or {})
+        except (ConnectionError, RemoteError) as error:
+            return {"ok": False, "error": str(error)}
+        if isinstance(result, dict):
+            return result
+        return {"ok": False, "error": "Unexpected reply from Pcode.app."}
+
 
 class SessionHost:
     """Serves one controller to the terminals attached to it."""

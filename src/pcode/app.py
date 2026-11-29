@@ -927,6 +927,9 @@ class PreviewApp:
         except _PopupSuperseded:
             return None
 
+    async def browser_action(self, action: str, params: dict | None = None) -> dict:
+        return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
+
     def prompt_bindings(self):
         bindings = getattr(self.prompt_session, "command_bindings", None)
         if bindings is None:

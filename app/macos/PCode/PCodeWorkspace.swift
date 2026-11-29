@@ -964,6 +964,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
+    let browserStore: PCodeInspectorBrowserStore
     /// Wired by `PCodeLiveTranscriptPane` so the Tree tab can scroll the active transcript to a turn.
     var onScrollToTurn: ((String) -> Void)?
 
@@ -1018,7 +1019,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 PCodeInspectorFilesStore(sessionDirectory: directory),
                 PCodeInspectorAgentsStore(),
                 PCodeInspectorCommandsStore(),
-                PCodeConversationTreeStore(sessionID: sessionID)
+                PCodeConversationTreeStore(sessionID: sessionID),
+                PCodeInspectorBrowserStore()
             )
         }
         self.inspectorState = inspectorBundle.0
@@ -1027,6 +1029,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         self.agentsStore = inspectorBundle.3
         self.commandsStore = inspectorBundle.4
         self.treeStore = inspectorBundle.5
+        self.browserStore = inspectorBundle.6
         hostSubscription = $sessionID
             .combineLatest(PCodeHostWatcher.shared.$statuses)
             .map { sessionID, statuses in sessionID.flatMap { statuses[$0] } }
@@ -1040,6 +1043,17 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolve()
             }
         if let composer {
+            composer.onBrowserAction = { [weak self] action, params, completion in
+                Task { @MainActor [weak self] in
+                    guard let self else {
+                        completion(["ok": false, "error": "Session pane closed."])
+                        return
+                    }
+                    self.inspectorState.openBrowser()
+                    let result = await self.browserStore.performRPCAction(action, params: params)
+                    completion(result)
+                }
+            }
             observeComposer(composer)
         } else if let surface {
             observeSurface(surface)
@@ -1127,6 +1141,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     deinit {
         readyFallbackWork?.cancel()
         readySafetyWork?.cancel()
+        let browser = browserStore
+        Task { @MainActor in
+            browser.teardown()
+        }
     }
 
     /// Publish the title and activity the resolver settles on, and announce a finished turn.
@@ -4029,6 +4047,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("4", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.tree) }
                     .keyboardShortcut("5", modifiers: [.command, .option])
+                Button("") { workspace.selectInspectorTab(.browser) }
+                    .keyboardShortcut("6", modifiers: [.command, .option])
                 Button("") { workspace.openQuickFilePicker() }
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }

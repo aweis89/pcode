@@ -164,6 +164,9 @@ class HeadlessView:
 
     choose_model = read_asides = browse_jobs = _popup
 
+    async def browser_action(self, action: str, params: dict | None = None) -> dict:
+        return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
+
     def __getattr__(self, name: str):
         if name.startswith("_"):
             raise AttributeError(name)

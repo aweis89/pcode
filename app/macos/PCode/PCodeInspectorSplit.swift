@@ -346,6 +346,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
     @ObservedObject var treeStore: PCodeConversationTreeStore
+    @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject private var typography = PCodeTypography.shared
     let mainContent: () -> MainContent
 
@@ -363,6 +364,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
         self.treeStore = pane.treeStore
+        self.browserStore = pane.browserStore
         self.mainContent = mainContent
     }
 
@@ -621,7 +623,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     }
 
     private func inspectorHeader(totalWidth: CGFloat, isOverlay: Bool) -> some View {
-        let isCompact = totalWidth < 430
+        let isCompact = totalWidth < 480
         return HStack(spacing: isCompact ? 4 : 6) {
             HStack(spacing: isCompact ? 1 : 2) {
                 tabButton(.changes, badge: changesBadgeCount, pulsing: changesHasStreaming, compact: isCompact)
@@ -629,6 +631,12 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 tabButton(.agents, badge: agentsBadgeCount, pulsing: agentsStore.activeCount > 0, compact: isCompact)
                 tabButton(.commands, badge: commandsBadgeCount, pulsing: commandsStore.runningCount > 0, compact: isCompact)
                 tabButton(.tree, badge: treeBadgeCount, pulsing: false, compact: isCompact)
+                tabButton(
+                    .browser,
+                    badge: browserStore.errorCount,
+                    pulsing: browserStore.isAgentDriving || browserStore.isWaitingForHuman,
+                    compact: isCompact
+                )
             }
             .padding(2)
             .background(
@@ -806,6 +814,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 store: treeStore,
                 actions: resolvedActions
             )
+        case .browser:
+            PCodeInspectorBrowserView(store: browserStore)
         }
     }
 }

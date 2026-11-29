@@ -516,6 +516,9 @@ class SessionView(Protocol):
     async def read_asides(self): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
 
+    # Side-pane WKWebView browser actions handled by Pcode.app.
+    async def browser_action(self, action: str, params: dict | None = None) -> dict | None: ...
+
 
 # What a host may call on an attached terminal: its view, and the mirrors of
 # the live panel (`state`), the session (`session_state`), and side questions.
@@ -3115,7 +3118,11 @@ class SessionController:
 
         return load_extensions(
             workspace or self.workspace,
-            ExtensionUI(self._extension_notice, self.request_extension_reload),
+            ExtensionUI(
+                self._extension_notice,
+                self.request_extension_reload,
+                browser_action=self.view.browser_action,
+            ),
             session_dir=self.session_dir,
         )
 

@@ -128,10 +128,14 @@ class ExtensionUI:
     """What an extension may ask of the terminal. Bound to it by the app."""
 
     def __init__(
-        self, notify: Notify | None = None, request_reload: Callable[[], None] | None = None
+        self,
+        notify: Notify | None = None,
+        request_reload: Callable[[], None] | None = None,
+        browser_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
     ) -> None:
         self._notify = notify
         self._request_reload = request_reload
+        self._browser_action = browser_action
 
     def notify(self, text: str, level: str = "info") -> None:
         """Print a transient notice in the transcript."""
@@ -151,6 +155,15 @@ class ExtensionUI:
         """
         if self._request_reload is not None:
             self._request_reload()
+
+    async def browser_action(self, action: str, params: dict | None = None) -> dict:
+        """Send a browser action to the attached Pcode.app side-pane browser."""
+        if self._browser_action is None:
+            return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
+        result = await self._browser_action(action, params or {})
+        if isinstance(result, dict):
+            return result
+        return {"ok": False, "error": "The side-pane browser did not respond."}
 
 
 class ExtensionAPI:
@@ -522,7 +535,10 @@ class ExtensionCapabilities(list):
                 load_extension(
                     child,
                     workspace,
-                    ExtensionUI(notify=parent.ui.notify),
+                    ExtensionUI(
+                        notify=parent.ui.notify,
+                        browser_action=parent.ui._browser_action,
+                    ),
                     off=set(),
                     on={parent.name},
                     session_dir=parent.session_dir,
