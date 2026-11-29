@@ -20,6 +20,7 @@ from pcode.jobs import COMMAND_SANDBOX, JobRegistry
 @pytest.fixture(autouse=True)
 def no_session_grants(monkeypatch):
     monkeypatch.setattr(sandbox, "SESSION_GRANTS", [])
+    monkeypatch.setattr(sandbox, "SESSION_ENABLED", True)
 
 
 @pytest.fixture
@@ -363,3 +364,62 @@ def test_browser_file_tools_are_checked_like_file_tools(repo, tmp_path, monkeypa
     assert "protected location" in results[1]
     assert "holds credentials" in results[2]
     assert done == [("save", "docs/lab.pdf")]
+
+
+def test_per_session_toggle_controls_enforcement_without_reload(repo, tmp_path, monkeypatch):
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    outside = tmp_path / "outside.txt"
+    sandbox.set_session_enabled(False)
+    api = load(repo, monkeypatch)
+    # Off for this session: write outside the workspace succeeds.
+    run(repo, api.capabilities(), [("write_file", {"path": str(outside), "content": "ok"})])
+    assert outside.read_text() == "ok"
+
+    # Turn on live: the very next tool call is blocked with no extension reload.
+    sandbox.set_session_enabled(True)
+    blocked = tmp_path / "blocked.txt"
+    results = run(
+        repo, api.capabilities(), [("write_file", {"path": str(blocked), "content": "no"})]
+    )
+    assert not blocked.exists()
+    assert "outside the writable paths" in results[0]
+
+
+def test_sandbox_default_and_legacy_extensions_on(tmp_path, monkeypatch):
+    from pcode import preferences
+
+    monkeypatch.setattr(sandbox, "SESSION_ENABLED", None)
+    assert not sandbox.default_enabled()
+    assert not sandbox.is_enabled()
+
+    # Legacy `/extensions on sandbox` keeps sandbox on until `sandbox` pref is set.
+    preferences.update_preferences({"extensions_on": "sandbox"})
+    assert sandbox.default_enabled()
+    assert sandbox.is_enabled()
+
+    # Explicit `sandbox = off` overrides the legacy opt-in.
+    sandbox.set_default_enabled(False)
+    assert not sandbox.default_enabled()
+    assert not sandbox.is_enabled()
+
+    # Per-session override does not mutate the saved default.
+    sandbox.set_session_enabled(True)
+    assert sandbox.is_enabled()
+    assert not sandbox.default_enabled()
+
+
+def test_remote_profile_locks_sandbox_on(tmp_path, monkeypatch):
+    from pcode import remote_profile
+
+    profile = remote_profile.RemoteProfile(base="master", deny_read=())
+    remote_profile.activate(profile)
+    try:
+        assert sandbox.is_locked()
+        assert sandbox.is_enabled()
+        with pytest.raises(PermissionError, match="locked"):
+            sandbox.set_session_enabled(False)
+        info = sandbox.status_dict(tmp_path)
+        assert info["enabled"] is True
+        assert info["locked"] is True
+    finally:
+        remote_profile.activate(None)

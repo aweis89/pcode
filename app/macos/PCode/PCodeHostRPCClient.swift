@@ -306,6 +306,48 @@ struct PCodePlanItem: Equatable {
     }
 }
 
+/// Per-session filesystem/credential sandbox snapshot from `session_state["sandbox"]`.
+struct PCodeSandboxState: Equatable {
+    var enabled: Bool = false
+    var defaultEnabled: Bool = false
+    var locked: Bool = false
+    var backend: String = ""
+    var shellSandbox: Bool = true
+    var writable: [String] = []
+    var sessionGrants: [String] = []
+    var configPath: String = ""
+    var configError: String = ""
+
+    static func decode(_ raw: Any?) -> PCodeSandboxState? {
+        guard let dict = raw as? [String: Any] else { return nil }
+        return PCodeSandboxState(
+            enabled: (dict["enabled"] as? Bool) ?? false,
+            defaultEnabled: (dict["default_enabled"] as? Bool) ?? false,
+            locked: (dict["locked"] as? Bool) ?? false,
+            backend: (dict["backend"] as? String) ?? "",
+            shellSandbox: (dict["shell_sandbox"] as? Bool) ?? true,
+            writable: (dict["writable"] as? [String]) ?? [],
+            sessionGrants: (dict["session_grants"] as? [String]) ?? [],
+            configPath: (dict["config_path"] as? String) ?? "",
+            configError: (dict["config_error"] as? String) ?? "")
+    }
+
+    /// Seed from local preferences before the host attaches so the toolbar pill does not flash.
+    static func fromPreferences() -> PCodeSandboxState {
+        let prefs = PCodePreferences.load()
+        let defaultOn: Bool
+        if let explicit = prefs["sandbox"] as? String {
+            defaultOn = explicit == "on"
+        } else if let rawOn = prefs["extensions_on"] as? String {
+            let names = rawOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            defaultOn = names.contains("sandbox")
+        } else {
+            defaultOn = false
+        }
+        return PCodeSandboxState(enabled: defaultOn, defaultEnabled: defaultOn)
+    }
+}
+
 /// What a full client mirrors of the session: the `SESSION_FIELDS` the host sends as
 /// `state` deltas (and the welcome's `activity`), the scalar parts of `session_state`,
 /// the plan, and side-question counts. Raw `session_state` (the command catalog)
@@ -334,6 +376,7 @@ struct PCodeHostClientState: Equatable {
     var startupPending = false
     var startupError = ""
     var thinkingMode = ""
+    var sandbox: PCodeSandboxState? = nil
 
     var plan: [PCodePlanItem] = []
     var asidesRunning = 0
@@ -372,6 +415,9 @@ struct PCodeHostClientState: Equatable {
         startupPending = (state["startup_pending"] as? Bool) ?? false
         startupError = (state["startup_error"] as? String) ?? ""
         thinkingMode = (state["thinking_mode"] as? String) ?? thinkingMode
+        if let decoded = PCodeSandboxState.decode(state["sandbox"]) {
+            sandbox = decoded
+        }
     }
 
     /// The side questions after an `aside_changed`, from the client's own list of them.

@@ -1,11 +1,13 @@
 """Write roots for the file tools and an OS sandbox around the model's shell.
 
-Opt in with `/extensions on sandbox`. The policy lives in `pcode.sandbox`:
-writes only under the repository, temp, cache and package dirs, and paths you
-grant; reads anywhere except credential files. `/allow-writes PATH` grants a directory
-or file for this session, `/allow-writes --global PATH` for every session (saved
-in `sandbox.json` beside preferences.json), and `/allow-writes` alone shows the
-policy.
+Always loaded as a bundled extension; per-session enforcement is controlled by
+`sandbox.is_enabled()` (toggled live with `/sandbox on|off`, `--sandbox` /
+`--no-sandbox`, or the composer toolbar pill). The policy lives in
+`pcode.sandbox`: writes only under the repository, temp, cache and package
+dirs, and paths you grant; reads anywhere except credential files.
+`/allow-writes PATH` grants a directory or file for this session,
+`/allow-writes --global PATH` for every session (saved in `sandbox.json`
+beside preferences.json), and `/allow-writes` alone shows the policy.
 """
 
 from pathlib import Path
@@ -14,8 +16,6 @@ from pydantic_ai import ModelRetry
 
 from pcode import remote_profile, sandbox
 from pcode.jobs import COMMAND_SANDBOX
-
-DEFAULT_ENABLED = False
 
 # `save_file` and `upload_file` are the browser's: one writes what a page
 # serves, the other hands local files to a page.
@@ -51,6 +51,8 @@ def setup(pcode) -> None:
 
     @pcode.hooks.on.before_tool_execute
     async def guard_files(ctx, *, call, tool_def, args):
+        if not sandbox.is_enabled():
+            return args
         name = tool_def.name
         if name not in WRITE_TOOLS and name not in READ_TOOLS:
             return args
@@ -78,7 +80,7 @@ def setup(pcode) -> None:
 
     @pcode.hooks.on.tool_execute
     async def sandbox_shell(ctx, *, call, tool_def, args, handler):
-        if tool_def.name != "shell":
+        if tool_def.name != "shell" or not sandbox.is_enabled():
             return await handler(args)
         config = enforced(sandbox.load_config)
         # A remote host's profile fixes the shell sandbox on.
@@ -124,7 +126,11 @@ def setup(pcode) -> None:
         shell = sandbox.backend() or "unavailable, shell disabled"
         if sandbox.load_config().get("shell_sandbox", True) is False:
             shell = "off (sandbox.json)"
+        state = "on" if sandbox.is_enabled() else "off"
+        if sandbox.is_locked():
+            state = "on (locked by remote profile)"
         lines = [
+            f"Sandbox: {state} (default: {'on' if sandbox.default_enabled() else 'off'})",
             "Writable:",
             *(f"  {root}" for root in current.write),
             "Read-only inside those: "
@@ -136,7 +142,8 @@ def setup(pcode) -> None:
         ]
         return "\n".join(lines)
 
-    pcode.instructions(INSTRUCTIONS)
+    if sandbox.is_enabled():
+        pcode.instructions(INSTRUCTIONS)
     pcode.register_command(
         "/allow-writes",
         "Allow writes to a directory or file: this session, or --global for all",

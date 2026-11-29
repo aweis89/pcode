@@ -86,6 +86,8 @@ final class PCodeComposerSession: ObservableObject {
     /// The saved send mode (`send_mode`) and a one-send override from the toggle.
     @Published private(set) var sendMode: String
     @Published private(set) var sendModeOnce: String?
+    /// Seeded from preferences before the host reports its live sandbox state.
+    private let initialSandbox: PCodeSandboxState
     /// The host this pane talks to, once spawned or found.
     @Published private(set) var hostID: String?
     @Published private(set) var toast: String?
@@ -212,6 +214,7 @@ final class PCodeComposerSession: ObservableObject {
             files: PCodeFileIndex.shared(for: directory))
         let saved = PCodePreferences.load()["send_mode"] as? String
         sendMode = saved.flatMap { Self.sendModes.contains($0) ? $0 : nil } ?? "steering"
+        initialSandbox = PCodeSandboxState.fromPreferences()
     }
 
     // MARK: Lifecycle
@@ -828,6 +831,45 @@ final class PCodeComposerSession: ObservableObject {
         guard modelPicker == nil else { return }
         // Opening a picker sends nothing the user wrote: a blank pane stays blank.
         send(.command("/model", marksSent: false))
+    }
+
+    /// Current per-session sandbox state (live from the host once attached).
+    var sandboxState: PCodeSandboxState {
+        state.sandbox ?? initialSandbox
+    }
+
+    /// Toggle the filesystem/credential sandbox for this session only.
+    func setSandboxEnabled(_ enabled: Bool) {
+        let current = sandboxState
+        if current.locked && !enabled { return }
+        var optimistic = current
+        optimistic.enabled = enabled
+        state.sandbox = optimistic
+        if let client, connection == .attached {
+            client.notify("set_sandbox", [enabled])
+        } else {
+            send(.command(enabled ? "/sandbox on" : "/sandbox off", marksSent: false))
+        }
+    }
+
+    /// Persist the default sandbox mode for new sessions.
+    func setSandboxDefault(_ enabled: Bool) {
+        var optimistic = sandboxState
+        optimistic.defaultEnabled = enabled
+        state.sandbox = optimistic
+        if let client, connection == .attached {
+            client.notify("set_sandbox_default", [enabled])
+        } else {
+            send(.command(enabled ? "/sandbox default on" : "/sandbox default off", marksSent: false))
+        }
+    }
+
+    /// Grant write access to an extra path for this session (or globally).
+    func allowSandboxWrite(_ path: String, global: Bool = false) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let command = global ? "/allow-writes --global \(trimmed)" : "/allow-writes \(trimmed)"
+        send(.command(command, marksSent: false))
     }
 
     /// Refresh coarse draft indicators only when their values actually change.
