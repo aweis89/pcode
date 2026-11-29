@@ -113,6 +113,7 @@ OWN_HELPERS = {
         "_inventory_context",
         "_load_inventory",
         "_on_search",
+        "_remember_labels",
     },
     "pcode.shell_tools.JobShellToolset": {
         "_compile",
