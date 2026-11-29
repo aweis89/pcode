@@ -17,7 +17,12 @@ from pcode.sessions import list_sessions
 from pcode.ui import create_prompt
 
 
-async def _wait_for(predicate, timeout: float = 5.0) -> None:
+# Generous because a scenario's first prompt creates the runtime, and in a fresh
+# test process that imports every built-in extension's dependencies (Exa or
+# DuckDuckGo search, web fetch). That alone takes seconds on a loaded CI runner
+# compiling bytecode for the first time. The predicates are polled, so passing
+# runs never wait for the limit.
+async def _wait_for(predicate, timeout: float = 30.0) -> None:
     async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)
