@@ -439,10 +439,10 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var cardSurfaceColor: Color {
         let base = NSColor(ghostty.config.backgroundColor)
-        let lifted = base.blended(
-            withFraction: theme.isDark ? 0.075 : 0.65,
-            of: .white) ?? theme.promptBackground
-        return Color(nsColor: lifted)
+        let lifted = theme.isDark
+            ? base.blended(withFraction: 0.075, of: .white)
+            : base.blended(withFraction: 0.035, of: theme.foreground)
+        return Color(nsColor: lifted ?? theme.promptBackground)
     }
 
     private var draftMode: PCodeComposerDraftMode { session.draftMode }
@@ -659,13 +659,21 @@ struct PCodeNativeSessionPaneContent: View {
 
             if !modelParts.name.isEmpty {
                 let modelLabel = HStack(spacing: 3.5) {
+                    if let provider = modelParts.provider {
+                        Text(provider)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(.secondary.opacity(0.65))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                     Text(modelParts.name)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .layoutPriority(1)
                     if let effortLabel {
-                        Text(effortLabel)
+                        Text("(\(effortLabel))")
                             .font(.system(size: 10.5, weight: .regular))
                             .foregroundStyle(.secondary.opacity(0.65))
                             .lineLimit(1)
