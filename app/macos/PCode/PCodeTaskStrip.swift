@@ -1,9 +1,11 @@
 import SwiftUI
 
-/// The model's plan in the native composer's status strip: a one-line summary
-/// (`2/7 · Adding the migration` and a progress bar) that opens the full checklist in a
-/// popover, so the list never pushes the transcript around. Fed by the host's
-/// `plan_changed` (`PCodeHostClientState.plan`); hidden while there is no plan.
+/// The model's plan, in two places that share this file's logic:
+/// - the native composer's status strip shows one calm line (`2/7 · Adding the migration`
+///   and a small progress bar), there whether or not the Session Inspector is open;
+/// - the Session Inspector's Activity tab shows the whole checklist, pinned above the
+///   agents and commands (`PCodeInspectorPlanSection`). Clicking the strip opens it.
+/// Fed by the host's `plan_changed` (`PCodeHostClientState.plan`); both hide with no plan.
 ///
 /// Counts, weights and glyphs follow the terminal's task list: `panel_title` (completed
 /// over every step), `plan_sizes.plan_progress`, and `tool_panel.PLAN_ICONS`.
@@ -37,6 +39,80 @@ enum PCodePlanProgress {
     static func current(_ items: [PCodePlanItem]) -> String? {
         guard let step = items.first(where: { $0.status == "in_progress" }) else { return nil }
         return step.activeForm.isEmpty ? step.content : step.activeForm
+    }
+
+    /// The steps a plan step can be in; an unknown status reads as not started.
+    enum Status: String, Equatable, Sendable {
+        case pending
+        case inProgress = "in_progress"
+        case completed
+        case cancelled
+        case blocked
+
+        init(_ raw: String) {
+            self = Status(rawValue: raw) ?? .pending
+        }
+
+        /// Spoken and tooltip form.
+        var label: String {
+            switch self {
+            case .pending: return "Not started"
+            case .inProgress: return "In progress"
+            case .completed: return "Completed"
+            case .cancelled: return "Cancelled"
+            case .blocked: return "Blocked"
+            }
+        }
+
+        /// Done with, one way or the other: drawn quietly.
+        var isSettled: Bool { self == .completed || self == .cancelled }
+    }
+
+    /// The Plan section is there only for a session that has a plan.
+    static func isVisible(_ items: [PCodePlanItem]) -> Bool {
+        !items.isEmpty
+    }
+
+    /// `3/6`, as the strip and the section's header both show it.
+    static func countLabel(_ items: [PCodePlanItem]) -> String {
+        let count = count(items)
+        return "\(count.completed)/\(count.total)"
+    }
+
+    /// Every step that counts is completed (cancelled ones don't count).
+    static func isComplete(_ items: [PCodePlanItem]) -> Bool {
+        let counted = items.filter { $0.status != "cancelled" }
+        return !counted.isEmpty && counted.allSatisfy { $0.status == "completed" }
+    }
+
+    /// The one line the strip and a collapsed section show beside the count: the step in
+    /// flight, or that the plan is done. Nil between steps, when only the count has news.
+    static func headline(_ items: [PCodePlanItem]) -> String? {
+        if let current = current(items) { return current }
+        return isComplete(items) ? "Plan complete" : nil
+    }
+
+    /// The step a long list should keep in view: the one in flight, else the next one
+    /// still to do (blocked or not started), else none (the plan is done).
+    static func focusStepID(_ items: [PCodePlanItem]) -> String? {
+        let ordered = rows(items).map(\.item)
+        if let running = ordered.first(where: { $0.status == "in_progress" }) { return running.id }
+        return ordered.first { !Status($0.status).isSettled }?.id
+    }
+
+    /// A step's text: its active form while it runs, else what it is to do.
+    static func title(_ item: PCodePlanItem) -> String {
+        item.status == "in_progress" && !item.activeForm.isEmpty ? item.activeForm : item.content
+    }
+
+    static let sectionRowHeight: CGFloat = 24
+    /// How tall the section's step list may get in a tab `tabHeight` tall: its rows when
+    /// they fit, else about a third of the tab (never under five rows' worth, never over
+    /// eleven), so a long plan scrolls inside instead of pushing the activity list away.
+    static func listHeight(rowCount: Int, tabHeight: CGFloat) -> CGFloat {
+        let natural = CGFloat(max(0, rowCount)) * sectionRowHeight
+        let cap = min(11 * sectionRowHeight, max(5 * sectionRowHeight, (tabHeight * 0.36).rounded()))
+        return min(natural, cap)
     }
 
     /// `tool_panel.PLAN_ICONS`, with `ACTIVE_TASK_ICON` for the running step.
@@ -78,23 +154,25 @@ enum PCodePlanProgress {
     }
 }
 
-/// The strip's plan summary: a button that opens the checklist popover.
+/// The strip's plan summary: one line that opens the plan in the Session Inspector.
 struct PCodeTaskStripSummary: View {
-    @EnvironmentObject var ghostty: Ghostty.App
     let items: [PCodePlanItem]
-    @Binding var isPresented: Bool
+    /// Nil in a pane that isn't interactive (a peek): the line is then just a label.
+    var onOpen: (() -> Void)?
+
+    @State private var hovered = false
 
     var body: some View {
-        let count = PCodePlanProgress.count(items)
-        Button { isPresented.toggle() } label: {
+        let headline = PCodePlanProgress.headline(items)
+        Button { onOpen?() } label: {
             HStack(spacing: 6) {
                 PCodePlanProgressBar(fraction: PCodePlanProgress.fraction(items) ?? 0)
-                    .frame(width: 34, height: 4)
-                Text("\(count.completed)/\(count.total)")
+                    .frame(width: 30, height: 3)
+                Text(PCodePlanProgress.countLabel(items))
                     .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
-                if let current = PCodePlanProgress.current(items) {
-                    Text(current)
+                if let headline {
+                    Text(headline)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.primary.opacity(0.8))
                         .lineLimit(1)
@@ -103,11 +181,20 @@ struct PCodeTaskStripSummary: View {
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 1.5)
-            .background(Capsule(style: .continuous).fill(Color.primary.opacity(isPresented ? 0.12 : 0.06)))
+            .background(Capsule(style: .continuous).fill(Color.primary.opacity(hovered ? 0.10 : 0.06)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help("Tasks (Cmd+Shift+K)")
+        .onHover { hovered = $0 && onOpen != nil }
+        .help("Show the plan (⇧⌘K)")
+        .accessibilityLabel(Self.accessibilityLabel(items))
+        .accessibilityHint("Opens the plan in the Session Inspector")
+    }
+
+    static func accessibilityLabel(_ items: [PCodePlanItem]) -> String {
+        let count = PCodePlanProgress.count(items)
+        let base = "Plan, \(count.completed) of \(count.total) steps completed"
+        return PCodePlanProgress.headline(items).map { "\(base), \($0)" } ?? base
     }
 }
 
@@ -126,96 +213,11 @@ struct PCodePlanProgressBar: View {
     }
 }
 
-/// The checklist as a card hung above the status strip. An overlay, not an `NSPopover`:
-/// it takes no layout space, so the transcript never moves, and it stays in the window
-/// (a popover's own window is missed by in-app snapshots). Escape or the summary closes it.
-struct PCodeTaskListCard: View {
-    @EnvironmentObject var ghostty: Ghostty.App
-    let items: [PCodePlanItem]
-
-    var body: some View {
-        PCodeTaskListView(items: items)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(ghostty.config.backgroundColor)
-                    .shadow(color: .black.opacity(0.35), radius: 14, x: 0, y: 4))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-            .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
-    }
-}
-
-/// The full checklist, as the terminal's task list draws it.
-struct PCodeTaskListView: View {
-    @EnvironmentObject var ghostty: Ghostty.App
-    let items: [PCodePlanItem]
-    @ObservedObject private var typography = PCodeTypography.shared
-    static let maxUnscrolledRows = 14
-
-    var body: some View {
-        let count = PCodePlanProgress.count(items)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text("Tasks \(count.completed)/\(count.total)")
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer(minLength: 12)
-                PCodePlanProgressBar(fraction: PCodePlanProgress.fraction(items) ?? 0)
-                    .frame(width: 80, height: 5)
-            }
-            let rows = PCodePlanProgress.rows(items)
-            let list = VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    line(row.item, depth: row.depth)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // A scroll view has no height of its own in an overlay: only a long plan gets one,
-            // at a fixed height; a short one sizes to its rows.
-            if rows.count > Self.maxUnscrolledRows {
-                ScrollView { list }.frame(height: 360)
-            } else {
-                list.fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .frame(width: 380)
-    }
-
-    private func line(_ item: PCodePlanItem, depth: Int) -> some View {
-        let running = item.status == "in_progress"
-        let finished = item.status == "completed" || item.status == "cancelled"
-        let font = Font(typography.snapshot.proseNSFont(scale: 0.92, weight: running ? .semibold : nil))
-        return HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Text(PCodePlanProgress.glyph(item.status))
-                .font(font)
-                .foregroundStyle(running ? Color.accentColor : Color.secondary)
-                .frame(width: 14)
-            Text(running && !item.activeForm.isEmpty ? item.activeForm : item.content)
-                .font(font)
-                .strikethrough(item.status == "cancelled")
-                .foregroundStyle(finished ? Color.secondary : Color.primary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            if let size = item.size {
-                Text(size)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.secondary.opacity(0.7))
-            }
-        }
-        .padding(.leading, CGFloat(depth) * 16)
-        .padding(.vertical, 2)
-        .padding(.horizontal, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(running ? Color.accentColor.opacity(0.12) : Color.clear))
-    }
-}
-
 extension PCodeComposerSession {
     /// Test hook, off unless `PCODE_DEBUG_PLAN_FILE` is set: while attached, that file's
     /// JSON plan items are fed in as the host's `plan_changed` whenever the file changes,
-    /// so the strip can be driven without a model that plans (the preview runtime doesn't).
+    /// so the strip and the inspector's Plan section can be driven without a model that
+    /// plans (the preview runtime doesn't).
     func startDebugPlanFeed() {
         guard debugPlanTimer == nil,
               let path = ProcessInfo.processInfo.environment["PCODE_DEBUG_PLAN_FILE"], !path.isEmpty

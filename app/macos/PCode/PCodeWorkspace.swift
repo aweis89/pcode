@@ -3681,6 +3681,9 @@ final class PCodeWorkspace: ObservableObject {
             guard let self, let pane else { return }
             self.close(pane)
         }
+        session.onShowPlan = { [weak pane] in
+            MainActor.assumeIsolated { pane?.inspectorState.openPlan() }
+        }
         session.start()
         return pane
     }

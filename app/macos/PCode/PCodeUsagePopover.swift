@@ -161,9 +161,9 @@ struct PCodeTitleBarUsageButton: View {
     }
 }
 
-/// Plan usage as an in-window card anchored under the titlebar pill. Matches
-/// `PCodeTaskListCard` so it follows the terminal's theme and works cleanly under
-/// `.fullSizeContentView` without `NSPopover` window quirks.
+/// Plan usage as an in-window card anchored under the titlebar pill: an overlay rather
+/// than an `NSPopover`, so it follows the terminal's theme and works cleanly under
+/// `.fullSizeContentView` without a popover window's quirks.
 struct PCodeUsageCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var usageStore: PCodeUsageStore

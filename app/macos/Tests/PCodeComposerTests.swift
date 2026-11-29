@@ -561,9 +561,110 @@ struct PCodeComposerTests {
         #expect(plan.first?.size == nil)
     }
 
-    @Test func tasksKeyIsCmdShiftK() {
-        #expect(action(40, "k", [.command, .shift]) == .toggleTasks)
-        #expect(action(53, "\u{1b}") == .escape)  // Menu closed: closes the checklist, else NSTextView's.
+    @Test func planKeyIsCmdShiftK() {
+        #expect(action(40, "k", [.command, .shift]) == .showPlan)
+        #expect(action(53, "\u{1b}") == .escape)
+    }
+
+    // MARK: Plan in the Session Inspector's Activity tab
+
+    @Test func planSectionShowsOnlyWithAPlan() {
+        #expect(!PCodePlanProgress.isVisible([]))
+        #expect(PCodePlanProgress.isVisible([step("a", "pending")]))
+        // A finished plan stays: it is still what the session did.
+        #expect(PCodePlanProgress.isVisible([step("a", "completed")]))
+    }
+
+    @Test func planHeadlineIsTheStepInFlightOrThatItIsDone() {
+        let running = [step("a", "completed"), step("b", "in_progress", active: "Doing b"), step("c", "pending")]
+        #expect(PCodePlanProgress.headline(running) == "Doing b")
+        #expect(PCodePlanProgress.countLabel(running) == "1/3")
+        #expect(!PCodePlanProgress.isComplete(running))
+
+        // Between steps there is nothing to name: the count carries it.
+        let waiting = [step("a", "completed"), step("b", "pending")]
+        #expect(PCodePlanProgress.headline(waiting) == nil)
+        #expect(PCodePlanProgress.countLabel(waiting) == "1/2")
+
+        // Cancelled steps don't hold a plan open, but a plan of only cancelled steps isn't "complete".
+        let done = [step("a", "completed"), step("b", "cancelled"), step("c", "completed")]
+        #expect(PCodePlanProgress.isComplete(done))
+        #expect(PCodePlanProgress.headline(done) == "Plan complete")
+        #expect(PCodePlanProgress.countLabel(done) == "2/3")
+        #expect(!PCodePlanProgress.isComplete([step("a", "cancelled")]))
+        #expect(!PCodePlanProgress.isComplete([]))
+        #expect(PCodePlanProgress.headline([]) == nil)
+
+        #expect(PCodeTaskStripSummary.accessibilityLabel(running) == "Plan, 1 of 3 steps completed, Doing b")
+        #expect(PCodeTaskStripSummary.accessibilityLabel(waiting) == "Plan, 1 of 2 steps completed")
+    }
+
+    @Test func planKeepsTheCurrentStepInView() {
+        // The step in flight; in reading order, so a subtask counts where it is drawn.
+        let nested = [step("a", "completed"), step("b", "pending"), step("a1", "in_progress", parent: "a")]
+        #expect(PCodePlanProgress.focusStepID(nested) == "a1")
+        // Nothing running: the next step still to do, blocked or not started.
+        #expect(PCodePlanProgress.focusStepID([step("a", "completed"), step("b", "blocked"), step("c", "pending")]) == "b")
+        #expect(PCodePlanProgress.focusStepID([step("a", "cancelled"), step("b", "pending")]) == "b")
+        // All settled: nothing to chase.
+        #expect(PCodePlanProgress.focusStepID([step("a", "completed"), step("b", "cancelled")]) == nil)
+        #expect(PCodePlanProgress.focusStepID([]) == nil)
+    }
+
+    @Test func planStepStatusesAndTitles() {
+        typealias Status = PCodePlanProgress.Status
+        #expect(Status("in_progress") == .inProgress)
+        #expect(Status("blocked") == .blocked)
+        #expect(Status("something new") == .pending)
+        #expect(Status.completed.isSettled && Status.cancelled.isSettled)
+        #expect(!Status.blocked.isSettled && !Status.inProgress.isSettled && !Status.pending.isSettled)
+        #expect(Status.blocked.label == "Blocked")
+
+        // The active form only while the step runs.
+        #expect(PCodePlanProgress.title(step("a", "in_progress", active: "Doing a")) == "Doing a")
+        #expect(PCodePlanProgress.title(step("a", "in_progress")) == "Do a")
+        #expect(PCodePlanProgress.title(step("a", "completed", active: "Doing a")) == "Do a")
+    }
+
+    @Test func planListIsCappedSoALongPlanScrollsInside() {
+        let row = PCodePlanProgress.sectionRowHeight
+        // A short plan is as tall as its rows.
+        #expect(PCodePlanProgress.listHeight(rowCount: 3, tabHeight: 800) == 3 * row)
+        #expect(PCodePlanProgress.listHeight(rowCount: 0, tabHeight: 800) == 0)
+        // A long one gets about a third of the tab...
+        #expect(PCodePlanProgress.listHeight(rowCount: 40, tabHeight: 600) == 216)
+        // ...never less than five rows, however short the tab, nor more than eleven, however tall.
+        #expect(PCodePlanProgress.listHeight(rowCount: 40, tabHeight: 200) == 5 * row)
+        #expect(PCodePlanProgress.listHeight(rowCount: 40, tabHeight: 3000) == 11 * row)
+        // The activity list always keeps most of the tab.
+        for height in stride(from: CGFloat(400), through: 1400, by: 100) {
+            #expect(PCodePlanProgress.listHeight(rowCount: 60, tabHeight: height) <= height * 0.4)
+        }
+    }
+
+    @Test @MainActor func openingThePlanExpandsItOnTheActivityTab() {
+        let state = PCodeInspectorState()
+        state.close()
+        state.isPlanExpanded = false
+        state.activityFilter = .commands
+        let token = state.planRevealToken
+
+        state.openPlan()
+        #expect(state.isOpen)
+        #expect(state.activeTab == .activity)
+        #expect(state.isPlanExpanded)
+        #expect(state.planRevealToken != token)
+        // The plan sits above the list whatever it is filtered to.
+        #expect(state.activityFilter == .commands)
+    }
+
+    @Test func activityRunningCountLeavesThePlanOut() {
+        // The tab's running indicator counts agents and commands; a plan with a step in
+        // flight is the session working, not another running thing.
+        let agents = [PCodeInspectorAgentItem(id: "a", role: "A", status: .running)]
+        let commands = [PCodeInspectorCommandItem(id: "c", command: "c", status: .succeeded)]
+        #expect(PCodeActivityEntry.activeCount(agents: agents, commands: commands) == 1)
+        #expect(PCodeActivityEntry.activeCount(agents: [], commands: []) == 0)
     }
 
     // MARK: Phase 5 routing

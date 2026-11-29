@@ -162,7 +162,7 @@ enum PCodeNativeCommands {
             default: return .usage("Usage: /restart [all]")
             }
         case "/show-activity", "/show-tasks", "/autohide-tasks":
-            return .unsupported("Pcode.app has no activity panel; the task list comes with the composer's task strip.")
+            return .unsupported("Pcode.app has no activity panel; the plan is in the Session Inspector's Activity tab, with its progress above the composer.")
         case "/show-edits":
             return .unsupported("Pcode.app always shows edits, folded in the transcript and in full in the Session Inspector's Files tab.")
         case "/show-commands":

@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-// The Session Inspector's Activity tab: the session's sub-agents and commands in one list.
+// The Session Inspector's Activity tab: the session's plan pinned on top
+// (PCodeInspectorPlanSection.swift), then its sub-agents and commands in one list.
 // The stores stay separate (PCodeInspectorAgents.swift, PCodeInspectorCommands.swift), as
 // do the two kinds' detail views; this file merges them and draws the shared row.
 
@@ -9,8 +10,7 @@ import SwiftUI
 
 /// Hands out one increasing number per event to the agents and commands stores of a pane,
 /// so entries that land at the same instant (a replayed history) still have an order
-/// between the two stores.
-@MainActor
+/// between the two stores. Only ever touched by those stores, on the main actor.
 final class PCodeActivitySequencer {
     private var value = 0
 
@@ -223,6 +223,9 @@ struct PCodeInspectorActivityView: View {
     @ObservedObject var state: PCodeInspectorState
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
+    /// The pane's native composer, whose plan is pinned above the list; nil in a pane that
+    /// runs the terminal editor, which shows its plan itself.
+    let composer: PCodeComposerSession?
     let actions: PCodeInspectorActions
     let codeFont: NSFont?
     let foregroundColor: NSColor?
@@ -257,6 +260,7 @@ struct PCodeInspectorActivityView: View {
         state: PCodeInspectorState,
         agentsStore: PCodeInspectorAgentsStore,
         commandsStore: PCodeInspectorCommandsStore,
+        composer: PCodeComposerSession? = nil,
         actions: PCodeInspectorActions = .noop,
         codeFont: NSFont? = nil,
         foregroundColor: NSColor? = nil
@@ -264,6 +268,7 @@ struct PCodeInspectorActivityView: View {
         self.state = state
         self.agentsStore = agentsStore
         self.commandsStore = commandsStore
+        self.composer = composer
         self.actions = actions
         self.codeFont = codeFont
         self.foregroundColor = foregroundColor
@@ -286,11 +291,17 @@ struct PCodeInspectorActivityView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-                .frame(height: PCodeInspectorFilesTabView.toolbarHeight)
-            Divider().opacity(0.6)
-            content
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                toolbar
+                    .frame(height: PCodeInspectorFilesTabView.toolbarHeight)
+                Divider().opacity(0.6)
+                if let composer {
+                    // Above the list whatever the filter: the filter is about agents and commands.
+                    PCodeInspectorPlanSection(state: state, session: composer, tabHeight: geometry.size.height)
+                }
+                content
+            }
         }
         .onAppear {
             reconcileAgents(for: agentsStore.agents.map(\.id))
