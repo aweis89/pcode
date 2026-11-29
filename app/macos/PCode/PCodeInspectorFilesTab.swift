@@ -12,6 +12,7 @@ struct PCodeInspectorFilesTabView: View {
     @ObservedObject var changesStore: PCodeSessionChangesStore
     @ObservedObject var filesStore: PCodeInspectorFilesStore
     let actions: PCodeInspectorActions
+    let typography: PCodeTypographySnapshot
     let codeFont: NSFont
     let surfaceBackground: Color
     let foregroundColor: NSColor
@@ -447,6 +448,9 @@ struct PCodeInspectorFilesTabView: View {
             case .source:
                 Section {
                     Button("Open File…") { state.isQuickOpenPresented = true }
+                    if let buffer = filesStore.activeBuffer, buffer.isMarkdown && buffer.canEdit {
+                        Toggle("Markdown Reader View", isOn: $filesStore.markdownReaderMode)
+                    }
                     Toggle("Follow Files the Agent Reads", isOn: $filesStore.followReads)
                 }
                 if let buffer = filesStore.activeBuffer {
@@ -509,6 +513,7 @@ struct PCodeInspectorFilesTabView: View {
                 state: state,
                 store: filesStore,
                 actions: actions,
+                typography: typography,
                 codeFont: codeFont,
                 surfaceBackground: surfaceBackground,
                 foregroundColor: foregroundColor

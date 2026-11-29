@@ -306,6 +306,52 @@ enum PCodeExternalEditor {
         return FileLinkTarget(path: path, line: line)
     }
 
+    struct InspectorFileLinkTarget: Equatable {
+        let path: String
+        let startLine: Int?
+        let endLine: Int?
+    }
+
+    private static let lineRangeFragmentRegex = try! NSRegularExpression(
+        pattern: #"^L(\d+)(?:C\d+)?-L?(\d+)(?:C\d+)?$"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Decodes a local `file://` URL for opening in the Inspector Files editor, preserving
+    /// both start and end line numbers from `#L10-L25` fragments when present.
+    static func inspectorFileTarget(
+        for url: URL,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> InspectorFileLinkTarget? {
+        guard let target = fileTarget(for: url, fileExists: fileExists) else { return nil }
+        var endLine: Int? = target.line
+        if let fragment = url.fragment {
+            let nsFrag = fragment as NSString
+            let fullRange = NSRange(location: 0, length: nsFrag.length)
+            if let match = lineRangeFragmentRegex.firstMatch(in: fragment, range: fullRange),
+               match.numberOfRanges >= 3,
+               let start = Int(nsFrag.substring(with: match.range(at: 1))),
+               let end = Int(nsFrag.substring(with: match.range(at: 2))),
+               start >= 1, end >= start
+            {
+                endLine = end
+            }
+        }
+        return InspectorFileLinkTarget(path: target.path, startLine: target.line, endLine: endLine)
+    }
+
+    /// Returns `true` if `path` exists as a regular text file within the inline editor's size limit.
+    static func canOpenInInspectorFiles(atPath path: String) -> Bool {
+        let resolvedURL = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        guard let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true
+        else { return false }
+        if let fileSize = values.fileSize, Int64(fileSize) > PCodeInspectorFilesStore.maxEditableFileBytes {
+            return false
+        }
+        return isLikelyTextFile(atPath: resolvedURL.path)
+    }
+
     private static func parseLineFragment(_ fragment: String) -> Int? {
         let nsFrag = fragment as NSString
         let fullRange = NSRange(location: 0, length: nsFrag.length)

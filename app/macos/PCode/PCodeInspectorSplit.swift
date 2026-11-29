@@ -714,6 +714,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 changesStore: changesStore,
                 filesStore: filesStore,
                 actions: resolvedActions,
+                typography: typography.snapshot,
                 codeFont: typography.snapshot.diffCodeNSFont(),
                 surfaceBackground: inspectorBackground,
                 foregroundColor: NSColor(ghostty.config.foregroundColor),

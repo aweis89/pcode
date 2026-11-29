@@ -3806,7 +3806,7 @@ final class PCodeWorkspace: ObservableObject {
         panes[index] = fresh
         if let surface = pane.surface { PCode.retire(surface) }
         pane.composer?.onBrowserAction = nil
-        pane.browserStore.teardown()
+        MainActor.assumeIsolated { pane.browserStore.teardown() }
         pane.composer?.stop()
         schedulePresize()
         if wasSelected {
@@ -3865,7 +3865,7 @@ final class PCodeWorkspace: ObservableObject {
         if let shell = pane.shell { PCode.retire(shell) }
         if let surface = pane.surface { PCode.retire(surface) }
         pane.composer?.onBrowserAction = nil
-        pane.browserStore.teardown()
+        MainActor.assumeIsolated { pane.browserStore.teardown() }
         pane.composer?.stop()
         if shouldStopHost, Self.stopHost(hostID: hostID, sessionID: sessionID).isEmpty,
            let launchHostID = pane.launchHostID {

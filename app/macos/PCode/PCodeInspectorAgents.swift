@@ -1555,7 +1555,13 @@ extension PCodeInspectorActivityView {
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                PCodeInspectorMarkdownView(markdown: slice.text, isDark: isDark)
+                PCodeInspectorMarkdownView(
+                    markdown: slice.text,
+                    isDark: isDark,
+                    onOpenFileLink: { path, startLine, endLine in
+                        actions.openInFilesTab(path, startLine, endLine)
+                    }
+                )
                     .padding(9)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1636,6 +1642,7 @@ extension PCodeInspectorActivityView {
 private struct PCodeInspectorMarkdownView: View {
     let markdown: String
     let isDark: Bool
+    var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
 
     private enum Block: Identifiable {
         case heading(id: Int, level: Int, text: String)
@@ -1716,6 +1723,13 @@ private struct PCodeInspectorMarkdownView: View {
                 return .discarded
             }
             if url.scheme?.lowercased() == "file" {
+                if let onOpenFileLink,
+                   let target = PCodeExternalEditor.inspectorFileTarget(for: url),
+                   PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+                {
+                    onOpenFileLink(target.path, target.startLine, target.endLine)
+                    return .handled
+                }
                 if !PCodeExternalEditor.open(fileURL: url) {
                     NSSound.beep()
                 }

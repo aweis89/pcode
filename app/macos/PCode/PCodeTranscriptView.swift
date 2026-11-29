@@ -2890,7 +2890,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             let inspectAction: (() -> Void)?
             if call.isDelegate, let onInspectAgent {
                 inspectAction = { onInspectAgent(rawCallID) }
-            } else if PCodeReadFileReference.isReadFileTool(call.name),
+            } else if PCodeReadFileReference.isInspectableFileTool(call.name),
                       let ref = PCodeReadFileReference.parse(detail: call.detail),
                       let onInspectFile {
                 inspectAction = { onInspectFile(ref.path, ref.startLine, ref.endLine) }
@@ -2935,6 +2935,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             let inspectAction: (() -> Void)? = onInspectDiff.map { handler in
                 { handler(payload.callID, payload.path) }
             }
+            let inspectFileAction: (() -> Void)? = (!payload.path.isEmpty && onInspectFile != nil)
+                ? { [onInspectFile] in onInspectFile?(payload.path, nil, nil) }
+                : nil
             return view.configure(
                 payload: payload,
                 isExpanded: isExpanded,
@@ -2947,7 +2950,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 onToggle: { [weak self] in
                     self?.toggleDiffExpansion(id: item.id)
                 },
-                onInspect: inspectAction)
+                onInspect: inspectAction,
+                onInspectFile: inspectFileAction)
 
         case (let view as PCodeThinkingCardView, .thinking(let thinking)):
             let attr = cachedThinkingAttributedString(for: item.id, thinking: thinking)
@@ -3468,7 +3472,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         if !dragMoved {
             let point = convert(event.locationInWindow, from: nil)
             if let url = linkURL(at: point) {
-                Self.openLink(url)
+                openLink(url)
             } else {
                 // Plain click with no dragged selection: hand keyboard focus back to the composer.
                 selection = nil
@@ -3843,8 +3847,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         return textView.linkURL(at: localPt)
     }
 
-    private static func openLink(_ url: URL) {
+    private func openLink(_ url: URL) {
         if url.scheme?.lowercased() == "file" {
+            if let onInspectFile,
+               let target = PCodeExternalEditor.inspectorFileTarget(for: url),
+               PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+            {
+                onInspectFile(target.path, target.startLine, target.endLine)
+                return
+            }
             if !PCodeExternalEditor.open(fileURL: url) {
                 NSSound.beep()
             }

@@ -17,20 +17,58 @@ struct PCodeReadFileReference: Equatable, Hashable, Sendable {
         }
     }
 
+    static func isWriteFileTool(_ name: String) -> Bool {
+        switch name.lowercased() {
+        case "write_file", "write", "create", "save_file":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Tools whose transcript card detail refers to a workspace file that can be opened
+    /// directly in the Inspector's Files viewer.
+    static func isInspectableFileTool(_ name: String) -> Bool {
+        if isReadFileTool(name) || isWriteFileTool(name) {
+            return true
+        }
+        switch name.lowercased() {
+        case "edit_file", "edit":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Parses strings such as:
     /// - `src/pcode/app.py`
     /// - `src/pcode/app.py:42`
     /// - `src/pcode/app.py:42-80`
     /// - `src/pcode/app.py:L42-L80`
     /// - `src/pcode/app.py (lines 10-20)`
+    /// - `docs/plan.md → 42 lines written · 1234 chars`
+    /// - `src/app.py → lines 1–50 · 50 lines`
     static func parse(detail: String) -> PCodeReadFileReference? {
         let trimmed = detail.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "path unavailable" else { return nil }
+        guard !trimmed.isEmpty else { return nil }
+
+        // Settled ToolSummary details append `" → <result summary>"` after the path.
+        let pathSegment: String
+        let summarySuffix: String?
+        if let arrowRange = trimmed.range(of: " → ") {
+            pathSegment = String(trimmed[..<arrowRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            summarySuffix = String(trimmed[arrowRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            pathSegment = trimmed
+            summarySuffix = nil
+        }
+
+        guard !pathSegment.isEmpty, pathSegment != "path unavailable" else { return nil }
 
         // Handle trailing `(lines 10-20)` or `(line 10)`.
-        if let parenRange = trimmed.range(of: #"\s*\(lines?\s+(\d+)(?:\s*[-–]\s*(\d+))?\)$"#, options: .regularExpression) {
-            let pathPart = String(trimmed[..<parenRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-            let suffix = String(trimmed[parenRange])
+        if let parenRange = pathSegment.range(of: #"\s*\(lines?\s+(\d+)(?:\s*[-–]\s*(\d+))?\)$"#, options: .regularExpression) {
+            let pathPart = String(pathSegment[..<parenRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let suffix = String(pathSegment[parenRange])
             let nums = suffix.components(separatedBy: CharacterSet.decimalDigits.inverted)
                 .compactMap { Int($0) }
             guard !pathPart.isEmpty else { return nil }
@@ -40,9 +78,9 @@ struct PCodeReadFileReference: Equatable, Hashable, Sendable {
         }
 
         // Handle `:L10-L20`, `:10-20`, `:L10`, `:10`.
-        if let colonRange = trimmed.range(of: #":L?(\d+)(?:-L?(\d+))?$"#, options: .regularExpression) {
-            let pathPart = String(trimmed[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-            let suffix = String(trimmed[colonRange])
+        if let colonRange = pathSegment.range(of: #":L?(\d+)(?:-L?(\d+))?$"#, options: .regularExpression) {
+            let pathPart = String(pathSegment[..<colonRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let suffix = String(pathSegment[colonRange])
             let nums = suffix.components(separatedBy: CharacterSet.decimalDigits.inverted)
                 .compactMap { Int($0) }
             guard !pathPart.isEmpty else { return nil }
@@ -51,7 +89,20 @@ struct PCodeReadFileReference: Equatable, Hashable, Sendable {
             return PCodeReadFileReference(path: pathPart, startLine: start, endLine: end)
         }
 
-        return PCodeReadFileReference(path: trimmed, startLine: nil, endLine: nil)
+        // Check settled summary suffix for `lines 10–25` / `line 10` (e.g. `read_file` summary).
+        if let summarySuffix,
+           let linesRange = summarySuffix.range(of: #"\blines?\s+(\d+)(?:\s*[-–]\s*(\d+))?"#, options: .regularExpression)
+        {
+            let matched = String(summarySuffix[linesRange])
+            let nums = matched.components(separatedBy: CharacterSet.decimalDigits.inverted)
+                .compactMap { Int($0) }
+            if let start = nums.first, start >= 1 {
+                let end = nums.count >= 2 ? max(start, nums[1]) : start
+                return PCodeReadFileReference(path: pathSegment, startLine: start, endLine: end)
+            }
+        }
+
+        return PCodeReadFileReference(path: pathSegment, startLine: nil, endLine: nil)
     }
 }
 
@@ -88,6 +139,17 @@ struct PCodeOpenFileBuffer: Identifiable, Equatable {
         errorMessage == nil && !isBinary && !isTooLarge
     }
 
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mdx"]
+
+    var isMarkdown: Bool {
+        Self.isMarkdownPath(path)
+    }
+
+    static func isMarkdownPath(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return markdownExtensions.contains(ext)
+    }
+
     /// Best 1-based line to pass to an external editor (`⌘O`).
     var preferredExternalEditorLine: Int? {
         selectedLineRange?.lowerBound ?? highlightedLineRange?.lowerBound ?? pendingJumpLine
@@ -120,12 +182,13 @@ struct PCodeFileTreeEntry: Identifiable, Equatable, Hashable {
 /// `⌘P` file indexing, live disk-change watching, and `read_file` tracking.
 @MainActor
 final class PCodeInspectorFilesStore: ObservableObject {
-    static let maxEditableFileBytes: Int64 = 5 * 1024 * 1024 // 5 MB
+    nonisolated static let maxEditableFileBytes: Int64 = 5 * 1024 * 1024 // 5 MB
     static let maxOpenBuffers: Int = 24
     static let maxRecentlyRead: Int = 30
     static let maxQuickOpenFiles: Int = 20_000
 
     static let followReadsKey = "PCodeInspectorFollowReads"
+    static let markdownReaderModeKey = "PCodeInspectorMarkdownReaderMode"
 
     static let ignoredDirectoryNames: Set<String> = [
         ".git",
@@ -171,6 +234,12 @@ final class PCodeInspectorFilesStore: ObservableObject {
     @Published var followReads: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.followReadsKey) {
         didSet {
             UserDefaults.standard.set(followReads, forKey: Self.followReadsKey)
+        }
+    }
+
+    @Published var markdownReaderMode: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.markdownReaderModeKey) {
+        didSet {
+            UserDefaults.standard.set(markdownReaderMode, forKey: Self.markdownReaderModeKey)
         }
     }
 
