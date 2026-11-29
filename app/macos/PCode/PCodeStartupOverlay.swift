@@ -165,7 +165,7 @@ struct PCodeGyroSpinner: View {
         return (primary, secondary)
     }
 
-    private struct RGB {
+    fileprivate struct RGB {
         let r: Double
         let g: Double
         let b: Double
@@ -365,5 +365,321 @@ struct PCodeGyroSpinner: View {
                 }
             }
         }
+    }
+}
+
+/// Selectable activity-strip spinner styles; clicking the indicator cycles through them.
+enum PCodeActivitySpinnerStyle: String, CaseIterable {
+    case helix = "helix"
+    case shimmerArc = "shimmer+arc"
+    case shimmerDot = "shimmer+dot"
+    case gyro = "gyro"
+
+    var label: String {
+        switch self {
+        case .helix: return "Helix"
+        case .shimmerArc: return "Shimmer + Arc"
+        case .shimmerDot: return "Shimmer + Dot"
+        case .gyro: return "3D Gyro"
+        }
+    }
+
+    func next() -> Self {
+        let all = Self.allCases
+        guard let idx = all.firstIndex(of: self) else { return .helix }
+        return all[(idx + 1) % all.count]
+    }
+}
+
+/// Native horizontal DNA helix matching `kitty_spinner._render_helix` (5 paired
+/// glossy beads waving in depth, Z-sorted per frame).
+struct PCodeHelixSpinner: View {
+    let primary: Color
+    let secondary: Color
+    let isLight: Bool
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+
+    private static let period: Double = 2.3
+
+    private struct Bead {
+        let x: Double
+        let y: Double
+        let z: Double
+        let radius: Double
+        let rgb: PCodeGyroSpinner.RGB
+        let alpha: Double
+        let specular: Double
+        let glow: Double
+    }
+
+    var body: some View {
+        let c1 = PCodeGyroSpinner.RGB(primary, isLight: isLight)
+        let c2 = PCodeGyroSpinner.RGB(secondary, isLight: isLight)
+
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let phase = (t.truncatingRemainder(dividingBy: Self.period) / Self.period) * (2.0 * .pi)
+
+            Canvas { gc, size in
+                let w = Double(size.width)
+                let h = Double(size.height)
+                let scaleY = h * 0.5
+                let cy = h * 0.5
+                let nPairs = 5
+                let padX = max(2.6, scaleY * 0.36)
+                let usableW = max(1.0, w - 2.0 * padX)
+                let ampY = 0.68 * scaleY
+                let phaseStep = 0.78
+
+                var beads: [Bead] = []
+                beads.reserveCapacity(nPairs * 2)
+
+                for k in 0..<nPairs {
+                    let frac = Double(k) / Double(nPairs - 1)
+                    let x = padX + frac * usableW
+                    let phi = phase - Double(k) * phaseStep
+                    let ya = sin(phi) * ampY
+                    let za = cos(phi)
+
+                    for (yOff, z, col) in [(ya, za, c1), (-ya, -za, c2)] {
+                        let depth = 0.5 + 0.5 * z
+                        let rad = (0.17 + 0.145 * depth) * scaleY
+                        let alpha = 0.24 + 0.76 * pow(depth, 1.15)
+                        let spec = 0.45 * pow(depth, 1.4)
+                        let glow = 0.26 * depth
+                        let litCol = col.lit(0.22 * depth, isLight: isLight)
+                        beads.append(Bead(
+                            x: x,
+                            y: cy + yOff,
+                            z: z,
+                            radius: rad,
+                            rgb: litCol,
+                            alpha: alpha,
+                            specular: spec,
+                            glow: glow
+                        ))
+                    }
+                }
+
+                beads.sort { $0.z < $1.z }
+
+                for b in beads {
+                    if b.glow > 0 {
+                        let glowR = b.radius * 1.65
+                        let glowRect = CGRect(
+                            x: b.x - glowR,
+                            y: b.y - glowR,
+                            width: glowR * 2,
+                            height: glowR * 2
+                        )
+                        let grad = Gradient(stops: [
+                            .init(color: b.rgb.color(opacity: b.alpha * b.glow), location: 0),
+                            .init(color: b.rgb.color(opacity: 0), location: 1),
+                        ])
+                        gc.fill(
+                            Path(ellipseIn: glowRect),
+                            with: .radialGradient(
+                                grad,
+                                center: CGPoint(x: b.x, y: b.y),
+                                startRadius: b.radius * 0.35,
+                                endRadius: glowR
+                            )
+                        )
+                    }
+
+                    let rect = CGRect(
+                        x: b.x - b.radius,
+                        y: b.y - b.radius,
+                        width: b.radius * 2,
+                        height: b.radius * 2
+                    )
+                    gc.fill(Path(ellipseIn: rect), with: .color(b.rgb.color(opacity: b.alpha)))
+
+                    if b.specular > 0 && !isLight {
+                        let specR = b.radius * 0.42
+                        let sx = b.x - b.radius * 0.28
+                        let sy = b.y - b.radius * 0.28
+                        let specRect = CGRect(
+                            x: sx - specR,
+                            y: sy - specR,
+                            width: specR * 2,
+                            height: specR * 2
+                        )
+                        gc.fill(
+                            Path(ellipseIn: specRect),
+                            with: .color(Color.white.opacity(b.alpha * b.specular))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Clean 12pt tapered arc spinner for pairing with shimmering phase text.
+struct PCodeMinimalArcSpinner: View {
+    let primary: Color
+    let secondary: Color
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+
+    private static let period: Double = 1.05
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
+            let angle = Angle.radians(frac * 2.0 * .pi)
+
+            Circle()
+                .trim(from: 0.08, to: 0.82)
+                .stroke(
+                    AngularGradient(
+                        gradient: Gradient(stops: [
+                            .init(color: primary.opacity(0.0), location: 0.08),
+                            .init(color: secondary.opacity(0.55), location: 0.45),
+                            .init(color: primary, location: 0.82),
+                        ]),
+                        center: .center
+                    ),
+                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
+                )
+                .padding(1.2)
+                .rotationEffect(angle)
+        }
+    }
+}
+
+/// Calm breathing dot for pairing with shimmering phase text.
+struct PCodeBreathingDotSpinner: View {
+    let primary: Color
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+
+    private static let period: Double = 1.8
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            let phase = (t.truncatingRemainder(dividingBy: Self.period) / Self.period) * (2.0 * .pi)
+            let pulse = 0.5 + 0.5 * sin(phase)
+
+            Canvas { gc, size in
+                let cx = size.width * 0.5
+                let cy = size.height * 0.5
+                let r = 2.4 + 1.1 * pulse
+                let glowR = r * 2.1
+
+                let grad = Gradient(stops: [
+                    .init(color: primary.opacity(0.32 * pulse), location: 0),
+                    .init(color: primary.opacity(0), location: 1),
+                ])
+                gc.fill(
+                    Path(ellipseIn: CGRect(x: cx - glowR, y: cy - glowR, width: glowR * 2, height: glowR * 2)),
+                    with: .radialGradient(grad, center: CGPoint(x: cx, y: cy), startRadius: r * 0.4, endRadius: glowR)
+                )
+
+                gc.fill(
+                    Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)),
+                    with: .color(primary.opacity(0.55 + 0.45 * pulse))
+                )
+            }
+        }
+    }
+}
+
+/// Phase label with an optional sweeping highlight shimmer.
+struct PCodePhaseText: View {
+    let text: String
+    let primary: Color
+    let shimmer: Bool
+    let isLight: Bool
+    @Environment(\.pcodeWindowOnScreen) private var onScreen
+
+    private static let period: Double = 2.1
+
+    private var baseText: some View {
+        Text(text)
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    var body: some View {
+        if shimmer {
+            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
+                // Sweep from -0.35 to 1.35 so the band enters and exits smoothly.
+                let center = -0.35 + frac * 1.7
+                let band = 0.24
+                let highlight: Color = isLight ? primary : .white
+
+                baseText
+                    .foregroundStyle(.primary.opacity(0.52))
+                    .overlay {
+                        GeometryReader { geo in
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: max(0, min(1, center - band))),
+                                    .init(color: highlight.opacity(0.95), location: max(0, min(1, center))),
+                                    .init(color: .clear, location: max(0, min(1, center + band))),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: geo.size.width, height: geo.size.height)
+                        }
+                        .mask(baseText)
+                    }
+            }
+        } else {
+            baseText
+                .foregroundStyle(.primary.opacity(0.82))
+        }
+    }
+}
+
+/// Click-to-cycle activity indicator shown in the status strip while the agent is busy.
+struct PCodeStripActivityIndicator: View {
+    let phase: String
+    let primary: Color
+    let secondary: Color
+    let isLight: Bool
+
+    @AppStorage("pcode.activitySpinnerStyle")
+    private var styleRaw: String = PCodeActivitySpinnerStyle.helix.rawValue
+
+    private var style: PCodeActivitySpinnerStyle {
+        PCodeActivitySpinnerStyle(rawValue: styleRaw) ?? .helix
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch style {
+            case .helix:
+                PCodeHelixSpinner(primary: primary, secondary: secondary, isLight: isLight)
+                    .frame(width: 26, height: 14)
+            case .shimmerArc:
+                PCodeMinimalArcSpinner(primary: primary, secondary: secondary)
+                    .frame(width: 12, height: 12)
+            case .shimmerDot:
+                PCodeBreathingDotSpinner(primary: primary)
+                    .frame(width: 12, height: 12)
+            case .gyro:
+                PCodeGyroSpinner(primary: primary, secondary: secondary, isLight: isLight, compact: true)
+                    .frame(width: 14, height: 14)
+            }
+
+            PCodePhaseText(
+                text: phase.isEmpty ? "Working" : phase,
+                primary: primary,
+                shimmer: style == .shimmerArc || style == .shimmerDot,
+                isLight: isLight
+            )
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            styleRaw = style.next().rawValue
+        }
+        .help("\(style.label) — click to switch spinner style")
     }
 }

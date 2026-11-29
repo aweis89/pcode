@@ -916,18 +916,12 @@ private struct PCodeNativeActivityStrip: View {
             if status.busy || status.starting {
                 let colors = PCodeGyroSpinner.paletteColors(for: ghostty.config)
                 HStack(spacing: 6) {
-                    PCodeGyroSpinner(
+                    PCodeStripActivityIndicator(
+                        phase: status.phase,
                         primary: colors.primary,
                         secondary: colors.secondary,
-                        isLight: stripColorScheme == .light,
-                        compact: true
+                        isLight: stripColorScheme == .light
                     )
-                    .frame(width: 14, height: 14)
-                    Text(status.phase.isEmpty ? "Working" : status.phase)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.82))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
                     if let startedAt {
                         if onScreen {
                             TimelineView(.periodic(from: startedAt, by: 1)) { context in
