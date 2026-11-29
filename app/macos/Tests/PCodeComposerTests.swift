@@ -603,4 +603,104 @@ struct PCodeComposerTests {
     @Test func nextThreadKeyIsCtrlBackslash() {
         #expect(action(42, "\\", .control) == .nextThread)
     }
+
+    // MARK: Blank pane
+
+    @Test func newPaneWithNothingSentIsBlank() {
+        #expect(PCodeBlankPane.isBlank(PCodeBlankPane.Inputs()))
+    }
+
+    @Test func anythingSentOrShownMakesAPaneNotBlank() {
+        var resumed = PCodeBlankPane.Inputs()
+        resumed.openedAsNew = false
+        var withSession = PCodeBlankPane.Inputs()
+        withSession.hasSessionID = true
+        var sent = PCodeBlankPane.Inputs()
+        sent.hasSentInput = true
+        var queued = PCodeBlankPane.Inputs()
+        queued.queuedCount = 1
+        var running = PCodeBlankPane.Inputs()
+        running.turnRunning = true
+        var withRows = PCodeBlankPane.Inputs()
+        withRows.transcriptEmpty = false
+        for inputs in [resumed, withSession, sent, queued, running, withRows] {
+            #expect(!PCodeBlankPane.isBlank(inputs))
+        }
+    }
+
+    @Test func blankIsStickyFalse() {
+        // A message sent while the host boots: no session id yet, then the queue
+        // drains before the host reports one. The pane stays not blank throughout.
+        let idle = PCodeBlankPane.Inputs()
+        #expect(!PCodeBlankPane.isBlank(idle, wasBlank: false))
+        var afterSend = idle
+        afterSend.hasSentInput = true
+        let blank = PCodeBlankPane.isBlank(afterSend, wasBlank: true)
+        #expect(!blank)
+        #expect(!PCodeBlankPane.isBlank(idle, wasBlank: blank))
+    }
+
+    @Test func draftNeedsNonWhitespaceText() {
+        #expect(!PCodeBlankPane.hasDraft(""))
+        #expect(!PCodeBlankPane.hasDraft("  \n\t "))
+        #expect(PCodeBlankPane.hasDraft(" fix it "))
+        #expect(PCodeBlankPane.hasDraft("~/Library/pastes/shot.png"))
+    }
+
+    @Test func draftTitleIsTheFirstNonEmptyLineTrimmed() {
+        #expect(PCodeBlankPane.draftTitle("") == nil)
+        #expect(PCodeBlankPane.draftTitle(" \n  \n") == nil)
+        #expect(PCodeBlankPane.draftTitle("  fix the build  \nthen the tests") == "fix the build")
+        #expect(PCodeBlankPane.draftTitle("\n\n  second line first\n") == "second line first")
+        #expect(PCodeBlankPane.rowTitle(draftTitle: nil) == "New session")
+        #expect(PCodeBlankPane.rowTitle(draftTitle: "") == "New session")
+        #expect(PCodeBlankPane.rowTitle(draftTitle: "fix the build") == "fix the build")
+    }
+
+    @Test func parsesBranchFromHEAD() {
+        #expect(PCodeGitHead.branch(fromHEAD: "ref: refs/heads/master\n") == "master")
+        #expect(PCodeGitHead.branch(fromHEAD: "ref: refs/heads/feature/blank-pane") == "feature/blank-pane")
+        #expect(PCodeGitHead.branch(fromHEAD: "0123456789abcdef0123456789abcdef01234567\n") == "0123456")
+        #expect(PCodeGitHead.branch(fromHEAD: "") == nil)
+        #expect(PCodeGitHead.branch(fromHEAD: "ref: refs/heads/") == nil)
+        #expect(PCodeGitHead.branch(fromHEAD: "not a head") == nil)
+    }
+
+    @Test func followsAWorktreesDotGitFile() throws {
+        #expect(PCodeGitHead.gitDir(fromDotGitFile: "gitdir: /repo/.git/worktrees/wt\n", base: "/repo/.worktrees/wt")
+            == "/repo/.git/worktrees/wt")
+        #expect(PCodeGitHead.gitDir(fromDotGitFile: "gitdir: ../.git/modules/sub", base: "/repo/sub")
+            == "/repo/.git/modules/sub")
+        #expect(PCodeGitHead.gitDir(fromDotGitFile: "nonsense", base: "/repo") == nil)
+
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-githead-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let gitDir = root.appendingPathComponent("main/.git/worktrees/wt")
+        try fm.createDirectory(at: gitDir, withIntermediateDirectories: true)
+        try "ref: refs/heads/main\n".write(
+            to: root.appendingPathComponent("main/.git/HEAD"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/wt-branch\n".write(
+            to: gitDir.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        let worktree = root.appendingPathComponent("wt")
+        let nested = worktree.appendingPathComponent("src/deep")
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try "gitdir: \(gitDir.path)\n".write(
+            to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+
+        #expect(PCodeGitHead.branch(in: root.appendingPathComponent("main").path) == "main")
+        #expect(PCodeGitHead.branch(in: nested.path) == "wt-branch")
+        let outside = root.appendingPathComponent("plain")
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        // The temp directory isn't in a repository, so nothing above it answers either.
+        #expect(PCodeGitHead.branch(in: outside.path) == nil)
+    }
+
+    @Test func identityDetailShowsBranchAndWorktreeOnce() {
+        #expect(PCodeBlankPane.identityDetail(branch: nil, worktree: nil) == nil)
+        #expect(PCodeBlankPane.identityDetail(branch: "master", worktree: nil) == "master")
+        #expect(PCodeBlankPane.identityDetail(branch: nil, worktree: "wt") == "wt")
+        #expect(PCodeBlankPane.identityDetail(branch: "wt", worktree: "wt") == "wt")
+        #expect(PCodeBlankPane.identityDetail(branch: "fix/x", worktree: "wt") == "fix/x · wt")
+    }
 }

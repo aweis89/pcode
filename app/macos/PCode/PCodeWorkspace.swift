@@ -874,6 +874,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let projectPath: String
     /// Whether this pane was opened to resume an existing saved session.
     let resuming: Bool
+    /// A new native session nothing has been sent from yet (`PCodeBlankPane`): it shows
+    /// the empty-pane block and is listed as a draft. Once false, it stays false.
+    /// Always false in a terminal pane.
+    @Published private(set) var isBlank = false
+    private var blankSubscription: AnyCancellable?
+    /// Called when `isBlank` turns false, so the sidebar regroups the row.
+    var onBlankEnded: (() -> Void)?
     /// The session pcode reports (`pcode;session;<id>`), once it has.
     @Published var sessionID: String?
     /// The saved label of the session this pane was opened to resume, so the
@@ -1050,6 +1057,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// ready at once, since its composer takes typing from the first frame.
     private func observeComposer(_ composer: PCodeComposerSession) {
         isReady = true
+        observeBlank(composer)
         titleSubscription = composer.$state
             .map(\.sessionTitle)
             .removeDuplicates()
@@ -1069,6 +1077,44 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.resolver.setOSCActivity(activity)
                 self.resolve()
             }
+    }
+
+    /// Keep `isBlank` current until it turns false for good. It starts true for a pane
+    /// opened as new, so the first frame already shows it blank.
+    private func observeBlank(_ composer: PCodeComposerSession) {
+        var inputs = PCodeBlankPane.Inputs()
+        inputs.openedAsNew = !resuming
+        inputs.hasSessionID = sessionID != nil
+        isBlank = PCodeBlankPane.isBlank(inputs)
+        guard isBlank else { return }
+        let composerInputs = composer.$hasSentInput
+            .combineLatest(composer.$outbox.map(\.count), composer.$state)
+        blankSubscription = composerInputs
+            .combineLatest($sessionID.map { $0 != nil }, composer.transcript.$hasItems)
+            .map { composerPart, hasSessionID, hasItems -> PCodeBlankPane.Inputs in
+                let (sent, outboxCount, state) = composerPart
+                return PCodeBlankPane.Inputs(
+                    openedAsNew: true,
+                    hasSessionID: hasSessionID,
+                    hasSentInput: sent,
+                    queuedCount: outboxCount + state.queuedPrompts.count,
+                    turnRunning: state.busy || state.promptState == "running",
+                    transcriptEmpty: !hasItems)
+            }
+            .removeDuplicates()
+            .sink { [weak self] inputs in
+                guard let self, self.isBlank else { return }
+                guard !PCodeBlankPane.isBlank(inputs, wasBlank: true) else { return }
+                self.isBlank = false
+                self.onBlankEnded?()
+                // Sticky: nothing can make it blank again, so stop watching.
+                DispatchQueue.main.async { [weak self] in self?.blankSubscription = nil }
+            }
+    }
+
+    /// Whether the composer holds unsent text (a pasted image is named in it).
+    var hasDraft: Bool {
+        PCodeBlankPane.hasDraft(composer?.textView?.string ?? "")
     }
 
     private func observeSurface(_ surface: Ghostty.SurfaceView) {
@@ -1316,6 +1362,12 @@ enum PCodeOpenRow: Identifiable {
         case .dormant(let info): return info.id
         }
     }
+
+    /// A blank pane's row: a draft, not yet a session (`PCodeBlankPane`).
+    var isDraft: Bool {
+        if case .pane(let pane) = self { return pane.isBlank }
+        return false
+    }
 }
 
 /// One folder group in the sidebar: starred sessions float to the top, followed by open panes, detached hosts, and recent saved sessions.
@@ -1378,7 +1430,12 @@ struct PCodeProjectGroup: Identifiable {
     }
 
     var unstarredOpenRows: [PCodeOpenRow] {
-        openRows.filter { $0.sessionID.map(starredSessionIDs.contains) != true }
+        openRows.filter { !$0.isDraft && $0.sessionID.map(starredSessionIDs.contains) != true }
+    }
+
+    /// Blank panes' rows, listed first in the folder.
+    var draftOpenRows: [PCodeOpenRow] {
+        openRows.filter(\.isDraft)
     }
 
     var starredHostedSessions: [PCodeHostedSession] {
@@ -2517,7 +2574,8 @@ final class PCodeWorkspace: ObservableObject {
         starredSessionIDs: Set<String> = [],
         remainingRecentCounts: [String: Int] = [:],
         sortDateForPane: ((PCodeSessionPane) -> Date)? = nil,
-        dormant: [PCodeSessionInfo] = []
+        dormant: [PCodeSessionInfo] = [],
+        isBlankPane: (PCodeSessionPane) -> Bool = { $0.isBlank }
     ) -> [PCodeProjectGroup] {
         let openIDs = Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
         var order: [String] = []
@@ -2558,7 +2616,10 @@ final class PCodeWorkspace: ObservableObject {
             recentByProject[project, default: []].append(info)
         }
         return order.map { path in
+            // A blank pane (a draft, `PCodeBlankPane`) leads its project's open rows.
             let sortedOpen = (openByProject[path] ?? []).sorted { lhs, rhs in
+                let lhsBlank = isBlankPane(lhs)
+                if lhsBlank != isBlankPane(rhs) { return lhsBlank }
                 let lhsStarred = lhs.sessionID.map(starredSessionIDs.contains) == true
                 let rhsStarred = rhs.sessionID.map(starredSessionIDs.contains) == true
                 if lhsStarred != rhsStarred { return lhsStarred }
@@ -2576,7 +2637,13 @@ final class PCodeWorkspace: ObservableObject {
                 case .dormant(let info): return info.createdDate ?? .distantPast
                 }
             }
+            func rowBlank(_ row: PCodeOpenRow) -> Bool {
+                if case .pane(let pane) = row { return isBlankPane(pane) }
+                return false
+            }
             let sortedRows = rows.sorted { lhs, rhs in
+                let lhsBlank = rowBlank(lhs)
+                if lhsBlank != rowBlank(rhs) { return lhsBlank }
                 let lhsStarred = lhs.sessionID.map(starredSessionIDs.contains) == true
                 let rhsStarred = rhs.sessionID.map(starredSessionIDs.contains) == true
                 if lhsStarred != rhsStarred { return lhsStarred }
@@ -2716,6 +2783,12 @@ final class PCodeWorkspace: ObservableObject {
         hiddenFolders.remove(dir)
         collapsedFolders.remove(dir)
         showingDirectoryPicker = false
+        // One blank pane per directory: show the one already waiting instead of stacking another.
+        let candidates = panes.map { PCodeBlankPane.Candidate(directory: $0.directory, isBlank: $0.isBlank) }
+        if let index = PCodeBlankPane.reusableIndex(in: candidates, directory: dir) {
+            select(panes[index])
+            return
+        }
         guard let pane = makePane(args: ["--host"], directory: dir, projectPath: dir, sessionID: nil) else { return }
         adopt(pane)
         panes.insert(pane, at: 0)
@@ -3233,6 +3306,10 @@ final class PCodeWorkspace: ObservableObject {
             // Folder headers always surface live running/failed dots (collapsed or expanded).
             self?.objectWillChange.send()
         }
+        pane.onBlankEnded = { [weak self] in
+            // The draft row becomes a session row, sorted with the others.
+            self?.objectWillChange.send()
+        }
     }
 
     // MARK: Unseen responses
@@ -3287,14 +3364,23 @@ final class PCodeWorkspace: ObservableObject {
 
     func select(_ pane: PCodeSessionPane) {
         peek.dismiss(restoreFocus: false)
+        let previous = selectedPane
         // The composer being left keeps its unsent text as a draft (`drafts.py`).
-        if selected != pane.id { selectedPane?.composer?.saveDrafts() }
+        if selected != pane.id { previous?.composer?.saveDrafts() }
         // Hibernation counts from when a pane was last on screen, the one left included.
         let now = Date()
-        selectedPane?.lastShownAt = now
+        previous?.lastShownAt = now
         pane.lastShownAt = now
         selected = pane.id
         saveSelected()
+        // A new session left untouched goes away rather than lingering in the sidebar.
+        // Selection has already moved, so `close` leaves it alone; and a pane `close`
+        // removed first is no longer `selectedPane` when it selects the next one.
+        if let previous, previous !== pane,
+           PCodeBlankPane.shouldDiscardOnDeselect(
+               isBlank: previous.isBlank, hasDraft: previous.hasDraft, restarting: restarting) {
+            close(previous)
+        }
         if isViewed(pane) { markSeen(pane) }
         syncOcclusion()
         // The pane just hidden keeps its size; the others follow the shown one.
@@ -4057,6 +4143,7 @@ struct PCodeWorkspaceView: View {
         ZStack {
             if let pane = workspace.selectedPane {
                 PCodeSessionPaneView(pane: pane)
+                    .environment(\.pcodeWorkspace, workspace)
                     .id(pane.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -4354,6 +4441,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, OpenMenu: View, DormantM
     @ViewBuilder
     private var rowsContent: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // A new session nothing has been sent from yet leads, as a draft.
+            ForEach(group.draftOpenRows) { row in
+                openRow(row)
+            }
             // Starred sessions always float to the top of their folder.
             ForEach(group.starredOpenRows) { row in
                 openRow(row)
@@ -4897,6 +4988,20 @@ private struct PCodePaneRow<Actions: View>: View {
     @ViewBuilder var actions: () -> Actions
 
     var body: some View {
+        if pane.isBlank, let composer = pane.composer {
+            PCodeDraftPaneRow(
+                draft: composer.draftTitle,
+                worktree: pane.worktreeName,
+                isSelected: isSelected,
+                onSelect: onSelect,
+                onHoverChange: onHoverChange,
+                actions: actions)
+        } else {
+            sessionRow
+        }
+    }
+
+    @ViewBuilder private var sessionRow: some View {
         let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
         let worktree = info?.worktreeName ?? pane.worktreeName
         let responseDate = pane.lastResponseDate(saved: info)
@@ -4915,6 +5020,29 @@ private struct PCodePaneRow<Actions: View>: View {
     }
 }
 
+/// A blank pane's row (`PCodeBlankPane`): a draft, not a session. It is titled with the
+/// draft's first line and has no star, change stats or age.
+private struct PCodeDraftPaneRow<Actions: View>: View {
+    @ObservedObject var draft: PCodeComposerDraftTitle
+    var worktree: String?
+    var isSelected: Bool
+    var onSelect: () -> Void
+    var onHoverChange: ((Bool) -> Void)?
+    var actions: () -> Actions
+
+    var body: some View {
+        PCodeSessionRow(
+            title: PCodeBlankPane.rowTitle(draftTitle: draft.title),
+            subtitle: worktree,
+            activity: .idle,
+            isSelected: isSelected,
+            isDraft: true,
+            onSelect: onSelect,
+            onHoverChange: onHoverChange,
+            actions: actions)
+    }
+}
+
 /// A sidebar row; its actions are a click to select, star button, right-click menu, and hover … button.
 private struct PCodeSessionRow<Actions: View>: View {
     var title: String
@@ -4925,6 +5053,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     var unseen = false
     var isSelected = false
     var isStarred = false
+    /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
+    var isDraft = false
     var changesStore: PCodeSessionChangesStore? = nil
     var onSelect: () -> Void
     var onToggleStar: (() -> Void)? = nil
@@ -4934,10 +5064,19 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            PCodeActivityIndicator(activity: activity, unseen: unseen)
-                .frame(width: 12, height: 12)
+            Group {
+                if isDraft {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    PCodeActivityIndicator(activity: activity, unseen: unseen)
+                }
+            }
+            .frame(width: 12, height: 12)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(isDraft ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }

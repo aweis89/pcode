@@ -399,7 +399,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     private(set) var rawItems: [PCodeTranscriptItem] = []
-    private(set) var items: [PCodeTranscriptItem] = []
+    private(set) var items: [PCodeTranscriptItem] = [] {
+        // No `oldValue`, so element edits stay in place.
+        didSet {
+            if items.isEmpty == reportedHasItems { reportedHasItems.toggle(); onHasItemsChange?(reportedHasItems) }
+        }
+    }
+    /// Whether any row shows, as last reported to `onHasItemsChange`.
+    private(set) var reportedHasItems = false
+    /// Called when the transcript goes from no rows to some, or back.
+    var onHasItemsChange: ((Bool) -> Void)?
     private(set) var layoutEngine = PCodeTranscriptLayoutEngine()
     private(set) var stickyBottom = PCodeStickyBottomState()
     private(set) var selection: PCodeTranscriptSelection?

@@ -603,4 +603,51 @@ struct PCodeSidebarTests {
         let infoWithoutCreated = try makeInfo("s2", workspace: "/tmp/proj", updated: "2026-11-26T21:00:00+00:00")
         #expect(PCodeSessionPane.sortDate(saved: infoWithoutCreated, createdAt: paneOpenedAt) == paneOpenedAt)
     }
+
+    // MARK: Blank panes
+
+    @Test func newSessionReusesTheBlankPaneInTheSameDirectory() {
+        let candidates = [
+            PCodeBlankPane.Candidate(directory: "/tmp/a", isBlank: false),
+            PCodeBlankPane.Candidate(directory: "/tmp/b", isBlank: true),
+            PCodeBlankPane.Candidate(directory: "/tmp/a/", isBlank: true),
+        ]
+        #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/a") == 2)
+        #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/b") == 1)
+        // A pane that has had something sent from it is a session: never reused.
+        #expect(PCodeBlankPane.reusableIndex(in: Array(candidates.prefix(1)), directory: "/tmp/a") == nil)
+        #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/c") == nil)
+        #expect(PCodeBlankPane.reusableIndex(in: [], directory: "/tmp/a") == nil)
+    }
+
+    @Test func onlyAnUntouchedBlankPaneIsDiscardedOnDeselect() {
+        #expect(PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: false, restarting: false))
+        #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: true, restarting: false))
+        #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: false, hasDraft: false, restarting: false))
+        #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: false, restarting: true))
+    }
+
+    @Test func emptyPaneListsTheProjectsNewestClosedSessions() throws {
+        func info(_ id: String, workspace: String, updated: String, turns: Int = 1, project: String? = nil) throws -> PCodeSessionInfo {
+            let projectField = project.map { #","project":"\#($0)""# } ?? ""
+            let json = """
+            {"id":"\(id)","workspace":"\(workspace)","updated":"\(updated)","title":"\(id)","turns":\(turns)\(projectField)}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+        let history = [
+            try info("old", workspace: "/tmp/p", updated: "2026-11-01T00:00:00+00:00"),
+            try info("newest", workspace: "/tmp/p", updated: "2026-11-28T00:00:00+00:00"),
+            try info("open", workspace: "/tmp/p", updated: "2026-11-27T00:00:00+00:00"),
+            try info("other-project", workspace: "/tmp/q", updated: "2026-11-27T00:00:00+00:00"),
+            try info("in-worktree", workspace: "/tmp/p/.worktrees/x", updated: "2026-11-26T00:00:00+00:00", project: "/tmp/p"),
+            try info("empty", workspace: "/tmp/p", updated: "2026-11-28T12:00:00+00:00", turns: 0),
+            try info("mid", workspace: "/tmp/p", updated: "2026-11-20T00:00:00+00:00"),
+            try info("older", workspace: "/tmp/p", updated: "2026-10-01T00:00:00+00:00"),
+        ]
+        let recents = PCodeBlankPane.recentSessions(history, project: "/tmp/p/", openIDs: ["open"])
+        #expect(recents.map(\.id) == ["newest", "in-worktree", "mid", "old"])
+        #expect(PCodeBlankPane.recentSessions(history, project: "/tmp/none", openIDs: []).isEmpty)
+        #expect(PCodeBlankPane.recentSessions(history, project: "/tmp/p", openIDs: [], limit: 1).map(\.id) == ["newest"])
+    }
 }

@@ -84,6 +84,12 @@ final class PCodeComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: PCodeComposerDraftMode = .normal
+    /// The user has sent something from this composer: a prompt, a `!command`, or a
+    /// command queued before the host attached (`PCodeBlankPane`). Never reset.
+    @Published private(set) var hasSentInput = false
+    /// The draft's first line, for a blank pane's sidebar row. Its own object, so typing
+    /// redraws only that row rather than everything observing this session.
+    let draftTitle = PCodeComposerDraftTitle()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
 
@@ -738,7 +744,17 @@ final class PCodeComposerSession: ObservableObject {
         return !command.isEmpty && !command.hasPrefix("!")
     }
 
-    private func send(_ item: Outgoing) {
+    /// `marksSent`: whether this counts as the user sending something (`hasSentInput`).
+    /// A prompt always does; a command only if it waits for the host, since one sent
+    /// to an attached host shows its effect (a turn, transcript rows) on its own.
+    private func send(_ item: Outgoing, marksSent: Bool = true) {
+        let attached = client != nil && connection == .attached
+        if marksSent, !hasSentInput {
+            switch item {
+            case .submit: hasSentInput = true
+            case .command: if !attached { hasSentInput = true }
+            }
+        }
         if let client, connection == .attached {
             if case .submit(let text, _) = item, state.startupPending {
                 // The host holds it as queued until its agent is up; show it as the
@@ -798,13 +814,16 @@ final class PCodeComposerSession: ObservableObject {
     /// Open the native model chooser via the session host's `/model` command.
     func openModelPicker() {
         guard modelPicker == nil else { return }
-        send(.command("/model"))
+        // Opening a picker sends nothing the user wrote: a blank pane stays blank.
+        send(.command("/model"), marksSent: false)
     }
 
     /// Refresh coarse draft indicators only when their values actually change.
     func updateDraftIndicators(for text: String) {
-        let nonEmpty = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let nonEmpty = PCodeBlankPane.hasDraft(text)
         if hasDraft != nonEmpty { hasDraft = nonEmpty }
+        let title = nonEmpty ? PCodeBlankPane.draftTitle(text) : nil
+        if draftTitle.title != title { draftTitle.title = title }
         let mode = PCodeComposerDraftMode.classify(text, catalog: completion.catalog)
         if draftMode != mode { draftMode = mode }
     }
