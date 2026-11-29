@@ -69,8 +69,14 @@ struct PCodeInspectorFilesStoreTests {
         UserDefaults.standard.removeObject(forKey: PCodeInspectorFilesStore.markdownReaderModeKey)
 
         let store = PCodeInspectorFilesStore(sessionDirectory: tempDir.path)
-        #expect(store.markdownReaderMode == false)
-        store.markdownReaderMode = true
+        #expect(store.markdownReaderMode == true)
+        store.markdownReaderMode = false
+        #expect(UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.markdownReaderModeKey) == false)
+
+        let reloadedStore = PCodeInspectorFilesStore(sessionDirectory: tempDir.path)
+        #expect(reloadedStore.markdownReaderMode == false)
+
+        reloadedStore.markdownReaderMode = true
         #expect(UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.markdownReaderModeKey) == true)
 
         let mdBuf = store.openFile(path: "plan.md")

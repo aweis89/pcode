@@ -72,55 +72,6 @@ struct PCodeSourceViewer: View {
         .onChange(of: activeBuffer?.pendingJumpToken) { _ in
             syncJumpIfNeeded()
         }
-        .onChange(of: store.markdownReaderMode) { isReader in
-            if !isReader { syncJumpIfNeeded() }
-        }
-    }
-
-    private var markdownModeToggle: some View {
-        HStack(spacing: 1) {
-            markdownModeButton(
-                title: "Source",
-                isActive: !store.markdownReaderMode
-            ) {
-                store.markdownReaderMode = false
-            }
-            markdownModeButton(
-                title: "Reader",
-                isActive: store.markdownReaderMode
-            ) {
-                store.markdownReaderMode = true
-            }
-        }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
-        )
-        .fixedSize(horizontal: true, vertical: false)
-        .help("Switch between raw Markdown source and formatted Reader view")
-    }
-
-    private func markdownModeButton(
-        title: String,
-        isActive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        .fill(isActive ? Color.primary.opacity(isDark ? 0.16 : 0.11) : Color.clear)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Open File Tabs Strip

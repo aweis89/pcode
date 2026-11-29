@@ -237,7 +237,14 @@ final class PCodeInspectorFilesStore: ObservableObject {
         }
     }
 
-    @Published var markdownReaderMode: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.markdownReaderModeKey) {
+    static func defaultMarkdownReaderMode(defaults: UserDefaults = .standard) -> Bool {
+        if defaults.object(forKey: markdownReaderModeKey) == nil {
+            return true
+        }
+        return defaults.bool(forKey: markdownReaderModeKey)
+    }
+
+    @Published var markdownReaderMode: Bool = PCodeInspectorFilesStore.defaultMarkdownReaderMode() {
         didSet {
             UserDefaults.standard.set(markdownReaderMode, forKey: Self.markdownReaderModeKey)
         }

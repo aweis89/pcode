@@ -246,6 +246,10 @@ struct PCodeInspectorFilesTabView: View {
                     .transition(.opacity)
             }
 
+            if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.isMarkdown, buffer.canEdit {
+                markdownModeToggleButton
+            }
+
             if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.canEdit, buffer.isDirty {
                 Button {
                     _ = filesStore.saveFile(path: buffer.path)
@@ -295,6 +299,34 @@ struct PCodeInspectorFilesTabView: View {
         .padding(.trailing, 8)
         .animation(.easeOut(duration: 0.12), value: viewerMode)
         .animation(.easeOut(duration: 0.12), value: filesStore.activeBuffer?.isDirty)
+        .animation(.easeOut(duration: 0.12), value: filesStore.markdownReaderMode)
+    }
+
+    private var markdownModeToggleButton: some View {
+        let isReader = filesStore.markdownReaderMode
+        return Button {
+            filesStore.markdownReaderMode.toggle()
+        } label: {
+            HStack(spacing: 3.5) {
+                Image(systemName: isReader ? "pencil" : "doc.richtext")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(isReader ? "Edit" : "Reader")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.11 : 0.07))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help(isReader ? "Edit raw Markdown source" : "Show formatted Markdown Reader view")
+        .accessibilityLabel(isReader ? "Edit Markdown source" : "Switch to Markdown Reader")
     }
 
     /// The collapsed list's handle: names what the viewer is on and opens the list under it.
