@@ -708,7 +708,7 @@ struct PCodeNativeSessionPaneContent: View {
                 modeBadge(icon: "terminal", title: "Shell", tint: .orange)
                     .layoutPriority(1)
             } else if draftMode == .command {
-                modeBadge(icon: "command", title: "Command", tint: Color(nsColor: theme.accent))
+                modeBadge(icon: "slash.circle", title: "Command", tint: Color(nsColor: theme.accent))
                     .layoutPriority(1)
             }
 
