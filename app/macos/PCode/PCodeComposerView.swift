@@ -274,6 +274,8 @@ final class PCodeComposerEditorView: NSScrollView {
     /// The text's own height changed (typing, wrapping, a font change).
     var onContentHeightChange: ((CGFloat) -> Void)?
     private var typographySubscription: AnyCancellable?
+    private var lastForeground: NSColor?
+    private var lastAccent: NSColor?
 
     static let horizontalInset: CGFloat = 9
     static let verticalInset: CGFloat = 10
@@ -319,6 +321,9 @@ final class PCodeComposerEditorView: NSScrollView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func applyColors(foreground: NSColor, accent: NSColor) {
+        guard lastForeground != foreground || lastAccent != accent else { return }
+        lastForeground = foreground
+        lastAccent = accent
         textView.textColor = foreground
         textView.insertionPointColor = accent
         textView.placeholderColor = foreground.withAlphaComponent(0.38)
@@ -364,16 +369,19 @@ struct PCodeComposerEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> PCodeComposerEditorView {
         editor.removeFromSuperview()  // Still in the pane view being torn down.
         editor.applyColors(foreground: foreground, accent: accent)
+        let heightBinding = _contentHeight
+        let focusBinding = _isFocused
         editor.onContentHeightChange = { height in
-            guard abs(height - contentHeight) > 0.5 else { return }
-            DispatchQueue.main.async { contentHeight = height }
+            guard abs(height - heightBinding.wrappedValue) > 0.5 else { return }
+            DispatchQueue.main.async { heightBinding.wrappedValue = height }
         }
         editor.textView.onFocusChange = { focused in
-            DispatchQueue.main.async { isFocused = focused }
+            DispatchQueue.main.async { focusBinding.wrappedValue = focused }
         }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak editor] in
+            guard let editor else { return }
             editor.reportHeight()
-            isFocused = editor.textView.window?.firstResponder === editor.textView
+            focusBinding.wrappedValue = editor.textView.window?.firstResponder === editor.textView
         }
         return editor
     }
@@ -437,13 +445,9 @@ struct PCodeNativeSessionPaneContent: View {
         return Color(nsColor: lifted)
     }
 
-    private var draftMode: PCodeComposerDraftMode {
-        PCodeComposerDraftMode.classify(session.draftText, catalog: session.completion.catalog)
-    }
+    private var draftMode: PCodeComposerDraftMode { session.draftMode }
 
-    private var hasDraft: Bool {
-        !session.draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var hasDraft: Bool { session.hasDraft }
 
     private var cardBorderColor: Color {
         switch draftMode {
@@ -536,25 +540,30 @@ struct PCodeNativeSessionPaneContent: View {
                                         .transition(.opacity)
                                 }
                             }
-                            .zIndex(2)
+                            .zIndex(session.tasksShown ? 3 : 1)
                     }
                     composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
                             if interactive {
-                                PCodeComposerCompletionLayer(session: session, completion: session.completion)
+                                PCodeComposerCompletionLayer(
+                                    session: session,
+                                    completion: session.completion,
+                                    maxWidth: cardWidth)
                             }
                         }
-                        .zIndex(1)
+                        .zIndex(2)
                 }
                 .frame(width: cardWidth)
                 .overlay(alignment: .top) {
                     if let toast = session.toast {
                         toastPill(toast)
-                            .offset(y: -34)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .alignmentGuide(.top) { $0[.bottom] + 8 }
+                            .allowsHitTesting(false)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
                 }
-                .padding(.top, 4)
+                .padding(.top, 6)
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
                 .background(ghostty.config.backgroundColor)
@@ -586,10 +595,11 @@ struct PCodeNativeSessionPaneContent: View {
                         contentHeight: $contentHeight,
                         isFocused: $isFocused)
                 } else {
-                    Text(session.editor.textView.string.isEmpty ? "Message pcode…" : session.editor.textView.string)
+                    let draft = session.textView?.string ?? ""
+                    Text(draft.isEmpty ? "Message pcode…" : draft)
                         .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                         .foregroundStyle(
-                            session.editor.textView.string.isEmpty
+                            draft.isEmpty
                                 ? ghostty.config.foregroundColor.opacity(0.38)
                                 : ghostty.config.foregroundColor)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -633,7 +643,9 @@ struct PCodeNativeSessionPaneContent: View {
                             .font(.system(size: 10.5, weight: .semibold))
                         Text("File")
                             .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3.5)
@@ -641,6 +653,7 @@ struct PCodeNativeSessionPaneContent: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .layoutPriority(1)
                 .help("Insert a file reference (Cmd+Shift+A)")
             }
 
@@ -680,19 +693,24 @@ struct PCodeNativeSessionPaneContent: View {
 
             if draftMode == .shell {
                 modeBadge(icon: "terminal", title: "Shell", tint: .orange)
+                    .layoutPriority(1)
             } else if draftMode == .command {
                 modeBadge(icon: "command", title: "Command", tint: Color(nsColor: theme.accent))
+                    .layoutPriority(1)
             }
 
             Spacer(minLength: 8)
 
             if !activeContext.isEmpty {
                 contextMeter(text: activeContext, ratio: contextRatio)
+                    .layoutPriority(1)
             }
 
             sendModeButton(status: status)
+                .layoutPriority(1)
 
             actionButton
+                .layoutPriority(1)
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 7)
@@ -705,7 +723,9 @@ struct PCodeNativeSessionPaneContent: View {
                 .font(.system(size: 9.5, weight: .semibold))
             Text(title)
                 .font(.system(size: 10.5, weight: .semibold))
+                .lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(tint.opacity(0.95))
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -913,8 +933,9 @@ private struct PCodeNativeActivityStrip: View {
                 .layoutPriority(1)
             }
 
-            if !tasks.isEmpty, let tasksShown {
-                PCodeTaskStripSummary(items: tasks, isPresented: tasksShown)
+            if !tasks.isEmpty {
+                PCodeTaskStripSummary(items: tasks, isPresented: tasksShown ?? .constant(false))
+                    .allowsHitTesting(tasksShown != nil)
                     .layoutPriority(0.5)
             }
 
@@ -964,6 +985,7 @@ private struct PCodeComposerCompletionLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let session: PCodeComposerSession
     @ObservedObject var completion: PCodeComposerCompletion
+    let maxWidth: CGFloat
     @ObservedObject private var typography = PCodeTypography.shared
 
     var body: some View {
@@ -972,9 +994,11 @@ private struct PCodeComposerCompletionLayer: View {
             let theme = PCodePickTheme(base: PCodePickTheme.Base(ghostty.config), style: nil, fonts: fonts)
             let rowHeight = ceil(NSLayoutManager().defaultLineHeight(for: fonts.regular)) + 2 * PCodeCompletionLayer.rowPadding
             let size = Self.size(completion.rows, advance: fonts.advance, rowHeight: rowHeight)
+            let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
             // The card's text starts at its own inset; the list's text lines up with the word.
-            let x = max(0, (session.menuAnchorX() ?? 0)
-                - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding)
+            let rawX = (session.menuAnchorX() ?? 0)
+                - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
+            let x = min(max(0, rawX), max(0, maxWidth - width))
             PCodeCompletionList(
                 rows: completion.rows.map { ($0.display, $0.meta) },
                 selected: completion.selected,
@@ -982,7 +1006,7 @@ private struct PCodeComposerCompletionLayer: View {
                 theme: theme,
                 rowHeight: rowHeight,
                 onAccept: { session.takeRow($0) })
-                .frame(width: size.width, height: size.height)
+                .frame(width: width, height: size.height)
                 .background(ghostty.config.backgroundColor)
                 .clipShape(RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius))
                 .overlay(

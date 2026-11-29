@@ -10,7 +10,7 @@ extension PCodeComposerSession {
         textView.isMenuOpen = { [weak self] in self?.completion.isOpen ?? false }
         textView.onTextChange = { [weak self] text, caret in
             guard let self else { return }
-            if self.draftText != text { self.draftText = text }
+            self.updateDraftIndicators(for: text)
             guard !self.settingText else { return }
             self.completion.update(text: text, caret: caret.location)
         }
@@ -113,6 +113,7 @@ extension PCodeComposerSession {
         guard let snapshot = PCodeCommandCatalog.Snapshot(sessionState: session) else { return }
         if snapshot != completion.catalog.snapshot {
             completion.catalog = PCodeCommandCatalog(snapshot: snapshot)
+            if let text = textView?.string { updateDraftIndicators(for: text) }
             let store = catalogStore
             let workspace = (session["workspace"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? directory
             DispatchQueue.global(qos: .utility).async { store.save(snapshot, workspace: workspace) }

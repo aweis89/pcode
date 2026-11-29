@@ -77,8 +77,9 @@ final class PCodeComposerSession: ObservableObject {
     /// The host this pane talks to, once spawned or found.
     @Published private(set) var hostID: String?
     @Published private(set) var toast: String?
-    /// Current draft text in the editor, mirrored for reactive composer toolbar state.
-    @Published var draftText = ""
+    /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
+    @Published private(set) var hasDraft = false
+    @Published private(set) var draftMode: PCodeComposerDraftMode = .normal
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
 
@@ -771,6 +772,14 @@ final class PCodeComposerSession: ObservableObject {
     /// Open the native model chooser via the session host's `/model` command.
     func openModelPicker() {
         send(.command("/model"))
+    }
+
+    /// Refresh coarse draft indicators only when their values actually change.
+    func updateDraftIndicators(for text: String) {
+        let nonEmpty = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasDraft != nonEmpty { hasDraft = nonEmpty }
+        let mode = PCodeComposerDraftMode.classify(text, catalog: completion.catalog)
+        if draftMode != mode { draftMode = mode }
     }
 
     // MARK: Status strip
