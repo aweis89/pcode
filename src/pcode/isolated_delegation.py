@@ -578,7 +578,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 with anyio.move_on_after(NOTIFY_SECONDS, shield=True):
                     await notify(handle, ctx, status=handle.status, tokens=handle.tokens)
         result = labelled(handle, result)
-        if unread and isinstance(result, str):
+        if unread:
             result += (
                 f"\n\n[pcode] {unread} message(s) sent with manage_worker arrived after the "
                 "worker's last step and were not read."

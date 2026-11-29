@@ -832,7 +832,46 @@ def test_labelled_formats_shared_and_isolated_results_as_markdown_with_frontmatt
     )
     assert report_text(isolated_out) == "### Findings\n- Fixed bug"
 
-    # Non-frontmatter text (e.g. horizontal rule or raw JSON) is left untouched.
+    # Non-frontmatter text (e.g. horizontal rule, URLs, or raw JSON) is left untouched.
     assert parse_frontmatter('{"worker_id": "w1"}') is None
     assert parse_frontmatter("---\nNot a key value line\n---\nBody") is None
+    assert parse_frontmatter("---\nhttps://example.com\n---\nBody") is None
+    assert parse_frontmatter("---\n  worker_id: w1\n---\nBody") is None
     assert labelled(shared, "") == "---\nworker_id: w1\nworkspace_mode: shared\n---"
+
+    # Unlabelled worker output that itself starts with YAML frontmatter is preserved by report_text.
+    doc_with_frontmatter = "---\ntitle: My Skill\n---\n\nBody text\n"
+    assert report_text(doc_with_frontmatter) == doc_with_frontmatter
+    assert report_text(labelled(shared, doc_with_frontmatter)) == doc_with_frontmatter
+
+    # CRLF and trailing newlines in body survive round-trip.
+    crlf = "---\r\nworker_id: w1\r\nworkspace_mode: shared\r\n---\r\n\r\nHello\n"
+    assert parse_frontmatter(crlf) == (
+        {"worker_id": "w1", "workspace_mode": "shared"},
+        "Hello\n",
+    )
+
+    # YAML scalar quoting edge cases round-trip cleanly.
+    tricky = labelled(
+        isolated,
+        {
+            "workspace_mode": "isolated",
+            "empty": "",
+            "padded": " lead ",
+            "reserved": "true",
+            "trailing_colon": "foo:",
+            "hash": "a #comment",
+            "multiline": "a\nb",
+            "unicode_nl": "a\u2028b",
+            "summary": "Done",
+        },
+    )
+    tricky_fields, tricky_body = parse_frontmatter(tricky)
+    assert tricky_body == "Done"
+    assert tricky_fields["empty"] == ""
+    assert tricky_fields["padded"] == " lead "
+    assert tricky_fields["reserved"] == "true"
+    assert tricky_fields["trailing_colon"] == "foo:"
+    assert tricky_fields["hash"] == "a #comment"
+    assert tricky_fields["multiline"] == "a\nb"
+    assert tricky_fields["unicode_nl"] == "a\u2028b"

@@ -482,6 +482,15 @@ struct PCodeInspectorTabsTests {
         #expect(PCodeAgentReportResolver.stripWorkerHeader(legacyJSON) == legacyJSON)
         let horizontalRule = "---\nNot key value\n---\nBody"
         #expect(PCodeAgentReportResolver.stripWorkerHeader(horizontalRule) == horizontalRule)
+        let urlBetweenRules = "---\nhttps://example.com\n---\nBody"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(urlBetweenRules) == urlBetweenRules)
+        let nonWorkerFrontmatter = "---\ntitle: Skill\n---\n\nBody"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(nonWorkerFrontmatter) == nonWorkerFrontmatter)
+        let crlfReport = "\r\n---\r\nworker_id: w1\r\nworkspace_mode: shared\r\n---\r\n\r\nHello"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(crlfReport) == "Hello")
+        #expect(PCodeAgentReportResolver.stripWorkerHeader("---\nworker_id: w1\n---") == "")
+        let truncatedPreview = "---\nworker_id: w1\n...[500 chars omitted]..."
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(truncatedPreview) == truncatedPreview)
 
         // Progressive line slicing
         let firstSlice = PCodeAgentReportResolver.sliceLines(loaded, lineLimit: 40)

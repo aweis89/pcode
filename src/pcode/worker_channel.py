@@ -612,6 +612,7 @@ def render_brief(
 _YAML_SPECIAL_START = frozenset("\"'[{&*!|>%@`#?-:,")
 _YAML_RESERVED = frozenset({"true", "false", "null", "yes", "no", "on", "off", "~"})
 _FRONTMATTER_SKIP_KEYS = frozenset({"worker_id", "summary", "pid", "process_started"})
+_LINE_BREAKS = frozenset("\n\r\x0b\x0c\x85\u2028\u2029")
 
 
 def _yaml_scalar(value: Any) -> str:
@@ -627,7 +628,8 @@ def _yaml_scalar(value: Any) -> str:
         or text != text.strip()
         or text.lower() in _YAML_RESERVED
         or text[0] in _YAML_SPECIAL_START
-        or any(ch in text for ch in ("\n", "\r"))
+        or text.endswith(":")
+        or any(ch in _LINE_BREAKS for ch in text)
         or ": " in text
         or " #" in text
     ):
@@ -639,19 +641,23 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str] | None:
     """Split a leading `---` YAML frontmatter block into `(fields, body)`, or `None`."""
     if not text.startswith("---\n") and not text.startswith("---\r\n"):
         return None
-    lines = text.splitlines()
+    raw_lines = text.splitlines(keepends=True)
     end = None
-    for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
+    for idx in range(1, len(raw_lines)):
+        if raw_lines[idx].rstrip("\r\n") == "---":
             end = idx
             break
     if end is None or end == 1:
         return None
     fields: dict[str, Any] = {}
-    for line in lines[1:end]:
+    for raw_line in raw_lines[1:end]:
+        line = raw_line.rstrip("\r\n")
         key, sep, raw_value = line.partition(":")
-        key = key.strip()
-        if not sep or not key or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+        if (
+            not sep
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", key)
+            or (raw_value and not raw_value[0].isspace())
+        ):
             return None
         value = raw_value.strip()
         if value == "true":
@@ -668,10 +674,10 @@ def parse_frontmatter(text: str) -> tuple[dict[str, Any], str] | None:
         else:
             parsed = value
         fields[key] = parsed
-    body_lines = lines[end + 1 :]
-    while body_lines and body_lines[0] == "":
-        body_lines.pop(0)
-    return fields, "\n".join(body_lines)
+    body_start = end + 1
+    while body_start < len(raw_lines) and raw_lines[body_start] in ("\n", "\r\n"):
+        body_start += 1
+    return fields, "".join(raw_lines[body_start:])
 
 
 def report_text(result: Any) -> str:
@@ -680,7 +686,7 @@ def report_text(result: Any) -> str:
         return str(result.get("summary") or "")
     text = str(result or "")
     parsed = parse_frontmatter(text)
-    if parsed is not None:
+    if parsed is not None and "worker_id" in parsed[0]:
         return parsed[1]
     return text
 
