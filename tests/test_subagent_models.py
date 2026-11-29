@@ -435,3 +435,90 @@ def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
     # Resolved once, for the menu, and never again under `claude:`.
     assert resolved == ["claude-fable-5-2"]
     assert seen["returned"] == ["[worker w1]\nfrom fable"]
+
+
+def test_unconfigured_delegate_schema_lists_offered_models_and_stays_stable(tmp_path, monkeypatch):
+    """Without /subagents, `delegate_task` suggests `offered_models()` and freezes the schema."""
+    from pcode import models as models_module
+
+    offered = ["claude:claude-opus-5-5", "openai-codex:gpt-6.2-sol"]
+    monkeypatch.setattr(models_module, "offered_models", lambda: list(offered))
+
+    async def child(messages, info):
+        yield "ok"
+
+    monkeypatch.setattr(
+        agent_module,
+        "side_model",
+        fake_side_model({"claude:claude-opus-5-5": FunctionModel(stream_function=child)}),
+    )
+    descriptions: list[str] = []
+
+    async def parent(messages, info):
+        delegate = next(tool for tool in info.function_tools if tool.name == "delegate_task")
+        descriptions.append(delegate.parameters_json_schema["properties"]["model"]["description"])
+        if any(isinstance(p, ToolReturnPart) for m in messages for p in m.parts):
+            yield "done"
+            return
+        # Mutate the live catalog before the next request: the frozen schema must not drift.
+        offered.append("google:gemini-4-neon")
+        yield {
+            0: DeltaToolCall(
+                name="delegate_task",
+                json_args=json.dumps(
+                    {"agent_name": "worker", "task": "Check", "model": "claude:claude-opus-5-5"}
+                ),
+                tool_call_id="call",
+            )
+        }
+
+    runtime = AgentRuntime(
+        Agent(FunctionModel(stream_function=parent), capabilities=[create_coder(tmp_path)])
+    )
+
+    async def run():
+        async for _ in runtime.stream("First turn"):
+            pass
+        async for _ in runtime.stream("Second turn"):
+            pass
+
+    asyncio.run(run())
+    assert len(descriptions) >= 3
+    assert "such as: claude:claude-opus-5-5, openai-codex:gpt-6.2-sol." in descriptions[0]
+    assert "google:gemini-4-neon" not in descriptions[-1]
+    assert len(set(descriptions)) == 1
+
+
+def test_configured_subagents_omit_offered_models_from_delegate_schema(tmp_path, monkeypatch):
+    """When `/subagents` is set, the schema does not override it with `offered_models()`."""
+    from pcode import models as models_module
+
+    monkeypatch.setattr(
+        models_module,
+        "offered_models",
+        lambda: ["claude:claude-opus-5-5", "openai-codex:gpt-6.2-sol"],
+    )
+    monkeypatch.setattr(
+        agent_module,
+        "side_model",
+        fake_side_model({"other:big": FunctionModel(lambda messages, info: None)}),
+    )
+    save_preferences(subagent_models="other:big")
+    seen = {}
+
+    async def parent(messages, info):
+        delegate = next(tool for tool in info.function_tools if tool.name == "delegate_task")
+        seen["description"] = delegate.parameters_json_schema["properties"]["model"]["description"]
+        yield "done"
+
+    runtime = AgentRuntime(
+        Agent(FunctionModel(stream_function=parent), capabilities=[create_coder(tmp_path)])
+    )
+
+    async def run():
+        async for _ in runtime.stream("Hello"):
+            pass
+
+    asyncio.run(run())
+    assert "claude:claude-opus-5-5" not in seen["description"]
+    assert "openai-codex:gpt-6.2-sol" not in seen["description"]

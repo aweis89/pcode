@@ -62,6 +62,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDenied
 
 from pcode.antigravity import PREFIX, unwrap
+from pcode.models import offered_models
 
 SERVER_NAME = "pcode"
 # Core pcode tools exposed whenever the turn's tool manager offers them.
@@ -755,19 +756,6 @@ async def _emit_bridged(ctx: RunContext[Any], event: CustomEvent) -> None:
         return
     with contextlib.suppress(UserError):
         await ctx.emit(event)
-
-
-def offered_models() -> list[str]:
-    """The models offered to sub-agents: the newest of each /model picker family.
-
-    Older versions still work when named; they are just not suggested.
-    """
-    from pcode.models import active_providers, latest_models, model_catalog, model_sort_key
-
-    # Not the picker's recency order: that follows every session's /model, and
-    # a reordered tool description would break the prompt cache.
-    catalog = sorted(model_catalog(active_providers(None)), key=model_sort_key)
-    return latest_models(catalog)
 
 
 def _session_model(ctx: RunContext[Any] | None) -> str:

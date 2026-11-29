@@ -339,3 +339,14 @@ def latest_models(names: list[str], keep: str | None = None) -> list[str]:
             best[family] = candidate
     chosen = {entry[-1] for entry in best.values()} | {keep}
     return [name for name in names if name in chosen]
+
+
+def offered_models() -> list[str]:
+    """The models offered to sub-agents: the newest of each /model picker family.
+
+    Older versions still work when named; they are just not suggested.
+    """
+    # Not the picker's recency order: that follows every session's /model, and
+    # a reordered tool description would break the prompt cache.
+    catalog = sorted(model_catalog(active_providers(None)), key=model_sort_key)
+    return latest_models(catalog)
