@@ -3,7 +3,7 @@ import Testing
 @testable import Ghostty
 
 struct PCodeInspectorBrowserTests {
-    @Test
+    @Test @MainActor
     func tabMetadataAndOpenBrowser() {
         #expect(PCodeInspectorTab.browser.title == "Browser")
         #expect(PCodeInspectorTab.browser.systemImage == "globe")
@@ -16,7 +16,7 @@ struct PCodeInspectorBrowserTests {
         #expect(state.activeTab == .browser)
     }
 
-    @Test
+    @Test @MainActor
     func normalizeURLHandlesLocalhostAndBareDomains() {
         #expect(PCodeInspectorBrowserStore.normalizeURL("localhost:3000")?.absoluteString == "http://localhost:3000")
         #expect(PCodeInspectorBrowserStore.normalizeURL("127.0.0.1:8080/api")?.absoluteString == "http://127.0.0.1:8080/api")
