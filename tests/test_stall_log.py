@@ -378,6 +378,45 @@ def test_a_stop_only_a_later_sigcont_reveals_is_not_part_of_the_stall(scripted_w
     assert [before["stall_ms"], after["stall_ms"]] == [300, 820]
 
 
+@pytest.mark.parametrize("open_at_stop", [False, True])
+def test_a_sample_a_gil_held_stall_delayed_still_counts_when_the_next_wait_holds_the_stop(
+    scripted_watch, open_at_stop
+):
+    """A stall holding the GIL overruns the watcher's wait on its own, and the
+    sample after it is taken before any stop. When the next wait holds the stop
+    and the handler has run by the time the watcher wakes (the usual order), that
+    sample stands: it is the overrun of the wait revealing the stop that matters."""
+    driver = scripted_watch
+    watch = driver.watch
+    watch._due = driver.wall
+
+    def spinning_poll():
+        driver.advance(0.02, cpu=0.02)
+
+    def gil_held_poll():
+        driver.advance(0.15, cpu=0.15)
+
+    def stopped_in_this_wait():
+        driver.advance(0.08, cpu=0.08)  # Waiting on the GIL the loop holds.
+        driver.advance(0.6)  # Stopped: no CPU at all.
+        watch._sigcont(signal.SIGCONT, None)
+        driver.advance(0.01, cpu=0.01)
+        return open_at_stop
+
+    def heartbeat():
+        watch._late = (watch._due, driver.wall - watch._due)
+        watch._due = driver.wall + stall_log.BEAT
+        driver.advance(0.02)
+
+    pre_stop = [*([spinning_poll] * 10), gil_held_poll, stopped_in_this_wait]
+    if open_at_stop:
+        [before] = driver.run(*pre_stop)
+    else:
+        before, after = driver.run(*pre_stop, *([spinning_poll] * 40), heartbeat)
+        assert after["stall_ms"] == 810
+    assert (before["stall_ms"], before["samples"]) == (350, 6)
+
+
 def test_sigcont_handler_chains_to_the_previous_one_until_stopped(tmp_path):
     original = signal.getsignal(signal.SIGCONT)
     seen = []
