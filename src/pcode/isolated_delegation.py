@@ -578,7 +578,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                 with anyio.move_on_after(NOTIFY_SECONDS, shield=True):
                     await notify(handle, ctx, status=handle.status, tokens=handle.tokens)
         result = labelled(handle, result)
-        if unread and isinstance(result, str):
+        if unread:
             result += (
                 f"\n\n[pcode] {unread} message(s) sent with manage_worker arrived after the "
                 "worker's last step and were not read."
@@ -706,9 +706,18 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         finally:
             _outcome.reset(token)
         return {
-            **asdict(record),
             "workspace_mode": "isolated",
-            "verification": "Worker-reported; see summary.",
+            "status": record.status,
+            "task_id": record.task_id,
+            "branch": record.branch,
+            "worktree": record.worktree,
+            "parent": record.parent,
+            "parent_branch": record.parent_branch,
+            "base_commit": record.base_commit,
+            "head_commit": record.head_commit,
+            "dirty": record.dirty,
+            "verification": "Worker-reported; see report below.",
+            "summary": record.summary,
         }
 
     async def _run_delegation(self, ctx, agent_name, sub_agent, **kwargs):

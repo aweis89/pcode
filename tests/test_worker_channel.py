@@ -106,7 +106,7 @@ def test_a_workers_question_reaches_the_parent_and_its_answer_comes_back(tmp_pat
     if not background:
         # The waiting delegate_task moved aside so the parent could answer.
         assert "A worker asked you a question" in question
-    assert "[worker w1]" in seen[-1] and "DONE with B" in seen[-1]
+    assert "worker_id: w1" in seen[-1] and "DONE with B" in seen[-1]
     statuses = [e for e in events if isinstance(e, WorkerStatus)]
     assert any(s.question == "A or B?" and s.fallback == "A" for s in statuses)
     assert any(s.answered is True for s in statuses)
@@ -190,9 +190,9 @@ def test_reports_feed_later_briefs_and_a_finished_worker_can_be_continued(tmp_pa
             yield "REPORT ONE"
 
     run(runtime(tmp_path, parent, child))
-    assert seen[1].startswith("[worker w1]\nREPORT ONE") or "[worker w1]\nREPORT ONE" in seen[1]
-    assert "[worker w1]\nREPORT TWO" in seen[2]
-    assert "[worker w2]\nREPORT THREE" in seen[3]
+    assert "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nREPORT ONE" in seen[1]
+    assert "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nREPORT TWO" in seen[2]
+    assert "---\nworker_id: w2\nworkspace_mode: shared\n---\n\nREPORT THREE" in seen[3]
 
 
 def test_a_background_worker_can_be_stopped(tmp_path):
@@ -575,7 +575,7 @@ def test_a_worker_that_fails_partway_keeps_its_history_and_can_be_resumed(tmp_pa
     events = run(runtime(tmp_path, parent, child))
     failure = next(text for text in seen if "continue_worker='w1'" in text)
     assert "Worker w1 kept its history" in failure
-    assert "[worker w1]\nREPORT RESUMED" in seen[-1]
+    assert "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nREPORT RESUMED" in seen[-1]
     failed = [e for e in events if isinstance(e, WorkerStatus) and e.status == "failed"]
     # The failed run's one answered request still counts.
     assert failed and failed[-1].tokens and failed[-1].tokens > 0
@@ -782,3 +782,96 @@ def test_resume_hint_for_isolated_worker_names_worktree_task_id():
 
     without_task = WorkerHandle(id="w4", call_id="c4", workspace_mode="isolated")
     assert resume_hint(without_task) == ""
+
+
+def test_labelled_formats_shared_and_isolated_results_as_markdown_with_frontmatter():
+    from pcode.worker_channel import WorkerHandle, labelled, parse_frontmatter, report_text
+
+    shared = WorkerHandle(id="w1", call_id="c1", workspace_mode="shared")
+    shared_out = labelled(shared, "## Summary\n\nAll green.")
+    assert shared_out == (
+        "---\nworker_id: w1\nworkspace_mode: shared\n---\n\n## Summary\n\nAll green."
+    )
+    assert parse_frontmatter(shared_out) == (
+        {"worker_id": "w1", "workspace_mode": "shared"},
+        "## Summary\n\nAll green.",
+    )
+    assert report_text(shared_out) == "## Summary\n\nAll green."
+
+    isolated = WorkerHandle(id="w2", call_id="c2", workspace_mode="isolated")
+    isolated_out = labelled(
+        isolated,
+        {
+            "workspace_mode": "isolated",
+            "status": "completed",
+            "task_id": "abc123",
+            "branch": "task-abc123",
+            "worktree": "/tmp/path: with colon",
+            "head_commit": None,
+            "dirty": False,
+            "pid": 99999,
+            "process_started": 12345.6,
+            "summary": "### Findings\n- Fixed bug",
+        },
+    )
+    assert "pid:" not in isolated_out
+    assert "process_started:" not in isolated_out
+    parsed = parse_frontmatter(isolated_out)
+    assert parsed == (
+        {
+            "worker_id": "w2",
+            "workspace_mode": "isolated",
+            "status": "completed",
+            "task_id": "abc123",
+            "branch": "task-abc123",
+            "worktree": "/tmp/path: with colon",
+            "head_commit": None,
+            "dirty": False,
+        },
+        "### Findings\n- Fixed bug",
+    )
+    assert report_text(isolated_out) == "### Findings\n- Fixed bug"
+
+    # Non-frontmatter text (e.g. horizontal rule, URLs, or raw JSON) is left untouched.
+    assert parse_frontmatter('{"worker_id": "w1"}') is None
+    assert parse_frontmatter("---\nNot a key value line\n---\nBody") is None
+    assert parse_frontmatter("---\nhttps://example.com\n---\nBody") is None
+    assert parse_frontmatter("---\n  worker_id: w1\n---\nBody") is None
+    assert labelled(shared, "") == "---\nworker_id: w1\nworkspace_mode: shared\n---"
+
+    # Unlabelled worker output that itself starts with YAML frontmatter is preserved by report_text.
+    doc_with_frontmatter = "---\ntitle: My Skill\n---\n\nBody text\n"
+    assert report_text(doc_with_frontmatter) == doc_with_frontmatter
+    assert report_text(labelled(shared, doc_with_frontmatter)) == doc_with_frontmatter
+
+    # CRLF and trailing newlines in body survive round-trip.
+    crlf = "---\r\nworker_id: w1\r\nworkspace_mode: shared\r\n---\r\n\r\nHello\n"
+    assert parse_frontmatter(crlf) == (
+        {"worker_id": "w1", "workspace_mode": "shared"},
+        "Hello\n",
+    )
+
+    # YAML scalar quoting edge cases round-trip cleanly.
+    tricky = labelled(
+        isolated,
+        {
+            "workspace_mode": "isolated",
+            "empty": "",
+            "padded": " lead ",
+            "reserved": "true",
+            "trailing_colon": "foo:",
+            "hash": "a #comment",
+            "multiline": "a\nb",
+            "unicode_nl": "a\u2028b",
+            "summary": "Done",
+        },
+    )
+    tricky_fields, tricky_body = parse_frontmatter(tricky)
+    assert tricky_body == "Done"
+    assert tricky_fields["empty"] == ""
+    assert tricky_fields["padded"] == " lead "
+    assert tricky_fields["reserved"] == "true"
+    assert tricky_fields["trailing_colon"] == "foo:"
+    assert tricky_fields["hash"] == "a #comment"
+    assert tricky_fields["multiline"] == "a\nb"
+    assert tricky_fields["unicode_nl"] == "a\u2028b"

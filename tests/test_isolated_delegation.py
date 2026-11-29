@@ -4,7 +4,6 @@ import asyncio
 import fcntl
 import json
 import os
-import re
 import signal
 import subprocess
 import threading
@@ -24,6 +23,7 @@ from pcode.live import AgentRuntime
 from pcode.preferences import save_preferences, set_project_root, update_preferences
 from pcode.task_worktrees import TaskWorktrees
 from pcode.task_worktrees import records as task_records
+from pcode.worker_channel import parse_frontmatter
 
 PARENT_ONLY = {"task_worktree"}
 
@@ -66,10 +66,15 @@ def results(messages):
 
 
 def content(part):
-    """A delegate result without its worker label (see test_worker_channel)."""
+    """A delegate result parsed from YAML frontmatter, or JSON/str for other tools."""
     value = part.content
     if isinstance(value, str):
-        value = re.sub(r"^\[worker w\d+\]\n", "", value)
+        parsed = parse_frontmatter(value)
+        if parsed is not None:
+            fields, body = parsed
+            if fields.get("workspace_mode") == "isolated":
+                return {k: v for k, v in fields.items() if k != "worker_id"} | {"summary": body}
+            return body
         try:
             value = json.loads(value)
         except ValueError:
@@ -84,11 +89,12 @@ def assert_artifact(repo, value, status="completed"):
     assert value["workspace_mode"] == "isolated"
     assert value["status"] == status, value
     record = next(r for r in TaskWorktrees(repo).list() if r.task_id == value["task_id"])
-    assert {key: value[key] for key in asdict(record)} == asdict(record)
+    expected = {k: v for k, v in asdict(record).items() if k not in ("pid", "process_started")}
+    assert {key: value[key] for key in expected} == expected
     assert Path(value["parent"]) == repo.resolve()
     assert Path(value["worktree"]).is_dir()
     assert git(Path(value["worktree"]), "branch", "--show-current") == value["branch"]
-    assert value["verification"] == "Worker-reported; see summary."
+    assert value["verification"] == "Worker-reported; see report below."
     return record
 
 

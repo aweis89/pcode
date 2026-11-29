@@ -807,8 +807,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         guard !trimmed.isEmpty else { return nil }
 
         let patterns = [
-            #"^\[?(w\d+(?:\.\d+)?)\]?(?:\s*[·:\-\)]|\s|$)"#,
-            #"(?i)\bworker(?:_id|\s+id)?\s*[:=#]?\s*(w\d+(?:\.\d+)?)\b"#,
+            #"^\[?(w\d+(?:\.\d+)*)\]?(?:\s*[·:\-\)]|\s|$)"#,
+            #"(?i)\bworker(?:_id|\s+id)?\s*[:=#]?\s*(w\d+(?:\.\d+)*)\b"#,
         ]
         let ns = trimmed as NSString
         let range = NSRange(location: 0, length: ns.length)
@@ -1836,7 +1836,7 @@ private struct PCodeInspectorMarkdownView: View {
     }
 }
 
-/// Cleans model-facing report wrappers (`[Tool output too large ...]` / `[worker wN]`),
+/// Cleans model-facing report wrappers (`[Tool output too large ...]` / YAML frontmatter / `[worker wN]`),
 /// loads full spilled reports from `~/.local/state/pcode/tool-results`, and slices long reports.
 enum PCodeAgentReportResolver {
     struct ParsedSpill: Equatable {
@@ -1887,8 +1887,11 @@ enum PCodeAgentReportResolver {
     }
 
     static func stripWorkerHeader(_ raw: String) -> String {
-        let trimmedLeading = raw.drop(while: { $0 == "\n" || $0 == "\r" })
+        let trimmedLeading = raw.drop(while: \.isNewline)
         let text = String(trimmedLeading)
+        if let stripped = stripFrontmatter(text) {
+            return stripped
+        }
         guard text.hasPrefix("[worker ") else { return raw }
         let pattern = #"^\[worker\s+w\d+(?:\.\d+)*\]\r?\n?"#
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return raw }
@@ -1896,6 +1899,46 @@ enum PCodeAgentReportResolver {
         let range = NSRange(location: 0, length: ns.length)
         guard let match = regex.firstMatch(in: text, options: [], range: range) else { return raw }
         return ns.substring(from: match.range.upperBound)
+    }
+
+    private static let frontmatterKeyRegex = try? NSRegularExpression(pattern: #"^[A-Za-z0-9_-]+:(?:\s|$)"#)
+
+    /// Strips a leading worker YAML frontmatter block (`---\nworker_id: ...\n---\n\n`) and returns
+    /// the Markdown body, or `nil` if the text does not start with valid worker frontmatter.
+    private static func stripFrontmatter(_ text: String) -> String? {
+        guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n") else { return nil }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.count >= 3 else { return nil }
+        var closingIndex: Int?
+        for idx in 1..<lines.count {
+            if lines[idx] == "---" {
+                closingIndex = idx
+                break
+            }
+        }
+        guard let end = closingIndex, end > 1 else { return nil }
+        guard let keyRegex = frontmatterKeyRegex else { return nil }
+        var hasWorkerID = false
+        for idx in 1..<end {
+            let line = String(lines[idx])
+            let ns = line as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            guard keyRegex.firstMatch(in: line, options: [], range: range) != nil else {
+                return nil
+            }
+            if line.hasPrefix("worker_id:") {
+                hasWorkerID = true
+            }
+        }
+        guard hasWorkerID else { return nil }
+        var bodyStart = end + 1
+        while bodyStart < lines.count && lines[bodyStart].isEmpty {
+            bodyStart += 1
+        }
+        if bodyStart >= lines.count {
+            return ""
+        }
+        return lines[bodyStart...].joined(separator: "\n")
     }
 
     static let maxSpillBytes = 4 * 1024 * 1024

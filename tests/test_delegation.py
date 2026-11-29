@@ -89,7 +89,7 @@ def test_real_parallel_children_are_correlated_streamed_and_inspectable(tmp_path
         parents = [e for e in events if isinstance(e, ToolSummary) and e.name == "delegate_task"]
         assert len(parents) == 2
         assert all(e.outcome == "ok" and not e.failed and "Completed" in e.detail for e in parents)
-        assert all(e.result.endswith("]\nPRIVATE CHILD ANSWER") for e in parents)
+        assert all(e.result.endswith("---\n\nPRIVATE CHILD ANSWER") for e in parents)
         assert {
             e.activity for e in events if isinstance(e, ToolStarted) and e.name == "delegate_task"
         } >= {"Waiting for model", "Responding", "Working"}
@@ -157,7 +157,9 @@ def test_a_dropped_child_request_is_resent_without_rerunning_its_tools(tmp_path,
         events = [e async for e in worker_runtime(tmp_path, child).stream("Explore")]
         ended = delegations(events)
         assert ended["parent-0"].outcome == "ok"
-        assert ended["parent-0"].result == "[worker w1]\nChild answer"
+        assert ended["parent-0"].result == (
+            "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nChild answer"
+        )
         reads = [e for e in events if isinstance(e, ToolSummary) and e.name == "read_file"]
         assert len(reads) == 1
         assert "Reconnecting 1/3" in {
@@ -1251,7 +1253,9 @@ def test_resumable_agent_resets_retry_budgets_after_progress(tmp_path, monkeypat
         events = [e async for e in worker_runtime(tmp_path, child).stream("Explore")]
         ended = delegations(events)
         assert ended["parent-0"].outcome == "ok"
-        assert ended["parent-0"].result == "[worker w1]\nChild answer"
+        assert ended["parent-0"].result == (
+            "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nChild answer"
+        )
         activities = {
             e.activity
             for e in events

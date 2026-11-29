@@ -102,7 +102,9 @@ def test_a_delegation_runs_on_the_model_it_picks(tmp_path, monkeypatch):
         for part in message.parts
         if isinstance(part, ToolReturnPart)
     ]
-    assert returned == ["[worker w1]\nfrom the other provider"]
+    assert returned == [
+        "---\nworker_id: w1\nworkspace_mode: shared\n---\n\nfrom the other provider"
+    ]
 
 
 def test_a_worker_without_delegation_resolves_no_models(tmp_path, monkeypatch):
@@ -174,7 +176,9 @@ def test_a_delegation_runs_on_a_model_off_the_menu(tmp_path, monkeypatch):
 
     asyncio.run(run())
     assert "Cannot use nope:z: no credentials" in seen["retry"]
-    assert [r.split("\n", 1)[1] for r in seen["returned"]] == ["second opinion"] * 2
+    from pcode.worker_channel import report_text
+
+    assert [report_text(r) for r in seen["returned"]] == ["second opinion"] * 2
     # A name is resolved once, then reused; a failed one is not remembered.
     assert resolved == ["nope:z", "other:big"]
 
@@ -386,7 +390,7 @@ def test_a_bare_delegation_model_resolves_under_the_sessions_provider(tmp_path, 
 
     asyncio.run(run())
     assert resolved == ["claude:claude-fable-5-2"]
-    assert seen["returned"] == ["[worker w1]\nfrom fable"]
+    assert seen["returned"] == ["---\nworker_id: w1\nworkspace_mode: shared\n---\n\nfrom fable"]
 
 
 def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
@@ -434,7 +438,7 @@ def test_a_bare_menu_key_is_used_as_configured(tmp_path, monkeypatch):
     asyncio.run(run())
     # Resolved once, for the menu, and never again under `claude:`.
     assert resolved == ["claude-fable-5-2"]
-    assert seen["returned"] == ["[worker w1]\nfrom fable"]
+    assert seen["returned"] == ["---\nworker_id: w1\nworkspace_mode: shared\n---\n\nfrom fable"]
 
 
 def test_unconfigured_delegate_schema_lists_offered_models_and_stays_stable(tmp_path, monkeypatch):

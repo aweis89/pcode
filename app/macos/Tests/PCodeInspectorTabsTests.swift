@@ -434,11 +434,26 @@ struct PCodeInspectorTabsTests {
 
         let fullLines = (1...80).map { "Line \($0)" }.joined(separator: "\n")
         let spillFile = runDir.appendingPathComponent("call_abc.0", isDirectory: false)
-        try ("[worker w9]\n" + fullLines).write(to: spillFile, atomically: true, encoding: .utf8)
+        let isolatedFrontmatter = """
+        ---
+        worker_id: w9
+        workspace_mode: isolated
+        status: completed
+        task_id: abc123
+        dirty: false
+        ---
+
+        """
+        try (isolatedFrontmatter + fullLines).write(to: spillFile, atomically: true, encoding: .utf8)
 
         let rawSpilled = """
         [Tool output too large (17,007 chars); stored to handle 'run-123/call_abc.0'. Read it with read_tool_result(handle='run-123/call_abc.0', offset=0, limit=200, from_end=False, pattern=None).]
-        [worker w9]
+        ---
+        worker_id: w9
+        workspace_mode: isolated
+        status: completed
+        ---
+
         Preview only
         """
 
@@ -450,7 +465,7 @@ struct PCodeInspectorTabsTests {
             PCodeAgentReportResolver.loadSpilledReport(handle: parsed.handle, baseDirectory: tempRoot)
         )
         #expect(loaded == fullLines)
-        #expect(!loaded.contains("[worker w9]"))
+        #expect(!loaded.contains("worker_id: w9"))
 
         // Reject path traversal and symlinks
         #expect(PCodeAgentReportResolver.loadSpilledReport(handle: "../etc/passwd", baseDirectory: tempRoot) == nil)
@@ -458,8 +473,24 @@ struct PCodeInspectorTabsTests {
         try FileManager.default.createSymbolicLink(at: symlinkPath, withDestinationURL: spillFile)
         #expect(PCodeAgentReportResolver.loadSpilledReport(handle: "run-123/link.0", baseDirectory: tempRoot) == nil)
 
-        // 3-level nested worker header stripping
+        // Frontmatter stripping (shared + isolated), legacy [worker wN], and raw passthrough
+        let sharedReport = "---\nworker_id: w1.2.3\nworkspace_mode: shared\n---\n\nHello"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(sharedReport) == "Hello")
+        #expect(PCodeInspectorAgentsStore.extractWorkerID(from: sharedReport) == "w1.2.3")
         #expect(PCodeAgentReportResolver.stripWorkerHeader("[worker w1.2.3]\nHello") == "Hello")
+        let legacyJSON = #"{"worker_id": "w1", "summary": "Hello"}"#
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(legacyJSON) == legacyJSON)
+        let horizontalRule = "---\nNot key value\n---\nBody"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(horizontalRule) == horizontalRule)
+        let urlBetweenRules = "---\nhttps://example.com\n---\nBody"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(urlBetweenRules) == urlBetweenRules)
+        let nonWorkerFrontmatter = "---\ntitle: Skill\n---\n\nBody"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(nonWorkerFrontmatter) == nonWorkerFrontmatter)
+        let crlfReport = "\r\n---\r\nworker_id: w1\r\nworkspace_mode: shared\r\n---\r\n\r\nHello"
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(crlfReport) == "Hello")
+        #expect(PCodeAgentReportResolver.stripWorkerHeader("---\nworker_id: w1\n---") == "")
+        let truncatedPreview = "---\nworker_id: w1\n...[500 chars omitted]..."
+        #expect(PCodeAgentReportResolver.stripWorkerHeader(truncatedPreview) == truncatedPreview)
 
         // Progressive line slicing
         let firstSlice = PCodeAgentReportResolver.sliceLines(loaded, lineLimit: 40)
