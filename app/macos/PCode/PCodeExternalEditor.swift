@@ -306,6 +306,49 @@ enum PCodeExternalEditor {
         return FileLinkTarget(path: path, line: line)
     }
 
+    struct InspectorFileLinkTarget: Equatable {
+        let path: String
+        let startLine: Int?
+        let endLine: Int?
+    }
+
+    private static let lineRangeFragmentRegex = try! NSRegularExpression(
+        pattern: #"^L(\d+)(?:C\d+)?-L?(\d+)(?:C\d+)?$"#,
+        options: [.caseInsensitive]
+    )
+
+    /// Decodes a local `file://` URL for opening in the Inspector Files editor, preserving
+    /// both start and end line numbers from `#L10-L25` fragments when present.
+    static func inspectorFileTarget(
+        for url: URL,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> InspectorFileLinkTarget? {
+        guard let target = fileTarget(for: url, fileExists: fileExists) else { return nil }
+        var endLine: Int? = target.line
+        if let fragment = url.fragment {
+            let nsFrag = fragment as NSString
+            let fullRange = NSRange(location: 0, length: nsFrag.length)
+            if let match = lineRangeFragmentRegex.firstMatch(in: fragment, range: fullRange),
+               match.numberOfRanges >= 3,
+               let start = Int(nsFrag.substring(with: match.range(at: 1))),
+               let end = Int(nsFrag.substring(with: match.range(at: 2))),
+               start >= 1, end >= start
+            {
+                endLine = end
+            }
+        }
+        return InspectorFileLinkTarget(path: target.path, startLine: target.line, endLine: endLine)
+    }
+
+    /// Returns `true` if `path` exists as a regular text file suitable for the sidebar Files editor.
+    static func canOpenInInspectorFiles(atPath path: String) -> Bool {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir),
+              !isDir.boolValue
+        else { return false }
+        return isLikelyTextFile(atPath: path)
+    }
+
     private static func parseLineFragment(_ fragment: String) -> Int? {
         let nsFrag = fragment as NSString
         let fullRange = NSRange(location: 0, length: nsFrag.length)

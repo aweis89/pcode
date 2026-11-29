@@ -17,6 +17,29 @@ struct PCodeReadFileReference: Equatable, Hashable, Sendable {
         }
     }
 
+    static func isWriteFileTool(_ name: String) -> Bool {
+        switch name.lowercased() {
+        case "write_file", "write", "create", "save_file":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Tools whose transcript card detail refers to a workspace file that can be opened
+    /// directly in the Inspector's Files viewer.
+    static func isInspectableFileTool(_ name: String) -> Bool {
+        if isReadFileTool(name) || isWriteFileTool(name) {
+            return true
+        }
+        switch name.lowercased() {
+        case "edit_file", "edit":
+            return true
+        default:
+            return false
+        }
+    }
+
     /// Parses strings such as:
     /// - `src/pcode/app.py`
     /// - `src/pcode/app.py:42`
@@ -88,6 +111,17 @@ struct PCodeOpenFileBuffer: Identifiable, Equatable {
         errorMessage == nil && !isBinary && !isTooLarge
     }
 
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mdx"]
+
+    var isMarkdown: Bool {
+        Self.isMarkdownPath(path)
+    }
+
+    static func isMarkdownPath(_ path: String) -> Bool {
+        let ext = (path as NSString).pathExtension.lowercased()
+        return markdownExtensions.contains(ext)
+    }
+
     /// Best 1-based line to pass to an external editor (`⌘O`).
     var preferredExternalEditorLine: Int? {
         selectedLineRange?.lowerBound ?? highlightedLineRange?.lowerBound ?? pendingJumpLine
@@ -127,6 +161,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
 
     static let showFileTreeKey = "PCodeInspectorShowFileTree"
     static let followReadsKey = "PCodeInspectorFollowReads"
+    static let markdownReaderModeKey = "PCodeInspectorMarkdownReaderMode"
 
     static let ignoredDirectoryNames: Set<String> = [
         ".git",
@@ -178,6 +213,12 @@ final class PCodeInspectorFilesStore: ObservableObject {
     @Published var followReads: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.followReadsKey) {
         didSet {
             UserDefaults.standard.set(followReads, forKey: Self.followReadsKey)
+        }
+    }
+
+    @Published var markdownReaderMode: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.markdownReaderModeKey) {
+        didSet {
+            UserDefaults.standard.set(markdownReaderMode, forKey: Self.markdownReaderModeKey)
         }
     }
 

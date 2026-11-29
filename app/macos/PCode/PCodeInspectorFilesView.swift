@@ -10,6 +10,7 @@ struct PCodeInspectorFilesView: View {
     @ObservedObject var state: PCodeInspectorState
     @ObservedObject var store: PCodeInspectorFilesStore
     let actions: PCodeInspectorActions
+    let typography: PCodeTypographySnapshot
     let codeFont: NSFont
     let surfaceBackground: Color
     let foregroundColor: NSColor
@@ -160,7 +161,9 @@ struct PCodeInspectorFilesView: View {
                         .font(.system(size: 10.5, weight: .medium))
                     Text("⌘P")
                         .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 3)
@@ -185,6 +188,10 @@ struct PCodeInspectorFilesView: View {
             .help(store.followReads ? "Following read_file calls (click to turn off)" : "Auto-follow read_file tool calls")
 
             if let buffer = activeBuffer {
+                if buffer.isMarkdown && buffer.canEdit {
+                    markdownModeToggle
+                }
+
                 Button {
                     referenceActiveFileInComposer()
                 } label: {
@@ -215,6 +222,8 @@ struct PCodeInspectorFilesView: View {
                     } label: {
                         Text("Save")
                             .font(.system(size: 10.5, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .foregroundStyle(buffer.isDirty ? Color.white : Color.secondary)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -231,6 +240,52 @@ struct PCodeInspectorFilesView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
+    }
+
+    private var markdownModeToggle: some View {
+        HStack(spacing: 1) {
+            markdownModeButton(
+                title: "Source",
+                isActive: !store.markdownReaderMode
+            ) {
+                store.markdownReaderMode = false
+            }
+            markdownModeButton(
+                title: "Reader",
+                isActive: store.markdownReaderMode
+            ) {
+                store.markdownReaderMode = true
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Switch between raw Markdown source and formatted Reader view")
+    }
+
+    private func markdownModeButton(
+        title: String,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: isActive ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(isActive ? Color.primary.opacity(isDark ? 0.16 : 0.11) : Color.clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Open File Tabs Strip
@@ -478,6 +533,23 @@ struct PCodeInspectorFilesView: View {
                     message: "File is too large for inline editing (\(ByteCountFormatter.string(fromByteCount: buffer.fileSize, countStyle: .file))).",
                     path: buffer.path
                 )
+            } else if buffer.isMarkdown && store.markdownReaderMode {
+                let currentText = store.openBuffers.first(where: { $0.path == buffer.path })?.text ?? buffer.text
+                PCodeMarkdownReaderView(
+                    markdown: currentText,
+                    typography: typography,
+                    surfaceBackground: surfaceBackground,
+                    foregroundColor: foregroundColor,
+                    isDark: isDark,
+                    onCopyCode: { code in
+                        actions.copyToClipboard(code)
+                    },
+                    onOpenFileLink: { path, startLine, endLine in
+                        actions.openInFilesTab(path, startLine, endLine)
+                    }
+                )
+                .id("reader:\(buffer.path)#\(store.reloadGeneration)")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 let textBinding = Binding<String>(
                     get: { store.openBuffers.first(where: { $0.path == buffer.path })?.text ?? buffer.text },
@@ -518,7 +590,7 @@ struct PCodeInspectorFilesView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
 
-            Text("Pick a file from the directory tree, click any read_file card in the transcript, or press ⌘P to quick-open.")
+            Text("Pick a file from the directory tree, click any file card in the transcript, or press ⌘P to quick-open.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -809,6 +881,296 @@ struct PCodeInspectorFilesView: View {
     private func openActiveFileInExternalEditor() {
         guard let buffer = activeBuffer else { return }
         actions.openInEditor(buffer.path, buffer.preferredExternalEditorLine)
+    }
+}
+
+// MARK: - Markdown Reader View
+
+/// Formatted Markdown reader for `.md` files in the Inspector Files tab, powered by
+/// `PCodeTranscriptMarkdown` (`apple/swift-markdown`) and `PCodePrismSyntaxHighlighter`.
+private struct PCodeMarkdownReaderView: View {
+    let markdown: String
+    let typography: PCodeTypographySnapshot
+    let surfaceBackground: Color
+    let foregroundColor: NSColor
+    let isDark: Bool
+    let onCopyCode: (String) -> Void
+    let onOpenFileLink: (_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void
+
+    private var theme: PCodeTranscriptTheme {
+        PCodeTranscriptTheme.make(
+            background: NSColor(surfaceBackground),
+            foreground: foregroundColor
+        )
+    }
+
+    var body: some View {
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
+        let resolvedTheme = theme
+
+        ScrollView(.vertical) {
+            if blocks.isEmpty {
+                Text("Empty Markdown file")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(20)
+            } else {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                        switch block {
+                        case .prose(let slice, let refDefs):
+                            proseBlockView(
+                                markdown: slice,
+                                referenceDefinitions: refDefs,
+                                theme: resolvedTheme
+                            )
+                        case .codeBlock(let language, let code, let fullCode, let chunkIndex, _):
+                            PCodeMarkdownReaderCodeBlock(
+                                language: language,
+                                code: code,
+                                fullCode: fullCode,
+                                showHeader: chunkIndex == 0,
+                                typography: typography,
+                                foregroundColor: foregroundColor,
+                                isDark: isDark,
+                                onCopy: { onCopyCode(fullCode) }
+                            )
+                        case .table(let table):
+                            PCodeMarkdownReaderTableBlock(
+                                table: table,
+                                typography: typography,
+                                theme: resolvedTheme,
+                                isDark: isDark
+                            )
+                        }
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(surfaceBackground)
+        .environment(\.openURL, OpenURLAction { url in
+            guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
+                return .discarded
+            }
+            if url.scheme?.lowercased() == "file" {
+                if let target = PCodeExternalEditor.inspectorFileTarget(for: url),
+                   PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+                {
+                    onOpenFileLink(target.path, target.startLine, target.endLine)
+                    return .handled
+                }
+                if !PCodeExternalEditor.open(fileURL: url) {
+                    NSSound.beep()
+                }
+                return .handled
+            }
+            return .systemAction
+        })
+    }
+
+    @ViewBuilder
+    private func proseBlockView(
+        markdown: String,
+        referenceDefinitions: String,
+        theme: PCodeTranscriptTheme
+    ) -> some View {
+        let nsAttr = PCodeTranscriptMarkdown.attributedString(
+            forProse: markdown,
+            referenceDefinitions: referenceDefinitions,
+            typography: typography,
+            theme: theme
+        )
+        if let swiftAttr = try? AttributedString(nsAttr, including: \.appKit) {
+            Text(swiftAttr)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            Text(nsAttr.string)
+                .font(.system(size: CGFloat(typography.size)))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct PCodeMarkdownReaderCodeBlock: View {
+    let language: String?
+    let code: String
+    let fullCode: String
+    let showHeader: Bool
+    let typography: PCodeTypographySnapshot
+    let foregroundColor: NSColor
+    let isDark: Bool
+    let onCopy: () -> Void
+
+    @State private var highlighted: AttributedString?
+    @State private var copied = false
+
+    private var codeFont: NSFont {
+        typography.codeNSFont(scale: typography.codeBlockScale)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if showHeader {
+                HStack(spacing: 6) {
+                    Text(language ?? "code")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button {
+                        onCopy()
+                        copied = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            copied = false
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 9.5, weight: .medium))
+                            Text(copied ? "Copied" : "Copy")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(copied ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(isDark ? 0.05 : 0.035))
+
+                Divider().opacity(0.3)
+            }
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                if let highlighted {
+                    Text(highlighted)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .padding(10)
+                } else {
+                    Text(code)
+                        .font(Font(codeFont))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: true)
+                        .padding(10)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.065 : 0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.09), lineWidth: 1)
+        )
+        .task(id: "\(language ?? ""):\(isDark):\(code.hashValue)") {
+            await loadHighlighting()
+        }
+    }
+
+    private func loadHighlighting() async {
+        let normalized = PCodePrismSyntaxHighlighter.normalizeLanguage(language)
+        guard normalized != "plain" else {
+            highlighted = nil
+            return
+        }
+        let palette = PCodeSyntaxPalette.make(isDark: isDark, foreground: foregroundColor)
+        let lh = typography.lineHeight(scale: typography.codeBlockScale)
+        if let cached = PCodePrismSyntaxHighlighter.shared.cachedTokens(code: code, language: language) {
+            let ns = PCodePrismSyntaxHighlighter.attributedString(from: cached, font: codeFont, palette: palette, lineHeight: lh)
+            highlighted = try? AttributedString(ns, including: \.appKit)
+            return
+        }
+        let tokens = await PCodePrismSyntaxHighlighter.shared.tokenize(code: code, language: language)
+        guard !Task.isCancelled else { return }
+        let ns = PCodePrismSyntaxHighlighter.attributedString(from: tokens, font: codeFont, palette: palette, lineHeight: lh)
+        highlighted = try? AttributedString(ns, including: \.appKit)
+    }
+}
+
+private struct PCodeMarkdownReaderTableBlock: View {
+    let table: PCodeMarkdownTable
+    let typography: PCodeTypographySnapshot
+    let theme: PCodeTranscriptTheme
+    let isDark: Bool
+
+    var body: some View {
+        let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
+        if colCount > 0 {
+            ScrollView(.horizontal, showsIndicators: true) {
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+                    if !table.headers.isEmpty {
+                        GridRow {
+                            ForEach(0..<colCount, id: \.self) { col in
+                                let cell = col < table.headers.count ? table.headers[col].markdown : ""
+                                tableCell(cell, isHeader: true, alignment: alignment(for: col))
+                            }
+                        }
+                        .background(Color.primary.opacity(isDark ? 0.08 : 0.055))
+                    }
+
+                    ForEach(Array(table.rows.enumerated()), id: \.offset) { rowIdx, row in
+                        Divider().opacity(0.35)
+                        GridRow {
+                            ForEach(0..<colCount, id: \.self) { col in
+                                let cell = col < row.count ? row[col].markdown : ""
+                                tableCell(cell, isHeader: false, alignment: alignment(for: col))
+                            }
+                        }
+                        .background(
+                            rowIdx.isMultiple(of: 2)
+                                ? Color.clear
+                                : Color.primary.opacity(isDark ? 0.03 : 0.025)
+                        )
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.12 : 0.10), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+        }
+    }
+
+    private func alignment(for col: Int) -> Alignment {
+        guard col < table.alignments.count else { return .leading }
+        switch table.alignments[col] {
+        case .left: return .leading
+        case .center: return .center
+        case .right: return .trailing
+        }
+    }
+
+    @ViewBuilder
+    private func tableCell(_ markdown: String, isHeader: Bool, alignment: Alignment) -> some View {
+        let nsAttr = PCodeTranscriptMarkdown.attributedString(
+            forInlineCell: markdown,
+            typography: typography,
+            theme: theme,
+            scale: 0.92,
+            weight: isHeader ? .semibold : nil
+        )
+        Group {
+            if let swiftAttr = try? AttributedString(nsAttr, including: \.appKit) {
+                Text(swiftAttr)
+            } else {
+                Text(nsAttr.string)
+                    .font(.system(size: CGFloat(typography.size) * 0.92, weight: isHeader ? .semibold : .regular))
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: 320, alignment: alignment)
     }
 }
 

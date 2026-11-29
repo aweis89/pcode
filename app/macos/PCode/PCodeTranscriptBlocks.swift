@@ -1878,7 +1878,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = call.isDelegate
                 ? "Open agent in Inspector"
-                : (PCodeReadFileReference.isReadFileTool(call.name) ? "Open file in Inspector" : "Open command in Inspector")
+                : (PCodeReadFileReference.isInspectableFileTool(call.name) ? "Open file in Inspector" : "Open command in Inspector")
             inspectButton.contentTintColor = theme.secondaryForeground
             cursorX -= inspectWidth
             inspectButton.frame = CGRect(x: max(leftPad, cursorX), y: 3, width: inspectWidth, height: 20)
@@ -2616,6 +2616,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private let pathLabel = NSTextField(labelWithString: "")
     private let statsLabel = NSTextField(labelWithString: "")
     private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
+    private let openFileButton = NSButton()
     private let inspectButton = NSButton()
     private let toggleButton = NSButton()
     private let headerTapButton = NSButton()
@@ -2626,6 +2627,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private var patchToCopy: String = ""
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
+    private var onInspectFile: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsExpanded: Bool = false
 
@@ -2659,6 +2661,13 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         copyButton.target = self
         copyButton.action = #selector(copyPatchPressed)
 
+        openFileButton.isBordered = false
+        openFileButton.title = ""
+        openFileButton.target = self
+        openFileButton.action = #selector(openFilePressed)
+        openFileButton.toolTip = "Open file in Inspector"
+        openFileButton.isHidden = true
+
         inspectButton.isBordered = false
         inspectButton.title = ""
         inspectButton.target = self
@@ -2679,6 +2688,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         headerView.addSubview(pathLabel)
         headerView.addSubview(statsLabel)
         headerView.addSubview(copyButton)
+        headerView.addSubview(openFileButton)
         headerView.addSubview(inspectButton)
         headerView.addSubview(toggleButton)
         addSubview(headerView)
@@ -2715,12 +2725,14 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         layer?.removeAllAnimations()
         scrollView.resetScrollOrigin()
         copyButton.cancelCopiedFlash()
+        openFileButton.isHidden = true
         inspectButton.isHidden = true
         spinnerView.stopAnimating()
         spinnerView.isHidden = true
         iconView.isHidden = false
         onToggle = nil
         onInspect = nil
+        onInspectFile = nil
         bottomCollapseButton.isHidden = true
         bottomDivider.isHidden = true
     }
@@ -2806,12 +2818,14 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         documentView: PCodeTranscriptDocumentView?,
         selectedRange: NSRange?,
         onToggle: @escaping () -> Void,
-        onInspect: (() -> Void)? = nil
+        onInspect: (() -> Void)? = nil,
+        onInspectFile: (() -> Void)? = nil
     ) -> CGFloat {
         scrollView.transcriptDocumentView = documentView
         patchToCopy = payload.patch
         self.onToggle = onToggle
         self.onInspect = onInspect
+        self.onInspectFile = onInspectFile
         lastTheme = theme
 
         let canExpand = !payload.patch.isEmpty
@@ -2885,6 +2899,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
 
         let showBody = canExpand && isExpanded
         let showInspect = onInspect != nil
+        let showOpenFile = onInspectFile != nil
         copyButton.isHidden = !showBody
         if showBody {
             effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -2906,10 +2921,24 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 height: 20)
         }
         let inspectReserve: CGFloat = showInspect ? inspectW + 4 : 0
+        let openFileW: CGFloat = showOpenFile ? 20 : 0
+        openFileButton.isHidden = !showOpenFile
+        if showOpenFile {
+            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+            openFileButton.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: "Open file in Inspector")?
+                .withSymbolConfiguration(symCfg)
+            openFileButton.contentTintColor = theme.secondaryForeground
+            openFileButton.frame = CGRect(
+                x: max(padX, width - toggleReserve - inspectReserve - openFileW - 2),
+                y: floor((Self.headerHeight - 20) * 0.5),
+                width: openFileW,
+                height: 20)
+        }
+        let openFileReserve: CGFloat = showOpenFile ? openFileW + 4 : 0
         let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
         if showBody {
             copyButton.frame = CGRect(
-                x: max(padX, width - toggleReserve - inspectReserve - copyW - 4),
+                x: max(padX, width - toggleReserve - inspectReserve - openFileReserve - copyW - 4),
                 y: floor((Self.headerHeight - 20) * 0.5),
                 width: copyW,
                 height: 20)
@@ -2924,7 +2953,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             height: toolLabel.frame.height)
 
         let statsW = statsLabel.frame.width
-        let rightReserve = toggleReserve + inspectReserve + (showBody ? copyW + 8 : 0)
+        let rightReserve = toggleReserve + inspectReserve + openFileReserve + (showBody ? copyW + 8 : 0)
         let pathX = toolLabel.frame.maxX + 8
         let pathMaxW = max(40, width - pathX - statsW - rightReserve - 12)
         pathLabel.frame = CGRect(
@@ -3002,6 +3031,10 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             dividerLayer.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.10).cgColor
             bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
         }
+    }
+
+    @objc private func openFilePressed() {
+        onInspectFile?()
     }
 
     @objc private func inspectPressed() {

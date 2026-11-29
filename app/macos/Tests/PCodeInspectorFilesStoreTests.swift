@@ -21,6 +21,81 @@ struct PCodeInspectorFilesStoreTests {
         #expect(PCodeReadFileReference.isReadFileTool("read_file"))
         #expect(PCodeReadFileReference.isReadFileTool("view_file"))
         #expect(!PCodeReadFileReference.isReadFileTool("edit_file"))
+        #expect(!PCodeReadFileReference.isReadFileTool("write_file"))
+
+        #expect(PCodeReadFileReference.isWriteFileTool("write_file"))
+        #expect(PCodeReadFileReference.isWriteFileTool("write"))
+        #expect(PCodeReadFileReference.isWriteFileTool("create"))
+        #expect(PCodeReadFileReference.isWriteFileTool("save_file"))
+        #expect(!PCodeReadFileReference.isWriteFileTool("read_file"))
+
+        #expect(PCodeReadFileReference.isInspectableFileTool("read_file"))
+        #expect(PCodeReadFileReference.isInspectableFileTool("write_file"))
+        #expect(PCodeReadFileReference.isInspectableFileTool("edit_file"))
+        #expect(!PCodeReadFileReference.isInspectableFileTool("shell"))
+    }
+
+    @Test @MainActor func markdownDetectionAndReaderModeToggle() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("pcode-files-md-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        #expect(PCodeOpenFileBuffer.isMarkdownPath("README.md"))
+        #expect(PCodeOpenFileBuffer.isMarkdownPath("/tmp/notes.MARKDOWN"))
+        #expect(PCodeOpenFileBuffer.isMarkdownPath("docs/guide.mdx"))
+        #expect(!PCodeOpenFileBuffer.isMarkdownPath("src/app.swift"))
+
+        let mdURL = tempDir.appendingPathComponent("plan.md")
+        let swiftURL = tempDir.appendingPathComponent("main.swift")
+        try "# Heading\n\nBody text\n".write(to: mdURL, atomically: true, encoding: .utf8)
+        try "let x = 1\n".write(to: swiftURL, atomically: true, encoding: .utf8)
+
+        let savedDefault = UserDefaults.standard.object(forKey: PCodeInspectorFilesStore.markdownReaderModeKey)
+        defer {
+            if let savedDefault {
+                UserDefaults.standard.set(savedDefault, forKey: PCodeInspectorFilesStore.markdownReaderModeKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: PCodeInspectorFilesStore.markdownReaderModeKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: PCodeInspectorFilesStore.markdownReaderModeKey)
+
+        let store = PCodeInspectorFilesStore(sessionDirectory: tempDir.path)
+        #expect(store.markdownReaderMode == false)
+        store.markdownReaderMode = true
+        #expect(UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.markdownReaderModeKey) == true)
+
+        let mdBuf = store.openFile(path: "plan.md")
+        #expect(mdBuf?.isMarkdown == true)
+        let swiftBuf = store.openFile(path: "main.swift")
+        #expect(swiftBuf?.isMarkdown == false)
+    }
+
+    @Test func inspectorFileLinkTargetPreservesLineRanges() {
+        let rangeURL = URL(string: "file:///Users/dev/PCodeComposerView.swift#L540-L555")!
+        let target = PCodeExternalEditor.inspectorFileTarget(for: rangeURL, fileExists: { _ in true })
+        #expect(target == PCodeExternalEditor.InspectorFileLinkTarget(
+            path: "/Users/dev/PCodeComposerView.swift",
+            startLine: 540,
+            endLine: 555
+        ))
+
+        let singleURL = URL(string: "file:///Users/dev/app.py#L42")!
+        let single = PCodeExternalEditor.inspectorFileTarget(for: singleURL, fileExists: { _ in true })
+        #expect(single == PCodeExternalEditor.InspectorFileLinkTarget(
+            path: "/Users/dev/app.py",
+            startLine: 42,
+            endLine: 42
+        ))
+
+        let plainURL = URL(string: "file:///Users/dev/README.md")!
+        let plain = PCodeExternalEditor.inspectorFileTarget(for: plainURL, fileExists: { _ in true })
+        #expect(plain == PCodeExternalEditor.InspectorFileLinkTarget(
+            path: "/Users/dev/README.md",
+            startLine: nil,
+            endLine: nil
+        ))
     }
 
     @Test @MainActor func openEditSaveAndReloadBuffer() throws {
