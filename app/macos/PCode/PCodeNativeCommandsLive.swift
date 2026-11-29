@@ -62,11 +62,17 @@ extension PCodeNativeCommands {
             session.onCloseRequested?()
         case .pasteImage:
             if !session.pasteImage(from: .general) { toast("The clipboard holds no image.") }
-        case .inspector(let tab):
+        case .inspector(let name):
             guard let pane else { return }
             MainActor.assumeIsolated {
-                pane.inspectorState.activeTab = tab
+                pane.inspectorState.restoreTab(rawValue: name)
                 pane.inspectorState.isOpen = true
+            }
+        case .tree:
+            guard let pane else { return }
+            MainActor.assumeIsolated {
+                PCodeConversationTreePopup.present(
+                    for: pane, in: session.textView?.window ?? workspace?.window, ghostty: workspace?.ghostty)
             }
         case .settings:
             MainActor.assumeIsolated { PCodeSettingsController.shared.show() }

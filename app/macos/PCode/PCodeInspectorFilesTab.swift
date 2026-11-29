@@ -1,0 +1,592 @@
+import AppKit
+import SwiftUI
+
+/// The Session Inspector's Files tab: one file list beside one viewer.
+///
+/// - The list is the scope's changed files or the whole workspace tree (`Changed | All`).
+/// - The viewer shows what the list selects as a diff or as source (`Diff | Source`).
+///   Under `Changed`, Diff is every changed file in one scroll and the list jumps within it.
+/// - Too narrow for both, the list folds into a dropdown under the toolbar.
+struct PCodeInspectorFilesTabView: View {
+    @ObservedObject var state: PCodeInspectorState
+    @ObservedObject var changesStore: PCodeSessionChangesStore
+    @ObservedObject var filesStore: PCodeInspectorFilesStore
+    let actions: PCodeInspectorActions
+    let codeFont: NSFont
+    let surfaceBackground: Color
+    let foregroundColor: NSColor
+    let dividerColor: Color
+
+    /// The list header and the viewer toolbar share it, so they read as one row.
+    static let toolbarHeight: CGFloat = 32
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var copiedPath = false
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    // MARK: - Derived state
+
+    private var scopeFiles: [PCodeFileDiff] {
+        changesStore.files(for: state.diffScope)
+    }
+
+    private var rows: [PCodeChangedFileRow] {
+        PCodeInspectorFiles.changedRows(from: scopeFiles)
+    }
+
+    private var sourceDiff: PCodeFileDiff? {
+        PCodeInspectorFiles.diff(
+            forSourcePath: filesStore.activeFilePath, in: scopeFiles,
+            sessionDirectory: changesStore.sessionDirectory ?? filesStore.sessionDirectory)
+    }
+
+    private var isEditStream: Bool {
+        state.fileListFilter == .changed
+            && PCodeInspectorFiles.isEditStream(scope: state.diffScope, sessionMode: state.sessionDiffViewMode)
+    }
+
+    private var viewerDiffs: [PCodeFileDiff] {
+        PCodeInspectorFiles.viewerDiffs(
+            filter: state.fileListFilter,
+            scope: state.diffScope,
+            sessionMode: state.sessionDiffViewMode,
+            scopeFiles: scopeFiles,
+            streamEdits: changesStore.sessionStreamEdits,
+            sourcePath: filesStore.activeFilePath,
+            sessionDirectory: changesStore.sessionDirectory ?? filesStore.sessionDirectory)
+    }
+
+    private var isDiffAvailable: Bool {
+        PCodeInspectorFiles.isDiffAvailable(filter: state.fileListFilter, selectedFileHasDiff: sourceDiff != nil)
+    }
+
+    private var viewerMode: PCodeFileViewerMode {
+        PCodeInspectorFiles.effectiveViewerMode(
+            requested: state.viewerMode, filter: state.fileListFilter, selectedFileHasDiff: sourceDiff != nil)
+    }
+
+    private var isGitScope: Bool {
+        state.diffScope == .workingTree || state.diffScope == .branch
+    }
+
+    private var isLoading: Bool {
+        changesStore.isLoadingGit && isGitScope
+    }
+
+    /// The changed row the viewer is on, whichever mode it is in.
+    private var selectedChangedPath: String? {
+        switch viewerMode {
+        case .source:
+            return sourceDiff?.path
+        case .diff:
+            guard let focused = state.focusedFilePath else { return nil }
+            // The edit stream's entries have their own ids; the list is by file.
+            return viewerDiffs.last { $0.id == focused || $0.path == focused }?.path ?? focused
+        }
+    }
+
+    private var singleEditLabel: String? {
+        guard case .singleEdit(let callID) = state.diffScope else { return nil }
+        return changesStore.singleEdit(for: callID)?.basename ?? state.diffScope.displayTitle
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let collapses = PCodeInspectorFiles.collapsesList(tabWidth: width)
+            let showsColumn = PCodeInspectorFiles.showsListColumn(tabWidth: width, showFileList: state.showFileList)
+            let listWidth = PCodeInspectorFiles.listWidth(tabWidth: width)
+            let viewerWidth = showsColumn ? width - listWidth - 1 : width
+
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    if showsColumn {
+                        fileList
+                            .frame(width: listWidth)
+                            .background(Color.primary.opacity(isDark ? 0.025 : 0.02))
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                        Rectangle()
+                            .fill(dividerColor.opacity(0.75))
+                            .frame(width: 1)
+                    }
+
+                    VStack(spacing: 0) {
+                        toolbar(collapses: collapses, showsColumn: showsColumn, viewerWidth: viewerWidth)
+                            .frame(height: Self.toolbarHeight)
+                        Divider().opacity(0.6)
+                        viewer
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .clipped()
+
+                if collapses && state.isFileListDropdownPresented {
+                    listDropdown(tabSize: geometry.size)
+                        .transition(.opacity)
+                }
+
+                if state.isQuickOpenPresented {
+                    PCodeQuickOpenOverlay(
+                        state: state, store: filesStore, surfaceBackground: surfaceBackground,
+                        onOpen: { path in openSource(path) }
+                    )
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.14), value: showsColumn)
+            .animation(.easeOut(duration: 0.12), value: state.isFileListDropdownPresented)
+            .animation(.easeOut(duration: 0.12), value: state.isQuickOpenPresented)
+            .onChange(of: collapses) { collapsed in
+                if !collapsed { state.isFileListDropdownPresented = false }
+            }
+        }
+        .background(surfaceBackground)
+        .onChange(of: state.viewerMode) { mode in
+            syncSelection(enteringMode: mode)
+        }
+        .onChange(of: state.fileListFilter) { filter in
+            if filter == .all, let active = filesStore.activeFilePath {
+                filesStore.revealInTree(active)
+            }
+        }
+        .onChange(of: filesStore.activeFilePath) { path in
+            if state.fileListFilter == .all, let path {
+                filesStore.revealInTree(path)
+            }
+        }
+    }
+
+    // MARK: - List
+
+    private var fileList: some View {
+        PCodeInspectorFileListView(
+            state: state,
+            filesStore: filesStore,
+            rows: rows,
+            marks: PCodeInspectorFiles.treeMarks(
+                for: scopeFiles, sessionDirectory: changesStore.sessionDirectory ?? filesStore.sessionDirectory),
+            selectedChangedPath: selectedChangedPath,
+            isLoading: isLoading,
+            onSelectScope: { setScope($0) },
+            onSelectChanged: { select($0) },
+            onSelectTreeFile: { openSource($0) },
+            onRefresh: { refresh() }
+        )
+    }
+
+    private func listDropdown(tabSize: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.opacity(isDark ? 0.28 : 0.12)
+                .onTapGesture { state.isFileListDropdownPresented = false }
+                .accessibilityHidden(true)
+
+            fileList
+                .frame(width: min(320, max(240, tabSize.width - 16)))
+                .frame(height: min(440, max(200, tabSize.height * 0.72)))
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(surfaceBackground)
+                        .shadow(color: .black.opacity(isDark ? 0.5 : 0.22), radius: 14, y: 6)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.16 : 0.12), lineWidth: 1)
+                )
+                .padding(.leading, 8)
+                .padding(.top, Self.toolbarHeight + 2)
+        }
+    }
+
+    // MARK: - Toolbar
+
+    private func toolbar(collapses: Bool, showsColumn: Bool, viewerWidth: CGFloat) -> some View {
+        HStack(spacing: 6) {
+            if collapses {
+                listDropdownButton
+            } else {
+                PCodeInspectorIconButton(
+                    systemImage: "sidebar.left",
+                    label: showsColumn ? "Hide file list" : "Show file list",
+                    isOn: false
+                ) {
+                    state.showFileList.toggle()
+                }
+            }
+
+            if let singleEditLabel {
+                singleEditPill(singleEditLabel)
+            } else if !collapses {
+                title
+            }
+
+            Spacer(minLength: 2)
+
+            if isLoading && !showsColumn {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                    .frame(width: 16, height: 16)
+            }
+
+            if viewerMode == .source, let status = filesStore.statusMessage, viewerWidth > 420 {
+                Text(status)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
+
+            if viewerMode == .source, let buffer = filesStore.activeBuffer, buffer.canEdit, buffer.isDirty {
+                Button {
+                    _ = filesStore.saveFile(path: buffer.path)
+                } label: {
+                    Text("Save")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .frame(height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.accentColor)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("Save file (⌘S)")
+                .transition(.opacity)
+            }
+
+            PCodeInspectorSegments(
+                segments: [
+                    .init(
+                        value: PCodeFileViewerMode.diff, title: "Diff", isEnabled: isDiffAvailable,
+                        help: isDiffAvailable
+                            ? "Show changes"
+                            : "This file has no changes in \(state.diffScope.displayTitle)"),
+                    .init(value: PCodeFileViewerMode.source, title: "Source", help: "Show and edit the file"),
+                ],
+                selection: Binding(get: { viewerMode }, set: { state.viewerMode = $0 }),
+                accessibilityLabel: "Viewer mode")
+
+            if viewerMode == .diff {
+                PCodeInspectorIconButton(
+                    systemImage: state.followAgent ? "pin.fill" : "pin",
+                    label: "Follow incoming edits",
+                    isOn: state.followAgent,
+                    help: state.followAgent
+                        ? "Following incoming edits (click to pause)"
+                        : "Follow incoming edits as the agent makes them"
+                ) {
+                    state.followAgent.toggle()
+                }
+            }
+
+            optionsMenu(viewerWidth: viewerWidth)
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 8)
+        .animation(.easeOut(duration: 0.12), value: viewerMode)
+        .animation(.easeOut(duration: 0.12), value: filesStore.activeBuffer?.isDirty)
+    }
+
+    /// The collapsed list's handle: names what the viewer is on and opens the list under it.
+    private var listDropdownButton: some View {
+        Button {
+            state.isFileListDropdownPresented.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(collapsedListTitle)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(state.isFileListDropdownPresented ? 180 : 0))
+            }
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(
+                        state.isFileListDropdownPresented ? (isDark ? 0.14 : 0.10) : (isDark ? 0.07 : 0.05)))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Show the file list")
+        .accessibilityLabel("File list")
+        .accessibilityValue(collapsedListTitle)
+    }
+
+    private var collapsedListTitle: String {
+        if state.diffScope.isSingleEdit { return "Edit" }
+        switch viewerMode {
+        case .source:
+            return filesStore.activeBuffer?.basename ?? "Files"
+        case .diff:
+            if state.fileListFilter == .all, let diff = sourceDiff { return diff.basename }
+            return rows.isEmpty ? "Files" : (rows.count == 1 ? "1 file" : "\(rows.count) files")
+        }
+    }
+
+    @ViewBuilder
+    private var title: some View {
+        switch viewerMode {
+        case .source:
+            if let buffer = filesStore.activeBuffer {
+                pathTitle(buffer.displayPath)
+            }
+        case .diff:
+            if state.fileListFilter == .all, let diff = sourceDiff {
+                pathTitle(diff.path)
+            } else if !rows.isEmpty {
+                let stats = changesStore.totalStats(for: state.diffScope)
+                HStack(spacing: 6) {
+                    Text(isEditStream ? editCountTitle : "All changes")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    PCodeDiffStatText(added: stats.added, removed: stats.removed)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(rows.count) changed files, \(stats.added) added, \(stats.removed) removed")
+            }
+        }
+    }
+
+    private var editCountTitle: String {
+        let count = changesStore.sessionStreamEdits.count
+        return count == 1 ? "1 edit" : "\(count) edits"
+    }
+
+    private func pathTitle(_ path: String) -> some View {
+        let directory = (path as NSString).deletingLastPathComponent
+        let name = (path as NSString).lastPathComponent
+        return HStack(spacing: 0) {
+            if !directory.isEmpty && directory != "." {
+                Text(directory + "/")
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+            }
+            Text(name)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .layoutPriority(1)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .help(path)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(path)
+    }
+
+    private func singleEditPill(_ label: String) -> some View {
+        Button {
+            setScope(.session)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 9, weight: .bold))
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 8)
+            .frame(height: 20)
+            .background(Capsule().fill(Color.accentColor.opacity(isDark ? 0.22 : 0.13)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Showing one edit. Back to This Session")
+        .accessibilityLabel("Single edit: \(label). Back to This Session")
+    }
+
+    private func optionsMenu(viewerWidth: CGFloat) -> some View {
+        Menu {
+            switch viewerMode {
+            case .diff:
+                if state.diffScope == .session && state.fileListFilter == .changed {
+                    Section("Session Edits") {
+                        ForEach(PCodeSessionDiffViewMode.allCases, id: \.self) { mode in
+                            Toggle(mode.title, isOn: Binding(
+                                get: { state.sessionDiffViewMode == mode },
+                                set: { if $0 { setSessionMode(mode) } }
+                            ))
+                        }
+                    }
+                }
+                Section {
+                    Toggle("Wrap Lines", isOn: $state.wrapDiffLines)
+                    Toggle("Side by Side", isOn: Binding(
+                        get: { state.diffLayout == .sideBySide },
+                        set: { state.diffLayout = $0 ? .sideBySide : .unified }
+                    ))
+                    .disabled(!PCodeDiffViewer.canUseSideBySide(viewerWidth: viewerWidth, isExpanded: state.isExpanded))
+                }
+                Section {
+                    Button("Expand All") { state.collapsedFiles.removeAll() }
+                    Button("Collapse All") { state.collapsedFiles = Set(viewerDiffs.map(\.id)) }
+                }
+                .disabled(viewerDiffs.isEmpty)
+            case .source:
+                Section {
+                    Button("Open File…") { state.isQuickOpenPresented = true }
+                        .keyboardShortcut("p", modifiers: .command)
+                    Toggle("Follow Files the Agent Reads", isOn: $filesStore.followReads)
+                }
+                if let buffer = filesStore.activeBuffer {
+                    Section {
+                        Button("Reference in Prompt") {
+                            PCodeSourceViewer.referenceActiveFile(in: filesStore, actions: actions)
+                        }
+                        Button("Open in External Editor") {
+                            PCodeSourceViewer.openActiveFileExternally(in: filesStore, actions: actions)
+                        }
+                        Button(copiedPath ? "Copied" : "Copy Path") {
+                            actions.copyToClipboard(buffer.displayPath)
+                            copiedPath = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copiedPath = false }
+                        }
+                    }
+                    Section {
+                        Button("Save") { _ = filesStore.saveFile(path: buffer.path) }
+                            .disabled(!buffer.canEdit || !buffer.isDirty)
+                        Button("Close File") { filesStore.closeFile(path: buffer.path) }
+                    }
+                }
+            }
+            Section {
+                Button("Refresh") { refresh() }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("View options")
+        .accessibilityLabel("View options")
+    }
+
+    // MARK: - Viewer
+
+    @ViewBuilder
+    private var viewer: some View {
+        switch viewerMode {
+        case .diff:
+            PCodeDiffViewer(
+                state: state,
+                diffs: viewerDiffs,
+                actions: actions,
+                followsBottom: isEditStream,
+                isLoading: isLoading,
+                emptyMessage: changesStore.gitError,
+                codeFont: codeFont,
+                surfaceBackground: surfaceBackground,
+                foregroundColor: foregroundColor
+            )
+        case .source:
+            PCodeSourceViewer(
+                state: state,
+                store: filesStore,
+                actions: actions,
+                codeFont: codeFont,
+                surfaceBackground: surfaceBackground,
+                foregroundColor: foregroundColor
+            )
+        }
+    }
+
+    // MARK: - Actions
+
+    private func setScope(_ scope: PCodeDiffScope) {
+        guard state.diffScope != scope else { return }
+        state.diffScope = scope
+        state.focusedFilePath = nil
+        changesStore.setActiveScope(scope, triggerRefresh: true)
+    }
+
+    private func setSessionMode(_ mode: PCodeSessionDiffViewMode) {
+        guard state.sessionDiffViewMode != mode else { return }
+        state.focusedFilePath = nil
+        state.sessionDiffViewMode = mode
+    }
+
+    private func refresh() {
+        if isGitScope {
+            let scope = state.diffScope
+            Task { await changesStore.refreshGit(for: scope) }
+        }
+        filesStore.refreshTree()
+        filesStore.refreshFileIndex()
+        filesStore.recheckAllOpenFilesOnDisk()
+    }
+
+    /// A changed row was picked: scroll the diff to it, or open it as source.
+    private func select(_ row: PCodeChangedFileRow) {
+        state.isFileListDropdownPresented = false
+        state.unseenUpdatedFiles.remove(row.path)
+        // A deleted file has no source to show; its diff is the file.
+        if row.kind == .deleted && state.viewerMode == .source {
+            state.viewerMode = .diff
+        }
+        switch state.viewerMode {
+        case .diff:
+            state.collapsedFiles.remove(row.path)
+            if state.focusedFilePath == row.path {
+                state.fileScrollToken &+= 1
+            } else {
+                state.focusedFilePath = row.path
+            }
+        case .source:
+            state.focusedFilePath = row.path
+            _ = filesStore.openFile(path: row.absolutePath ?? row.path)
+        }
+    }
+
+    /// A file was picked from the tree or quick open: it opens as source.
+    private func openSource(_ path: String) {
+        state.isFileListDropdownPresented = false
+        _ = filesStore.openFile(path: path)
+        state.viewerMode = .source
+    }
+
+    /// Keep the two viewers on the same file when the mode flips under `Changed`.
+    private func syncSelection(enteringMode mode: PCodeFileViewerMode) {
+        guard state.fileListFilter == .changed else { return }
+        switch mode {
+        case .source:
+            let focused = state.focusedFilePath
+            let target = rows.first { $0.path == focused }
+                ?? viewerDiffs.last { $0.id == focused }.flatMap { diff in rows.first { $0.path == diff.path } }
+                ?? (filesStore.activeBuffer == nil ? rows.first { $0.kind != .deleted } : nil)
+            if let target, target.kind != .deleted {
+                _ = filesStore.openFile(path: target.absolutePath ?? target.path)
+            }
+        case .diff:
+            if let path = sourceDiff?.path, state.focusedFilePath != path {
+                state.collapsedFiles.remove(path)
+                state.focusedFilePath = path
+            }
+        }
+    }
+}
+
+extension PCodeDiffScope {
+    var isSingleEdit: Bool {
+        if case .singleEdit = self { return true }
+        return false
+    }
+}

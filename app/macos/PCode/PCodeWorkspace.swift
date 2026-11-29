@@ -964,7 +964,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let agentsStore: PCodeInspectorAgentsStore
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
-    /// Wired by `PCodeLiveTranscriptPane` so the Tree tab can scroll the active transcript to a turn.
+    /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript to a turn.
     var onScrollToTurn: ((String) -> Void)?
 
     @MainActor
@@ -986,7 +986,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
         filesStore.ensureTreeAndIndexLoaded()
         _ = filesStore.openFile(path: path, line: line, endLine: endLine)
-        inspectorState.openFiles()
+        inspectorState.openSource()
     }
 
     convenience init(surface: Ghostty.SurfaceView, directory: String, projectPath: String? = nil, sessionID: String?) {
@@ -1012,12 +1012,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         self.resuming = sessionID != nil
         self.sessionID = sessionID
         let inspectorBundle = MainActor.assumeIsolated {
-            (
+            // One sequencer between the two, so the Activity tab can order them together.
+            let activitySequencer = PCodeActivitySequencer()
+            return (
                 PCodeInspectorState(),
                 PCodeSessionChangesStore(sessionDirectory: directory),
                 PCodeInspectorFilesStore(sessionDirectory: directory),
-                PCodeInspectorAgentsStore(),
-                PCodeInspectorCommandsStore(),
+                PCodeInspectorAgentsStore(sequencer: activitySequencer),
+                PCodeInspectorCommandsStore(sequencer: activitySequencer),
                 PCodeConversationTreeStore(sessionID: sessionID)
             )
         }
@@ -3415,6 +3417,9 @@ final class PCodeWorkspace: ObservableObject {
         MainActor.assumeIsolated {
             fresh.inspectorState.isOpen = pane.inspectorState.isOpen
             fresh.inspectorState.activeTab = pane.inspectorState.activeTab
+            fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
+            fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
+            fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
             fresh.inspectorState.diffScope = pane.inspectorState.diffScope
             fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
             fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction
@@ -3530,8 +3535,15 @@ final class PCodeWorkspace: ObservableObject {
     func selectInspectorTab(_ tab: PCodeInspectorTab) {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            pane.inspectorState.activeTab = tab
-            pane.inspectorState.isOpen = true
+            pane.inspectorState.selectTab(tab)
+        }
+    }
+
+    /// The conversation tree popup (`/tree`, ⌥⌘3) for the selected session.
+    func showConversationTree() {
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        MainActor.assumeIsolated {
+            PCodeConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
         }
     }
 
@@ -3561,7 +3573,7 @@ final class PCodeWorkspace: ObservableObject {
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             pane.filesStore.ensureTreeAndIndexLoaded()
-            pane.inspectorState.openFiles()
+            pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true
         }
     }
@@ -4019,16 +4031,12 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Button("") { workspace.toggleInspector() }
                     .keyboardShortcut("i", modifiers: .command)
-                Button("") { workspace.selectInspectorTab(.changes) }
-                    .keyboardShortcut("1", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.files) }
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+                Button("") { workspace.selectInspectorTab(.activity) }
                     .keyboardShortcut("2", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.agents) }
+                Button("") { workspace.showConversationTree() }
                     .keyboardShortcut("3", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.commands) }
-                    .keyboardShortcut("4", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.tree) }
-                    .keyboardShortcut("5", modifiers: [.command, .option])
                 Button("") { workspace.openQuickFilePicker() }
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }

@@ -51,7 +51,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 nestedCalls: nestedCalls.map(\.call),
                 reportMarkdown: reportMarkdown,
                 pendingQuestion: pendingQuestion,
-                error: error
+                error: error,
+                lastActivityAt: lastActivityAt,
+                sequence: sequence
             )
         }
     }
@@ -64,7 +66,13 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     private var syntheticAgentCounter: Int = 0
     private var sequence: Int = 0
 
-    init() {}
+    /// Orders this store's records among the session's other activity (the pane hands its
+    /// agents and commands stores one sequencer between them).
+    private let sequencer: PCodeActivitySequencer
+
+    init(sequencer: PCodeActivitySequencer = PCodeActivitySequencer()) {
+        self.sequencer = sequencer
+    }
 
     // MARK: - Queries
 
@@ -169,7 +177,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             }
         }
         guard changed else { return }
-        sequence += 1
+        sequence = sequencer.next()
         record.lastActivityAt = now
         record.sequence = sequence
         recordsByID[callID] = record
@@ -373,7 +381,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         now: Date,
         replayingHistory: Bool
     ) {
-        sequence += 1
+        sequence = sequencer.next()
         let trimmedPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedParent = parentCallID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -454,7 +462,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         now: Date,
         replayingHistory: Bool
     ) {
-        sequence += 1
+        sequence = sequencer.next()
         let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedError = error.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedParent = parentCallID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -642,7 +650,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         childParentByCallID[child.callID] = parentCallID
         if var parent = recordsByID[parentCallID] {
             Self.upsertNestedCall(child, into: &parent.nestedCalls)
-            sequence += 1
+            sequence = sequencer.next()
             parent.lastActivityAt = now
             parent.sequence = sequence
             recordsByID[parentCallID] = parent
@@ -774,7 +782,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     private func rebuildAgents() {
         // Chronological oldest → newest with active agents at the bottom,
-        // matching the main transcript and Changes tab.
+        // matching the main transcript. (The Activity tab re-sorts across agents and commands.)
         let sorted = recordsByID.values.sorted { lhs, rhs in
             let lhsActive = lhs.status == .running || lhs.status == .waiting
             let rhsActive = rhs.status == .running || rhs.status == .waiting
@@ -820,58 +828,12 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     }
 }
 
-// MARK: - Agents Inspector View
+// MARK: - Agent Detail (Activity tab)
 
-/// Right-hand Inspector "Agents" tab showing live and completed delegated sub-agents,
-/// their nested tool calls, Markdown reports, and relay-through-parent actions.
-struct PCodeInspectorAgentsView: View {
-    @ObservedObject var state: PCodeInspectorState
-    @ObservedObject var store: PCodeInspectorAgentsStore
-    let actions: PCodeInspectorActions
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var expandedAgentIDs: Set<String> = []
-    @State private var expandedToolListAgentIDs: Set<String> = []
-    @State private var expandedNestedCallKeys: Set<String> = []
-    @State private var selectedAgentID: String?
-    @State private var draftMessages: [String: String] = [:]
-    @State private var copiedReportID: String?
-    @State private var resolvedSpilledReports: [String: String] = [:]
-    @State private var failedSpillHandles: Set<String> = []
-    @State private var reportLineLimits: [String: Int] = [:]
-    @State private var workerFeedbackByAgentID: [String: (token: UUID, text: String, isError: Bool)] = [:]
-    @State private var inFlightWorkerAgentIDs: Set<String> = []
-
-    init(
-        state: PCodeInspectorState,
-        store: PCodeInspectorAgentsStore,
-        actions: PCodeInspectorActions = .noop
-    ) {
-        self.state = state
-        self.store = store
-        self.actions = actions
-    }
-
-    private var isDark: Bool { colorScheme == .dark }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            contentArea
-        }
-        .background(Color.clear)
-        .onAppear {
-            reconcileSelection(for: store.agents.map(\.id))
-        }
-        .onChange(of: state.focusedAgentID) { targetID in
-            syncFocusFromState(targetID)
-        }
-        .onChange(of: store.agents.map(\.id)) { ids in
-            reconcileSelection(for: ids)
-        }
-    }
-
+/// The parts of the Activity tab that are about one sub-agent: its expanded detail (live
+/// nested tool calls, Markdown report, nested sub-agents) and the Stop / Message / Answer
+/// actions relayed to it.
+extension PCodeInspectorActivityView {
     // MARK: - Relay Prompt Formatters
 
     static func targetLabel(for agent: PCodeInspectorAgentItem) -> String {
@@ -910,290 +872,144 @@ struct PCodeInspectorAgentsView: View {
         )
     }
 
-    // MARK: - Header
-
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "person.2")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            Text(store.agents.isEmpty ? "Sub-agents" : "Sub-agents · \(store.agents.count)")
-                .font(.system(size: 11.5, weight: .semibold))
-
-            if store.activeCount > 0 {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 6, height: 6)
-                    Text("\(store.activeCount) active")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule()
-                        .fill(Color.accentColor.opacity(isDark ? 0.22 : 0.12))
-                )
-            }
-
-            Spacer(minLength: 4)
-
-            if !store.agents.isEmpty {
-                Button {
-                    let allExpanded = store.agents.allSatisfy { expandedAgentIDs.contains($0.id) }
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        if allExpanded {
-                            expandedAgentIDs.removeAll()
-                        } else {
-                            expandedAgentIDs = Set(store.agents.map(\.id))
-                        }
-                    }
-                } label: {
-                    Text(store.agents.allSatisfy { expandedAgentIDs.contains($0.id) } ? "Collapse All" : "Expand All")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(isDark ? 0.04 : 0.035))
-    }
-
-    // MARK: - Content
-
-    private static let bottomAnchorID = "agents-bottom-anchor"
-
-    @ViewBuilder
-    private var contentArea: some View {
-        if store.agents.isEmpty {
-            emptyState
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(store.rootAgents) { agent in
-                            agentCard(agent, depth: 0)
-                                .id(agent.id)
-                        }
-                        Color.clear
-                            .frame(height: 1)
-                            .id(Self.bottomAnchorID)
-                    }
-                    .padding(10)
-                }
-                .onAppear {
-                    if let targetID = state.focusedAgentID {
-                        scrollToAgent(targetID, with: proxy, animated: false)
-                    } else {
-                        DispatchQueue.main.async {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    }
-                }
-                .onChange(of: state.focusedAgentID) { targetID in
-                    scrollToAgent(targetID, with: proxy, animated: true)
-                }
-                .onChange(of: store.agents.count) { _ in
-                    if state.focusedAgentID == nil {
-                        DispatchQueue.main.async {
-                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "person.2")
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("No delegated agents")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text("Sub-agents appear here when the model delegates a task.")
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 240)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-    }
 
     // MARK: - Agent Card
 
-    private func agentCard(_ agent: PCodeInspectorAgentItem, depth: Int = 0) -> AnyView {
+    func agentCard(_ agent: PCodeInspectorAgentItem, depth: Int = 0) -> AnyView {
         let isExpanded = expandedAgentIDs.contains(agent.id)
-        let isSelected = selectedAgentID == agent.id
-        let childAgents = depth < 4 ? store.childAgents(of: agent.id) : []
+        let childAgents = depth < 4 ? agentsStore.childAgents(of: agent.id) : []
 
         return AnyView(
-            VStack(alignment: .leading, spacing: 0) {
-                agentHeaderRow(agent, isExpanded: isExpanded, childAgentCount: childAgents.count)
+            PCodeActivityCard(
+                isSelected: selectedEntryID == PCodeActivityEntry.id(agent: agent.id),
+                isNested: depth > 0,
+                isExpanded: isExpanded
+            ) {
+                agentHeaderRow(agent, isExpanded: isExpanded)
+            } detail: {
+                VStack(alignment: .leading, spacing: 10) {
+                    agentMetaLine(agent, childAgentCount: childAgents.count)
 
-                if isExpanded {
-                    Divider()
-                        .opacity(0.6)
+                    if let question = agent.pendingQuestion, !question.isEmpty {
+                        pendingQuestionBanner(agent: agent, question: question)
+                    }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        if let question = agent.pendingQuestion, !question.isEmpty {
-                            pendingQuestionBanner(agent: agent, question: question)
-                        }
+                    if agent.isActive {
+                        activeActionBar(for: agent)
+                    }
 
-                        if agent.isActive {
-                            activeActionBar(for: agent)
-                        }
+                    if let error = agent.error, !error.isEmpty {
+                        errorBanner(error)
+                    }
 
-                        if let error = agent.error, !error.isEmpty {
-                            errorBanner(error)
-                        }
+                    if !agent.nestedCalls.isEmpty {
+                        nestedCallsSection(agentID: agent.id, calls: agent.nestedCalls)
+                    }
 
-                        if !agent.nestedCalls.isEmpty {
-                            nestedCallsSection(agentID: agent.id, calls: agent.nestedCalls)
-                        }
+                    if !childAgents.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(childAgents.count == 1 ? "Sub-agent" : "Sub-agents (\(childAgents.count))")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
 
-                        if !childAgents.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text(childAgents.count == 1 ? "Sub-agent" : "Sub-agents (\(childAgents.count))")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ForEach(childAgents) { child in
-                                        agentCard(child, depth: depth + 1)
-                                            .id(child.id)
-                                    }
-                                }
-                                .padding(.leading, 8)
-                                .overlay(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 1)
-                                        .fill(Color.primary.opacity(isDark ? 0.16 : 0.12))
-                                        .frame(width: 2)
+                                ForEach(childAgents) { child in
+                                    agentCard(child, depth: depth + 1)
+                                        .id(PCodeActivityEntry.id(agent: child.id))
                                 }
                             }
-                        }
-
-                        if !agent.reportMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            reportSection(agent: agent)
-                        } else if agent.isActive && agent.nestedCalls.isEmpty && childAgents.isEmpty {
-                            Text("Waiting for agent activity…")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                                .padding(.vertical, 2)
+                            .padding(.leading, 8)
+                            .overlay(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 1)
+                                    .fill(Color.primary.opacity(isDark ? 0.16 : 0.12))
+                                    .frame(width: 2)
+                            }
                         }
                     }
-                    .padding(10)
+
+                    if !agent.reportMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        reportSection(agent: agent)
+                    } else if agent.isActive && agent.nestedCalls.isEmpty && childAgents.isEmpty {
+                        Text("Waiting for agent activity…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .padding(.vertical, 2)
+                    }
                 }
+                .padding(10)
             }
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? (depth == 0 ? 0.05 : 0.035) : (depth == 0 ? 0.035 : 0.025)))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        isSelected
-                            ? Color.accentColor.opacity(isDark ? 0.55 : 0.45)
-                            : Color.primary.opacity(isDark ? 0.12 : 0.09),
-                        lineWidth: isSelected ? 1.25 : 1
-                    )
-            )
         )
     }
 
-    private func agentHeaderRow(
-        _ agent: PCodeInspectorAgentItem,
-        isExpanded: Bool,
-        childAgentCount: Int = 0
-    ) -> some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                selectedAgentID = agent.id
-                if state.focusedAgentID != agent.id {
-                    state.focusedAgentID = agent.id
+    func agentHeaderRow(_ agent: PCodeInspectorAgentItem, isExpanded: Bool) -> some View {
+        let subtitle = !agent.detail.isEmpty && agent.detail != agent.role ? agent.detail : nil
+        return PCodeActivityRowHeader(
+            title: agent.role,
+            subtitle: subtitle,
+            titleIsCode: false,
+            kindSystemImage: "person.2",
+            kindLabel: "Sub-agent",
+            statusLabel: Self.statusLabel(for: agent.status),
+            isExpanded: isExpanded,
+            status: { statusIndicator(for: agent.status) },
+            trailing: {
+                if let workerID = agent.workerID, !workerID.isEmpty {
+                    PCodeActivityChip(text: workerID)
                 }
-                if expandedAgentIDs.contains(agent.id) {
-                    expandedAgentIDs.remove(agent.id)
-                } else {
-                    expandedAgentIDs.insert(agent.id)
+                elapsedLabel(for: agent)
+            },
+            action: {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    selectedEntryID = PCodeActivityEntry.id(agent: agent.id)
+                    if state.focusedAgentID != agent.id {
+                        state.focusedAgentID = agent.id
+                    }
+                    if expandedAgentIDs.contains(agent.id) {
+                        expandedAgentIDs.remove(agent.id)
+                    } else {
+                        expandedAgentIDs.insert(agent.id)
+                    }
                 }
             }
-        } label: {
-            HStack(alignment: .top, spacing: 8) {
-                statusIndicator(for: agent.status)
-                    .padding(.top, 2)
+        )
+    }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(agent.role)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(isExpanded ? 3 : 1)
-                            .truncationMode(.tail)
+    /// Status in words and what the agent has done so far, at the top of its detail.
+    func agentMetaLine(_ agent: PCodeInspectorAgentItem, childAgentCount: Int) -> some View {
+        HStack(spacing: 8) {
+            statusBadgeText(for: agent.status)
 
-                        if let workerID = agent.workerID, !workerID.isEmpty {
-                            Text(workerID)
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .fill(Color.primary.opacity(isDark ? 0.1 : 0.06))
-                                )
-                        }
-                    }
-
-                    if !agent.detail.isEmpty && agent.detail != agent.role {
-                        Text(agent.detail)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(isExpanded ? 3 : 1)
-                            .truncationMode(.tail)
-                    }
-
-                    HStack(spacing: 8) {
-                        statusBadgeText(for: agent.status)
-
-                        if childAgentCount > 0 {
-                            Label("\(childAgentCount)", systemImage: "person.2")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if !agent.nestedCalls.isEmpty {
-                            Label("\(agent.nestedCalls.count)", systemImage: "wrench.and.screwdriver")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .labelStyle(.titleAndIcon)
-                        }
-
-                        elapsedLabel(for: agent)
-                    }
-                }
-
-                Spacer(minLength: 4)
-
-                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .padding(.top, 4)
+            if childAgentCount > 0 {
+                Label("\(childAgentCount)", systemImage: "person.2")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(childAgentCount) sub-agents")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
+
+            if !agent.nestedCalls.isEmpty {
+                Label("\(agent.nestedCalls.count)", systemImage: "wrench.and.screwdriver")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .labelStyle(.titleAndIcon)
+                    .accessibilityLabel("\(agent.nestedCalls.count) tool calls")
+            }
+
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+    }
+
+    static func statusLabel(for status: PCodeInspectorAgentItem.Status) -> String {
+        switch status {
+        case .running: return "Running"
+        case .waiting: return "Waiting"
+        case .completed: return "Done"
+        case .failed: return "Failed"
+        case .cancelled: return "Cancelled"
+        }
     }
 
     @ViewBuilder
-    private func statusIndicator(for status: PCodeInspectorAgentItem.Status) -> some View {
+    func statusIndicator(for status: PCodeInspectorAgentItem.Status) -> some View {
         switch status {
         case .running:
             ProgressView()
@@ -1222,33 +1038,22 @@ struct PCodeInspectorAgentsView: View {
         }
     }
 
-    private func statusBadgeText(for status: PCodeInspectorAgentItem.Status) -> some View {
-        let label: String
+    func statusBadgeText(for status: PCodeInspectorAgentItem.Status) -> some View {
         let color: Color
         switch status {
-        case .running:
-            label = "Running"
-            color = .accentColor
-        case .waiting:
-            label = "Waiting"
-            color = .orange
-        case .completed:
-            label = "Done"
-            color = .green
-        case .failed:
-            label = "Failed"
-            color = .red
-        case .cancelled:
-            label = "Cancelled"
-            color = .secondary
+        case .running: color = .accentColor
+        case .waiting: color = .orange
+        case .completed: color = .green
+        case .failed: color = .red
+        case .cancelled: color = .secondary
         }
-        return Text(label)
+        return Text(Self.statusLabel(for: status))
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(color)
     }
 
     @ViewBuilder
-    private func elapsedLabel(for agent: PCodeInspectorAgentItem) -> some View {
+    func elapsedLabel(for agent: PCodeInspectorAgentItem) -> some View {
         if agent.isActive, let startedAt = agent.startedAt {
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
                 let elapsed = max(0, context.date.timeIntervalSince(startedAt))
@@ -1265,7 +1070,7 @@ struct PCodeInspectorAgentsView: View {
 
     // MARK: - Pending Question & Active Controls
 
-    private func pendingQuestionBanner(agent: PCodeInspectorAgentItem, question: String) -> some View {
+    func pendingQuestionBanner(agent: PCodeInspectorAgentItem, question: String) -> some View {
         let workerID = agent.workerID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let canSteerDirectly = !workerID.isEmpty && !workerID.contains(".") && actions.manageWorker != nil
 
@@ -1306,7 +1111,7 @@ struct PCodeInspectorAgentsView: View {
         )
     }
 
-    private func activeActionBar(for agent: PCodeInspectorAgentItem) -> some View {
+    func activeActionBar(for agent: PCodeInspectorAgentItem) -> some View {
         let isWaiting = agent.status == .waiting || (agent.pendingQuestion?.isEmpty == false)
         let workerID = agent.workerID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // Nested workers (`w1.1`) live in child hubs and are not directly addressable on the top-level hub.
@@ -1411,7 +1216,7 @@ struct PCodeInspectorAgentsView: View {
         }
     }
 
-    private func sendDirectWorkerAction(
+    func sendDirectWorkerAction(
         for agent: PCodeInspectorAgentItem,
         workerID: String,
         action: String
@@ -1450,7 +1255,7 @@ struct PCodeInspectorAgentsView: View {
         }
     }
 
-    private func submitWorkerPromptViaParent(for agent: PCodeInspectorAgentItem, isAnswer: Bool) {
+    func submitWorkerPromptViaParent(for agent: PCodeInspectorAgentItem, isAnswer: Bool) {
         let body = draftMessages[agent.id] ?? ""
         let prompt = isAnswer
             ? Self.answerActionPrompt(for: agent, body: body)
@@ -1459,7 +1264,7 @@ struct PCodeInspectorAgentsView: View {
         draftMessages[agent.id] = ""
     }
 
-    private func errorBanner(_ error: String) -> some View {
+    func errorBanner(_ error: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 11))
@@ -1480,7 +1285,7 @@ struct PCodeInspectorAgentsView: View {
 
     // MARK: - Nested Tool Calls
 
-    private func nestedCallsSection(agentID: String, calls: [PCodePeekToolCall]) -> some View {
+    func nestedCallsSection(agentID: String, calls: [PCodePeekToolCall]) -> some View {
         let settledCalls = calls.filter { !$0.isRunning }
         let runningCalls = calls.filter(\.isRunning)
         let shouldFoldSettled = settledCalls.count >= 2
@@ -1559,7 +1364,7 @@ struct PCodeInspectorAgentsView: View {
         }
     }
 
-    private func nestedCallRow(agentID: String, call: PCodePeekToolCall) -> some View {
+    func nestedCallRow(agentID: String, call: PCodePeekToolCall) -> some View {
         let key = "\(agentID)::\(call.id)"
         let trimmedOutput = call.output.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedCommand = call.command.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1642,7 +1447,7 @@ struct PCodeInspectorAgentsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 
-    private static func toolCallBreakdown(_ calls: [PCodePeekToolCall]) -> String {
+    static func toolCallBreakdown(_ calls: [PCodePeekToolCall]) -> String {
         var counts: [String: Int] = [:]
         var order: [String] = []
         for call in calls {
@@ -1656,7 +1461,7 @@ struct PCodeInspectorAgentsView: View {
         return sorted.prefix(3).map { "\($0) ×\(counts[$0] ?? 0)" }.joined(separator: " · ")
     }
 
-    private static func truncatedCallOutput(_ text: String, maxLines: Int = 18, maxChars: Int = 1200) -> String {
+    static func truncatedCallOutput(_ text: String, maxLines: Int = 18, maxChars: Int = 1200) -> String {
         var result = text
         let lines = result.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.count > maxLines {
@@ -1669,7 +1474,7 @@ struct PCodeInspectorAgentsView: View {
     }
 
     @ViewBuilder
-    private func nestedCallIcon(for call: PCodePeekToolCall) -> some View {
+    func nestedCallIcon(for call: PCodePeekToolCall) -> some View {
         if call.isRunning {
             ProgressView()
                 .controlSize(.mini)
@@ -1694,7 +1499,7 @@ struct PCodeInspectorAgentsView: View {
 
     // MARK: - Markdown Report
 
-    private func reportSection(agent: PCodeInspectorAgentItem) -> some View {
+    func reportSection(agent: PCodeInspectorAgentItem) -> some View {
         let isCopied = copiedReportID == agent.id
         let spill = PCodeAgentReportResolver.parseSpill(agent.reportMarkdown)
         let loadedSpill = spill.flatMap { resolvedSpilledReports[$0.handle] }
@@ -1822,65 +1627,6 @@ struct PCodeInspectorAgentsView: View {
             } else {
                 failedSpillHandles.insert(handle)
             }
-        }
-    }
-
-    private func syncFocusFromState(_ targetID: String?) {
-        guard let targetID,
-              store.agents.contains(where: { $0.id == targetID }),
-              selectedAgentID != targetID
-        else { return }
-        selectedAgentID = targetID
-        expandedAgentIDs.insert(targetID)
-        for ancestor in store.ancestorIDs(of: targetID) {
-            expandedAgentIDs.insert(ancestor)
-        }
-    }
-
-    private func reconcileSelection(for ids: [String]) {
-        let validIDs = Set(ids)
-        expandedAgentIDs = expandedAgentIDs.intersection(validIDs)
-        draftMessages = draftMessages.filter { validIDs.contains($0.key) }
-        reportLineLimits = reportLineLimits.filter { validIDs.contains($0.key) }
-        workerFeedbackByAgentID = workerFeedbackByAgentID.filter { validIDs.contains($0.key) }
-        let activeSpillHandles = Set(
-            store.agents.compactMap { PCodeAgentReportResolver.parseSpill($0.reportMarkdown)?.handle }
-        )
-        resolvedSpilledReports = resolvedSpilledReports.filter { activeSpillHandles.contains($0.key) }
-        failedSpillHandles = failedSpillHandles.intersection(activeSpillHandles)
-        if let copied = copiedReportID, !validIDs.contains(copied) {
-            copiedReportID = nil
-        }
-
-        if let current = selectedAgentID, !validIDs.contains(current) {
-            selectedAgentID = nil
-        }
-
-        if let focused = state.focusedAgentID, validIDs.contains(focused) {
-            if selectedAgentID != focused {
-                selectedAgentID = focused
-                expandedAgentIDs.insert(focused)
-                for ancestor in store.ancestorIDs(of: focused) {
-                    expandedAgentIDs.insert(ancestor)
-                }
-            }
-        } else if selectedAgentID == nil, let latest = ids.last {
-            selectedAgentID = latest
-            expandedAgentIDs.insert(latest)
-            for ancestor in store.ancestorIDs(of: latest) {
-                expandedAgentIDs.insert(ancestor)
-            }
-        }
-    }
-
-    private func scrollToAgent(_ targetID: String?, with proxy: ScrollViewProxy, animated: Bool) {
-        guard let targetID, store.agents.contains(where: { $0.id == targetID }) else { return }
-        if animated {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                proxy.scrollTo(targetID, anchor: .top)
-            }
-        } else {
-            proxy.scrollTo(targetID, anchor: .top)
         }
     }
 }

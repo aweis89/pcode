@@ -50,7 +50,9 @@ struct PCodeInspectorModelsTests {
 
         state.openChanges(filePath: "a.swift", scope: .workingTree)
         #expect(state.isOpen)
-        #expect(state.activeTab == .changes)
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
         #expect(state.diffScope == .workingTree)
         #expect(state.focusedFilePath == "a.swift")
         #expect(!state.collapsedFiles.contains("a.swift"))
@@ -342,5 +344,136 @@ struct PCodeInspectorModelsTests {
         )
         let deletedDiff = PCodeFileDiff(path: "src/deleted.swift", kind: .deleted, hunks: [deletedHunk])
         #expect(PCodeDiffTheme.maxLineNumber(in: [deletedDiff]) == 1004)
+    }
+
+    // MARK: - Two tabs: migration and entry points
+
+    @Test func oldTabNamesMapOntoFilesAndActivity() {
+        typealias Migration = PCodeInspectorTabMigration
+        #expect(PCodeInspectorTab.allCases == [.files, .activity])
+        #expect(Migration.migrate(rawValue: "changes") == Migration(tab: .files, fileFilter: .changed, viewerMode: .diff))
+        #expect(Migration.migrate(rawValue: "files") == Migration(tab: .files, fileFilter: .all, viewerMode: .source))
+        #expect(Migration.migrate(rawValue: "agents") == Migration(tab: .activity, activityFilter: .agents))
+        #expect(Migration.migrate(rawValue: "commands") == Migration(tab: .activity, activityFilter: .commands))
+        // The tree is a popup now; its old tab and anything unknown land on the default tab untouched.
+        #expect(Migration.migrate(rawValue: "tree") == Migration(tab: .files))
+        #expect(Migration.migrate(rawValue: "nonsense") == Migration(tab: .files))
+        #expect(Migration.migrate(rawValue: "activity") == Migration(tab: .activity))
+        // Every current raw value survives a round trip.
+        for tab in PCodeInspectorTab.allCases where tab != .files {
+            #expect(Migration.migrate(rawValue: tab.rawValue).tab == tab)
+        }
+    }
+
+    @Test @MainActor func restoreTabAppliesTheMigratedFilters() {
+        let state = PCodeInspectorState()
+        state.restoreTab(rawValue: "files")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .all)
+        #expect(state.viewerMode == .source)
+
+        state.restoreTab(rawValue: "commands")
+        #expect(state.activeTab == .activity)
+        #expect(state.activityFilter == .commands)
+        // Filters the name says nothing about are left as they were.
+        #expect(state.fileListFilter == .all)
+
+        state.restoreTab(rawValue: "tree")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .all)
+        #expect(state.activityFilter == .commands)
+
+        state.restoreTab(rawValue: "changes")
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
+    }
+
+    @Test @MainActor func entryPointsLandOnTheRightTabAndFilter() {
+        let state = PCodeInspectorState()
+        state.close()
+
+        // A transcript read_file card: the source editor, whatever the list was showing.
+        state.fileListFilter = .all
+        state.openSource()
+        #expect(state.isOpen)
+        #expect(state.activeTab == .files)
+        #expect(state.viewerMode == .source)
+        #expect(state.fileListFilter == .all)
+
+        // The sidebar or an edit card: the changed files as a diff.
+        state.openChanges(filePath: "a.swift")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
+        #expect(state.focusedFilePath == "a.swift")
+
+        // A command card, while the list is filtered to agents: the filter gives way.
+        state.activityFilter = .agents
+        state.openCommand(callID: "c1")
+        #expect(state.activeTab == .activity)
+        #expect(state.activityFilter == .all)
+        #expect(state.focusedCommandID == "c1")
+
+        state.activityFilter = .commands
+        state.openAgent(callID: "a1")
+        #expect(state.activityFilter == .all)
+        #expect(state.focusedAgentID == "a1")
+
+        // A filter that already shows the kind is kept.
+        state.activityFilter = .agents
+        state.openAgent(callID: "a2")
+        #expect(state.activityFilter == .agents)
+    }
+
+    @Test @MainActor func leavingTheFilesTabDismissesItsOverlays() {
+        let state = PCodeInspectorState()
+        state.isQuickOpenPresented = true
+        state.isFileListDropdownPresented = true
+        state.activeTab = .activity
+        #expect(!state.isQuickOpenPresented)
+        #expect(!state.isFileListDropdownPresented)
+
+        state.activeTab = .files
+        state.isFileListDropdownPresented = true
+        state.close()
+        #expect(!state.isFileListDropdownPresented)
+    }
+
+    @Test func fileListCollapsesBelowTheThreshold() {
+        typealias Files = PCodeInspectorFiles
+        #expect(Files.collapsesList(tabWidth: 320))
+        #expect(Files.collapsesList(tabWidth: Files.listCollapseWidth - 1))
+        #expect(!Files.collapsesList(tabWidth: Files.listCollapseWidth))
+
+        // Wide enough: the column shows unless the user hid it.
+        #expect(Files.showsListColumn(tabWidth: 600, showFileList: true))
+        #expect(!Files.showsListColumn(tabWidth: 600, showFileList: false))
+        // Too narrow: never a column, whatever the preference.
+        #expect(!Files.showsListColumn(tabWidth: 380, showFileList: true))
+
+        // About a third of the tab, within bounds, and the viewer keeps the larger share.
+        #expect(Files.listWidth(tabWidth: Files.listCollapseWidth) == Files.minListWidth)
+        #expect(Files.listWidth(tabWidth: 600) == 204)
+        #expect(Files.listWidth(tabWidth: 2000) == Files.maxListWidth)
+        for width in stride(from: Files.listCollapseWidth, through: 1600, by: 40) {
+            #expect(width - Files.listWidth(tabWidth: width) >= 270)
+        }
+    }
+
+    @Test func viewerModeFallsBackToSourceWithoutADiff() {
+        typealias Files = PCodeInspectorFiles
+        // Changed: Diff is always there (it is every changed file).
+        #expect(Files.isDiffAvailable(filter: .changed, selectedFileHasDiff: false))
+        #expect(Files.effectiveViewerMode(requested: .diff, filter: .changed, selectedFileHasDiff: false) == .diff)
+        // All: only for a file that has changes in the scope.
+        #expect(!Files.isDiffAvailable(filter: .all, selectedFileHasDiff: false))
+        #expect(Files.effectiveViewerMode(requested: .diff, filter: .all, selectedFileHasDiff: false) == .source)
+        #expect(Files.effectiveViewerMode(requested: .diff, filter: .all, selectedFileHasDiff: true) == .diff)
+        #expect(Files.effectiveViewerMode(requested: .source, filter: .all, selectedFileHasDiff: true) == .source)
+
+        #expect(Files.isEditStream(scope: .session, sessionMode: .stream))
+        #expect(!Files.isEditStream(scope: .session, sessionMode: .files))
+        #expect(!Files.isEditStream(scope: .workingTree, sessionMode: .stream))
+        #expect(!Files.isEditStream(scope: .singleEdit(callID: "c"), sessionMode: .stream))
     }
 }

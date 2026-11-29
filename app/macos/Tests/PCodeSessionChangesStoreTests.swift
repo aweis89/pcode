@@ -706,5 +706,57 @@ struct PCodeSessionChangesStoreTests {
         state.openChanges(filePath: "src/A.swift", scope: .session)
         #expect(state.sessionDiffViewMode == .files)
         #expect(state.focusedFilePath == "src/A.swift")
+        #expect(state.activeTab == .files)
+        #expect(state.fileListFilter == .changed)
+        #expect(state.viewerMode == .diff)
+    }
+
+    @Test @MainActor
+    func fileListAndViewerAgreeOnTheSessionsChangedFiles() throws {
+        let store = PCodeSessionChangesStore(sessionDirectory: "/repo")
+        let t1 = Date(timeIntervalSince1970: 1_700_000_001)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_002)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_003)
+        func edit(_ callID: String, _ path: String, operation: String = "edit", at date: Date) {
+            store.apply(
+                .editCompleted(
+                    callID: callID, parentCallID: "", path: path, operation: operation,
+                    patch: "@@ -1,1 +1,1 @@\n-old\n+new", added: 1, removed: 1, truncated: false),
+                now: date)
+        }
+        edit("c1", "src/A.swift", at: t1)
+        edit("c2", "lib/Util.swift", at: t2)
+        edit("c3", "src/Util.swift", operation: "create", at: t3)
+        edit("c4", "src/A.swift", at: t3.addingTimeInterval(1))
+
+        // The list: one row per file, most recently modified first, parents on collisions.
+        let rows = PCodeInspectorFiles.changedRows(from: store.files(for: .session))
+        #expect(rows.map(\.path) == ["src/A.swift", "src/Util.swift", "lib/Util.swift"])
+        #expect(rows.map(\.parentLabel) == [nil, "src", "lib"])
+        #expect(rows.map(\.kind.badge) == ["M", "A", "M"])
+        #expect(rows[0].added == 2 && rows[0].removed == 2)
+
+        // The edit stream folds to the same rows, so the list is the same in either session view.
+        let fromStream = PCodeInspectorFiles.changedRows(from: store.sessionStreamEdits)
+        #expect(fromStream.map(\.path) == rows.map(\.path))
+        #expect(fromStream.map(\.added) == rows.map(\.added))
+
+        // The viewer, per file: the same files in the same order as the list beside it.
+        let viewer = PCodeInspectorFiles.viewerDiffs(
+            filter: .changed, scope: .session, sessionMode: .files,
+            scopeFiles: store.files(for: .session), streamEdits: store.sessionStreamEdits,
+            sourcePath: nil, sessionDirectory: store.sessionDirectory)
+        #expect(viewer.map(\.path) == rows.map(\.path))
+
+        // A single edit from the transcript lists just its file.
+        let single = PCodeInspectorFiles.changedRows(from: store.files(for: .singleEdit(callID: "c2")))
+        #expect(single.map(\.path) == ["lib/Util.swift"])
+        #expect(single[0].parentLabel == nil)
+
+        // In the tree, the changed files and the folders above them are marked.
+        let marks = PCodeInspectorFiles.treeMarks(
+            for: store.files(for: .session), sessionDirectory: store.sessionDirectory)
+        #expect(marks.kinds["/repo/src/Util.swift"] == .added)
+        #expect(marks.directories == ["/repo/src", "/repo/lib"])
     }
 }

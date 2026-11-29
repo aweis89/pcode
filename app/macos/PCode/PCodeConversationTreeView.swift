@@ -1,15 +1,70 @@
 import AppKit
 import SwiftUI
 
-/// Native Conversation Tree & Scroll Map tab inside the right-hand Session Inspector.
+/// The conversation tree as a popup over the window (`/tree`, ⌥⌘3). It navigates the
+/// conversation rather than showing what the session touched, so it is a sheet like the
+/// app's other command popups and not a Session Inspector tab.
+enum PCodeConversationTreePopup {
+    static let title = "Conversation Tree"
+
+    @MainActor
+    static func present(for pane: PCodeSessionPane, in window: NSWindow?, ghostty: Ghostty.App?) {
+        PCodeNativeSheetPresenter.present(
+            .sheet(title: title) { dismiss in
+                AnyView(
+                    PCodeConversationTreeView(store: pane.treeStore, actions: actions(for: pane, dismiss: dismiss))
+                        .frame(minWidth: 460, minHeight: 360)
+                )
+            },
+            in: window, ghostty: ghostty)
+    }
+
+    /// The tree's actions for `pane`. Jumping to a turn, or taking a branch's prompt into
+    /// the composer to edit, closes the popup: the transcript or composer is where it leads.
+    @MainActor
+    static func actions(for pane: PCodeSessionPane, dismiss: @escaping () -> Void) -> PCodeInspectorActions {
+        let sessionID = pane.sessionID
+        let hostID = pane.controlHostID
+        return PCodeInspectorActions(
+            insertIntoComposer: { [weak pane] text in
+                guard !text.isEmpty else { return }
+                dismiss()
+                if let surface = pane?.surface {
+                    surface.surfaceModel?.sendText(text)
+                    Ghostty.moveFocus(to: surface)
+                } else {
+                    pane?.composer?.insert(text)
+                    pane?.focusInput()
+                }
+            },
+            scrollToTurn: { [weak pane] turnID in
+                dismiss()
+                pane?.onScrollToTurn?(turnID)
+                pane?.focusInput()
+            },
+            navigateTree: { nodeID, edit, completion in
+                PCodeHostControlRPC.navigateTree(
+                    nodeID: nodeID, edit: edit, sessionID: sessionID, hostID: hostID, completion: completion)
+            }
+        )
+    }
+}
+
+extension PCodeSessionPane {
+    /// The host to send control RPCs for this pane's session to.
+    var controlHostID: String? {
+        surface?.pcodeHost ?? hostID ?? hostStatus?.hostID ?? lastHostID ?? launchHostID
+    }
+}
+
+/// Native Conversation Tree & Scroll Map.
 ///
-/// - Active-branch turns act as a live table of contents: scrolling the transcript highlights
-///   the current turn (scroll-spy), and clicking any active turn jumps straight to it.
+/// - Active-branch turns act as a table of contents: the turn the transcript is on is
+///   highlighted, and clicking any active turn jumps straight to it.
 /// - Inactive branches stay visible with git-graph rails and collapsible badges; clicking one
 ///   opens an inline preview with explicit **Continue** and **Edit & fork** actions so a click
 ///   never mutates context by accident.
-struct PCodeInspectorTreeView: View {
-    @ObservedObject var state: PCodeInspectorState
+struct PCodeConversationTreeView: View {
     @ObservedObject var store: PCodeConversationTreeStore
     let actions: PCodeInspectorActions
 

@@ -178,21 +178,24 @@ final class PCodeDiffSyntaxStore: ObservableObject {
     }
 }
 
-// MARK: - Changes Inspector View
+// MARK: - Diff Viewer
 
-/// Right-hand Inspector "Changes" tab rendering live session, working-tree, branch, and single-edit diffs.
-struct PCodeChangesInspectorView: View {
+/// The Files tab's diff viewer: every diff it is given in one continuous scroll with sticky
+/// file headers, live session edits, line selection and expandable context. The toolbar that
+/// drives it (scope, Follow, layout) belongs to `PCodeInspectorFilesTabView`, which reaches
+/// it through `PCodeInspectorState`.
+struct PCodeDiffViewer: View {
     @ObservedObject var state: PCodeInspectorState
     let diffs: [PCodeFileDiff]
     let actions: PCodeInspectorActions
-    let singleEditLabel: String?
+    /// The diffs are the session's edits one by one, oldest first: Follow pins the bottom
+    /// instead of scrolling to the latest file.
+    let followsBottom: Bool
     let isLoading: Bool
     let emptyMessage: String?
     let codeFont: NSFont?
     let surfaceBackground: Color
     let foregroundColor: NSColor?
-    let onScopeChange: ((PCodeDiffScope) -> Void)?
-    let onRefresh: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @StateObject private var syntaxStore: PCodeDiffSyntaxStore
@@ -200,7 +203,6 @@ struct PCodeChangesInspectorView: View {
     @State private var selection: PCodeDiffSelection?
     @State private var selectionAnchor: (path: String, line: Int)?
     @State private var expandedGaps: [PCodeDiffExpandedGapKey: [PCodeDiffLine]] = [:]
-    @State private var updatedUnseenFiles: Set<String> = []
     @State private var lastModifiedByPath: [String: Date] = [:]
     @State private var copiedPath: String?
     @State private var containerWidth: CGFloat = 460
@@ -215,27 +217,23 @@ struct PCodeChangesInspectorView: View {
         state: PCodeInspectorState,
         diffs: [PCodeFileDiff],
         actions: PCodeInspectorActions = .noop,
-        singleEditLabel: String? = nil,
+        followsBottom: Bool = false,
         isLoading: Bool = false,
         emptyMessage: String? = nil,
         highlighter: any PCodeSyntaxHighlighter = PCodePrismSyntaxHighlighter.shared,
         codeFont: NSFont? = nil,
         surfaceBackground: Color = Color(nsColor: .textBackgroundColor),
-        foregroundColor: NSColor? = nil,
-        onScopeChange: ((PCodeDiffScope) -> Void)? = nil,
-        onRefresh: (() -> Void)? = nil
+        foregroundColor: NSColor? = nil
     ) {
         self.state = state
         self.diffs = diffs
         self.actions = actions
-        self.singleEditLabel = singleEditLabel
+        self.followsBottom = followsBottom
         self.isLoading = isLoading
         self.emptyMessage = emptyMessage
         self.codeFont = codeFont
         self.surfaceBackground = surfaceBackground
         self.foregroundColor = foregroundColor
-        self.onScopeChange = onScopeChange
-        self.onRefresh = onRefresh
         self._syntaxStore = StateObject(wrappedValue: PCodeDiffSyntaxStore(highlighter: highlighter))
     }
 
@@ -249,29 +247,22 @@ struct PCodeChangesInspectorView: View {
         return NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     }
 
+    /// Side by side needs the room: an expanded inspector, or a viewer this wide.
+    static func canUseSideBySide(viewerWidth: CGFloat, isExpanded: Bool) -> Bool {
+        isExpanded || viewerWidth >= sideBySideMinWidth
+    }
+
     private var canUseSideBySide: Bool {
-        state.isExpanded || containerWidth >= Self.sideBySideMinWidth
+        Self.canUseSideBySide(viewerWidth: containerWidth, isExpanded: state.isExpanded)
     }
 
     private var effectiveLayout: PCodeDiffLayout {
         (state.diffLayout == .sideBySide && canUseSideBySide) ? .sideBySide : .unified
     }
 
-    private var collidingBasenames: Set<String> {
-        var counts: [String: Int] = [:]
-        for diff in diffs {
-            counts[diff.basename, default: 0] += 1
-        }
-        return Set(counts.filter { $0.value > 1 }.keys)
-    }
-
     var body: some View {
         GeometryReader { geo in
-            VStack(spacing: 0) {
-                toolbar
-                Divider()
-                contentArea
-            }
+            contentArea
             .onAppear {
                 containerWidth = geo.size.width
                 seedTrackingState()
@@ -281,318 +272,6 @@ struct PCodeChangesInspectorView: View {
             }
         }
         .background(surfaceBackground)
-    }
-
-    // MARK: - Top Toolbar
-
-    private var isCompactToolbar: Bool { containerWidth < 490 }
-    private var isVeryCompactToolbar: Bool { containerWidth < 360 }
-
-    private var compactScopeTitle: String {
-        switch state.diffScope {
-        case .session: return "Session"
-        case .workingTree: return "Working"
-        case .branch: return "Branch"
-        case .singleEdit: return singleEditLabel ?? "Edit"
-        }
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: isCompactToolbar ? 4 : 8) {
-            scopeControl
-
-            if state.diffScope == .session {
-                sessionViewModeControl
-            }
-
-            fileJumpMenu
-
-            Spacer(minLength: 2)
-
-            if isLoading {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.75)
-            } else if let onRefresh {
-                Button(action: onRefresh) {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.borderless)
-                .help("Refresh diffs")
-            }
-
-            followAgentButton
-
-            wrapToggleButton
-
-            if canUseSideBySide {
-                layoutToggleButton
-            }
-        }
-        .padding(.horizontal, isCompactToolbar ? 6 : 10)
-        .padding(.vertical, 4)
-        .background(Color.primary.opacity(isDark ? 0.04 : 0.035))
-    }
-
-    @ViewBuilder
-    private var scopeControl: some View {
-        if case .singleEdit = state.diffScope {
-            HStack(spacing: 4) {
-                Button {
-                    setScope(.session)
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .buttonStyle(.borderless)
-                .help("Back to This Session")
-
-                HStack(spacing: 4) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 10))
-                    Text(singleEditLabel ?? state.diffScope.displayTitle)
-                        .font(.system(size: 11, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(
-                    Capsule()
-                        .fill(Color.accentColor.opacity(isDark ? 0.24 : 0.14))
-                )
-                .foregroundStyle(Color.accentColor)
-            }
-        } else {
-            Menu {
-                scopeMenuItem(.session, icon: "sparkles")
-                scopeMenuItem(.workingTree, icon: "tray.full")
-                scopeMenuItem(.branch, icon: "arrow.triangle.branch")
-            } label: {
-                HStack(spacing: 3) {
-                    Text(isCompactToolbar ? compactScopeTitle : state.diffScope.displayTitle)
-                        .font(.system(size: isCompactToolbar ? 10.5 : 11, weight: .medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, isCompactToolbar ? 6 : 7)
-                .padding(.vertical, 2.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
-                )
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-        }
-    }
-
-    private func scopeMenuItem(_ scope: PCodeDiffScope, icon: String) -> some View {
-        Button {
-            setScope(scope)
-        } label: {
-            Label(scope.displayTitle, systemImage: state.diffScope == scope ? "checkmark" : icon)
-        }
-    }
-
-    private func setScope(_ scope: PCodeDiffScope) {
-        guard state.diffScope != scope else { return }
-        state.diffScope = scope
-        resetTransientDiffState()
-        onScopeChange?(scope)
-    }
-
-    private func resetTransientDiffState() {
-        selection = nil
-        selectionAnchor = nil
-        expandedGaps.removeAll()
-        updatedUnseenFiles.removeAll()
-        lastModifiedByPath.removeAll()
-    }
-
-    private var sessionViewModeControl: some View {
-        HStack(spacing: 2) {
-            ForEach(PCodeSessionDiffViewMode.allCases, id: \.self) { mode in
-                let selected = state.sessionDiffViewMode == mode
-                Button {
-                    guard state.sessionDiffViewMode != mode else { return }
-                    state.sessionDiffViewMode = mode
-                    state.focusedFilePath = nil
-                    resetTransientDiffState()
-                    if state.followAgent {
-                        scrollToBottomToken += 1
-                    }
-                } label: {
-                    Text(mode.title)
-                        .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(selected ? .primary : .secondary)
-                        .padding(.horizontal, isCompactToolbar ? 5 : 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(selected ? Color.primary.opacity(isDark ? 0.14 : 0.10) : Color.clear)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color.primary.opacity(isDark ? 0.06 : 0.04))
-        )
-        .help(
-            state.sessionDiffViewMode == .stream
-                ? "Stream: chronological edits as they arrive (switch to Files to combine per file)"
-                : "Files: combined per-file session changes (switch to Stream for live chronological edits)"
-        )
-    }
-
-    private var fileJumpMenu: some View {
-        let isStream = state.diffScope == .session && state.sessionDiffViewMode == .stream
-        return Menu {
-            if diffs.isEmpty {
-                Text(isStream ? "No edits yet" : "No changed files")
-            } else {
-                ForEach(diffs) { diff in
-                    Button {
-                        jumpToDiff(diff)
-                    } label: {
-                        let title = collidingBasenames.contains(diff.basename) && !diff.parentDirectory.isEmpty
-                            ? "\(diff.basename) — \(diff.parentDirectory)"
-                            : diff.basename
-                        Text("[\(diff.kind.badge)] \(title)   +\(diff.added) -\(diff.removed)")
-                    }
-                }
-                Divider()
-                Button(isStream ? "Expand All Edits" : "Expand All Files") {
-                    state.collapsedFiles.removeAll()
-                }
-                Button(isStream ? "Collapse All Edits" : "Collapse All Files") {
-                    state.collapsedFiles = Set(diffs.map(\.id))
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                if isVeryCompactToolbar {
-                    Image(systemName: "doc.on.doc")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(diffs.isEmpty ? .secondary : .primary)
-                    Text("\(diffs.count)")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                        .foregroundStyle(diffs.isEmpty ? .secondary : .primary)
-                } else {
-                    Text(
-                        isCompactToolbar
-                            ? (isStream ? "Edits (\(diffs.count))" : "Files (\(diffs.count))")
-                            : (isStream ? "All edits (\(diffs.count))" : "All files (\(diffs.count))")
-                    )
-                    .font(.system(size: isCompactToolbar ? 10.5 : 11, weight: .medium))
-                    .lineLimit(1)
-                    .foregroundStyle(diffs.isEmpty ? .secondary : .primary)
-                }
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, isCompactToolbar ? 6 : 7)
-            .padding(.vertical, 2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? 0.06 : 0.04))
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .disabled(diffs.isEmpty)
-    }
-
-    private var followAgentButton: some View {
-        Button {
-            state.followAgent.toggle()
-            if state.followAgent {
-                updatedUnseenFiles.removeAll()
-                if state.diffScope == .session {
-                    scrollToBottomToken += 1
-                } else if let latest = diffs.first {
-                    state.focusedFilePath = latest.path
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Image(systemName: state.followAgent ? "pin.fill" : "pin")
-                    .font(.system(size: 10.5, weight: .medium))
-                if !isCompactToolbar {
-                    Text("Follow")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(state.followAgent ? Color.accentColor.opacity(isDark ? 0.24 : 0.14) : Color.clear)
-            )
-            .foregroundStyle(state.followAgent ? Color.accentColor : Color.secondary)
-        }
-        .buttonStyle(.borderless)
-        .help(state.followAgent ? "Following incoming edits (click to pause)" : "Paused auto-scroll (click to follow agent edits)")
-    }
-
-    private var wrapToggleButton: some View {
-        Button {
-            state.wrapDiffLines.toggle()
-        } label: {
-            Image(systemName: "arrow.turn.down.left")
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(state.wrapDiffLines ? Color.accentColor.opacity(isDark ? 0.24 : 0.14) : Color.clear)
-                )
-                .foregroundStyle(state.wrapDiffLines ? Color.accentColor : Color.secondary)
-        }
-        .buttonStyle(.borderless)
-        .help(state.wrapDiffLines ? "Disable line wrapping" : "Wrap long lines")
-        .accessibilityLabel(state.wrapDiffLines ? "Disable line wrapping" : "Wrap long lines")
-    }
-
-    private var layoutToggleButton: some View {
-        Button {
-            guard canUseSideBySide else { return }
-            state.diffLayout = (state.diffLayout == .unified) ? .sideBySide : .unified
-        } label: {
-            Image(systemName: effectiveLayout == .sideBySide ? "rectangle.split.2x1.fill" : "rectangle.split.1x2")
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(effectiveLayout == .sideBySide ? Color.accentColor.opacity(isDark ? 0.24 : 0.14) : Color.clear)
-                )
-                .foregroundStyle(
-                    !canUseSideBySide
-                        ? Color.secondary.opacity(0.45)
-                        : (effectiveLayout == .sideBySide ? Color.accentColor : Color.secondary)
-                )
-        }
-        .buttonStyle(.borderless)
-        .disabled(!canUseSideBySide)
-        .help(
-            canUseSideBySide
-                ? (effectiveLayout == .sideBySide ? "Switch to Unified diff" : "Switch to Side-by-Side diff")
-                : "Expand Inspector (⌘⇧F) or widen pane for Side-by-Side diff"
-        )
     }
 
     // MARK: - Main Scrollable Content (Native AppKit NSScrollView)
@@ -621,22 +300,22 @@ struct PCodeChangesInspectorView: View {
                         collapsedFiles: state.collapsedFiles,
                         expandedGaps: expandedGaps,
                         focusedFilePath: state.focusedFilePath,
-                        updatedUnseenFiles: updatedUnseenFiles,
+                        updatedUnseenFiles: state.unseenUpdatedFiles,
                         copiedPath: copiedPath,
                         selection: selection,
-                        followBottom: state.diffScope == .session && state.followAgent,
+                        followBottom: followsBottom && state.followAgent,
                         scrollToBottomToken: scrollToBottomToken,
                         scrollToFileRequest: scrollToFileRequest,
                         theme: resolvedDiffTheme,
                         syntaxStore: syntaxStore,
                         onToggleCollapse: { diffID, diffPath in
                             state.toggleCollapsed(filePath: diffID)
-                            updatedUnseenFiles.remove(diffPath)
+                            state.unseenUpdatedFiles.remove(diffPath)
                         },
                         onEditInFilesTab: { diff in
                             let targetPath = diff.absolutePath ?? diff.path
                             let line = (selection?.path == diff.path ? selection?.startLine : nil) ?? diff.firstChangedLine
-                            actions.openInFilesTab(targetPath, line, line)
+                            actions.openSource(targetPath, line, line)
                         },
                         onOpenInEditor: { diff in
                             let targetPath = diff.absolutePath ?? diff.path
@@ -680,7 +359,7 @@ struct PCodeChangesInspectorView: View {
                             return true
                         },
                         onUserScrolledAwayFromBottom: {
-                            if state.diffScope == .session && state.followAgent {
+                            if followsBottom && state.followAgent {
                                 state.followAgent = false
                             }
                         }
@@ -688,7 +367,7 @@ struct PCodeChangesInspectorView: View {
                     .onAppear {
                         if let focused = state.focusedFilePath {
                             requestScrollToFocusedFile(focused, animated: false)
-                        } else if state.diffScope == .session && state.followAgent {
+                        } else if followsBottom && state.followAgent {
                             scrollToBottomToken += 1
                         }
                     }
@@ -713,9 +392,39 @@ struct PCodeChangesInspectorView: View {
         .onChange(of: state.diffScope) { _ in
             resetTransientDiffState()
         }
+        .onChange(of: state.fileScrollToken) { _ in
+            requestScrollToFocusedFile(state.focusedFilePath, animated: true)
+        }
+        .onChange(of: state.sessionDiffViewMode) { _ in
+            resetTransientDiffState()
+            if followsBottom && state.followAgent {
+                scrollToBottomToken += 1
+            }
+        }
+        .onChange(of: state.followAgent) { following in
+            guard following else { return }
+            state.unseenUpdatedFiles.removeAll()
+            if followsBottom {
+                scrollToBottomToken += 1
+            } else if let latest = diffs.max(by: { $0.lastModifiedAt < $1.lastModifiedAt }) {
+                if state.focusedFilePath == latest.path {
+                    requestScrollToFocusedFile(latest.id, animated: true)
+                } else {
+                    state.focusedFilePath = latest.path
+                }
+            }
+        }
         .onChange(of: diffTrackingFingerprint) { _ in
             handleDiffUpdates()
         }
+    }
+
+    private func resetTransientDiffState() {
+        selection = nil
+        selectionAnchor = nil
+        expandedGaps.removeAll()
+        state.unseenUpdatedFiles.removeAll()
+        lastModifiedByPath.removeAll()
     }
 
     private func expandContextGap(_ payload: PCodeDiffExpandGapPayload) {
@@ -770,7 +479,7 @@ struct PCodeChangesInspectorView: View {
         case .session: return "File edits made by the agent will stream in here automatically."
         case .workingTree: return "Uncommitted changes and untracked files will appear here."
         case .branch: return "Commits ahead of the merge base and uncommitted edits appear here."
-        case .singleEdit: return "Return to This Session to view all session edits."
+        case .singleEdit: return "Go back to This Session to see all of its edits."
         }
     }
 
@@ -783,7 +492,7 @@ struct PCodeChangesInspectorView: View {
             suppressNextFocusScroll = true
             state.focusedFilePath = filePath
         }
-        updatedUnseenFiles.remove(filePath)
+        state.unseenUpdatedFiles.remove(filePath)
 
         if isShiftHeld, let anchor = selectionAnchor, anchor.path == filePath {
             selection = PCodeDiffSelection(path: filePath, startLine: anchor.line, endLine: lineNum)
@@ -892,19 +601,9 @@ struct PCodeChangesInspectorView: View {
         guard let targetPath,
               let match = diffs.last(where: { $0.id == targetPath || $0.path == targetPath })
         else { return }
-        updatedUnseenFiles.remove(match.path)
+        state.unseenUpdatedFiles.remove(match.path)
         let nextToken = (scrollToFileRequest?.token ?? 0) + 1
         scrollToFileRequest = (id: match.id, token: nextToken, animated: animated)
-    }
-
-    private func jumpToDiff(_ diff: PCodeFileDiff) {
-        state.collapsedFiles.remove(diff.id)
-        updatedUnseenFiles.remove(diff.path)
-        if state.focusedFilePath == diff.id {
-            requestScrollToFocusedFile(diff.id, animated: true)
-        } else {
-            state.focusedFilePath = diff.id
-        }
     }
 
     private func navigateFile(direction: Int) {
@@ -915,7 +614,7 @@ struct PCodeChangesInspectorView: View {
         guard let next,
               let match = diffs.last(where: { $0.id == next || $0.path == next })
         else { return }
-        updatedUnseenFiles.remove(match.path)
+        state.unseenUpdatedFiles.remove(match.path)
         // If focusedFilePath didn't change (e.g. single file), still scroll explicitly;
         // otherwise `.onChange(of: state.focusedFilePath)` triggers the scroll once.
         if previous == state.focusedFilePath {
@@ -958,8 +657,8 @@ struct PCodeChangesInspectorView: View {
 
         if state.followAgent {
             state.collapsedFiles.remove(latest.id)
-            updatedUnseenFiles.remove(latest.path)
-            if state.diffScope != .session {
+            state.unseenUpdatedFiles.remove(latest.path)
+            if !followsBottom {
                 if state.focusedFilePath == latest.path {
                     requestScrollToFocusedFile(latest.id, animated: true)
                 } else {
@@ -969,7 +668,7 @@ struct PCodeChangesInspectorView: View {
         } else {
             // Do NOT yank scroll when Follow is off — mark updated files with a subtle indicator dot.
             for file in touchedFiles {
-                updatedUnseenFiles.insert(file.path)
+                state.unseenUpdatedFiles.insert(file.path)
             }
         }
     }

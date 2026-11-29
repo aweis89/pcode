@@ -345,7 +345,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var filesStore: PCodeInspectorFilesStore
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
-    @ObservedObject var treeStore: PCodeConversationTreeStore
     @ObservedObject private var typography = PCodeTypography.shared
     let mainContent: () -> MainContent
 
@@ -362,7 +361,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.filesStore = pane.filesStore
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
-        self.treeStore = pane.treeStore
         self.mainContent = mainContent
     }
 
@@ -379,11 +377,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         let composer = pane.composer
         let directory = changesStore.sessionDirectory ?? pane.directory
         let sessionID = pane.sessionID
-        let hostID = surface?.pcodeHost
-            ?? pane.hostID
-            ?? pane.hostStatus?.hostID
-            ?? pane.lastHostID
-            ?? pane.launchHostID
+        let hostID = pane.controlHostID
         let state = inspectorState
         return PCodeInspectorActions(
             insertIntoComposer: { text in
@@ -405,7 +399,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 let resolved = Self.resolvePath(path, relativeTo: directory)
                 PCodeExternalEditor.open(path: resolved, line: line)
             },
-            openInFilesTab: { path, line, endLine in
+            openSource: { path, line, endLine in
                 let resolved = Self.resolvePath(path, relativeTo: directory)
                 pane.openFileInInspector(path: resolved, line: line, endLine: endLine)
             },
@@ -421,24 +415,6 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     action: action,
                     workerID: workerID,
                     text: text,
-                    sessionID: sessionID,
-                    hostID: hostID,
-                    completion: completion
-                )
-            },
-            scrollToTurn: { turnID in
-                if state.isExpanded {
-                    state.isExpanded = false
-                }
-                if isOverlay {
-                    state.close()
-                }
-                pane.onScrollToTurn?(turnID)
-            },
-            navigateTree: { nodeID, edit, completion in
-                PCodeHostControlRPC.navigateTree(
-                    nodeID: nodeID,
-                    edit: edit,
                     sessionID: sessionID,
                     hostID: hostID,
                     completion: completion
@@ -482,6 +458,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             let isQuickOpenActive = inspectorState.isOpen
                 && inspectorState.activeTab == .files
                 && inspectorState.isQuickOpenPresented
+            let isFileListDropdownActive = inspectorState.isOpen
+                && inspectorState.activeTab == .files
+                && inspectorState.isFileListDropdownPresented
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     mainContent()
@@ -547,9 +526,13 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 }
             }
             .background(
-                PCodeInspectorEscapeMonitor(enabled: isOverlay || isExpanded || isQuickOpenActive) {
+                PCodeInspectorEscapeMonitor(
+                    enabled: isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive
+                ) {
                     if isQuickOpenActive {
                         inspectorState.isQuickOpenPresented = false
+                    } else if isFileListDropdownActive {
+                        inspectorState.isFileListDropdownPresented = false
                     } else if inspectorState.isExpanded {
                         inspectorState.isExpanded = false
                     } else {
@@ -575,7 +558,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
     private func syncChangesStoreGitPolling() {
         let shouldPollGit = inspectorState.isOpen
-            && inspectorState.activeTab == .changes
+            && inspectorState.activeTab == .files
             && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
         if shouldPollGit {
             changesStore.setActiveScope(inspectorState.diffScope, triggerRefresh: true)
@@ -621,190 +604,122 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     }
 
     private func inspectorHeader(totalWidth: CGFloat, isOverlay: Bool) -> some View {
-        let isCompact = totalWidth < 430
-        return HStack(spacing: isCompact ? 4 : 6) {
-            HStack(spacing: isCompact ? 1 : 2) {
-                tabButton(.changes, badge: changesBadgeCount, pulsing: changesHasStreaming, compact: isCompact)
-                tabButton(.files, badge: filesBadgeCount, pulsing: filesStore.dirtyBufferCount > 0, compact: isCompact)
-                tabButton(.agents, badge: agentsBadgeCount, pulsing: agentsStore.activeCount > 0, compact: isCompact)
-                tabButton(.commands, badge: commandsBadgeCount, pulsing: commandsStore.runningCount > 0, compact: isCompact)
-                tabButton(.tree, badge: treeBadgeCount, pulsing: false, compact: isCompact)
+        HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                tabButton(.files, count: filesTabCount, running: filesTabIsLive)
+                tabButton(.activity, count: activityRunningCount, running: activityRunningCount > 0)
             }
-            .padding(2)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06))
-            )
 
             Spacer(minLength: 2)
 
-            Button {
-                inspectorState.toggleExpanded()
-            } label: {
-                Image(systemName: inspectorState.isExpanded
+            PCodeInspectorIconButton(
+                systemImage: inspectorState.isExpanded
                     ? "arrow.down.right.and.arrow.up.left"
-                    : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: isCompact ? 20 : 22, height: 22)
-                    .contentShape(Rectangle())
+                    : "arrow.up.left.and.arrow.down.right",
+                label: inspectorState.isExpanded ? "Restore split" : "Expand to full width",
+                help: inspectorState.isExpanded ? "Restore split (⌘⇧F)" : "Expand full width (⌘⇧F)"
+            ) {
+                inspectorState.toggleExpanded()
             }
-            .buttonStyle(.plain)
-            .help(inspectorState.isExpanded ? "Restore split (⌘⇧F)" : "Expand full width (⌘⇧F)")
 
-            Button {
+            PCodeInspectorIconButton(
+                systemImage: "xmark",
+                label: "Close inspector",
+                help: isOverlay ? "Close inspector (Esc / ⌘I)" : "Close inspector (⌘I)"
+            ) {
                 inspectorState.close()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: isCompact ? 20 : 22, height: 22)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help(isOverlay ? "Close inspector (Esc / ⌘I)" : "Close inspector (⌘I)")
         }
-        .padding(.horizontal, isCompact ? 6 : 10)
-        .padding(.vertical, 5)
+        .padding(.leading, 8)
+        .padding(.trailing, 8)
+        .frame(height: 36)
     }
 
-    private var changesBadgeCount: Int {
+    /// Changed files in the scope being looked at, falling back to the session's own.
+    private var filesTabCount: Int {
         let count = changesStore.files(for: inspectorState.diffScope).count
         return count > 0 ? count : changesStore.sessionFiles.count
     }
 
-    private var changesHasStreaming: Bool {
-        changesStore.sessionFiles.contains(where: \.isStreaming)
+    /// An edit is streaming in, or a file in the editor has unsaved changes.
+    private var filesTabIsLive: Bool {
+        changesStore.sessionFiles.contains(where: \.isStreaming) || filesStore.dirtyBufferCount > 0
     }
 
-    private var filesBadgeCount: Int {
-        filesStore.dirtyBufferCount > 0 ? filesStore.dirtyBufferCount : filesStore.openBuffers.count
+    private var activityRunningCount: Int {
+        PCodeActivityEntry.activeCount(agents: agentsStore.agents, commands: commandsStore.commands)
     }
 
-    private var agentsBadgeCount: Int {
-        agentsStore.activeCount > 0 ? agentsStore.activeCount : agentsStore.agents.count
-    }
-
-    private var commandsBadgeCount: Int {
-        commandsStore.runningCount > 0 ? commandsStore.runningCount : commandsStore.commands.count
-    }
-
-    private var treeBadgeCount: Int {
-        treeStore.tree.turnCount
-    }
-
-    private func tabButton(_ tab: PCodeInspectorTab, badge: Int, pulsing: Bool, compact: Bool = false) -> some View {
+    /// A tab: its title, a live dot while something in it is happening, and a count (changed
+    /// files; running agents and commands).
+    private func tabButton(_ tab: PCodeInspectorTab, count: Int, running: Bool) -> some View {
         let selected = inspectorState.activeTab == tab
-        let showBadge = badge > 0 && (!compact || selected)
+        let isDark = colorScheme == .dark
         return Button {
-            inspectorState.activeTab = tab
+            withAnimation(.easeOut(duration: 0.12)) { inspectorState.activeTab = tab }
         } label: {
-            HStack(spacing: compact ? 2 : 3) {
+            HStack(spacing: 5) {
                 Text(tab.title)
-                    .font(.system(size: compact ? 10.5 : 11, weight: selected ? .semibold : .medium))
+                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                if pulsing {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
+                if running {
+                    PCodeInspectorPulseDot(pulsing: true)
                 }
-                if showBadge {
-                    Text("\(badge)")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(selected ? .primary : .secondary)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(selected ? .secondary : .tertiary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, compact ? 3.5 : 4)
-                        .padding(.vertical, 0.5)
-                        .background(
-                            Capsule()
-                                .fill(Color.primary.opacity(selected ? 0.14 : 0.08))
-                        )
                 }
             }
             .foregroundStyle(selected ? .primary : .secondary)
-            .padding(.horizontal, compact ? 4.5 : 6)
-            .padding(.vertical, 3.5)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
             .background(
-                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                    .fill(selected ? Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10) : .clear)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(selected ? (isDark ? 0.11 : 0.075) : 0))
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(Self.tabAccessibilityLabel(tab, count: count, running: running))
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    static func tabAccessibilityLabel(_ tab: PCodeInspectorTab, count: Int, running: Bool) -> String {
+        switch tab {
+        case .files:
+            return count > 0 ? "Files, \(count) changed" : "Files"
+        case .activity:
+            return running ? "Activity, \(count) running" : "Activity"
+        }
     }
 
     @ViewBuilder
     private func inspectorBody(isOverlay: Bool) -> some View {
         let resolvedActions = actions(isOverlay: isOverlay)
         switch inspectorState.activeTab {
-        case .changes:
-            let diffs: [PCodeFileDiff] = {
-                if inspectorState.diffScope == .session {
-                    switch inspectorState.sessionDiffViewMode {
-                    case .stream:
-                        return changesStore.sessionStreamEdits
-                    case .files:
-                        return Array(changesStore.sessionFiles.reversed())
-                    }
-                }
-                return changesStore.files(for: inspectorState.diffScope)
-            }()
-            let singleEditLabel: String? = {
-                if case .singleEdit(let callID) = inspectorState.diffScope,
-                   let single = changesStore.singleEdit(for: callID) {
-                    return single.basename
-                }
-                return nil
-            }()
-            PCodeChangesInspectorView(
+        case .files:
+            PCodeInspectorFilesTabView(
                 state: inspectorState,
-                diffs: diffs,
+                changesStore: changesStore,
+                filesStore: filesStore,
                 actions: resolvedActions,
-                singleEditLabel: singleEditLabel,
-                isLoading: changesStore.isLoadingGit && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch),
                 codeFont: typography.snapshot.diffCodeNSFont(),
                 surfaceBackground: inspectorBackground,
                 foregroundColor: NSColor(ghostty.config.foregroundColor),
-                onScopeChange: { scope in
-                    changesStore.setActiveScope(scope, triggerRefresh: true)
-                },
-                onRefresh: {
-                    let scope = inspectorState.diffScope
-                    if scope == .workingTree || scope == .branch {
-                        Task { await changesStore.refreshGit(for: scope) }
-                    }
-                }
+                dividerColor: ghostty.config.splitDividerColor
             )
-        case .files:
-            PCodeInspectorFilesView(
+        case .activity:
+            PCodeInspectorActivityView(
                 state: inspectorState,
-                store: filesStore,
-                actions: resolvedActions,
-                codeFont: typography.snapshot.diffCodeNSFont(),
-                surfaceBackground: inspectorBackground,
-                foregroundColor: NSColor(ghostty.config.foregroundColor)
-            )
-        case .agents:
-            PCodeInspectorAgentsView(
-                state: inspectorState,
-                store: agentsStore,
-                actions: resolvedActions
-            )
-        case .commands:
-            PCodeInspectorCommandsView(
-                state: inspectorState,
-                store: commandsStore,
+                agentsStore: agentsStore,
+                commandsStore: commandsStore,
                 actions: resolvedActions,
                 codeFont: typography.snapshot.codeNSFont(scale: typography.snapshot.codeBlockScale),
                 foregroundColor: NSColor(ghostty.config.foregroundColor)
-            )
-        case .tree:
-            PCodeInspectorTreeView(
-                state: inspectorState,
-                store: treeStore,
-                actions: resolvedActions
             )
         }
     }
@@ -918,7 +833,7 @@ struct PCodeSidebarFileChangesList: View {
     @State private var visibleLimit: Int = Self.initialVisibleFiles
 
     private var activeFilePath: String? {
-        guard isSelectedPane, inspectorState.isOpen, inspectorState.activeTab == .changes else {
+        guard isSelectedPane, inspectorState.isOpen, inspectorState.activeTab == .files else {
             return nil
         }
         return inspectorState.focusedFilePath

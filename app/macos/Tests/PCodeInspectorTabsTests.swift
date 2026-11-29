@@ -289,16 +289,16 @@ struct PCodeInspectorTabsTests {
             status: .running
         )
         #expect(
-            PCodeInspectorAgentsView.stopActionPrompt(for: withWorkerID)
+            PCodeInspectorActivityView.stopActionPrompt(for: withWorkerID)
                 == PCodeComposerInsertion.workerStopPrompt(id: "w3", role: "Code Reviewer")
         )
-        #expect(PCodeInspectorAgentsView.stopActionPrompt(for: withWorkerID) == "Stop worker w3 (Code Reviewer).")
+        #expect(PCodeInspectorActivityView.stopActionPrompt(for: withWorkerID) == "Stop worker w3 (Code Reviewer).")
         #expect(
-            PCodeInspectorAgentsView.messageActionPrompt(for: withWorkerID)
+            PCodeInspectorActivityView.messageActionPrompt(for: withWorkerID)
                 == "Message worker w3 (Code Reviewer): "
         )
         #expect(
-            PCodeInspectorAgentsView.messageActionPrompt(for: withWorkerID, body: "check edge cases")
+            PCodeInspectorActivityView.messageActionPrompt(for: withWorkerID, body: "check edge cases")
                 == PCodeComposerInsertion.workerMessagePrompt(
                     id: "w3",
                     role: "Code Reviewer",
@@ -306,7 +306,7 @@ struct PCodeInspectorTabsTests {
                 )
         )
         #expect(
-            PCodeInspectorAgentsView.answerActionPrompt(for: withWorkerID, body: "use SQLite")
+            PCodeInspectorActivityView.answerActionPrompt(for: withWorkerID, body: "use SQLite")
                 == PCodeComposerInsertion.workerAnswerPrompt(
                     id: "w3",
                     role: "Code Reviewer",
@@ -322,11 +322,11 @@ struct PCodeInspectorTabsTests {
             pendingQuestion: "Proceed with migration?"
         )
         #expect(
-            PCodeInspectorAgentsView.stopActionPrompt(for: roleOnly)
+            PCodeInspectorActivityView.stopActionPrompt(for: roleOnly)
                 == "Stop worker (Database Debugger)."
         )
         #expect(
-            PCodeInspectorAgentsView.answerActionPrompt(for: roleOnly)
+            PCodeInspectorActivityView.answerActionPrompt(for: roleOnly)
                 == "Answer worker (Database Debugger): "
         )
 
@@ -336,8 +336,8 @@ struct PCodeInspectorTabsTests {
             role: "",
             status: .running
         )
-        #expect(PCodeInspectorAgentsView.stopActionPrompt(for: idOnly) == "Stop worker w4.")
-        #expect(PCodeInspectorAgentsView.messageActionPrompt(for: idOnly, body: "status?") == "Message worker w4: status?")
+        #expect(PCodeInspectorActivityView.stopActionPrompt(for: idOnly) == "Stop worker w4.")
+        #expect(PCodeInspectorActivityView.messageActionPrompt(for: idOnly, body: "status?") == "Message worker w4: status?")
 
         let unnamed = PCodeInspectorAgentItem(
             id: "call-4",
@@ -345,7 +345,7 @@ struct PCodeInspectorTabsTests {
             role: "",
             status: .running
         )
-        #expect(PCodeInspectorAgentsView.stopActionPrompt(for: unnamed) == "Stop the worker.")
+        #expect(PCodeInspectorActivityView.stopActionPrompt(for: unnamed) == "Stop the worker.")
     }
 
     @Test @MainActor
@@ -895,14 +895,102 @@ struct PCodeInspectorTabsTests {
             status: .exitedNonZero,
             exitCode: 1
         )
-        let full = PCodeInspectorCommandsView.promptReference(for: item, maxLines: 10)
+        let full = PCodeInspectorActivityView.promptReference(for: item, maxLines: 10)
         #expect(full.contains("Command `pytest -q tests/test_auth.py` (exit 1):"))
         #expect(full.contains("line1\nline2\nline3\nline4\nline5"))
         #expect(!full.contains("truncated"))
 
-        let truncated = PCodeInspectorCommandsView.promptReference(for: item, maxLines: 2)
+        let truncated = PCodeInspectorActivityView.promptReference(for: item, maxLines: 2)
         #expect(truncated.contains("… (truncated)"))
         #expect(truncated.contains("line4\nline5"))
         #expect(!truncated.contains("line1"))
+    }
+
+    // MARK: - Activity: agents and commands as one list
+
+    @Test func activityMergePutsRunningFirstThenNewest() {
+        func date(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
+        let agents = [
+            PCodeInspectorAgentItem(id: "a-done", role: "Review", status: .completed, lastActivityAt: date(50), sequence: 5),
+            PCodeInspectorAgentItem(id: "a-waiting", role: "Ask", status: .waiting, lastActivityAt: date(10), sequence: 1),
+        ]
+        let commands = [
+            PCodeInspectorCommandItem(id: "c-old", command: "ls", status: .succeeded, lastActivityAt: date(20), sequence: 2),
+            PCodeInspectorCommandItem(id: "c-running", command: "make", status: .running, lastActivityAt: date(30), sequence: 3),
+            PCodeInspectorCommandItem(id: "c-failed", command: "false", status: .failed, lastActivityAt: date(60), sequence: 6),
+        ]
+
+        let all = PCodeActivityEntry.merged(agents: agents, commands: commands)
+        // Still going (running, or waiting on an answer) first, newest of those first;
+        // then everything finished, newest first, whichever kind it is.
+        #expect(all.map(\.id) == [
+            "command:c-running", "agent:a-waiting", "command:c-failed", "agent:a-done", "command:c-old",
+        ])
+        #expect(all.map(\.isActive) == [true, true, false, false, false])
+
+        #expect(PCodeActivityEntry.merged(agents: agents, commands: commands, filter: .agents).map(\.id)
+            == ["agent:a-waiting", "agent:a-done"])
+        #expect(PCodeActivityEntry.merged(agents: agents, commands: commands, filter: .commands).map(\.id)
+            == ["command:c-running", "command:c-failed", "command:c-old"])
+        #expect(PCodeActivityEntry.merged(agents: [], commands: []).isEmpty)
+        #expect(PCodeActivityEntry.activeCount(agents: agents, commands: commands) == 2)
+        #expect(PCodeActivityEntry.activeCount(agents: [], commands: []) == 0)
+    }
+
+    @Test func activityMergeBreaksTimeTiesBySequenceThenID() {
+        let now = Date(timeIntervalSince1970: 100)
+        // A replayed history stamps everything with one instant: the shared sequence orders it.
+        let merged = PCodeActivityEntry.merged(
+            agents: [
+                PCodeInspectorAgentItem(id: "a", role: "A", status: .completed, lastActivityAt: now, sequence: 2),
+            ],
+            commands: [
+                PCodeInspectorCommandItem(id: "x", command: "x", status: .succeeded, lastActivityAt: now, sequence: 1),
+                PCodeInspectorCommandItem(id: "y", command: "y", status: .succeeded, lastActivityAt: now, sequence: 3),
+                PCodeInspectorCommandItem(id: "z", command: "z", status: .succeeded, lastActivityAt: now, sequence: 3),
+            ])
+        #expect(merged.map(\.id) == ["command:y", "command:z", "agent:a", "command:x"])
+        // An agent and a command can share a tool call id without colliding in the list.
+        #expect(PCodeActivityEntry.id(agent: "t1") != PCodeActivityEntry.id(command: "t1"))
+    }
+
+    @Test @MainActor
+    func storesSharingASequencerInterleaveAtTheSameInstant() {
+        let sequencer = PCodeActivitySequencer()
+        let agents = PCodeInspectorAgentsStore(sequencer: sequencer)
+        let commands = PCodeInspectorCommandsStore(sequencer: sequencer)
+        let now = Date(timeIntervalSince1970: 1_000)
+
+        func startCommand(_ id: String) {
+            commands.apply(
+                .toolStarted(callID: id, parentCallID: "", name: "shell", detail: id, command: id, purpose: ""),
+                now: now)
+        }
+        func startAgent(_ id: String) {
+            agents.apply(
+                .toolStarted(
+                    callID: id, parentCallID: "", name: "delegate_task", detail: "w1 · \(id)", command: "",
+                    purpose: id),
+                now: now)
+        }
+        startCommand("cmd-1")
+        startAgent("agent-1")
+        startCommand("cmd-2")
+
+        #expect(agents.agents.first?.lastActivityAt == now)
+        #expect(commands.commands.allSatisfy { $0.lastActivityAt == now })
+        let merged = PCodeActivityEntry.merged(agents: agents.rootAgents, commands: commands.commands)
+        // All running, all at one instant: newest started first, across both stores.
+        #expect(merged.map(\.id) == ["command:cmd-2", "agent:agent-1", "command:cmd-1"])
+        #expect(PCodeActivityEntry.activeCount(agents: agents.agents, commands: commands.commands) == 3)
+    }
+
+    @Test func agentAndCommandStatusLabels() {
+        #expect(PCodeInspectorActivityView.statusLabel(for: PCodeInspectorAgentItem.Status.waiting) == "Waiting")
+        #expect(PCodeInspectorActivityView.statusLabel(for: PCodeInspectorAgentItem.Status.completed) == "Done")
+        let exited = PCodeInspectorCommandItem(id: "c", command: "x", status: .exitedNonZero, exitCode: 2)
+        #expect(PCodeInspectorActivityView.statusLabel(for: exited) == "Exited 2")
+        let running = PCodeInspectorCommandItem(id: "c", command: "x", status: .running)
+        #expect(PCodeInspectorActivityView.statusLabel(for: running) == "Running")
     }
 }

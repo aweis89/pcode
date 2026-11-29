@@ -3,37 +3,91 @@ import Foundation
 import SwiftUI
 
 /// Tabs available in the right-hand Session Inspector.
+///
+/// The inspector answers "what is this conversation touching?": `files` is the one file
+/// list and viewer (a changed file is just a file that has a diff), and `activity` is the
+/// sub-agents and commands the session ran.
 enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case changes
     case files
-    case agents
-    case commands
-    case tree
+    case activity
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .changes: return "Changes"
         case .files: return "Files"
-        case .agents: return "Agents"
-        case .commands: return "Commands"
-        case .tree: return "Tree"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .changes: return "doc.text.magnifyingglass"
-        case .files: return "doc.text"
-        case .agents: return "person.2"
-        case .commands: return "terminal"
-        case .tree: return "point.3.connected.trianglepath.dotted"
+        case .activity: return "Activity"
         }
     }
 }
 
-/// Which set of diffs the Changes tab displays.
+/// Which files the Files tab lists.
+enum PCodeFileListFilter: String, CaseIterable, Equatable, Hashable, Sendable {
+    /// Files changed in the current diff scope, most recently modified first.
+    case changed
+    /// The workspace directory tree, with changed files marked.
+    case all
+}
+
+/// What the Files tab's viewer shows for the listed files.
+enum PCodeFileViewerMode: String, CaseIterable, Equatable, Hashable, Sendable {
+    case diff
+    case source
+
+    var title: String {
+        switch self {
+        case .diff: return "Diff"
+        case .source: return "Source"
+        }
+    }
+}
+
+/// Which kinds of entry the Activity tab lists.
+enum PCodeActivityFilter: String, CaseIterable, Equatable, Hashable, Sendable {
+    case all
+    case agents
+    case commands
+
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .agents: return "Agents"
+        case .commands: return "Commands"
+        }
+    }
+}
+
+/// Where a stored tab name lands now. The inspector used to have five tabs (`changes`,
+/// `files`, `agents`, `commands`, `tree`); anything that kept one of those names maps onto
+/// the two current tabs and the filter that shows the same content.
+struct PCodeInspectorTabMigration: Equatable, Sendable {
+    let tab: PCodeInspectorTab
+    var fileFilter: PCodeFileListFilter?
+    var viewerMode: PCodeFileViewerMode?
+    var activityFilter: PCodeActivityFilter?
+
+    static func migrate(rawValue: String) -> PCodeInspectorTabMigration {
+        switch rawValue {
+        case "changes":
+            return .init(tab: .files, fileFilter: .changed, viewerMode: .diff)
+        case "files":
+            // The old Files tab was the source editor beside the directory tree.
+            return .init(tab: .files, fileFilter: .all, viewerMode: .source)
+        case "agents":
+            return .init(tab: .activity, activityFilter: .agents)
+        case "commands":
+            return .init(tab: .activity, activityFilter: .commands)
+        case "activity":
+            return .init(tab: .activity)
+        default:
+            // `tree` left the inspector (it is a popup now), and an unknown name gets the
+            // default tab as it stands.
+            return .init(tab: .files)
+        }
+    }
+}
+
+/// Which set of diffs the Files tab lists under `Changed`.
 enum PCodeDiffScope: Equatable, Hashable, Sendable {
     /// Edits created by this session (default), ordered by most recently modified.
     case session
@@ -52,6 +106,25 @@ enum PCodeDiffScope: Equatable, Hashable, Sendable {
         case .singleEdit: return "Single Edit"
         }
     }
+
+    /// Short form for the scope menu's label in the file list header.
+    var compactTitle: String {
+        switch self {
+        case .session: return "Session"
+        case .workingTree: return "Working"
+        case .branch: return "Branch"
+        case .singleEdit: return "Edit"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .session: return "sparkles"
+        case .workingTree: return "tray.full"
+        case .branch: return "arrow.triangle.branch"
+        case .singleEdit: return "doc.text"
+        }
+    }
 }
 
 /// Visual layout for diff hunks.
@@ -60,7 +133,7 @@ enum PCodeDiffLayout: String, CaseIterable, Equatable, Hashable, Sendable {
     case sideBySide
 }
 
-/// How `This Session` diffs are grouped in the Inspector Changes tab.
+/// How `This Session` diffs are grouped in the Files tab's diff viewer.
 enum PCodeSessionDiffViewMode: String, CaseIterable, Equatable, Hashable, Sendable {
     /// Append-only chronological stream of edits, oldest to newest (bottom-pinned).
     case stream
@@ -69,8 +142,8 @@ enum PCodeSessionDiffViewMode: String, CaseIterable, Equatable, Hashable, Sendab
 
     var title: String {
         switch self {
-        case .stream: return "Stream"
-        case .files: return "Files"
+        case .stream: return "Edits as They Happen"
+        case .files: return "Combined per File"
         }
     }
 }
@@ -310,7 +383,7 @@ struct PCodeDiffSelection: Equatable, Hashable, Sendable {
     }
 }
 
-/// One delegated sub-agent displayed in the Inspector's Agents tab.
+/// One delegated sub-agent displayed in the Inspector's Activity tab.
 struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     enum Status: String, Equatable, Hashable, Sendable {
         case running
@@ -332,6 +405,10 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     let reportMarkdown: String
     let pendingQuestion: String?
     let error: String?
+    /// When it last did anything, and the order it did so among the session's agents and
+    /// commands (`PCodeActivitySequencer`): what the Activity tab sorts by.
+    let lastActivityAt: Date
+    let sequence: Int
 
     init(
         id: String,
@@ -345,7 +422,9 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         nestedCalls: [PCodePeekToolCall] = [],
         reportMarkdown: String = "",
         pendingQuestion: String? = nil,
-        error: String? = nil
+        error: String? = nil,
+        lastActivityAt: Date = .distantPast,
+        sequence: Int = 0
     ) {
         self.id = id
         self.parentAgentID = parentAgentID
@@ -359,12 +438,14 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         self.reportMarkdown = reportMarkdown
         self.pendingQuestion = pendingQuestion
         self.error = error
+        self.lastActivityAt = lastActivityAt
+        self.sequence = sequence
     }
 
     var isActive: Bool { status == .running || status == .waiting }
 }
 
-/// One shell command or background job displayed in the Inspector's Commands tab.
+/// One shell command or background job displayed in the Inspector's Activity tab.
 struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     enum Status: String, Equatable, Hashable, Sendable {
         case running
@@ -382,6 +463,9 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     let exitCode: Int?
     let startedAt: Date?
     let elapsedSeconds: Double?
+    /// See `PCodeInspectorAgentItem.lastActivityAt`.
+    let lastActivityAt: Date
+    let sequence: Int
 
     init(
         id: String,
@@ -392,7 +476,9 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
         isBackgroundJob: Bool = false,
         exitCode: Int? = nil,
         startedAt: Date? = nil,
-        elapsedSeconds: Double? = nil
+        elapsedSeconds: Double? = nil,
+        lastActivityAt: Date = .distantPast,
+        sequence: Int = 0
     ) {
         self.id = id
         self.command = command
@@ -403,6 +489,8 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
         self.exitCode = exitCode
         self.startedAt = startedAt
         self.elapsedSeconds = elapsedSeconds
+        self.lastActivityAt = lastActivityAt
+        self.sequence = sequence
     }
 
     var isRunning: Bool { status == .running }
@@ -417,7 +505,7 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
 struct PCodeInspectorActions {
     let insertIntoComposer: @MainActor (String) -> Void
     let openInEditor: @MainActor (_ path: String, _ line: Int?) -> Void
-    let openInFilesTab: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void
+    let openSource: @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void
     let copyToClipboard: @MainActor (String) -> Void
     let stopJob: @MainActor (_ jobID: String) -> Void
     let prefillWorkerAction: @MainActor (_ text: String) -> Void
@@ -437,7 +525,7 @@ struct PCodeInspectorActions {
     init(
         insertIntoComposer: @escaping @MainActor (String) -> Void = { _ in },
         openInEditor: @escaping @MainActor (_ path: String, _ line: Int?) -> Void = { _, _ in },
-        openInFilesTab: @escaping @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void = { _, _, _ in },
+        openSource: @escaping @MainActor (_ path: String, _ line: Int?, _ endLine: Int?) -> Void = { _, _, _ in },
         copyToClipboard: @escaping @MainActor (String) -> Void = { text in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
@@ -459,7 +547,7 @@ struct PCodeInspectorActions {
     ) {
         self.insertIntoComposer = insertIntoComposer
         self.openInEditor = openInEditor
-        self.openInFilesTab = openInFilesTab
+        self.openSource = openSource
         self.copyToClipboard = copyToClipboard
         self.stopJob = stopJob
         self.prefillWorkerAction = prefillWorkerAction ?? insertIntoComposer
@@ -485,21 +573,34 @@ final class PCodeInspectorState: ObservableObject {
 
     static let sessionDiffViewModeKey = "PCodeInspectorSessionDiffViewMode"
     static let diffWrapLinesKey = "PCodeInspectorDiffWrapLines"
+    static let showFileListKey = "PCodeInspectorShowFileList"
 
     @Published var isOpen: Bool = true {
         didSet {
-            if !isOpen && isQuickOpenPresented {
-                isQuickOpenPresented = false
-            }
+            if !isOpen { dismissTransientOverlays() }
         }
     }
-    @Published var activeTab: PCodeInspectorTab = .changes {
+    @Published var activeTab: PCodeInspectorTab = .files {
         didSet {
-            if activeTab != .files && isQuickOpenPresented {
-                isQuickOpenPresented = false
-            }
+            if activeTab != .files { dismissTransientOverlays() }
         }
     }
+
+    // MARK: Files tab
+
+    /// Which files the list shows: the scope's changed files, or the whole directory tree.
+    @Published var fileListFilter: PCodeFileListFilter = .changed
+    /// What the viewer shows. `PCodeInspectorFiles.effectiveViewerMode` is what it comes to
+    /// once a file with no diff is selected.
+    @Published var viewerMode: PCodeFileViewerMode = .diff
+    /// Whether the list sits beside the viewer when the tab is wide enough for both. Too
+    /// narrow, it is a dropdown under the toolbar instead (`isFileListDropdownPresented`).
+    @Published var showFileList: Bool = PCodeInspectorState.storedShowFileList() {
+        didSet {
+            UserDefaults.standard.set(showFileList, forKey: Self.showFileListKey)
+        }
+    }
+    @Published var isFileListDropdownPresented: Bool = false
     @Published var diffScope: PCodeDiffScope = .session
     @Published var sessionDiffViewMode: PCodeSessionDiffViewMode = {
         if let raw = UserDefaults.standard.string(forKey: PCodeInspectorState.sessionDiffViewModeKey),
@@ -522,10 +623,30 @@ final class PCodeInspectorState: ObservableObject {
     @Published var followAgent: Bool = true
     @Published var splitFraction: CGFloat = PCodeInspectorState.defaultSplitFraction
     @Published var focusedFilePath: String?
+    /// Bumped to scroll the diff to `focusedFilePath` again when it hasn't changed.
+    @Published var fileScrollToken: Int = 0
+    @Published var collapsedFiles: Set<String> = []
+    /// Files an edit landed in while Follow was off and the user was reading elsewhere:
+    /// pulsed in the diff's sticky headers and in the file list until looked at.
+    @Published var unseenUpdatedFiles: Set<String> = []
+    @Published var isQuickOpenPresented: Bool = false
+
+    // MARK: Activity tab
+
+    @Published var activityFilter: PCodeActivityFilter = .all
     @Published var focusedAgentID: String?
     @Published var focusedCommandID: String?
-    @Published var collapsedFiles: Set<String> = []
-    @Published var isQuickOpenPresented: Bool = false
+
+    private static func storedShowFileList() -> Bool {
+        // Absent means "never chosen": the list is shown.
+        UserDefaults.standard.object(forKey: showFileListKey) == nil
+            || UserDefaults.standard.bool(forKey: showFileListKey)
+    }
+
+    private func dismissTransientOverlays() {
+        if isQuickOpenPresented { isQuickOpenPresented = false }
+        if isFileListDropdownPresented { isFileListDropdownPresented = false }
+    }
 
     static func shouldUseOverlay(containerWidth: CGFloat) -> Bool {
         containerWidth < splitMinContainerWidth
@@ -553,6 +674,22 @@ final class PCodeInspectorState: ObservableObject {
         isExpanded.toggle()
     }
 
+    /// Apply a tab name, current or from before the inspector went from five tabs to two.
+    func restoreTab(rawValue: String) {
+        let migration = PCodeInspectorTabMigration.migrate(rawValue: rawValue)
+        if let filter = migration.fileFilter { fileListFilter = filter }
+        if let mode = migration.viewerMode { viewerMode = mode }
+        if let filter = migration.activityFilter { activityFilter = filter }
+        activeTab = migration.tab
+    }
+
+    func selectTab(_ tab: PCodeInspectorTab) {
+        activeTab = tab
+        isOpen = true
+    }
+
+    /// Open the Files tab on the session's changed files as a diff, scrolled to `filePath`
+    /// when given. The sidebar and the transcript's edit cards come in through here.
     func openChanges(filePath: String? = nil, scope: PCodeDiffScope? = nil) {
         if let scope { diffScope = scope }
         if let filePath {
@@ -562,29 +699,30 @@ final class PCodeInspectorState: ObservableObject {
             focusedFilePath = filePath
             collapsedFiles.remove(filePath)
         }
-        activeTab = .changes
+        fileListFilter = .changed
+        viewerMode = .diff
+        activeTab = .files
         isOpen = true
     }
 
-    func openFiles() {
+    /// Open the Files tab's source editor on whichever file the files store has active.
+    func openSource() {
+        viewerMode = .source
         activeTab = .files
         isOpen = true
     }
 
     func openAgent(callID: String? = nil) {
         if let callID { focusedAgentID = callID }
-        activeTab = .agents
+        if activityFilter == .commands { activityFilter = .all }
+        activeTab = .activity
         isOpen = true
     }
 
     func openCommand(callID: String? = nil) {
         if let callID { focusedCommandID = callID }
-        activeTab = .commands
-        isOpen = true
-    }
-
-    func openTree() {
-        activeTab = .tree
+        if activityFilter == .agents { activityFilter = .all }
+        activeTab = .activity
         isOpen = true
     }
 
