@@ -798,169 +798,51 @@ private struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     }
 }
 
-/// Compact `+N -M` stat pill shown on an open session's sidebar row when it has edits.
+/// Compact `+N −M` chip on an open session's sidebar row when it has edits; clicking it
+/// opens the session's changes in the inspector.
 struct PCodeSidebarSessionChangeStats: View {
     @ObservedObject var changesStore: PCodeSessionChangesStore
+    var action: (() -> Void)? = nil
+    @State private var hovering = false
 
     var body: some View {
         let stats = changesStore.sessionStats
         if !changesStore.sessionFiles.isEmpty && (stats.added > 0 || stats.removed > 0) {
-            HStack(spacing: 3) {
-                if stats.added > 0 {
-                    Text("+\(stats.added)")
-                        .foregroundStyle(Color.green.opacity(0.85))
-                }
-                if stats.removed > 0 {
-                    Text("-\(stats.removed)")
-                        .foregroundStyle(Color.red.opacity(0.85))
-                }
-            }
-            .font(.system(size: 10, weight: .medium, design: .monospaced))
-            .fixedSize()
-        }
-    }
-}
-
-/// Compact nested list of files edited by an open session, shown under its sidebar row.
-struct PCodeSidebarFileChangesList: View {
-    @ObservedObject var changesStore: PCodeSessionChangesStore
-    @ObservedObject var inspectorState: PCodeInspectorState
-    let isSelectedPane: Bool
-    let onSelectFile: (String) -> Void
-
-    static let initialVisibleFiles = 5
-    static let pageSize = 15
-
-    @State private var visibleLimit: Int = Self.initialVisibleFiles
-
-    private var activeFilePath: String? {
-        guard isSelectedPane, inspectorState.isOpen, inspectorState.activeTab == .files else {
-            return nil
-        }
-        return inspectorState.focusedFilePath
-    }
-
-    var body: some View {
-        let slice = changesStore.sidebarFiles(limit: visibleLimit)
-        let isExpanded = visibleLimit > Self.initialVisibleFiles && changesStore.sessionFiles.count > Self.initialVisibleFiles
-        if !slice.visible.isEmpty {
-            let duplicateBasenames = Self.duplicateBasenames(in: slice.visible)
-            VStack(alignment: .leading, spacing: 1) {
-                ForEach(slice.visible) { file in
-                    fileRow(file, showParent: duplicateBasenames.contains(file.basename))
-                }
-                if slice.overflowCount > 0 || isExpanded {
-                    HStack(spacing: 10) {
-                        if slice.overflowCount > 0 {
-                            let remaining = slice.overflowCount
-                            let next = min(remaining, Self.pageSize)
-                            Button {
-                                visibleLimit += Self.pageSize
-                            } label: {
-                                Text(next == remaining ? "Show \(remaining) more…" : "Show \(next) more of \(remaining)…")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        if isExpanded {
-                            Button {
-                                visibleLimit = Self.initialVisibleFiles
-                            } label: {
-                                Text("Show less")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .padding(.leading, 26)
-                    .padding(.trailing, 8)
-                    .padding(.vertical, 2.5)
-                }
-            }
-            .padding(.bottom, 3)
-        }
-    }
-
-    private func fileRow(_ file: PCodeFileDiff, showParent: Bool) -> some View {
-        let isFocused = activeFilePath == file.path
-        return Button {
-            onSelectFile(file.path)
-        } label: {
-            HStack(spacing: 5) {
-                Text(file.kind.badge)
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundStyle(badgeColor(for: file.kind))
-                    .frame(width: 10, alignment: .center)
-
-                if file.isStreaming {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 4.5, height: 4.5)
-                }
-
-                Text(file.basename)
-                    .font(.system(size: 11, weight: isFocused ? .medium : .regular))
-                    .foregroundStyle(isFocused ? .primary : .secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-
-                if showParent && !file.parentDirectory.isEmpty {
-                    Text(file.parentDirectory)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                }
-
-                Spacer(minLength: 4)
-
+            Button {
+                action?()
+            } label: {
                 HStack(spacing: 3) {
-                    if file.added > 0 {
-                        Text("+\(file.added)")
+                    if stats.added > 0 {
+                        Text("+\(stats.added)")
                             .foregroundStyle(Color.green.opacity(0.85))
                     }
-                    if file.removed > 0 {
-                        Text("-\(file.removed)")
+                    if stats.removed > 0 {
+                        Text("\u{2212}\(stats.removed)")
                             .foregroundStyle(Color.red.opacity(0.85))
                     }
                 }
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovering ? 0.12 : 0))
+                )
+                .contentShape(Rectangle())
             }
-            .padding(.leading, 26)
-            .padding(.trailing, 8)
-            .padding(.vertical, 2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(isFocused ? Color.accentColor.opacity(0.14) : .clear)
-                    .padding(.leading, 20)
-                    .padding(.trailing, 4)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(file.path)
-    }
-
-    private func badgeColor(for kind: PCodeFileChangeKind) -> Color {
-        switch kind {
-        case .added: return .green
-        case .modified: return .orange
-        case .deleted: return .red
-        case .renamed: return .blue
+            .buttonStyle(.plain)
+            .fixedSize()
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .help(Self.summary(added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
+            .accessibilityLabel(Self.summary(
+                added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
         }
     }
 
-    private static func duplicateBasenames(in files: [PCodeFileDiff]) -> Set<String> {
-        var seen: Set<String> = []
-        var dupes: Set<String> = []
-        for file in files {
-            if !seen.insert(file.basename).inserted {
-                dupes.insert(file.basename)
-            }
-        }
-        return dupes
+    /// The chip's tooltip and accessibility label.
+    static func summary(added: Int, removed: Int, files: Int) -> String {
+        let fileText = files == 1 ? "1 file" : "\(files) files"
+        return "Show changes: \(fileText), \(added) added, \(removed) removed"
     }
 }

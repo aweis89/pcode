@@ -289,14 +289,6 @@ final class PCodeSessionChangesStore: ObservableObject {
         return nil
     }
 
-    func sidebarFiles(limit: Int = 6) -> (visible: [PCodeFileDiff], overflowCount: Int) {
-        let clampedLimit = max(0, limit)
-        if sessionFiles.count <= clampedLimit {
-            return (sessionFiles, 0)
-        }
-        return (Array(sessionFiles.prefix(clampedLimit)), sessionFiles.count - clampedLimit)
-    }
-
     var sessionStats: (added: Int, removed: Int) {
         totalStats(for: .session)
     }
