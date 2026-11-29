@@ -166,6 +166,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
            connectionState.isAwaitingBoot,
            let reducer
         {
+            if attachedHostID != normalizedHost {
+                // The new host gets a full start window, as a fresh attach would.
+                waitStartedAt = now()
+            }
             attachedHostID = normalizedHost
             if let sockPath = resolveSocketPath(normalizedSession, normalizedHost) {
                 connectToHost(
