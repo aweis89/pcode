@@ -182,6 +182,16 @@ class _Calls:
         return call
 
 
+# Every attached controller's `Peer.serve()` task, held until it ends. The
+# connection's protocol keeps its StreamReader only by weakref, so once a
+# terminal drops a controller it has closed (`/switch`), the task, its peer and
+# the reader are a cycle nothing else reaches until the socket's EOF arrives. A
+# garbage collection in that gap destroys the task while it is pending, which
+# asyncio reports to the loop's exception handler (prompt_toolkit's then opens a
+# "Press ENTER" prompt that swallows the next line typed).
+_serving: set[asyncio.Task] = set()
+
+
 # The host's argument completers a terminal can run itself: each reads only the
 # model catalog the host sends with its state, or the shared filesystem.
 COMPLETERS = frozenset(
@@ -292,6 +302,8 @@ class RemoteController:
         controller.peer = Peer(reader, writer, controller._calls, allowed=VIEW_CALLS)
         controller.peer.on_close = controller._closed
         controller._serving = asyncio.create_task(controller.peer.serve())
+        _serving.add(controller._serving)
+        controller._serving.add_done_callback(_serving.discard)
         try:
             welcome = await controller.peer.request("attach")
         except ConnectionError as error:
