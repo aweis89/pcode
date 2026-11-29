@@ -345,6 +345,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var filesStore: PCodeInspectorFilesStore
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
+    @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject private var typography = PCodeTypography.shared
     let mainContent: () -> MainContent
 
@@ -361,6 +362,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.filesStore = pane.filesStore
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
+        self.browserStore = pane.browserStore
         self.mainContent = mainContent
     }
 
@@ -609,6 +611,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             HStack(spacing: 2) {
                 tabButton(.files, count: filesTabCount, running: filesTabIsLive)
                 tabButton(.activity, count: activityRunningCount, running: activityRunningCount > 0)
+                tabButton(
+                    .browser,
+                    count: browserStore.errorCount,
+                    running: browserStore.isAgentDriving || browserStore.isWaitingForHuman
+                )
             }
 
             Spacer(minLength: 2)
@@ -722,6 +729,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 codeFont: typography.snapshot.codeNSFont(scale: typography.snapshot.codeBlockScale),
                 foregroundColor: NSColor(ghostty.config.foregroundColor)
             )
+        case .browser:
+            PCodeInspectorBrowserView(store: browserStore)
         }
     }
 }

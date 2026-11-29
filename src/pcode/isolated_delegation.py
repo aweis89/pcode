@@ -10,7 +10,7 @@ import asyncio
 import logging
 import os
 import signal
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import asdict, dataclass, field, replace
@@ -212,6 +212,22 @@ class WorkspaceSubAgents(SubAgents):
     hub: WorkerHub = field(default_factory=WorkerHub, repr=False, compare=False)
     # Records contained worker crashes into `<session>/errors.log`.
     record_error: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
+    # Snapshot of `offered_models()` when `/subagents` is unconfigured, frozen
+    # once per capability instance so the `delegate_task` schema stays
+    # cache-stable across turns and after on-demand `_add_model` calls.
+    suggested_models: Sequence[str] | None = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.suggested_models is None:
+            if self._menu:
+                self.suggested_models = ()
+            else:
+                from pcode.models import offered_models
+
+                self.suggested_models = tuple(offered_models())
+        else:
+            self.suggested_models = tuple(self.suggested_models)
 
     async def for_run(self, ctx):
         if at_max_depth(self.max_depth):
@@ -283,6 +299,7 @@ class WorkspaceSubAgents(SubAgents):
             contain_errors=self.contain_errors,
             call_counts=self._call_counts,
             models=self._menu,
+            suggested_models=self.suggested_models or (),
             max_depth=self.max_depth,
         )
 
@@ -336,6 +353,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         hub=None,
         record_error: Callable[..., Any] | None = None,
         allow_isolation: bool = True,
+        suggested_models: Sequence[str] = (),
         **kwargs,
     ):
         self.workspace = workspace
@@ -344,6 +362,7 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
         self.hub = hub if hub is not None else WorkerHub()
         self.record_error = record_error
         self.allow_isolation = allow_isolation
+        self.suggested_models = tuple(suggested_models)
         super().__init__(**kwargs)
         if allow_isolation:
             self.add_function(self.task_worktree)
@@ -353,21 +372,27 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
     def _prepare_delegate(self, ctx, tool_def):
         """Offer `model` as any `provider:model` name, not only a /subagents key.
 
-        The description is static, so the schema stays cache-stable however
-        many names get resolved on demand.
+        The description is frozen at capability creation (using `suggested_models`
+        when `/subagents` is unconfigured), so the schema stays cache-stable
+        however many names get resolved on demand.
         """
         tool_def = super()._prepare_delegate(ctx, tool_def)
         if tool_def is None:
             return None
+        suggested = ", ".join(self.suggested_models)
         schema = {**tool_def.parameters_json_schema}
         schema["properties"] = {
             **schema.get("properties", {}),
             "model": {
                 "type": "string",
                 "description": (
-                    "Optional model to run the sub-agent on, as provider:model (any "
-                    "/model name), such as for a second opinion from another model. "
-                    "A bare model name (no provider:) resolves against the session's "
+                    "Optional model to run the sub-agent on, as provider:model"
+                    + (
+                        f", such as: {suggested}."
+                        if suggested
+                        else " (any /model name), such as for a second opinion from another model."
+                    )
+                    + " A bare model name (no provider:) resolves against the session's "
                     "provider first. Omit it to use the sub-agent's default, the "
                     "session's model."
                 ),

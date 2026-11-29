@@ -182,6 +182,17 @@ class _Calls:
         return call
 
 
+# Every attached controller's `Peer.serve()` task (and any fire-and-forget task
+# waiting on its peer), held until it ends. The connection's protocol keeps its
+# StreamReader only by weakref, so once a terminal drops a controller it has
+# closed (`/switch`), the task, its peer and the reader are a cycle nothing else
+# reaches until the closed writer's `connection_lost` ends `serve()`. A
+# garbage collection in that gap destroys the task while it is pending, which
+# asyncio reports to the loop's exception handler (prompt_toolkit's then opens a
+# "Press ENTER" prompt that swallows the next line typed).
+_serving: set[asyncio.Task] = set()
+
+
 # The host's argument completers a terminal can run itself: each reads only the
 # model catalog the host sends with its state, or the shared filesystem.
 COMPLETERS = frozenset(
@@ -292,16 +303,24 @@ class RemoteController:
         controller.peer = Peer(reader, writer, controller._calls, allowed=VIEW_CALLS)
         controller.peer.on_close = controller._closed
         controller._serving = asyncio.create_task(controller.peer.serve())
+        _serving.add(controller._serving)
+        controller._serving.add_done_callback(_serving.discard)
         try:
-            welcome = await controller.peer.request("attach")
-        except ConnectionError as error:
-            raise HostError("The session host closed the connection.") from error
-        controller.runtime = HostedSession(controller, welcome)
-        controller.apply_state(welcome["session"])
-        for name, value in welcome["activity"].items():
-            controller.apply_field(name, value)
-        for state in welcome["asides"]:
-            controller.apply_aside(state)
+            try:
+                welcome = await controller.peer.request("attach")
+            except ConnectionError as error:
+                raise HostError("The session host closed the connection.") from error
+            controller.runtime = HostedSession(controller, welcome)
+            controller.apply_state(welcome["session"])
+            for name, value in welcome["activity"].items():
+                controller.apply_field(name, value)
+            for state in welcome["asides"]:
+                controller.apply_aside(state)
+        except BaseException:
+            # Close the socket, or `_serving` pins this half-attached controller
+            # (and the host keeps buffering view calls for it) until the host exits.
+            controller.close()
+            raise
         return controller, welcome
 
     async def start(self, welcome: dict) -> None:
@@ -527,10 +546,16 @@ class RemoteController:
         async def ask() -> None:
             try:
                 await self.query("follow_up_aside", thread, question)
-            except ValueError as error:
+            except (ValueError, RemoteError) as error:
                 self.view.warning(str(error))
+            except ConnectionError:
+                # Unretrieved, it would reach the loop's exception handler, whose
+                # prompt_toolkit "Press ENTER" prompt swallows the next line typed.
+                self.view.warning("The follow-up did not reach the session host.")
 
-        asyncio.create_task(ask())
+        task = asyncio.create_task(ask())
+        _serving.add(task)
+        task.add_done_callback(_serving.discard)
 
     async def navigate_tree(self, identity: str | None, *, edit: bool = False) -> str:
         return await self.query("navigate_tree", identity, edit)

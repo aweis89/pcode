@@ -64,11 +64,11 @@ class ScriptedWatch:
             if step is None:
                 return True
             # Each step is what happens during one poll. A longer wait (the
-            # loop keeping time) sleeps the rest first, using no CPU.
+            # loop keeping time) sleeps the rest first, using no CPU. A step
+            # returning True stops the watch at the end of that poll.
             assert timeout >= stall_log.POLL
             self.advance(timeout - stall_log.POLL)
-            step()
-            return False
+            return bool(step())
 
         self.monkeypatch.setattr(self.watch._stop, "wait", wait)
         self.watch._watch()
@@ -333,6 +333,88 @@ def test_a_stop_landing_while_the_watcher_samples_is_not_part_of_the_stall(scrip
         *([spinning_poll] * 15), poll_then_stop, *([spinning_poll] * 40), heartbeat
     )
     assert [before["stall_ms"], after["stall_ms"]] == [320, 800]
+
+
+@pytest.mark.parametrize("open_at_stop", [False, True])
+def test_a_stop_only_a_later_sigcont_reveals_is_not_part_of_the_stall(scripted_watch, open_at_stop):
+    """The watcher can wake from the wait the stop landed in before the loop
+    thread has run the SIGCONT handler, and a stall that kept it from the GIL
+    before the stop burned enough CPU in that wait to pass the CPU test. Its
+    sample then comes after the resume; the handler marks the resume by the next
+    poll, and the stall before it must end at the sample before that one."""
+    driver = scripted_watch
+    watch = driver.watch
+    watch._due = driver.wall
+
+    def spinning_poll():
+        driver.advance(0.02, cpu=0.02)
+
+    def starved_then_stopped():
+        driver.advance(0.07, cpu=0.07)  # Waiting on the GIL the loop holds.
+        driver.advance(0.6)  # Stopped: no CPU at all.
+        driver.advance(0.01, cpu=0.01)  # Resumed; the handler has not run yet.
+
+    def handler_then_spinning_poll():
+        watch._sigcont(signal.SIGCONT, None)
+        spinning_poll()
+
+    def heartbeat():
+        watch._late = (watch._due, driver.wall - watch._due)
+        watch._due = driver.wall + stall_log.BEAT
+        driver.advance(0.02)
+
+    def handler_then_stop():
+        handler_then_spinning_poll()
+        return True
+
+    pre_stop = [*([spinning_poll] * 15), starved_then_stopped]
+    if open_at_stop:
+        [record] = driver.run(*pre_stop, handler_then_stop)
+        assert record["stall_ms"] == 300
+        return
+    before, after = driver.run(
+        *pre_stop, handler_then_spinning_poll, *([spinning_poll] * 40), heartbeat
+    )
+    assert [before["stall_ms"], after["stall_ms"]] == [300, 820]
+
+
+@pytest.mark.parametrize("open_at_stop", [False, True])
+def test_a_sample_a_gil_held_stall_delayed_still_counts_when_the_next_wait_holds_the_stop(
+    scripted_watch, open_at_stop
+):
+    """A stall holding the GIL overruns the watcher's wait on its own, and the
+    sample after it is taken before any stop. When the next wait holds the stop
+    and the handler has run by the time the watcher wakes (the usual order), that
+    sample stands: it is the overrun of the wait revealing the stop that matters."""
+    driver = scripted_watch
+    watch = driver.watch
+    watch._due = driver.wall
+
+    def spinning_poll():
+        driver.advance(0.02, cpu=0.02)
+
+    def gil_held_poll():
+        driver.advance(0.15, cpu=0.15)
+
+    def stopped_in_this_wait():
+        driver.advance(0.08, cpu=0.08)  # Waiting on the GIL the loop holds.
+        driver.advance(0.6)  # Stopped: no CPU at all.
+        watch._sigcont(signal.SIGCONT, None)
+        driver.advance(0.01, cpu=0.01)
+        return open_at_stop
+
+    def heartbeat():
+        watch._late = (watch._due, driver.wall - watch._due)
+        watch._due = driver.wall + stall_log.BEAT
+        driver.advance(0.02)
+
+    pre_stop = [*([spinning_poll] * 10), gil_held_poll, stopped_in_this_wait]
+    if open_at_stop:
+        [before] = driver.run(*pre_stop)
+    else:
+        before, after = driver.run(*pre_stop, *([spinning_poll] * 40), heartbeat)
+        assert after["stall_ms"] == 810
+    assert (before["stall_ms"], before["samples"]) == (350, 6)
 
 
 def test_sigcont_handler_chains_to_the_previous_one_until_stopped(tmp_path):

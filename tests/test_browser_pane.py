@@ -1,0 +1,196 @@
+"""Tests for the Pcode.app side-pane WKWebView browser mode (`/browser pane`)."""
+
+import asyncio
+import base64
+from unittest.mock import AsyncMock
+
+import pytest
+from pydantic_ai import BinaryContent, ToolReturn
+
+import pcode.browser as browser_state
+from pcode.browser import BrowserState, pane_browser_capability
+from pcode.ext import ExtensionUI, load_extensions
+
+
+@pytest.fixture(autouse=True)
+def fresh_state(monkeypatch):
+    monkeypatch.setattr(browser_state, "STATE", BrowserState())
+    monkeypatch.setattr("pcode.extensions.browser.STATE", browser_state.STATE, raising=False)
+    yield browser_state.STATE
+
+
+def _load_browser(workspace, ui=None):
+    loaded = load_extensions(workspace, ui)
+    (extension,) = [e for e in loaded.extensions if e.name == "browser"]
+    assert extension.loaded, extension.error
+    return loaded, extension
+
+
+def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fresh_state):
+    reloads: list[bool] = []
+    notices: list[tuple[str, str]] = []
+    actions: list[tuple[str, dict]] = []
+
+    async def fake_action(action: str, params: dict | None = None) -> dict:
+        actions.append((action, params or {}))
+        return {"ok": True, "url": "", "title": ""}
+
+    ui = ExtensionUI(
+        lambda text, level: notices.append((text, level)),
+        lambda: reloads.append(True),
+        browser_action=fake_action,
+    )
+    _, ext = _load_browser(tmp_path, ui)
+    (command,) = ext.commands
+
+    assert "pane" in command.arguments
+    command.handler("pane")
+    assert fresh_state.enabled is True
+    assert fresh_state.pane is True
+    assert fresh_state.session is None
+    assert reloads == [True]
+    assert actions == [("open", {})]
+    assert fresh_state.describe() == "on, Pcode.app side-pane browser"
+
+    with pytest.raises(ValueError, match="already open"):
+        command.handler("pane")
+    with pytest.raises(ValueError, match="already open"):
+        command.handler("launch")
+
+    loaded, ext2 = _load_browser(tmp_path, ui)
+    assert [c.id for c in ext2.capabilities] == ["browser", "ext.browser"]
+    toolset = ext2.capabilities[0].get_toolset()
+    expected = {
+        "browser_navigate",
+        "browser_snapshot",
+        "browser_screenshot",
+        "browser_click",
+        "browser_type",
+        "browser_scroll",
+        "browser_console_logs",
+        "browser_request_human",
+    }
+    assert set(toolset.tools) == expected
+    assert len(loaded.subagents) == 1
+    assert loaded.subagents[0].resolved_name == "browser"
+
+    command.handler("off")
+    assert fresh_state.enabled is False
+    assert fresh_state.pane is False
+
+
+def test_browser_pane_rolls_back_when_app_unavailable(tmp_path, fresh_state):
+    reloads: list[bool] = []
+    notices: list[tuple[str, str]] = []
+    ui = ExtensionUI(
+        lambda text, level: notices.append((text, level)),
+        lambda: reloads.append(True),
+    )
+    _, ext = _load_browser(tmp_path, ui)
+    (command,) = ext.commands
+
+    command.handler("pane")
+    assert fresh_state.enabled is False
+    assert fresh_state.pane is False
+    assert any(level == "warning" and "Pcode.app" in text for text, level in notices)
+
+
+def test_pane_browser_tools_dispatch_and_handle_screenshot(tmp_path):
+    png_bytes = b"\x89PNG\r\n\x1a\nfakepng"
+    fake_action = AsyncMock(
+        side_effect=[
+            {
+                "ok": True,
+                "url": "http://localhost:3000/login",
+                "title": "Sign in",
+                "has_password_field": True,
+            },
+            {
+                "ok": True,
+                "url": "http://localhost:3000/login",
+                "title": "Sign in",
+                "elements": '@e1 [input:password] "Password" value=[REDACTED]',
+                "text": "Sign in to continue",
+            },
+            {
+                "ok": True,
+                "url": "http://localhost:3000/login",
+                "png_base64": base64.b64encode(png_bytes).decode("ascii"),
+            },
+            {
+                "ok": False,
+                "error": "Refused to type into a password or sensitive field (@e1).",
+            },
+            {
+                "ok": True,
+                "status": "resumed",
+                "url": "http://localhost:3000/dashboard",
+                "title": "Dashboard",
+            },
+            {
+                "ok": True,
+                "entries": [{"level": "error", "message": "TypeError: oops"}],
+            },
+        ]
+    )
+
+    ui = ExtensionUI(browser_action=fake_action)
+    pcode_api = type("FakePcode", (), {"ui": ui})()
+    cap = pane_browser_capability(pcode_api)
+    tools = cap.get_toolset().tools
+
+    async def scenario():
+        nav = await tools["browser_navigate"].function("localhost:3000/login")
+        assert "http://localhost:3000/login" in nav
+        assert "browser_request_human" in nav
+
+        snap = await tools["browser_snapshot"].function()
+        assert "[REDACTED]" in snap
+        assert "Sign in to continue" in snap
+
+        shot = await tools["browser_screenshot"].function()
+        assert isinstance(shot, ToolReturn)
+        assert isinstance(shot.content[0], BinaryContent)
+        assert shot.content[0].data == png_bytes
+
+        typed = await tools["browser_type"].function("@e1", "secret", False)
+        assert typed.startswith("Error:")
+        assert "password" in typed
+
+        handoff = await tools["browser_request_human"].function("Sign in to localhost:3000")
+        assert "resumed" in handoff
+        assert "Dashboard" in handoff
+
+        logs = await tools["browser_console_logs"].function(True)
+        assert "[ERROR] TypeError: oops" in logs
+
+    asyncio.run(scenario())
+
+
+def test_extension_ui_browser_action_fallback_and_worker_inheritance(tmp_path, fresh_state):
+    ui = ExtensionUI()
+    result = asyncio.run(ui.browser_action("open"))
+    assert result["ok"] is False
+    assert "Pcode.app" in result["error"]
+
+    calls: list[str] = []
+
+    async def fake_action(action: str, params: dict | None = None) -> dict:
+        calls.append(action)
+        return {"ok": True, "url": "https://example.com", "title": "Example"}
+
+    fresh_state.enabled = True
+    fresh_state.pane = True
+    parent_ui = ExtensionUI(browser_action=fake_action)
+    loaded, _ = _load_browser(tmp_path, parent_ui)
+    child = tmp_path / "worker"
+    child.mkdir()
+
+    async def run_worker():
+        async with loaded.capabilities.for_workspace(child) as worker_caps:
+            cap = next(c for c in worker_caps if getattr(c, "id", None) == "browser")
+            nav = await cap.get_toolset().tools["browser_navigate"].function("https://example.com")
+            assert "Example" in nav
+
+    asyncio.run(run_worker())
+    assert calls == ["navigate"]

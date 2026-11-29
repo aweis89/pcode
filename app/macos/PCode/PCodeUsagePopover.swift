@@ -2,16 +2,31 @@ import SwiftUI
 
 /// Color helper shared by the titlebar usage pill and the native usage popover.
 enum PCodeUsageStyle {
-    static func accentColor(for usedPercent: Int) -> Color {
-        if usedPercent >= 90 { return .red.opacity(0.9) }
-        if usedPercent >= 75 { return .orange.opacity(0.9) }
-        return .secondary
+    /// Warning level for a window: by pace against its reset when that is known (80% used
+    /// with a day left is fine, 50% on day one is not), else by how full it is.
+    static func pace(for window: PCodeUsageWindow, now: Date) -> PCodeUsagePace {
+        if let pace = window.pace(now: now) { return pace }
+        // Past its reset, the percent is the old window's; the new one starts empty.
+        if window.hasReset(now: now) { return .onTrack }
+        if window.usedPercent >= 90 { return .wellOver }
+        if window.usedPercent >= 75 { return .over }
+        return .onTrack
     }
 
-    static func barFillColor(for usedPercent: Int) -> Color {
-        if usedPercent >= 90 { return .red.opacity(0.85) }
-        if usedPercent >= 75 { return .orange.opacity(0.85) }
-        return .accentColor.opacity(0.82)
+    static func accentColor(for window: PCodeUsageWindow, now: Date) -> Color {
+        switch pace(for: window, now: now) {
+        case .wellOver: return .red.opacity(0.9)
+        case .over: return .orange.opacity(0.9)
+        case .onTrack: return .secondary
+        }
+    }
+
+    static func barFillColor(for window: PCodeUsageWindow, now: Date) -> Color {
+        switch pace(for: window, now: now) {
+        case .wellOver: return .red.opacity(0.85)
+        case .over: return .orange.opacity(0.85)
+        case .onTrack: return .accentColor.opacity(0.82)
+        }
     }
 
     static func relativeUpdatedText(from date: Date?, now: Date) -> String? {
@@ -145,14 +160,17 @@ struct PCodeTitleBarUsageButton: View {
                             .foregroundStyle(.secondary.opacity(0.45))
                     }
                     HStack(spacing: 2.5) {
-                        if verbose {
-                            Text(window.displayLabel(now: clock))
+                        // Compact entries drop the static names but keep the weekly
+                        // countdown, which a percent alone cannot be read without.
+                        if let label = verbose
+                            ? window.displayLabel(now: clock) : window.countdownLabel(now: clock) {
+                            Text(label)
                                 .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                                 .foregroundStyle(.secondary.opacity(0.75))
                         }
                         Text("\(window.usedPercent)%")
                             .font(.system(size: 11, weight: entry.isActive ? .medium : .regular).monospacedDigit())
-                            .foregroundStyle(PCodeUsageStyle.accentColor(for: window.usedPercent))
+                            .foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
                     }
                 }
             }
@@ -418,7 +436,7 @@ struct PCodeUsagePopoverView: View {
 
                 Text("\(window.usedPercent)%")
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(PCodeUsageStyle.accentColor(for: window.usedPercent))
+                    .foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
                     .frame(minWidth: 30, alignment: .trailing)
             }
 
@@ -430,12 +448,26 @@ struct PCodeUsagePopoverView: View {
                         .fill(Color.primary.opacity(0.10))
                     if fillWidth > 0 {
                         Capsule(style: .continuous)
-                            .fill(PCodeUsageStyle.barFillColor(for: window.usedPercent))
+                            .fill(PCodeUsageStyle.barFillColor(for: window, now: clock))
                             .frame(width: fillWidth)
                     }
+                    // Where even spending would be by now: fill short of the tick is
+                    // headroom, fill past it is burning faster than the window allows.
+                    if let expected = window.evenPacePercent(now: clock) {
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.7))
+                            .frame(width: 1.5, height: 10)
+                            .offset(x: min(width - 1.5, max(0, width * expected / 100 - 0.75)))
+                    }
                 }
+                .frame(height: geo.size.height)
             }
             .frame(height: 4)
         }
+        // On the whole row: the 4pt bar alone is too thin a hover target.
+        .contentShape(Rectangle())
+        .help(window.paceDescription(now: clock) ?? "")
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(window.paceDescription(now: clock) ?? "")
     }
 }

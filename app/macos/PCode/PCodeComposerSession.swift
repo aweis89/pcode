@@ -63,7 +63,15 @@ final class PCodeComposerSession: ObservableObject {
     /// Sent before the host attached, delivered in order once it has.
     enum Outgoing: Equatable {
         case submit(text: String, mode: String)
-        case command(String)
+        case command(String, marksSent: Bool = true)
+
+        /// Whether this queued item counts as user input that ends a blank pane.
+        var marksSent: Bool {
+            switch self {
+            case .submit: return true
+            case .command(_, let marksSent): return marksSent
+            }
+        }
     }
 
     @Published private(set) var connection: Connection = .starting {
@@ -84,6 +92,16 @@ final class PCodeComposerSession: ObservableObject {
     /// Coarse draft indicators for the composer toolbar/border (avoids per-keystroke SwiftUI redraws).
     @Published private(set) var hasDraft = false
     @Published private(set) var draftMode: PCodeComposerDraftMode = .normal
+    /// The user has sent something from this composer: a prompt, a `!command`, or a
+    /// command queued before the host attached (`PCodeBlankPane`). Never reset.
+    @Published private(set) var hasSentInput = false
+    /// True while `perform(.submit)` / `perform(.interruptSubmit)` is running `submit(text)`
+    /// before `clearDraft()`, so synchronous pane switches (e.g. `/attach`) don't treat
+    /// the command being executed as an unsent draft.
+    private(set) var isSubmitting = false
+    /// The draft's first line, for a blank pane's sidebar row. Its own object, so typing
+    /// redraws only that row rather than everything observing this session.
+    let draftTitle = PCodeComposerDraftTitle()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
 
@@ -152,6 +170,8 @@ final class PCodeComposerSession: ObservableObject {
     lazy var btwDrawer = PCodeDrawer(onFocusInput: { [weak self] in self?.focus() })
     /// The model picker open for this pane's host (`choose_model`), cancelled with the pane.
     var modelPicker: PCodePicker?
+    /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
+    var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// When busy was set before the host confirmed it; cleared by the host's own `busy`.
     private var optimisticBusySince: Date?
     /// How long a stopped host (or its `/restart` successor) gets to come back.
@@ -562,7 +582,7 @@ final class PCodeComposerSession: ObservableObject {
             client.notify("submit", [text, mode])
             // Set now so Ctrl+C right after Enter cancels it rather than clearing the draft.
             markBusyOptimistically()
-        case .command(let text):
+        case .command(let text, _):
             client.notify("command", [text, NSNull()])
         }
     }
@@ -739,7 +759,17 @@ final class PCodeComposerSession: ObservableObject {
         return !command.isEmpty && !command.hasPrefix("!")
     }
 
+    /// A prompt always ends a blank pane (`hasSentInput`); a command only if it has
+    /// `marksSent` and waits for the host, since one sent to an attached host shows
+    /// its effect (a turn, transcript rows) on its own.
     private func send(_ item: Outgoing) {
+        let attached = client != nil && connection == .attached
+        if item.marksSent, !hasSentInput {
+            switch item {
+            case .submit: hasSentInput = true
+            case .command: if !attached { hasSentInput = true }
+            }
+        }
         if let client, connection == .attached {
             if case .submit(let text, _) = item, state.startupPending {
                 // The host holds it as queued until its agent is up; show it as the
@@ -799,13 +829,16 @@ final class PCodeComposerSession: ObservableObject {
     /// Open the native model chooser via the session host's `/model` command.
     func openModelPicker() {
         guard modelPicker == nil else { return }
-        send(.command("/model"))
+        // Opening a picker sends nothing the user wrote: a blank pane stays blank.
+        send(.command("/model", marksSent: false))
     }
 
     /// Refresh coarse draft indicators only when their values actually change.
     func updateDraftIndicators(for text: String) {
-        let nonEmpty = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let nonEmpty = PCodeBlankPane.hasDraft(text)
         if hasDraft != nonEmpty { hasDraft = nonEmpty }
+        let title = nonEmpty ? PCodeBlankPane.draftTitle(text) : nil
+        if draftTitle.title != title { draftTitle.title = title }
         let mode = PCodeComposerDraftMode.classify(text, catalog: completion.catalog)
         if draftMode != mode { draftMode = mode }
     }
@@ -890,16 +923,24 @@ final class PCodeComposerSession: ObservableObject {
                 return true
             }
             let text = textView.string
-            if submit(text) {
+            isSubmitting = true
+            let sent = submit(text)
+            isSubmitting = false
+            if sent {
                 history.send(text)
                 clearDraft()
             }
             return true
         case .interruptSubmit:
             let text = textView.string
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, submit(text, interrupt: true) {
-                history.send(text)
-                clearDraft()
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isSubmitting = true
+                let sent = submit(text, interrupt: true)
+                isSubmitting = false
+                if sent {
+                    history.send(text)
+                    clearDraft()
+                }
             }
             return true
         case .clearOrCancel:

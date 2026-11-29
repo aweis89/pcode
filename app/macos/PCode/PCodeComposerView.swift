@@ -417,6 +417,8 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject var session: PCodeComposerSession
     /// False for a live peek: shows the pane without taking its text view.
     var interactive = true
+    /// Set only in the workspace's own detail pane, where the empty-pane block shows.
+    @Environment(\.pcodeWorkspace) private var workspace
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
 
@@ -512,7 +514,16 @@ struct PCodeNativeSessionPaneContent: View {
                             endPoint: .bottom)
                             .frame(height: 14)
                             .allowsHitTesting(false)
+
+                        // An empty state, not transcript content: it fades as the pane
+                        // stops being blank and never scrolls into history.
+                        if interactive, pane.isBlank, let workspace {
+                            PCodeEmptyPaneView(
+                                workspace: workspace, pane: pane, transcript: session.transcript, theme: theme)
+                                .transition(.opacity)
+                        }
                     }
+                    .animation(.easeOut(duration: 0.18), value: pane.isBlank)
                     .overlay(alignment: .topTrailing) {
                         if interactive {
                             PCodeNativeBtwDrawer(

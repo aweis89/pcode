@@ -1,6 +1,19 @@
 import Combine
 import Foundation
 
+/// How a quota window's usage compares with spending it evenly until the reset.
+enum PCodeUsagePace: Equatable {
+    case onTrack
+    case over
+    case wellOver
+
+    /// Percentage points above even pace at which usage counts as `over` / `wellOver`.
+    static let overMargin = 5
+    static let wellOverMargin = 15
+    /// Below this much used, a lead over even pace is one early burst, not a trend.
+    static let minimumUsed = 25
+}
+
 /// One quota window (e.g. `5h` or `wk`) for a subscription provider.
 struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     let key: String
@@ -27,11 +40,14 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     /// Label shown in the titlebar pill. For the weekly window, replaces the static `wk`
     /// with the compact time remaining until reset (e.g. `6d5h`) when `resetAt` is in the future.
     func displayLabel(now: Date = Date()) -> String {
-        if key == "weekly", let resetAt,
-           let formatted = Self.compactDuration(resetAt - now.timeIntervalSince1970) {
-            return formatted
-        }
-        return label
+        countdownLabel(now: now) ?? label
+    }
+
+    /// The weekly window's compact time until reset (e.g. `6d5h`); nil for other windows
+    /// and without a future reset.
+    func countdownLabel(now: Date = Date()) -> String? {
+        guard key == "weekly", let resetAt else { return nil }
+        return Self.compactDuration(resetAt - now.timeIntervalSince1970)
     }
 
     /// Human-readable window name for the usage popover.
@@ -49,6 +65,57 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
               let formatted = Self.readableDuration(resetAt - now.timeIntervalSince1970)
         else { return nil }
         return "resets in \(formatted)"
+    }
+
+    /// The window's length, for the keys whose length is known.
+    var length: TimeInterval? {
+        switch key {
+        case "5h": return 5 * 3_600
+        case "weekly": return 7 * 86_400
+        default: return nil
+        }
+    }
+
+    /// The percent that even spending would have used by `now` (0...100), which is also
+    /// how far through the window `now` is. Nil without a usable future reset time.
+    func evenPacePercent(now: Date = Date()) -> Double? {
+        guard let resetAt, let length, resetAt.isFinite else { return nil }
+        let remaining = resetAt - now.timeIntervalSince1970
+        // A reset further away than the window is long is not this window's reset;
+        // the slack absorbs clock skew right after a reset.
+        guard remaining > 0, remaining <= length * 1.02 else { return nil }
+        return max(0, 1 - remaining / length) * 100
+    }
+
+    /// Whole percentage points used beyond even pace (negative when under it). The level
+    /// and the tooltip both read this, so they cannot disagree at a threshold.
+    private func pointsOverPace(now: Date) -> Int? {
+        evenPacePercent(now: now).map { Int((Double(usedPercent) - $0).rounded()) }
+    }
+
+    /// Usage relative to even pace; nil when the pace is unknown.
+    func pace(now: Date = Date()) -> PCodeUsagePace? {
+        guard let ahead = pointsOverPace(now: now) else { return nil }
+        if usedPercent >= 100 { return .wellOver }
+        guard usedPercent >= PCodeUsagePace.minimumUsed else { return .onTrack }
+        if ahead >= PCodeUsagePace.wellOverMargin { return .wellOver }
+        if ahead >= PCodeUsagePace.overMargin { return .over }
+        return .onTrack
+    }
+
+    /// Tooltip for a window's row (e.g. `12 points over even pace`).
+    func paceDescription(now: Date = Date()) -> String? {
+        guard let ahead = pointsOverPace(now: now) else { return nil }
+        if usedPercent >= 100 { return "Limit reached" }
+        if ahead == 0 { return "On even pace" }
+        let points = abs(ahead) == 1 ? "point" : "points"
+        return "\(abs(ahead)) \(points) \(ahead > 0 ? "over" : "under") even pace"
+    }
+
+    /// Whether the reset time has passed, so `usedPercent` predates the reset.
+    func hasReset(now: Date = Date()) -> Bool {
+        guard let resetAt, resetAt.isFinite, resetAt > 0 else { return false }
+        return resetAt <= now.timeIntervalSince1970
     }
 
     static func compactDuration(_ seconds: TimeInterval) -> String? {

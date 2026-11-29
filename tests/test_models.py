@@ -367,3 +367,22 @@ def test_a_catalog_less_provider_takes_only_ids_that_could_be_its_own():
     # Not an OpenRouter id: left for inference rather than sent there to fail.
     assert qualify_model("claude-sonnet-4-5", session) == "claude-sonnet-4-5"
     assert qualify_model("gpt-5", "vllm:qwen3") == "vllm:gpt-5"
+
+
+def test_offered_models_uses_stable_order_and_newest_per_family(monkeypatch):
+    """`offered_models()` ignores picker recency and keeps only the newest per family."""
+    from pcode import models as models_module
+
+    monkeypatch.setattr(models_module, "active_providers", lambda current: {"claude", "openai"})
+    monkeypatch.setattr(
+        models_module,
+        "model_catalog",
+        lambda providers, current=None: [
+            # Simulated recency order: openai before claude, plus older versions.
+            "openai:gpt-5",
+            "openai:gpt-6",
+            "claude:claude-opus-4-8",
+            "claude:claude-opus-5-5",
+        ],
+    )
+    assert models_module.offered_models() == ["claude:claude-opus-5-5", "openai:gpt-6"]

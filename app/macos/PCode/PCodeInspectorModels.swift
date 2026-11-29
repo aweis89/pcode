@@ -10,6 +10,7 @@ import SwiftUI
 enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
     case files
     case activity
+    case browser
 
     var id: String { rawValue }
 
@@ -17,6 +18,15 @@ enum PCodeInspectorTab: String, CaseIterable, Identifiable, Equatable, Hashable,
         switch self {
         case .files: return "Files"
         case .activity: return "Activity"
+        case .browser: return "Browser"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .files: return "doc.text"
+        case .activity: return "bolt.horizontal"
+        case .browser: return "globe"
         }
     }
 }
@@ -79,6 +89,8 @@ struct PCodeInspectorTabMigration: Equatable, Sendable {
             return .init(tab: .activity, activityFilter: .commands)
         case "activity":
             return .init(tab: .activity)
+        case "browser":
+            return .init(tab: .browser)
         default:
             // `tree` left the inspector (it is a popup now), and an unknown name gets the
             // default tab as it stands.
@@ -748,6 +760,11 @@ final class PCodeInspectorState: ObservableObject {
         if activityFilter == .agents { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
+        isOpen = true
+    }
+
+    func openBrowser() {
+        activeTab = .browser
         isOpen = true
     }
 
