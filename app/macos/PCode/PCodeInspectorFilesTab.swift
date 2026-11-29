@@ -22,6 +22,7 @@ struct PCodeInspectorFilesTabView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var copiedPath = false
+    @State private var suppressModeSync = false
 
     private var isDark: Bool { colorScheme == .dark }
 
@@ -145,6 +146,10 @@ struct PCodeInspectorFilesTabView: View {
         }
         .background(surfaceBackground)
         .onChange(of: state.viewerMode) { mode in
+            if suppressModeSync {
+                suppressModeSync = false
+                return
+            }
             syncSelection(enteringMode: mode)
         }
         .onChange(of: state.fileListFilter) { filter in
@@ -432,6 +437,9 @@ struct PCodeInspectorFilesTabView: View {
                     .disabled(!PCodeDiffViewer.canUseSideBySide(viewerWidth: viewerWidth, isExpanded: state.isExpanded))
                 }
                 Section {
+                    Button("Open File…") { state.isQuickOpenPresented = true }
+                }
+                Section {
                     Button("Expand All") { state.collapsedFiles.removeAll() }
                     Button("Collapse All") { state.collapsedFiles = Set(viewerDiffs.map(\.id)) }
                 }
@@ -439,7 +447,6 @@ struct PCodeInspectorFilesTabView: View {
             case .source:
                 Section {
                     Button("Open File…") { state.isQuickOpenPresented = true }
-                        .keyboardShortcut("p", modifiers: .command)
                     Toggle("Follow Files the Agent Reads", isOn: $filesStore.followReads)
                 }
                 if let buffer = filesStore.activeBuffer {
@@ -534,17 +541,27 @@ struct PCodeInspectorFilesTabView: View {
         filesStore.recheckAllOpenFilesOnDisk()
     }
 
+    /// Remove `path` and every diff card ID belonging to it from `collapsedFiles`
+    /// (Stream mode cards use `"stream-edit:..."` IDs, Single Edit uses the call ID).
+    private func uncollapse(path: String) {
+        state.collapsedFiles.remove(path)
+        for diff in viewerDiffs where diff.path == path {
+            state.collapsedFiles.remove(diff.id)
+        }
+    }
+
     /// A changed row was picked: scroll the diff to it, or open it as source.
     private func select(_ row: PCodeChangedFileRow) {
         state.isFileListDropdownPresented = false
         state.unseenUpdatedFiles.remove(row.path)
         // A deleted file has no source to show; its diff is the file.
         if row.kind == .deleted && state.viewerMode == .source {
+            suppressModeSync = true
             state.viewerMode = .diff
         }
         switch state.viewerMode {
         case .diff:
-            state.collapsedFiles.remove(row.path)
+            uncollapse(path: row.path)
             if state.focusedFilePath == row.path {
                 state.fileScrollToken &+= 1
             } else {
@@ -577,7 +594,7 @@ struct PCodeInspectorFilesTabView: View {
             }
         case .diff:
             if let path = sourceDiff?.path, state.focusedFilePath != path {
-                state.collapsedFiles.remove(path)
+                uncollapse(path: path)
                 state.focusedFilePath = path
             }
         }

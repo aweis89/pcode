@@ -2073,8 +2073,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
         positionNewDivider()
         guard newDividerScrollPending, let y = newDividerY(), let scrollView = enclosingScrollView else { return }
-        newDividerScrollPending = false
         let viewport = unobstructedViewportHeight(in: scrollView)
+        // Wait until the scroll view has laid out before consuming the one-shot scroll.
+        guard viewport > 0 else { return }
+        newDividerScrollPending = false
         guard PCodeNewDivider.shouldScrollToDivider(
             dividerY: y, contentHeight: layoutEngine.totalHeight, viewportHeight: viewport) else { return }
         cancelResumingDwellTimer()

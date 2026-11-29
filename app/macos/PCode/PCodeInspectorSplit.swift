@@ -527,7 +527,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             }
             .background(
                 PCodeInspectorEscapeMonitor(
-                    enabled: isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive
+                    enabled: isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive,
+                    allowInTextView: isFileListDropdownActive
                 ) {
                     if isQuickOpenActive {
                         inspectorState.isQuickOpenPresented = false
@@ -635,10 +636,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .frame(height: 36)
     }
 
-    /// Changed files in the scope being looked at, falling back to the session's own.
+    /// Changed files in the scope being looked at.
     private var filesTabCount: Int {
-        let count = changesStore.files(for: inspectorState.diffScope).count
-        return count > 0 ? count : changesStore.sessionFiles.count
+        changesStore.files(for: inspectorState.diffScope).count
     }
 
     /// An edit is streaming in, or a file in the editor has unsaved changes.
@@ -730,17 +730,20 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 /// even when focus stays in the Ghostty composer or an AppKit transcript/text view.
 private struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     let enabled: Bool
+    var allowInTextView: Bool = false
     let onEscape: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
         view.enabled = enabled
+        view.allowInTextView = allowInTextView
         view.onEscape = onEscape
         return view
     }
 
     func updateNSView(_ view: MonitorView, context: Context) {
         view.enabled = enabled
+        view.allowInTextView = allowInTextView
         view.onEscape = onEscape
     }
 
@@ -752,6 +755,7 @@ private struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
         var enabled = false {
             didSet { syncMonitor() }
         }
+        var allowInTextView = false
         var onEscape: (() -> Void)?
         private var monitor: Any?
 
@@ -787,8 +791,9 @@ private struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
                 else {
                     return event
                 }
-                // Let active text-input fields (e.g. agent message draft or search bar) handle Escape first.
-                if let responder = window.firstResponder as? NSTextView, responder.isEditable {
+                // Let active text-input fields (e.g. agent message draft or search bar) handle Escape first,
+                // unless an overlay popover like the file-list dropdown is open on top of them.
+                if !self.allowInTextView, let responder = window.firstResponder as? NSTextView, responder.isEditable {
                     return event
                 }
                 self.onEscape?()

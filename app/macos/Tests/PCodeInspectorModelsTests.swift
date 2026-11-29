@@ -407,17 +407,34 @@ struct PCodeInspectorModelsTests {
         #expect(state.viewerMode == .diff)
         #expect(state.focusedFilePath == "a.swift")
 
+        // Clicking the already-focused file bumps fileScrollToken so the diff re-scrolls.
+        let beforeScrollToken = state.fileScrollToken
+        state.openChanges(filePath: "a.swift")
+        #expect(state.fileScrollToken == beforeScrollToken + 1)
+
+        // Opening a single-edit scope also uncollapses that call's diff ID.
+        state.collapsedFiles.insert("call-42")
+        state.openChanges(filePath: "a.swift", scope: .singleEdit(callID: "call-42"))
+        #expect(!state.collapsedFiles.contains("call-42"))
+
         // A command card, while the list is filtered to agents: the filter gives way.
         state.activityFilter = .agents
+        let beforeRevealToken = state.activityRevealToken
         state.openCommand(callID: "c1")
         #expect(state.activeTab == .activity)
         #expect(state.activityFilter == .all)
         #expect(state.focusedCommandID == "c1")
+        #expect(state.activityRevealToken == beforeRevealToken + 1)
+
+        // Repeat click on the same command still bumps activityRevealToken.
+        state.openCommand(callID: "c1")
+        #expect(state.activityRevealToken == beforeRevealToken + 2)
 
         state.activityFilter = .commands
         state.openAgent(callID: "a1")
         #expect(state.activityFilter == .all)
         #expect(state.focusedAgentID == "a1")
+        #expect(state.activityRevealToken == beforeRevealToken + 3)
 
         // A filter that already shows the kind is kept.
         state.activityFilter = .agents

@@ -624,7 +624,10 @@ final class PCodeInspectorState: ObservableObject {
     @Published var splitFraction: CGFloat = PCodeInspectorState.defaultSplitFraction
     @Published var focusedFilePath: String?
     /// Bumped to scroll the diff to `focusedFilePath` again when it hasn't changed.
+    /// Bumped by `openChanges(filePath:)` / `select(_:)` even when the file is already focused.
     @Published var fileScrollToken: Int = 0
+    /// Bumped by `openAgent` / `openCommand` so repeat clicks re-expand and re-scroll.
+    @Published var activityRevealToken: Int = 0
     @Published var collapsedFiles: Set<String> = []
     /// Files an edit landed in while Follow was off and the user was reading elsewhere:
     /// pulsed in the diff's sticky headers and in the file list until looked at.
@@ -700,8 +703,15 @@ final class PCodeInspectorState: ObservableObject {
             if diffScope == .session {
                 sessionDiffViewMode = .files
             }
-            focusedFilePath = filePath
+            if focusedFilePath == filePath {
+                fileScrollToken &+= 1
+            } else {
+                focusedFilePath = filePath
+            }
             collapsedFiles.remove(filePath)
+        }
+        if case .singleEdit(let callID) = diffScope {
+            collapsedFiles.remove(callID)
         }
         fileListFilter = .changed
         viewerMode = .diff
@@ -728,6 +738,7 @@ final class PCodeInspectorState: ObservableObject {
     func openAgent(callID: String? = nil) {
         if let callID { focusedAgentID = callID }
         if activityFilter == .commands { activityFilter = .all }
+        activityRevealToken &+= 1
         activeTab = .activity
         isOpen = true
     }
@@ -735,6 +746,7 @@ final class PCodeInspectorState: ObservableObject {
     func openCommand(callID: String? = nil) {
         if let callID { focusedCommandID = callID }
         if activityFilter == .agents { activityFilter = .all }
+        activityRevealToken &+= 1
         activeTab = .activity
         isOpen = true
     }

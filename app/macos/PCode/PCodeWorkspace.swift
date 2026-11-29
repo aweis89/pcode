@@ -3331,6 +3331,9 @@ final class PCodeWorkspace: ObservableObject {
     /// first report): carry an unseen response over to the new ID.
     private func sessionIDChanged(_ pane: PCodeSessionPane, from old: String?) {
         guard old != pane.sessionID else { return }
+        if let sticky = unreadFilterSticky, sticky == PCodeUnread.key(sessionID: old, paneID: pane.id) {
+            unreadFilterSticky = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
+        }
         publishHistory()  // The open set changed without `panes` changing.
         // Recompute sidebar grouping/sorting even when `history` itself didn't change.
         objectWillChange.send()
@@ -3721,6 +3724,10 @@ final class PCodeWorkspace: ObservableObject {
     func close(_ pane: PCodeSessionPane) {
         peek.clearHover(paneID: pane.id)
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
+        if selected == pane.id {
+            recordLastSeen(pane)
+            cancelDwell()
+        }
         panes.remove(at: index)
         let shouldStopHost = !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
@@ -6591,7 +6598,11 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
         workspace.syncOcclusion()
-        workspace.selectedMaybeSeen()
+        if workspace.windowVisible() {
+            workspace.selectedMaybeSeen()
+        } else {
+            workspace.windowStoppedViewing()
+        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

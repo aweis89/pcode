@@ -422,6 +422,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 // follows the bottom only if they were already pinned there.
                 if redraw {
                     documentView.scrollToBottomAndPin()
+                }
+                if redraw || !welcome.catchUpCalls.isEmpty {
                     documentView.revealNewDivider(rescroll: true)
                 }
             },

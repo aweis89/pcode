@@ -404,13 +404,17 @@ struct PCodeInspectorActivityView: View {
                     .padding(8)
                 }
                 .onAppear {
+                    focusAgent(state.focusedAgentID)
+                    focusCommand(state.focusedCommandID)
                     scroll(proxy, to: selectedEntryID, animated: false)
                 }
-                .onChange(of: state.focusedAgentID) { id in
-                    scroll(proxy, to: id.map(PCodeActivityEntry.id(agent:)), animated: true)
+                .onChange(of: selectedEntryID) { id in
+                    scroll(proxy, to: id, animated: true)
                 }
-                .onChange(of: state.focusedCommandID) { id in
-                    scroll(proxy, to: id.map(PCodeActivityEntry.id(command:)), animated: true)
+                .onChange(of: state.activityRevealToken) { _ in
+                    focusAgent(state.focusedAgentID)
+                    focusCommand(state.focusedCommandID)
+                    scroll(proxy, to: selectedEntryID, animated: true)
                 }
             }
         }

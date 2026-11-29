@@ -23,28 +23,26 @@ enum PCodeConversationTreePopup {
     /// the composer to edit, closes the popup: the transcript or composer is where it leads.
     @MainActor
     static func actions(for pane: PCodeSessionPane, dismiss: @escaping () -> Void) -> PCodeInspectorActions {
-        let sessionID = pane.sessionID
-        let hostID = pane.controlHostID
         return PCodeInspectorActions(
             insertIntoComposer: { [weak pane] text in
                 guard !text.isEmpty else { return }
                 dismiss()
                 if let surface = pane?.surface {
                     surface.surfaceModel?.sendText(text)
-                    Ghostty.moveFocus(to: surface)
+                    DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
                 } else {
                     pane?.composer?.insert(text)
-                    pane?.focusInput()
+                    DispatchQueue.main.async { pane?.focusInput() }
                 }
             },
             scrollToTurn: { [weak pane] turnID in
                 dismiss()
                 pane?.onScrollToTurn?(turnID)
-                pane?.focusInput()
+                DispatchQueue.main.async { pane?.focusInput() }
             },
-            navigateTree: { nodeID, edit, completion in
+            navigateTree: { [weak pane] nodeID, edit, completion in
                 PCodeHostControlRPC.navigateTree(
-                    nodeID: nodeID, edit: edit, sessionID: sessionID, hostID: hostID, completion: completion)
+                    nodeID: nodeID, edit: edit, sessionID: pane?.sessionID, hostID: pane?.controlHostID, completion: completion)
             }
         )
     }
