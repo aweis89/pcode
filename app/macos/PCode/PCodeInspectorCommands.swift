@@ -39,7 +39,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 isBackgroundJob: isBackgroundJob,
                 exitCode: exitCode,
                 startedAt: startedAt,
-                elapsedSeconds: elapsedSeconds
+                elapsedSeconds: elapsedSeconds,
+                lastActivityAt: lastActivityAt,
+                sequence: sequence
             )
         }
     }
@@ -49,7 +51,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     private var syntheticCounter: Int = 0
     private var sequence: Int = 0
 
-    init() {}
+    /// Orders this store's records among the session's other activity (the pane hands its
+    /// agents and commands stores one sequencer between them).
+    private let sequencer: PCodeActivitySequencer
+
+    init(sequencer: PCodeActivitySequencer = PCodeActivitySequencer()) {
+        self.sequencer = sequencer
+    }
 
     // MARK: - Queries
 
@@ -88,7 +96,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 activeShellModeCallID = callID
             }
 
-            sequence += 1
+            sequence = sequencer.next()
             let existing = recordsByID[callID]
             let resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : detail)
             let resolvedDetail = !detail.isEmpty ? detail : (existing?.detail ?? "")
@@ -119,7 +127,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 activeShellModeCallID = callID
             }
 
-            sequence += 1
+            sequence = sequencer.next()
             let existing = recordsByID[callID]
             let resolvedCommand = !command.isEmpty ? command : (existing?.command ?? "")
             let resolvedDetail = (existing?.detail.isEmpty == false) ? existing!.detail : resolvedCommand
@@ -183,7 +191,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 activeShellModeCallID = nil
             }
 
-            sequence += 1
+            sequence = sequencer.next()
             let existing = recordsByID[key]
             let resolvedCommand: String
             if !command.isEmpty {
@@ -255,7 +263,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 key = "shell_mode_\(syntheticCounter)"
             }
 
-            sequence += 1
+            sequence = sequencer.next()
             let existing = recordsByID[key]
             let resolvedCommand = !command.isEmpty ? command : (existing?.command ?? "")
             let resolvedOutput = !output.isEmpty ? output : (existing?.output ?? "")
@@ -290,7 +298,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             if record.elapsedSeconds == nil, let startedAt = record.startedAt, !replayingHistory {
                 record.elapsedSeconds = max(0, now.timeIntervalSince(startedAt))
             }
-            sequence += 1
+            sequence = sequencer.next()
             record.lastActivityAt = now
             record.sequence = sequence
             recordsByID[callID] = record
@@ -471,68 +479,11 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     }
 }
 
-// MARK: - Commands Inspector View
+// MARK: - Command Detail (Activity tab)
 
-/// Right-hand Inspector "Commands" tab pairing a compact command list with a live monospace
-/// output tailer and Kill / Copy / Reference controls.
-struct PCodeInspectorCommandsView: View {
-    @ObservedObject var state: PCodeInspectorState
-    @ObservedObject var store: PCodeInspectorCommandsStore
-    let actions: PCodeInspectorActions
-    let codeFont: NSFont?
-    let foregroundColor: NSColor?
-
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var selectedCommandID: String?
-    @State private var isFollowingTail: Bool = true
-    @State private var scrollToBottomToken: Int = 0
-    @State private var copiedCommandID: String?
-
-    init(
-        state: PCodeInspectorState,
-        store: PCodeInspectorCommandsStore,
-        actions: PCodeInspectorActions = .noop,
-        codeFont: NSFont? = nil,
-        foregroundColor: NSColor? = nil
-    ) {
-        self.state = state
-        self.store = store
-        self.actions = actions
-        self.codeFont = codeFont
-        self.foregroundColor = foregroundColor
-    }
-
-    private var isDark: Bool { colorScheme == .dark }
-
-    private var resolvedCodeFont: NSFont {
-        if let codeFont { return codeFont }
-        return PCodeTypography.shared.snapshot.codeNSFont(scale: 0.82)
-    }
-
-    private var selectedCommand: PCodeInspectorCommandItem? {
-        if let selectedCommandID, let match = store.commands.first(where: { $0.id == selectedCommandID }) {
-            return match
-        }
-        return store.commands.first
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
-            contentArea
-        }
-        .background(Color.clear)
-        .onAppear {
-            syncSelection(preferredID: state.focusedCommandID)
-        }
-        .onChange(of: state.focusedCommandID) { targetID in
-            syncSelection(preferredID: targetID)
-        }
-        .onChange(of: store.commands.map(\.id)) { _ in
-            ensureValidSelection()
-        }
-    }
+/// The parts of the Activity tab that are about one command: its status and duration in
+/// the list, and its detail (live output, Kill / Copy / Reference) when expanded.
+extension PCodeInspectorActivityView {
 
     // MARK: - Composer Reference Formatting
 
@@ -589,175 +540,8 @@ struct PCodeInspectorCommandsView: View {
         return "\(header)\n```\n\(excerpt)\n```"
     }
 
-    // MARK: - Header
-
-    private var headerBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "terminal")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-
-            Text(store.commands.isEmpty ? "Commands" : "Commands · \(store.commands.count)")
-                .font(.system(size: 11.5, weight: .semibold))
-
-            if store.runningCount > 0 {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 6, height: 6)
-                    Text("\(store.runningCount) running")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(Color.accentColor)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule()
-                        .fill(Color.accentColor.opacity(isDark ? 0.22 : 0.12))
-                )
-            }
-
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(isDark ? 0.04 : 0.035))
-    }
-
-    // MARK: - Content Layout
-
     @ViewBuilder
-    private var contentArea: some View {
-        if store.commands.isEmpty {
-            emptyState
-        } else {
-            GeometryReader { geo in
-                let listHeight = min(max(110, geo.size.height * 0.34), 240)
-                VStack(spacing: 0) {
-                    commandList
-                        .frame(height: listHeight)
-
-                    Divider()
-
-                    if let selected = selectedCommand {
-                        commandDetailPane(for: selected)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-            }
-        }
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "terminal")
-                .font(.system(size: 24, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text("No commands yet")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-            Text("Shell commands and background jobs appear here with live output.")
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 250)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-    }
-
-    // MARK: - Command List
-
-    private var commandList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(store.commands) { item in
-                        commandRow(item, isSelected: item.id == selectedCommand?.id)
-                            .id(item.id)
-                    }
-                }
-                .padding(6)
-            }
-            .onAppear {
-                scrollToCommand(state.focusedCommandID, with: proxy, animated: false)
-            }
-            .onChange(of: state.focusedCommandID) { targetID in
-                scrollToCommand(targetID, with: proxy, animated: true)
-            }
-        }
-    }
-
-    private func scrollToCommand(_ targetID: String?, with proxy: ScrollViewProxy, animated: Bool) {
-        guard let targetID, store.commands.contains(where: { $0.id == targetID }) else { return }
-        if animated {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                proxy.scrollTo(targetID, anchor: .center)
-            }
-        } else {
-            proxy.scrollTo(targetID, anchor: .center)
-        }
-    }
-
-    private func commandRow(_ item: PCodeInspectorCommandItem, isSelected: Bool) -> some View {
-        Button {
-            selectedCommandID = item.id
-            if state.focusedCommandID != item.id {
-                state.focusedCommandID = item.id
-            }
-            isFollowingTail = item.isRunning
-            if item.isRunning {
-                scrollToBottomToken &+= 1
-            }
-        } label: {
-            HStack(spacing: 7) {
-                commandStatusIcon(for: item.status)
-
-                Text(item.displayTitle)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 4)
-
-                if item.isBackgroundJob {
-                    Text("BG")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
-                        )
-                }
-
-                if let code = item.exitCode, code != 0 {
-                    Text("exit \(code)")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(item.status == .failed ? .red : .orange)
-                }
-
-                commandElapsedLabel(for: item)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor.opacity(isDark ? 0.22 : 0.14)
-                            : Color.clear
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func commandStatusIcon(for status: PCodeInspectorCommandItem.Status) -> some View {
+    func commandStatusIcon(for status: PCodeInspectorCommandItem.Status) -> some View {
         switch status {
         case .running:
             ProgressView()
@@ -782,7 +566,7 @@ struct PCodeInspectorCommandsView: View {
     }
 
     @ViewBuilder
-    private func commandElapsedLabel(for item: PCodeInspectorCommandItem) -> some View {
+    func commandElapsedLabel(for item: PCodeInspectorCommandItem) -> some View {
         if item.isRunning, let startedAt = item.startedAt {
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
                 let elapsed = max(0, context.date.timeIntervalSince(startedAt))
@@ -799,7 +583,7 @@ struct PCodeInspectorCommandsView: View {
 
     // MARK: - Detail & Live Output Tailer
 
-    private func commandDetailPane(for item: PCodeInspectorCommandItem) -> some View {
+    func commandDetailPane(for item: PCodeInspectorCommandItem) -> some View {
         let isCopied = copiedCommandID == item.id
 
         return VStack(spacing: 0) {
@@ -910,7 +694,7 @@ struct PCodeInspectorCommandsView: View {
         }
     }
 
-    private func statusPill(for item: PCodeInspectorCommandItem) -> some View {
+    func statusPill(for item: PCodeInspectorCommandItem) -> some View {
         let label: String
         let color: Color
         switch item.status {
@@ -945,27 +729,6 @@ struct PCodeInspectorCommandsView: View {
                 Capsule()
                     .fill(color.opacity(isDark ? 0.2 : 0.12))
             )
-    }
-
-    private func syncSelection(preferredID: String?) {
-        if let preferredID, store.commands.contains(where: { $0.id == preferredID }) {
-            selectedCommandID = preferredID
-            isFollowingTail = store.command(for: preferredID)?.isRunning ?? true
-            return
-        }
-        ensureValidSelection()
-    }
-
-    private func ensureValidSelection() {
-        if let current = selectedCommandID, store.commands.contains(where: { $0.id == current }) {
-            return
-        }
-        if let focused = state.focusedCommandID, store.commands.contains(where: { $0.id == focused }) {
-            selectedCommandID = focused
-        } else {
-            selectedCommandID = store.commands.first?.id
-        }
-        isFollowingTail = selectedCommand?.isRunning ?? true
     }
 }
 

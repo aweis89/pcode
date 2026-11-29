@@ -17,8 +17,11 @@ enum PCodeNativeCommands {
         case closePane
         /// `/paste-image`: the clipboard's image, even beside text.
         case pasteImage
-        /// Open the Session Inspector on a tab.
-        case inspector(PCodeInspectorTab)
+        /// Open the Session Inspector on what an old tab name showed (`changes`, `agents`,
+        /// `commands`) or on a current tab (`PCodeInspectorTabMigration`).
+        case inspector(String)
+        /// The conversation tree popup (`/tree`).
+        case tree
         /// Pcode.app's Settings window (`/config`).
         case settings
         /// A searchable list of saved sessions to open (`/resume`).
@@ -127,12 +130,12 @@ enum PCodeNativeCommands {
             return argument.isEmpty ? .action(.usage) : nil
         case "/tools":
             switch argument {
-            case "edits": return .action(.inspector(.changes))
-            case "", "failed": return .action(.inspector(.commands))
+            case "edits": return .action(.inspector("changes"))
+            case "", "failed": return .action(.inspector("commands"))
             default: return .usage("Usage: /tools [failed|edits]")
             }
         case "/diffs":
-            return .action(.inspector(.changes))
+            return .action(.inspector("changes"))
         case "/links":
             return argument.isEmpty ? .links : .usage("Usage: /links")
         case "/copy":
@@ -140,9 +143,9 @@ enum PCodeNativeCommands {
         case "/paste-image":
             return argument.isEmpty ? .action(.pasteImage) : .usage("Usage: /paste-image")
         case "/tree":
-            return .action(.inspector(.tree))
+            return .action(.tree)
         case "/agents":
-            return .action(.inspector(.agents))
+            return .action(.inspector("agents"))
         case "/resume":
             return .action(.resume)
         case "/attach", "/switch":
@@ -159,11 +162,11 @@ enum PCodeNativeCommands {
             default: return .usage("Usage: /restart [all]")
             }
         case "/show-activity", "/show-tasks", "/autohide-tasks":
-            return .unsupported("Pcode.app has no activity panel; the task list comes with the composer's task strip.")
+            return .unsupported("Pcode.app has no activity panel; the plan is in the Session Inspector's Activity tab, with its progress above the composer.")
         case "/show-edits":
-            return .unsupported("Pcode.app always shows edits, folded in the transcript and in full in the Changes tab.")
+            return .unsupported("Pcode.app always shows edits, folded in the transcript and in full in the Session Inspector's Files tab.")
         case "/show-commands":
-            return .unsupported("Pcode.app keeps shell output in the Commands tab of the Session Inspector.")
+            return .unsupported("Pcode.app keeps shell output in the Activity tab of the Session Inspector.")
         case "/show-thinking":
             let mode = argument == "status-line" ? "activity-panel" : argument  // RENAMED_VALUES
             if mode.isEmpty { return .thinking(nil) }

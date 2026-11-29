@@ -1,0 +1,764 @@
+import AppKit
+import SwiftUI
+
+// The Files tab's list: the decisions (what it holds, in what order, when it folds away)
+// as pure functions, then the column that draws them.
+
+// MARK: - Decisions
+
+/// One row of the `Changed` list.
+struct PCodeChangedFileRow: Identifiable, Equatable, Sendable {
+    /// The file's display path, which is also what `focusedFilePath` holds.
+    let id: String
+    let absolutePath: String?
+    let kind: PCodeFileChangeKind
+    let basename: String
+    /// The parent directory, only when another row has the same basename.
+    let parentLabel: String?
+    let added: Int
+    let removed: Int
+    let isStreaming: Bool
+
+    var path: String { id }
+
+    /// Spoken form: "Auth.swift, modified, 30 added, 8 removed".
+    var accessibilityLabel: String {
+        var parts = [parentLabel.map { "\(basename) in \($0)" } ?? basename, kind.accessibilityName]
+        if added > 0 { parts.append("\(added) added") }
+        if removed > 0 { parts.append("\(removed) removed") }
+        if isStreaming { parts.append("being edited") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+extension PCodeFileChangeKind {
+    var accessibilityName: String {
+        switch self {
+        case .added: return "added"
+        case .modified: return "modified"
+        case .deleted: return "deleted"
+        case .renamed: return "renamed"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .added: return .green
+        case .modified: return .orange
+        case .deleted: return .red
+        case .renamed: return .blue
+        }
+    }
+}
+
+/// Which tree rows carry a change mark in the `All` list.
+struct PCodeFileTreeMarks: Equatable, Sendable {
+    /// Changed files by absolute path.
+    var kinds: [String: PCodeFileChangeKind] = [:]
+    /// Every directory above a changed file, so a folded folder still shows it holds one.
+    var directories: Set<String> = []
+
+    static let none = PCodeFileTreeMarks()
+}
+
+enum PCodeInspectorFiles {
+    // MARK: Layout
+
+    /// Narrower than this, the tab can't hold the list and a readable viewer side by side,
+    /// so the list becomes a dropdown under the toolbar.
+    static let listCollapseWidth: CGFloat = 440
+    static let minListWidth: CGFloat = 168
+    static let maxListWidth: CGFloat = 264
+
+    static func collapsesList(tabWidth: CGFloat) -> Bool {
+        tabWidth < listCollapseWidth
+    }
+
+    /// The list column's width beside the viewer: about a third, within readable bounds.
+    static func listWidth(tabWidth: CGFloat) -> CGFloat {
+        min(maxListWidth, max(minListWidth, (tabWidth * 0.34).rounded()))
+    }
+
+    /// Whether the list is drawn as a column: wide enough, and not hidden by the user.
+    static func showsListColumn(tabWidth: CGFloat, showFileList: Bool) -> Bool {
+        showFileList && !collapsesList(tabWidth: tabWidth)
+    }
+
+    // MARK: Changed list
+
+    /// `diffs` as list rows, most recently modified first. A file that appears more than
+    /// once (the session's edit stream has one entry per edit) is listed once, with its
+    /// counts summed and the newest entry's status. The parent directory is kept only for
+    /// basenames that collide.
+    static func changedRows(from diffs: [PCodeFileDiff]) -> [PCodeChangedFileRow] {
+        struct Merged {
+            var latest: PCodeFileDiff
+            var added: Int
+            var removed: Int
+            var isStreaming: Bool
+            var firstIndex: Int
+        }
+        var merged: [String: Merged] = [:]
+        for (index, diff) in diffs.enumerated() {
+            if var entry = merged[diff.path] {
+                entry.added += diff.added
+                entry.removed += diff.removed
+                entry.isStreaming = entry.isStreaming || diff.isStreaming
+                if diff.lastModifiedAt >= entry.latest.lastModifiedAt { entry.latest = diff }
+                merged[diff.path] = entry
+            } else {
+                merged[diff.path] = Merged(
+                    latest: diff, added: diff.added, removed: diff.removed,
+                    isStreaming: diff.isStreaming, firstIndex: index)
+            }
+        }
+        let ordered = merged.values.sorted { lhs, rhs in
+            if lhs.latest.lastModifiedAt != rhs.latest.lastModifiedAt {
+                return lhs.latest.lastModifiedAt > rhs.latest.lastModifiedAt
+            }
+            return lhs.firstIndex < rhs.firstIndex
+        }
+        var basenameCounts: [String: Int] = [:]
+        for entry in ordered { basenameCounts[entry.latest.basename, default: 0] += 1 }
+        return ordered.map { entry in
+            let diff = entry.latest
+            let collides = (basenameCounts[diff.basename] ?? 0) > 1
+            return PCodeChangedFileRow(
+                id: diff.path,
+                absolutePath: diff.absolutePath,
+                kind: diff.kind,
+                basename: diff.basename,
+                parentLabel: collides && !diff.parentDirectory.isEmpty ? diff.parentDirectory : nil,
+                added: entry.added,
+                removed: entry.removed,
+                isStreaming: entry.isStreaming)
+        }
+    }
+
+    /// The scope's files in list order, for a viewer that should read top to bottom as the
+    /// list beside it does.
+    static func mostRecentFirst(_ diffs: [PCodeFileDiff]) -> [PCodeFileDiff] {
+        diffs.enumerated().sorted { lhs, rhs in
+            if lhs.element.lastModifiedAt != rhs.element.lastModifiedAt {
+                return lhs.element.lastModifiedAt > rhs.element.lastModifiedAt
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
+    // MARK: All list
+
+    static func absolutePath(of diff: PCodeFileDiff, sessionDirectory: String?) -> String? {
+        if let absolute = diff.absolutePath, !absolute.isEmpty {
+            return URL(fileURLWithPath: absolute).standardizedFileURL.path
+        }
+        if (diff.path as NSString).isAbsolutePath {
+            return URL(fileURLWithPath: diff.path).standardizedFileURL.path
+        }
+        guard let sessionDirectory, !sessionDirectory.isEmpty else { return nil }
+        return URL(fileURLWithPath: sessionDirectory, isDirectory: true)
+            .appendingPathComponent(diff.path).standardizedFileURL.path
+    }
+
+    /// The change marks the directory tree shows for `diffs`: each changed file, and every
+    /// directory between it and `sessionDirectory`.
+    static func treeMarks(for diffs: [PCodeFileDiff], sessionDirectory: String?) -> PCodeFileTreeMarks {
+        var marks = PCodeFileTreeMarks()
+        let root = sessionDirectory.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL.path }
+        for diff in diffs {
+            guard let path = absolutePath(of: diff, sessionDirectory: sessionDirectory) else { continue }
+            marks.kinds[path] = diff.kind
+            var directory = (path as NSString).deletingLastPathComponent
+            while directory.count > 1, directory != root, !marks.directories.contains(directory) {
+                marks.directories.insert(directory)
+                directory = (directory as NSString).deletingLastPathComponent
+            }
+        }
+        return marks
+    }
+
+    /// The directories to unfold so `path` is visible in the tree under `root`, outermost first.
+    static func directoriesToReveal(_ path: String, under root: String) -> [String] {
+        let rootPath = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL.path
+        let filePath = URL(fileURLWithPath: path).standardizedFileURL.path
+        guard filePath.hasPrefix(rootPath.hasSuffix("/") ? rootPath : rootPath + "/") else { return [] }
+        var result: [String] = []
+        var directory = (filePath as NSString).deletingLastPathComponent
+        while directory.count > rootPath.count {
+            result.append(directory)
+            directory = (directory as NSString).deletingLastPathComponent
+        }
+        return result.reversed()
+    }
+
+    // MARK: Viewer
+
+    /// The scope's diff of the file the source editor has open, if it has one.
+    static func diff(
+        forSourcePath sourcePath: String?, in diffs: [PCodeFileDiff], sessionDirectory: String?
+    ) -> PCodeFileDiff? {
+        guard let sourcePath, !sourcePath.isEmpty else { return nil }
+        let wanted = URL(fileURLWithPath: sourcePath).standardizedFileURL.path
+        return diffs.first { absolutePath(of: $0, sessionDirectory: sessionDirectory) == wanted }
+    }
+
+    /// The diffs the viewer scrolls through.
+    /// - `Changed`: every changed file in the scope, in list order; or the session's edits
+    ///   one by one, oldest first, when it is set to stream them.
+    /// - `All`: only the selected file's diff, since the list beside it is the whole tree.
+    static func viewerDiffs(
+        filter: PCodeFileListFilter,
+        scope: PCodeDiffScope,
+        sessionMode: PCodeSessionDiffViewMode,
+        scopeFiles: [PCodeFileDiff],
+        streamEdits: [PCodeFileDiff],
+        sourcePath: String?,
+        sessionDirectory: String?
+    ) -> [PCodeFileDiff] {
+        switch filter {
+        case .changed:
+            if isEditStream(scope: scope, sessionMode: sessionMode) { return streamEdits }
+            return mostRecentFirst(scopeFiles)
+        case .all:
+            return diff(forSourcePath: sourcePath, in: scopeFiles, sessionDirectory: sessionDirectory)
+                .map { [$0] } ?? []
+        }
+    }
+
+    /// The session's edits shown one by one as they land, pinned to the newest at the bottom.
+    static func isEditStream(scope: PCodeDiffScope, sessionMode: PCodeSessionDiffViewMode) -> Bool {
+        scope == .session && sessionMode == .stream
+    }
+
+    /// `Diff` is always there for the changed list; in the tree it needs the selected file
+    /// to have a diff in the scope.
+    static func isDiffAvailable(filter: PCodeFileListFilter, selectedFileHasDiff: Bool) -> Bool {
+        filter == .changed || selectedFileHasDiff
+    }
+
+    /// What the viewer shows: the mode asked for, or Source when there is no diff to show.
+    static func effectiveViewerMode(
+        requested: PCodeFileViewerMode, filter: PCodeFileListFilter, selectedFileHasDiff: Bool
+    ) -> PCodeFileViewerMode {
+        isDiffAvailable(filter: filter, selectedFileHasDiff: selectedFileHasDiff) ? requested : .source
+    }
+
+    /// The `Changed (N)` segment's label.
+    static func changedTitle(count: Int) -> String {
+        count > 0 ? "Changed \(count)" : "Changed"
+    }
+}
+
+// MARK: - Shared controls
+
+/// A compact segmented control in the inspector's own style: quieter than `Picker(.segmented)`
+/// and sized to sit in a 28pt toolbar row.
+struct PCodeInspectorSegments<Value: Hashable>: View {
+    struct Segment: Identifiable {
+        let value: Value
+        let title: String
+        var badge: String?
+        var isEnabled: Bool = true
+        var help: String = ""
+        var id: Value { value }
+    }
+
+    let segments: [Segment]
+    @Binding var selection: Value
+    let accessibilityLabel: String
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        HStack(spacing: 1) {
+            ForEach(segments) { segment in
+                let selected = segment.value == selection
+                Button {
+                    guard segment.isEnabled, !selected else { return }
+                    withAnimation(.easeOut(duration: 0.12)) { selection = segment.value }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(segment.title)
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        if let badge = segment.badge {
+                            Text(badge)
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .foregroundStyle(selected ? .secondary : .tertiary)
+                        }
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(selected ? .primary : .secondary)
+                    .opacity(segment.isEnabled ? 1 : 0.4)
+                    .padding(.horizontal, 8)
+                    .frame(height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .fill(selected ? Color.primary.opacity(isDark ? 0.16 : 0.0) : .clear)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                    .fill(selected && !isDark ? Color.white : .clear)
+                                    .shadow(color: .black.opacity(selected && !isDark ? 0.14 : 0), radius: 0.8, y: 0.5)
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!segment.isEnabled)
+                .help(segment.help)
+                .accessibilityLabel(segment.badge.map { "\(segment.title), \($0)" } ?? segment.title)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.07 : 0.06))
+        )
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(accessibilityLabel)
+    }
+}
+
+/// A 24pt icon button for inspector toolbars, tinted while its toggle is on.
+struct PCodeInspectorIconButton: View {
+    let systemImage: String
+    let label: String
+    var isOn: Bool = false
+    var help: String?
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovered = false
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(
+                            isOn
+                                ? Color.accentColor.opacity(isDark ? 0.22 : 0.13)
+                                : Color.primary.opacity(hovered ? (isDark ? 0.09 : 0.06) : 0)
+                        )
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(help ?? label)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
+    }
+}
+
+// MARK: - List column
+
+/// The Files tab's list: `Changed (N) | All` and the scope menu over either the scope's
+/// changed files or the workspace tree. Drawn as a column beside the viewer, or inside the
+/// toolbar's dropdown when the tab is too narrow for both.
+struct PCodeInspectorFileListView: View {
+    @ObservedObject var state: PCodeInspectorState
+    @ObservedObject var filesStore: PCodeInspectorFilesStore
+    let rows: [PCodeChangedFileRow]
+    let marks: PCodeFileTreeMarks
+    /// The path the viewer is on: a changed row's display path, or the source editor's file.
+    let selectedChangedPath: String?
+    let isLoading: Bool
+    let onSelectScope: (PCodeDiffScope) -> Void
+    let onSelectChanged: (PCodeChangedFileRow) -> Void
+    let onSelectTreeFile: (String) -> Void
+    let onRefresh: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hoveredRow: String?
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+                .frame(height: PCodeInspectorFilesTabView.toolbarHeight)
+            Divider().opacity(0.6)
+            switch state.fileListFilter {
+            case .changed: changedList
+            case .all: treeList
+            }
+        }
+        .onChange(of: state.fileListFilter) { filter in
+            if filter == .all { filesStore.ensureTreeAndIndexLoaded() }
+        }
+        .onAppear {
+            if state.fileListFilter == .all { filesStore.ensureTreeAndIndexLoaded() }
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            PCodeInspectorSegments(
+                segments: [
+                    .init(
+                        value: PCodeFileListFilter.changed, title: "Changed",
+                        badge: rows.isEmpty ? nil : "\(rows.count)",
+                        help: "Files changed in \(state.diffScope.displayTitle)"),
+                    .init(value: PCodeFileListFilter.all, title: "All", help: "Every file in the workspace"),
+                ],
+                selection: $state.fileListFilter,
+                accessibilityLabel: "File list filter")
+
+            Spacer(minLength: 0)
+
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                    .frame(width: 16, height: 16)
+            }
+            scopeMenu
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
+    }
+
+    private var scopeMenu: some View {
+        Menu {
+            Section("Changes from") {
+                scopeItem(.session)
+                scopeItem(.workingTree)
+                scopeItem(.branch)
+            }
+            Divider()
+            Button(action: onRefresh) {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: state.diffScope.systemImage)
+                    .font(.system(size: 10, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Changes from: \(state.diffScope.displayTitle)")
+        .accessibilityLabel("Change scope")
+        .accessibilityValue(state.diffScope.displayTitle)
+    }
+
+    private func scopeItem(_ scope: PCodeDiffScope) -> some View {
+        Toggle(isOn: Binding(
+            get: { state.diffScope == scope },
+            set: { if $0 { onSelectScope(scope) } }
+        )) {
+            Label(scope.displayTitle, systemImage: scope.systemImage)
+        }
+    }
+
+    // MARK: Changed
+
+    @ViewBuilder
+    private var changedList: some View {
+        if rows.isEmpty {
+            listEmptyState(
+                title: isLoading ? "Loading…" : emptyChangedTitle,
+                detail: isLoading ? nil : "Showing \(state.diffScope.displayTitle).")
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        ForEach(rows) { row in
+                            changedRow(row)
+                                .id(row.id)
+                        }
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 5)
+                }
+                .onChange(of: selectedChangedPath) { path in
+                    guard let path else { return }
+                    withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo(path) }
+                }
+            }
+        }
+    }
+
+    private var emptyChangedTitle: String {
+        switch state.diffScope {
+        case .session: return "No edits yet"
+        case .workingTree: return "Working tree is clean"
+        case .branch: return "No branch changes"
+        case .singleEdit: return "Edit unavailable"
+        }
+    }
+
+    private func changedRow(_ row: PCodeChangedFileRow) -> some View {
+        let selected = row.path == selectedChangedPath
+        let unseen = state.unseenUpdatedFiles.contains(row.path)
+        return Button {
+            onSelectChanged(row)
+        } label: {
+            HStack(spacing: 6) {
+                statusBadge(row.kind)
+
+                HStack(spacing: 5) {
+                    Text(row.basename)
+                        .font(.system(size: 11.5, weight: selected ? .medium : .regular))
+                        .foregroundStyle(row.kind == .deleted ? .secondary : .primary)
+                        .strikethrough(row.kind == .deleted, color: .secondary.opacity(0.6))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .layoutPriority(1)
+                    if let parent = row.parentLabel {
+                        Text(parent)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    if row.isStreaming || unseen {
+                        PCodeInspectorPulseDot(pulsing: row.isStreaming)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                PCodeDiffStatText(added: row.added, removed: row.removed)
+            }
+            .padding(.leading, 6)
+            .padding(.trailing, 7)
+            .frame(height: 24)
+            .background(rowBackground(selected: selected, hovered: hoveredRow == row.id))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredRow = $0 ? row.id : (hoveredRow == row.id ? nil : hoveredRow) }
+        .help(row.path)
+        .accessibilityLabel(row.accessibilityLabel)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func statusBadge(_ kind: PCodeFileChangeKind) -> some View {
+        Text(kind.badge)
+            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+            .foregroundStyle(kind.tint.opacity(isDark ? 0.95 : 0.9))
+            .frame(width: 14, height: 14)
+            .background(
+                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                    .fill(kind.tint.opacity(isDark ? 0.18 : 0.13))
+            )
+            .accessibilityHidden(true)
+    }
+
+    private func rowBackground(selected: Bool, hovered: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 5, style: .continuous)
+            .fill(
+                selected
+                    ? Color.accentColor.opacity(isDark ? 0.24 : 0.15)
+                    : Color.primary.opacity(hovered ? (isDark ? 0.06 : 0.045) : 0)
+            )
+    }
+
+    // MARK: All
+
+    private var treeList: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    if !filesStore.recentlyReadPaths.isEmpty {
+                        sectionLabel("Recently Read")
+                        ForEach(filesStore.recentlyReadPaths.prefix(5), id: \.self) { path in
+                            treeFileRow(
+                                id: "recent:\(path)", path: path,
+                                name: (path as NSString).lastPathComponent,
+                                depth: 0, icon: "eye", help: filesStore.displayPath(for: path))
+                        }
+                        sectionLabel((filesStore.sessionDirectory as NSString).lastPathComponent)
+                    }
+
+                    ForEach(filesStore.treeEntries) { entry in
+                        if entry.isDirectory {
+                            treeDirectoryRow(entry)
+                        } else {
+                            treeFileRow(
+                                id: entry.id, path: entry.path, name: entry.name,
+                                depth: entry.depth, icon: nil, help: entry.relativePath)
+                                .id(entry.path)
+                        }
+                    }
+                }
+                .padding(.horizontal, 5)
+                .padding(.vertical, 5)
+            }
+            .onChange(of: filesStore.activeFilePath) { path in
+                guard let path else { return }
+                withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo(path) }
+            }
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(.system(size: 9.5, weight: .semibold))
+            .kerning(0.4)
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .padding(.leading, 6)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+    }
+
+    private func treeDirectoryRow(_ entry: PCodeFileTreeEntry) -> some View {
+        let expanded = filesStore.expandedDirectories.contains(entry.path)
+        let holdsChange = marks.directories.contains(entry.path)
+        return Button {
+            filesStore.toggleDirectory(entry.path)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: 10)
+                Image(systemName: expanded ? "folder.fill" : "folder")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 15)
+                Text(entry.name)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if holdsChange && !expanded {
+                    Circle()
+                        .fill(Color.orange.opacity(0.85))
+                        .frame(width: 5, height: 5)
+                        .padding(.trailing, 4)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, CGFloat(entry.depth) * 12 + 4)
+            .padding(.trailing, 7)
+            .frame(height: 24)
+            .background(rowBackground(selected: false, hovered: hoveredRow == entry.id))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredRow = $0 ? entry.id : (hoveredRow == entry.id ? nil : hoveredRow) }
+        .help(entry.relativePath)
+        .accessibilityLabel("\(entry.name), folder\(holdsChange ? ", contains changes" : "")")
+        .accessibilityValue(expanded ? "expanded" : "collapsed")
+    }
+
+    private func treeFileRow(
+        id: String, path: String, name: String, depth: Int, icon: String?, help: String
+    ) -> some View {
+        let selected = path == filesStore.activeFilePath
+        let kind = marks.kinds[path]
+        return Button {
+            onSelectTreeFile(path)
+        } label: {
+            HStack(spacing: 4) {
+                Color.clear.frame(width: 10, height: 1)
+                Image(systemName: icon ?? "doc")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(kind.map { $0.tint.opacity(0.9) } ?? Color.secondary.opacity(0.8))
+                    .frame(width: 15)
+                Text(name)
+                    .font(.system(size: 11.5, weight: selected ? .medium : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let kind {
+                    Text(kind.badge)
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                        .foregroundStyle(kind.tint.opacity(isDark ? 0.95 : 0.9))
+                        .frame(width: 14)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, CGFloat(depth) * 12 + 4)
+            .padding(.trailing, 7)
+            .frame(height: 24)
+            .background(rowBackground(selected: selected, hovered: hoveredRow == id))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredRow = $0 ? id : (hoveredRow == id ? nil : hoveredRow) }
+        .help(help)
+        .accessibilityLabel(kind.map { "\(name), \($0.accessibilityName)" } ?? name)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private func listEmptyState(title: String, detail: String?) -> some View {
+        VStack(spacing: 3) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// `+N −M` in the diff's green and red, right-aligned in a list row.
+struct PCodeDiffStatText: View {
+    let added: Int
+    let removed: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if added > 0 {
+                Text("+\(added)").foregroundStyle(Color.green.opacity(0.9))
+            }
+            if removed > 0 {
+                Text("−\(removed)").foregroundStyle(Color.red.opacity(0.9))
+            }
+        }
+        .font(.system(size: 10, weight: .medium).monospacedDigit())
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
+/// The accent dot for "an edit is landing here" (pulsing) or "landed while you were
+/// elsewhere" (steady).
+struct PCodeInspectorPulseDot: View {
+    let pulsing: Bool
+    @State private var dimmed = false
+
+    var body: some View {
+        Circle()
+            .fill(Color.accentColor)
+            .frame(width: 5.5, height: 5.5)
+            .opacity(pulsing && dimmed ? 0.35 : 1)
+            .onAppear {
+                guard pulsing else { return }
+                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dimmed = true }
+            }
+            .accessibilityHidden(true)
+    }
+}

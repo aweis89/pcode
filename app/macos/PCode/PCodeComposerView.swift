@@ -43,7 +43,7 @@ final class PCodeComposerTextView: NSTextView {
         /// Tab with the menu closed: open completion, never type a tab.
         case complete
         /// Cmd+Shift+K: show or hide the plan's checklist.
-        case toggleTasks
+        case showPlan
         /// Escape with the menu closed: close the checklist or the /btw drawer, else `NSTextView`'s.
         case escape
         /// Ctrl+\: the next /btw thread, while the drawer shows one.
@@ -88,7 +88,7 @@ final class PCodeComposerTextView: NSTextView {
             }
         }
         if mods == [.command, .shift], characters?.lowercased() == "a" { return .openFilePicker }
-        if mods == [.command, .shift], characters?.lowercased() == "k" { return .toggleTasks }
+        if mods == [.command, .shift], characters?.lowercased() == "k" { return .showPlan }
         if keyCode == 48, mods.isEmpty { return .complete }
         if keyCode == 53, mods.isEmpty { return .escape }
         let isReturn = keyCode == 36 || keyCode == 76
@@ -542,16 +542,9 @@ struct PCodeNativeSessionPaneContent: View {
                             status: session.composerStatus,
                             startedAt: session.phaseStartedAt,
                             tasks: session.state.plan,
-                            tasksShown: interactive ? $session.tasksShown : nil)
+                            onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
                             .padding(.horizontal, 6)
-                            .overlay(alignment: .bottomLeading) {
-                                if interactive, session.tasksShown, !session.state.plan.isEmpty {
-                                    PCodeTaskListCard(items: session.state.plan)
-                                        .offset(y: -(PCodeDock.statusStripHeight + 6))
-                                        .transition(.opacity)
-                                }
-                            }
-                            .zIndex(session.tasksShown ? 3 : 1)
+                            .zIndex(1)
                     }
                     composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
@@ -906,7 +899,8 @@ private struct PCodeNativeActivityStrip: View {
     let status: PCodeComposerStatus
     let startedAt: Date?
     var tasks: [PCodePlanItem] = []
-    var tasksShown: Binding<Bool>? = nil
+    /// Opens the plan in the Session Inspector; nil where the strip is only a picture.
+    var onOpenPlan: (() -> Void)? = nil
 
     private var stripColorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
@@ -947,8 +941,8 @@ private struct PCodeNativeActivityStrip: View {
             }
 
             if !tasks.isEmpty {
-                PCodeTaskStripSummary(items: tasks, isPresented: tasksShown ?? .constant(false))
-                    .allowsHitTesting(tasksShown != nil)
+                PCodeTaskStripSummary(items: tasks, onOpen: onOpenPlan)
+                    .allowsHitTesting(onOpenPlan != nil)
                     .layoutPriority(0.5)
             }
 

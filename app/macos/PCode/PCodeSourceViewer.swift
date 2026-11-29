@@ -3,10 +3,11 @@ import CodeEditLanguages
 import CodeEditSourceEditor
 import SwiftUI
 
-/// Native Inspector Files tab powered by `CodeEditSourceEditor` (AppKit + Tree-sitter),
-/// paired with a collapsible workspace directory tree, open-file tabs, `⌘P` quick-open,
-/// live disk-change sync, `⌘L` composer reference injection, and `⌘O` external editor handoff.
-struct PCodeInspectorFilesView: View {
+/// The Files tab's source viewer, powered by `CodeEditSourceEditor` (AppKit + Tree-sitter):
+/// open-file tabs over the editor, live disk-change sync with a conflict banner, and the
+/// `⌘S` / `⌘L` / `⌘O` keys while the editor has focus. The list beside it, the toolbar and
+/// `⌘P` quick open belong to `PCodeInspectorFilesTabView`.
+struct PCodeSourceViewer: View {
     @ObservedObject var state: PCodeInspectorState
     @ObservedObject var store: PCodeInspectorFilesStore
     let actions: PCodeInspectorActions
@@ -19,9 +20,6 @@ struct PCodeInspectorFilesView: View {
     @State private var editorStatesByPath: [String: SourceEditorState] = [:]
     @State private var jumpCoordinator = PCodeSourceEditorJumpCoordinator()
     @State private var lastAppliedJumpToken: UUID?
-    @State private var quickOpenQuery: String = ""
-    @State private var quickOpenSelectionIndex: Int = 0
-    @State private var quickOpenMatches: [String] = []
 
     private var isDark: Bool {
         colorScheme == .dark
@@ -32,52 +30,30 @@ struct PCodeInspectorFilesView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let showSidebar = store.showFileTree || activeBuffer == nil
-            ZStack {
-                VStack(spacing: 0) {
-                    toolbar
-                    Divider().opacity(0.45)
-
-                    if !store.openBuffers.isEmpty {
-                        openTabsStrip
-                        Divider().opacity(0.35)
-                    }
-
-                    if let buffer = activeBuffer, buffer.isMissingOnDisk || buffer.diskChangedConflict {
-                        conflictBanner(for: buffer)
-                        Divider().opacity(0.35)
-                    }
-
-                    HStack(spacing: 0) {
-                        if showSidebar {
-                            fileTreeSidebar
-                                .frame(width: min(210, max(155, geometry.size.width * 0.30)))
-                            Divider().opacity(0.45)
-                        }
-
-                        editorArea
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-                .background(surfaceBackground)
-
-                if state.isQuickOpenPresented {
-                    quickOpenOverlay
-                }
+        VStack(spacing: 0) {
+            if !store.openBuffers.isEmpty {
+                openTabsStrip
+                Divider().opacity(0.5)
             }
-            .background(
-                PCodeFilesShortcutMonitor(
-                    enabled: activeBuffer != nil && !state.isQuickOpenPresented,
-                    onSave: { _ = store.saveActiveFile() },
-                    onReference: { referenceActiveFileInComposer() },
-                    onOpenExternal: { openActiveFileInExternalEditor() }
-                )
-            )
+
+            if let buffer = activeBuffer, buffer.isMissingOnDisk || buffer.diskChangedConflict {
+                conflictBanner(for: buffer)
+                Divider().opacity(0.5)
+            }
+
+            editorArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(surfaceBackground)
+        .background(
+            PCodeFilesShortcutMonitor(
+                enabled: activeBuffer != nil && !state.isQuickOpenPresented,
+                onSave: { _ = store.saveActiveFile() },
+                onReference: { Self.referenceActiveFile(in: store, actions: actions) },
+                onOpenExternal: { Self.openActiveFileExternally(in: store, actions: actions) }
+            )
+        )
         .onAppear {
-            store.ensureTreeAndIndexLoaded()
             syncJumpIfNeeded()
         }
         .onChange(of: store.activeFilePath) { newPath in
@@ -96,155 +72,9 @@ struct PCodeInspectorFilesView: View {
         .onChange(of: activeBuffer?.pendingJumpToken) { _ in
             syncJumpIfNeeded()
         }
-        .onChange(of: state.isQuickOpenPresented) { presented in
-            if presented {
-                quickOpenQuery = ""
-                quickOpenSelectionIndex = 0
-                store.ensureTreeAndIndexLoaded()
-                quickOpenMatches = store.filteredQuickOpenFiles(query: "", limit: 80)
-            }
+        .onChange(of: store.markdownReaderMode) { isReader in
+            if !isReader { syncJumpIfNeeded() }
         }
-        .onChange(of: store.allProjectFiles.count) { _ in
-            if state.isQuickOpenPresented {
-                quickOpenMatches = store.filteredQuickOpenFiles(query: quickOpenQuery, limit: 80)
-            }
-        }
-    }
-
-    // MARK: - Toolbar
-
-    private var toolbar: some View {
-        HStack(spacing: 6) {
-            Button {
-                store.showFileTree.toggle()
-                if store.showFileTree {
-                    store.ensureTreeAndIndexLoaded()
-                }
-            } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(store.showFileTree ? Color.accentColor : .secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(store.showFileTree ? "Hide file tree" : "Show file tree")
-
-            if let buffer = activeBuffer {
-                HStack(spacing: 5) {
-                    Text(buffer.displayPath)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if buffer.isDirty {
-                        Circle()
-                            .fill(Color.orange)
-                            .frame(width: 6, height: 6)
-                            .help("Unsaved changes (⌘S)")
-                    }
-                }
-            } else {
-                Text("Files")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 4)
-
-            if let status = store.statusMessage {
-                Text(status)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Button {
-                state.isQuickOpenPresented = true
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 10.5, weight: .medium))
-                    Text("⌘P")
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .lineLimit(1)
-                }
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 3)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
-                )
-            }
-            .buttonStyle(.plain)
-            .help("Quick Open file (⌘P)")
-
-            Button {
-                store.followReads.toggle()
-            } label: {
-                Image(systemName: store.followReads ? "eye.fill" : "eye")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(store.followReads ? Color.accentColor : .secondary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(store.followReads ? "Following read_file calls (click to turn off)" : "Auto-follow read_file tool calls")
-
-            if let buffer = activeBuffer {
-                if buffer.isMarkdown && buffer.canEdit {
-                    markdownModeToggle
-                }
-
-                Button {
-                    referenceActiveFileInComposer()
-                } label: {
-                    Image(systemName: "at")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Reference file/selection in prompt (⌘L)")
-
-                Button {
-                    openActiveFileInExternalEditor()
-                } label: {
-                    Image(systemName: "arrow.up.forward.square")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Open in External Editor (⌘O)")
-
-                if buffer.canEdit && buffer.isDirty {
-                    Button {
-                        _ = store.saveFile(path: buffer.path)
-                    } label: {
-                        Text("Save")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.accentColor)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .help("Save file (⌘S)")
-                }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
     }
 
     private var markdownModeToggle: some View {
@@ -296,48 +126,29 @@ struct PCodeInspectorFilesView: View {
     // MARK: - Open File Tabs Strip
 
     private var openTabsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(store.openBuffers) { buffer in
-                    let isSelected = buffer.path == store.activeFilePath
-                    HStack(spacing: 4) {
-                        if buffer.isDirty {
-                            Circle()
-                                .fill(Color.orange)
-                                .frame(width: 5, height: 5)
-                        }
-                        Text(buffer.basename)
-                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
-                            .foregroundStyle(isSelected ? .primary : .secondary)
-                            .lineLimit(1)
-
-                        Button {
-                            store.closeFile(path: buffer.path)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 14, height: 14)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(store.openBuffers) { buffer in
+                        PCodeSourceTab(
+                            buffer: buffer,
+                            isSelected: buffer.path == store.activeFilePath,
+                            onSelect: { store.selectFile(path: buffer.path) },
+                            onClose: { store.closeFile(path: buffer.path) }
+                        )
+                        .id(buffer.path)
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(isSelected ? Color.primary.opacity(isDark ? 0.13 : 0.09) : Color.clear)
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        store.selectFile(path: buffer.path)
-                    }
-                    .help(buffer.displayPath)
                 }
+                .padding(.horizontal, 6)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
+            .frame(height: 26)
+            .onChange(of: store.activeFilePath) { path in
+                guard let path else { return }
+                withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo(path) }
+            }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Open files")
     }
 
     // MARK: - Disk Conflict Banner
@@ -389,129 +200,6 @@ struct PCodeInspectorFilesView: View {
         .background(Color.orange.opacity(isDark ? 0.14 : 0.10))
     }
 
-    // MARK: - File Tree Sidebar
-
-    private var fileTreeSidebar: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Text((store.sessionDirectory as NSString).lastPathComponent)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 2)
-                Button {
-                    store.refreshTree()
-                    store.refreshFileIndex()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Refresh directory tree")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-
-            Divider().opacity(0.35)
-
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: 1) {
-                    if !store.recentlyReadPaths.isEmpty {
-                        Text("RECENT READS")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.top, 6)
-                            .padding(.bottom, 2)
-
-                        ForEach(store.recentlyReadPaths.prefix(6), id: \.self) { absPath in
-                            let isSelected = absPath == store.activeFilePath
-                            HStack(spacing: 5) {
-                                Image(systemName: "eye")
-                                    .font(.system(size: 9.5))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 12)
-                                Text((absPath as NSString).lastPathComponent)
-                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(isSelected ? Color.accentColor.opacity(isDark ? 0.22 : 0.14) : Color.clear)
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                _ = store.openFile(path: absPath)
-                            }
-                            .help(store.displayPath(for: absPath))
-                        }
-
-                        Divider()
-                            .opacity(0.3)
-                            .padding(.vertical, 4)
-                    }
-
-                    ForEach(store.treeEntries) { entry in
-                        let isSelected = !entry.isDirectory && entry.path == store.activeFilePath
-                        let isExpanded = entry.isDirectory && store.expandedDirectories.contains(entry.path)
-                        HStack(spacing: 4) {
-                            if entry.isDirectory {
-                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 11)
-                                Image(systemName: isExpanded ? "folder.fill" : "folder")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 13)
-                            } else {
-                                Color.clear.frame(width: 11, height: 1)
-                                Image(systemName: "doc.text")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                                    .frame(width: 13)
-                            }
-
-                            Text(entry.name)
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? .primary : .secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.leading, CGFloat(entry.depth) * 12 + 6)
-                        .padding(.trailing, 6)
-                        .padding(.vertical, 3)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(isSelected ? Color.accentColor.opacity(isDark ? 0.22 : 0.14) : Color.clear)
-                        )
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if entry.isDirectory {
-                                store.toggleDirectory(entry.path)
-                            } else {
-                                _ = store.openFile(path: entry.path)
-                            }
-                        }
-                        .help(entry.relativePath)
-                    }
-                }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 4)
-            }
-        }
-    }
-
     // MARK: - Editor Area
 
     @ViewBuilder
@@ -550,7 +238,7 @@ struct PCodeInspectorFilesView: View {
                         actions.copyToClipboard(code)
                     },
                     onOpenFileLink: { path, startLine, endLine in
-                        actions.openInFilesTab(path, startLine, endLine)
+                        actions.openSource(path, startLine, endLine)
                     }
                 )
                 .id("reader:\(buffer.path)#\(store.reloadGeneration)")
@@ -586,211 +274,59 @@ struct PCodeInspectorFilesView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "doc.text.magnifyingglass")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(.secondary)
+        VStack(spacing: 8) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.tertiary)
 
             Text("No file open")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)
 
-            Text("Pick a file from the directory tree, click any file card in the transcript, or press ⌘P to quick-open.")
+            Text("Pick a file from the list, or press ⌘P to find one by name.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
+                .frame(maxWidth: 240)
 
             Button {
                 state.isQuickOpenPresented = true
             } label: {
-                Label("Open File… (⌘P)", systemImage: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(20)
-    }
-
-    private func unavailableFileView(icon: String, title: String, message: String, path: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-            Text(message)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 280)
-            Button {
-                actions.openInEditor(path, nil)
-            } label: {
-                Label("Open in External Editor (⌘O)", systemImage: "arrow.up.forward.square")
+                Text("Open File…")
                     .font(.system(size: 11.5, weight: .medium))
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
+            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(20)
+        .padding(24)
     }
 
-    // MARK: - Quick Open Overlay (⌘P)
-
-    private var quickOpenOverlay: some View {
-        let matches = quickOpenMatches
-        return ZStack(alignment: .top) {
-            Color.black.opacity(isDark ? 0.35 : 0.18)
-                .onTapGesture {
-                    state.isQuickOpenPresented = false
-                }
-
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-
-                    ZStack(alignment: .leading) {
-                        if quickOpenQuery.isEmpty {
-                            Text("Open file in workspace…")
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
-                                .allowsHitTesting(false)
-                        }
-                        PCodeQuickOpenSearchField(
-                            text: $quickOpenQuery,
-                            onMoveUp: {
-                                if !matches.isEmpty {
-                                    quickOpenSelectionIndex = max(0, quickOpenSelectionIndex - 1)
-                                }
-                            },
-                            onMoveDown: {
-                                if !matches.isEmpty {
-                                    quickOpenSelectionIndex = min(matches.count - 1, quickOpenSelectionIndex + 1)
-                                }
-                            },
-                            onSubmit: {
-                                let idx = min(quickOpenSelectionIndex, max(0, matches.count - 1))
-                                if matches.indices.contains(idx) {
-                                    _ = store.openFile(path: matches[idx])
-                                    state.isQuickOpenPresented = false
-                                }
-                            },
-                            onCancel: {
-                                state.isQuickOpenPresented = false
-                            }
-                        )
-                        .frame(height: 20)
-                    }
-
-                    if !quickOpenQuery.isEmpty {
-                        Button {
-                            quickOpenQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Button {
-                        state.isQuickOpenPresented = false
-                    } label: {
-                        Text("Esc")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 3)
-                                    .fill(Color.primary.opacity(0.08))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-
-                Divider().opacity(0.4)
-
-                if matches.isEmpty {
-                    Text(store.isIndexingFiles ? "Indexing workspace files…" : "No matching files")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .padding(16)
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical) {
-                            LazyVStack(alignment: .leading, spacing: 1) {
-                                ForEach(Array(matches.enumerated()), id: \.element) { idx, relPath in
-                                    let isHighlighted = idx == min(quickOpenSelectionIndex, matches.count - 1)
-                                    let basename = (relPath as NSString).lastPathComponent
-                                    let dir = (relPath as NSString).deletingLastPathComponent
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "doc.text")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
-                                        Text(basename)
-                                            .font(.system(size: 11.5, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        if !dir.isEmpty && dir != "." {
-                                            Text(dir)
-                                                .font(.system(size: 10.5))
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                                .truncationMode(.head)
-                                        }
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(isHighlighted ? Color.accentColor.opacity(isDark ? 0.24 : 0.15) : Color.clear)
-                                    )
-                                    .contentShape(Rectangle())
-                                    .id(idx)
-                                    .onTapGesture {
-                                        _ = store.openFile(path: relPath)
-                                        state.isQuickOpenPresented = false
-                                    }
-                                }
-                            }
-                            .padding(4)
-                        }
-                        .frame(maxHeight: 280)
-                        .onChange(of: quickOpenSelectionIndex) { newIndex in
-                            if matches.indices.contains(newIndex) {
-                                proxy.scrollTo(newIndex, anchor: .center)
-                            }
-                        }
-                    }
-                }
+    private func unavailableFileView(icon: String, title: String, message: String, path: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.system(size: 12.5, weight: .medium))
+            Text(message)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 260)
+            Button {
+                actions.openInEditor(path, nil)
+            } label: {
+                Text("Open in External Editor")
+                    .font(.system(size: 11.5, weight: .medium))
             }
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(surfaceBackground)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.32), radius: 14, y: 6)
-            )
-            .padding(.horizontal, 16)
-            .padding(.top, 20)
-            .frame(maxWidth: 460)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(.top, 4)
         }
-        .onChange(of: quickOpenQuery) { newQuery in
-            quickOpenSelectionIndex = 0
-            quickOpenMatches = store.filteredQuickOpenFiles(query: newQuery, limit: 80)
-        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(24)
     }
 
     // MARK: - Editor Configuration & Theme
@@ -882,14 +418,235 @@ struct PCodeInspectorFilesView: View {
         store.updateSelection(startLine...endLine, for: path)
     }
 
-    private func referenceActiveFileInComposer() {
-        guard let buffer = activeBuffer else { return }
+    /// `⌘L`: the open file, or its selected lines, as an `@path` reference in the composer.
+    @MainActor
+    static func referenceActiveFile(in store: PCodeInspectorFilesStore, actions: PCodeInspectorActions) {
+        guard let buffer = store.activeBuffer else { return }
         actions.insertIntoComposer(buffer.composerReference())
     }
 
-    private func openActiveFileInExternalEditor() {
-        guard let buffer = activeBuffer else { return }
+    /// `⌘O`: the open file in the external editor, at the caret's line.
+    @MainActor
+    static func openActiveFileExternally(in store: PCodeInspectorFilesStore, actions: PCodeInspectorActions) {
+        guard let buffer = store.activeBuffer else { return }
         actions.openInEditor(buffer.path, buffer.preferredExternalEditorLine)
+    }
+}
+
+/// One open file in the source viewer's tab strip.
+private struct PCodeSourceTab: View {
+    let buffer: PCodeOpenFileBuffer
+    let isSelected: Bool
+    let onSelect: () -> Void
+    let onClose: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovered = false
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        HStack(spacing: 4) {
+            Text(buffer.basename)
+                .font(.system(size: 11, weight: isSelected ? .medium : .regular))
+                .foregroundStyle(isSelected ? .primary : .secondary)
+                .lineLimit(1)
+
+            // The close button takes the unsaved dot's place on hover, as editor tabs do.
+            ZStack {
+                if buffer.isDirty && !hovered {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 6, height: 6)
+                } else {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 14, height: 14)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(hovered || isSelected ? 1 : 0)
+                    .accessibilityLabel("Close \(buffer.basename)")
+                }
+            }
+            .frame(width: 14, height: 14)
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 4)
+        .frame(height: 20)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color.primary.opacity(isSelected ? (isDark ? 0.12 : 0.08) : (hovered ? 0.05 : 0)))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onHover { hovered = $0 }
+        .help(buffer.displayPath)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(buffer.isDirty ? "\(buffer.basename), unsaved" : buffer.basename)
+        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : [.isButton])
+    }
+}
+
+/// `⌘P`: find a workspace file by name, over the whole Files tab.
+struct PCodeQuickOpenOverlay: View {
+    @ObservedObject var state: PCodeInspectorState
+    @ObservedObject var store: PCodeInspectorFilesStore
+    let surfaceBackground: Color
+    let onOpen: (String) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var query: String = ""
+    @State private var selectionIndex: Int = 0
+    @State private var matches: [String] = []
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        ZStack(alignment: .top) {
+            Color.black.opacity(isDark ? 0.35 : 0.18)
+                .onTapGesture {
+                    state.isQuickOpenPresented = false
+                }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+
+                    ZStack(alignment: .leading) {
+                        if query.isEmpty {
+                            Text("Open file in workspace…")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.secondary)
+                                .allowsHitTesting(false)
+                        }
+                        PCodeQuickOpenSearchField(
+                            text: $query,
+                            onMoveUp: {
+                                if !matches.isEmpty {
+                                    selectionIndex = max(0, selectionIndex - 1)
+                                }
+                            },
+                            onMoveDown: {
+                                if !matches.isEmpty {
+                                    selectionIndex = min(matches.count - 1, selectionIndex + 1)
+                                }
+                            },
+                            onSubmit: {
+                                let idx = min(selectionIndex, max(0, matches.count - 1))
+                                if matches.indices.contains(idx) {
+                                    open(matches[idx])
+                                }
+                            },
+                            onCancel: {
+                                state.isQuickOpenPresented = false
+                            }
+                        )
+                        .frame(height: 20)
+                    }
+
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+
+                Divider().opacity(0.4)
+
+                if matches.isEmpty {
+                    Text(store.isIndexingFiles ? "Indexing workspace files…" : "No matching files")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .padding(16)
+                } else {
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical) {
+                            LazyVStack(alignment: .leading, spacing: 1) {
+                                ForEach(Array(matches.enumerated()), id: \.element) { idx, relPath in
+                                    let isHighlighted = idx == min(selectionIndex, matches.count - 1)
+                                    let basename = (relPath as NSString).lastPathComponent
+                                    let dir = (relPath as NSString).deletingLastPathComponent
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "doc")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(isHighlighted ? Color.accentColor : .secondary)
+                                        Text(basename)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if !dir.isEmpty && dir != "." {
+                                            Text(dir)
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.head)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .frame(height: 24)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .fill(isHighlighted ? Color.accentColor.opacity(isDark ? 0.24 : 0.15) : Color.clear)
+                                    )
+                                    .contentShape(Rectangle())
+                                    .id(idx)
+                                    .onTapGesture {
+                                        open(relPath)
+                                    }
+                                }
+                            }
+                            .padding(5)
+                        }
+                        .frame(maxHeight: 280)
+                        .onChange(of: selectionIndex) { newIndex in
+                            if matches.indices.contains(newIndex) {
+                                proxy.scrollTo(newIndex, anchor: .center)
+                            }
+                        }
+                    }
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(surfaceBackground)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(0.32), radius: 14, y: 6)
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, 20)
+            .frame(maxWidth: 460)
+        }
+        .onAppear {
+            store.ensureTreeAndIndexLoaded()
+            matches = store.filteredQuickOpenFiles(query: "", limit: 80)
+        }
+        .onChange(of: query) { newQuery in
+            selectionIndex = 0
+            matches = store.filteredQuickOpenFiles(query: newQuery, limit: 80)
+        }
+        .onChange(of: store.allProjectFiles.count) { _ in
+            matches = store.filteredQuickOpenFiles(query: query, limit: 80)
+        }
+    }
+
+    private func open(_ path: String) {
+        state.isQuickOpenPresented = false
+        onOpen(path)
     }
 }
 

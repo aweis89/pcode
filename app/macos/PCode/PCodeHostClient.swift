@@ -844,7 +844,7 @@ final class PCodeTranscriptEventReducer {
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
 
         case .workerStatus:
-            // Display-only for the Inspector Agents tab; does not create a transcript item.
+            // Display-only for the Inspector Activity tab; does not create a transcript item.
             break
 
         case .turnEnded(let status):

@@ -117,6 +117,8 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The pane transcript's controller, owned here so prompts sent before attach show in it.
     let transcript = PCodeLiveTranscriptController()
+    /// Called when the user sends anything from the composer (the workspace marks the session read).
+    var onUserSubmit: (() -> Void)?
     /// The composer's text view and its scroll view, made on first mount and kept here so
     /// the draft survives pane switches.
     lazy var editor: PCodeComposerEditorView = {
@@ -145,8 +147,9 @@ final class PCodeComposerSession: ObservableObject {
     let history: PCodePromptHistory
     /// The `@` file picker while it is open.
     @Published var filePicker: PCodePicker?
-    /// The task checklist popover (Cmd+Shift+K or a click on the strip's summary).
-    @Published var tasksShown = false
+    /// Show the plan (Cmd+Shift+K or a click on the strip's summary): the pane opens its
+    /// Session Inspector on the Activity tab's Plan section.
+    var onShowPlan: (() -> Void)?
     /// `PCODE_DEBUG_PLAN_FILE`'s poller (`startDebugPlanFeed`).
     var debugPlanTimer: Timer?
     var draftTimer: Timer?
@@ -537,7 +540,6 @@ final class PCodeComposerSession: ObservableObject {
         var next = state
         if let activity = welcome["activity"] as? [String: Any] { next.applyActivity(activity) }
         next.plan = PCodePlanItem.decode(welcome["plan"])
-        if next.plan.isEmpty { tasksShown = false }
         startDebugPlanFeed()
         asides = [:]
         asideOrder = []
@@ -635,8 +637,6 @@ final class PCodeComposerSession: ObservableObject {
             var next = state
             next.plan = PCodePlanItem.decode(args.first)
             setState(next)
-            // A reset plan has nothing to show: the popover goes with the summary.
-            if next.plan.isEmpty, tasksShown { tasksShown = false }
         case "aside_changed", "aside_answered":
             guard let aside = args.first as? [String: Any], let id = aside["id"] as? String else { return }
             if asides[id] == nil { asideOrder.append(id) }
@@ -720,6 +720,7 @@ final class PCodeComposerSession: ObservableObject {
     func submit(_ raw: String, interrupt: Bool = false) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        onUserSubmit?()
         // With a /btw thread open, Enter answers the thread (`PreviewApp.btw_submit`).
         if !interrupt, let taken = btwSubmit(text) { return taken }
         if interrupt { closeBtw() }
@@ -974,15 +975,11 @@ final class PCodeComposerSession: ObservableObject {
         case .openFilePicker:
             openFilePicker()
             return true
-        case .toggleTasks:
-            // Only with a plan to show: the summary it hangs from is hidden otherwise.
-            tasksShown = !tasksShown && !state.plan.isEmpty
+        case .showPlan:
+            // Only with a plan to show: the section it opens is hidden otherwise.
+            if !state.plan.isEmpty { onShowPlan?() }
             return true
         case .escape:
-            if tasksShown {
-                tasksShown = false
-                return true
-            }
             guard btwDrawer.isOpen else { return false }
             closeBtw()
             return true

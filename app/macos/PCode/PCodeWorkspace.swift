@@ -869,6 +869,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The most recently mounted transcript of a native pane (a terminal pane's is on its
     /// surface, `pcodeTranscriptScrollView`), so a live peek scrolls this pane's.
     weak var transcriptScrollView: PCodeTranscriptScrollView?
+    /// The transcript this pane has on screen, native or beside a terminal editor.
+    var shownTranscript: PCodeTranscriptScrollView? {
+        transcriptScrollView ?? surface?.pcodeTranscriptScrollView
+    }
     let directory: String
     /// The project folder this pane is grouped under (main checkout for worktrees).
     let projectPath: String
@@ -958,6 +962,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// A finished turn's response that hasn't been looked at here yet. Kept
     /// by session ID in the workspace, so it survives restarts.
     @Published var unseen = false
+    /// Where the transcript draws its "New" divider while this pane is shown: what the
+    /// user had seen of the session when they selected it with a response unread. Nil
+    /// otherwise, and cleared when the pane is left.
+    var newDividerPosition: PCodeNewDivider.Position?
     /// When this pane was opened; used by `reconcilePanes` for its startup grace period.
     let createdAt: Date = Date()
     /// Fallback sort key before a saved session's creation time is loaded; refreshed on `/new`.
@@ -972,7 +980,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
     let browserStore: PCodeInspectorBrowserStore
-    /// Wired by `PCodeLiveTranscriptPane` so the Tree tab can scroll the active transcript to a turn.
+    /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript to a turn.
     var onScrollToTurn: ((String) -> Void)?
 
     @MainActor
@@ -994,7 +1002,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
         filesStore.ensureTreeAndIndexLoaded()
         _ = filesStore.openFile(path: path, line: line, endLine: endLine)
-        inspectorState.openFiles()
+        inspectorState.openSource()
     }
 
     convenience init(surface: Ghostty.SurfaceView, directory: String, projectPath: String? = nil, sessionID: String?) {
@@ -1029,12 +1037,14 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         self.resuming = sessionID != nil || restoringHost
         self.sessionID = sessionID
         let inspectorBundle = MainActor.assumeIsolated {
-            (
+            // One sequencer between the two, so the Activity tab can order them together.
+            let activitySequencer = PCodeActivitySequencer()
+            return (
                 PCodeInspectorState(),
                 PCodeSessionChangesStore(sessionDirectory: directory),
                 PCodeInspectorFilesStore(sessionDirectory: directory),
-                PCodeInspectorAgentsStore(),
-                PCodeInspectorCommandsStore(),
+                PCodeInspectorAgentsStore(sequencer: activitySequencer),
+                PCodeInspectorCommandsStore(sequencer: activitySequencer),
                 PCodeConversationTreeStore(sessionID: sessionID),
                 PCodeInspectorBrowserStore()
             )
@@ -1507,12 +1517,31 @@ struct PCodeProjectGroup: Identifiable {
         return nil
     }
 
-    /// Whether any session in the folder, open, hosted, or saved, has an unseen response.
-    func hasUnseen(_ unseenIDs: Set<String>) -> Bool {
-        openPanes.contains(where: \.unseen)
-            || dormantSessions.contains { unseenIDs.contains($0.id) }
-            || hostedSessions.contains { $0.host.unseen || unseenIDs.contains($0.id) }
-            || recentSessions.contains { unseenIDs.contains($0.id) }
+    /// Every session row in the folder, in the order the sidebar draws them: starred
+    /// first, then open, hosted and recent.
+    var visualRows: [PCodeSidebarRow] {
+        draftOpenRows.map(PCodeSidebarRow.init)
+            + starredOpenRows.map(PCodeSidebarRow.init)
+            + starredHostedSessions.map(PCodeSidebarRow.hosted)
+            + starredRecentSessions.map(PCodeSidebarRow.recent)
+            + unstarredOpenRows.map(PCodeSidebarRow.init)
+            + unstarredHostedSessions.map(PCodeSidebarRow.hosted)
+            + unstarredRecentSessions.map(PCodeSidebarRow.recent)
+    }
+
+    /// Whether `row` has a response not yet read: a pane keeps its own flag (it may
+    /// have no session ID yet), the rest go by the workspace's persisted IDs.
+    static func isUnread(_ row: PCodeSidebarRow, unseenIDs: Set<String>) -> Bool {
+        switch row {
+        case .pane(let pane): return pane.unseen
+        case .dormant(let info), .recent(let info): return unseenIDs.contains(info.id)
+        case .hosted(let hosted): return unseenIDs.contains(hosted.id)
+        }
+    }
+
+    /// How many sessions in the folder, open, hosted, or saved, have an unread response.
+    func unreadCount(_ unseenIDs: Set<String>) -> Int {
+        visualRows.filter { Self.isUnread($0, unseenIDs: unseenIDs) }.count
     }
 }
 
@@ -1601,6 +1630,7 @@ final class PCodeWorkspace: ObservableObject {
     private static let openKey = "PCodeWorkspaceOpenSessions"
     private static let selectedKey = "PCodeWorkspaceSelectedSession"
     private static let unseenKey = "PCodeWorkspaceUnseenSessions"
+    private static let lastSeenKey = "PCodeWorkspaceLastSeenPositions"
 
     /// Sessions whose latest response hasn't been looked at in this app.
     @Published private(set) var unseenIDs: Set<String> = Set(
@@ -1613,6 +1643,33 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
+
+    /// Per session, how much of its transcript the user had seen when they last left
+    /// it read (`PCodeNewDivider.Position`, encoded), for the transcript's "New" divider.
+    private var lastSeenPositions: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.lastSeenKey) as? [String: String]) ?? [:] {
+        didSet {
+            if lastSeenPositions != oldValue {
+                UserDefaults.standard.set(lastSeenPositions, forKey: Self.lastSeenKey)
+            }
+        }
+    }
+
+    /// The sidebar lists only unread sessions, flat. Not kept across launches.
+    @Published var unreadFilterOn = false {
+        didSet { if unreadFilterOn != oldValue { unreadFilterSticky = nil } }
+    }
+    /// The row opened from the filtered list, kept there until another is selected.
+    @Published private(set) var unreadFilterSticky: String?
+    /// Bumped when Next/Previous Unread finds nothing, so the toggle can nudge.
+    @Published private(set) var nothingUnreadSignal = 0
+    /// Since when the selected pane has been continuously viewed, for the read dwell.
+    private var viewedSince: Date?
+    private var dwellWork: DispatchWorkItem?
+    /// Hosts whose `unseen` flag the user answered with Mark as Read, by the turn
+    /// count it was raised for: the flag stays up until someone attaches.
+    private var hostUnseenDismissed: [String: Int] = [:]
+    private var badgeSubscription: AnyCancellable?
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
@@ -1644,6 +1701,10 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] _ in
                 self?.ghostty.reloadConfig()
             }
+        // Anything the sidebar redraws for can change the unread count.
+        badgeSubscription = objectWillChange
+            .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateDockBadge() }
         peek.onTargetChange = { [weak self] in
             guard let self else { return }
             // A peeked pane was on screen too (stamped as the peek starts and ends).
@@ -1925,15 +1986,16 @@ final class PCodeWorkspace: ObservableObject {
 
         // Persist unseen responses from detached hosts so the badge survives host idle-stop
         // and non-selected pane opens (`reopen()`).
-        for (id, host) in newDetached where host.unseen && !unseenIDs.contains(id) {
+        for (id, host) in newDetached where hostReportsUnseen(host) && !unseenIDs.contains(id) {
             unseenIDs.insert(id)
         }
         // A dormant row shows its host's state while one runs (still letting go
         // after hibernating, or a terminal attached to it elsewhere).
         let dormantIDs = dormant.map(\.id)
-        for id in dormantIDs where statuses[id]?.unseen == true && !unseenIDs.contains(id) {
+        for id in dormantIDs where statuses[id].map(hostReportsUnseen) == true && !unseenIDs.contains(id) {
             unseenIDs.insert(id)
         }
+        hostUnseenDismissed = hostUnseenDismissed.filter { statuses[$0.key]?.turns == $0.value }
         if dormantIDs.contains(where: { previous[$0] != statuses[$0] }) {
             objectWillChange.send()
         }
@@ -2163,6 +2225,7 @@ final class PCodeWorkspace: ObservableObject {
                 self.hostedAtLastLoad = hosted
                 if !gone.isEmpty {
                     self.unseenIDs.subtract(gone)
+                    self.lastSeenPositions = self.lastSeenPositions.filter { !gone.contains($0.key) }
                     self.starredSessionIDs.subtract(gone)
                     if self.dormant.contains(where: { gone.contains($0.id) }) {
                         self.dormant.removeAll { gone.contains($0.id) }
@@ -2332,16 +2395,6 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// When true, open sessions in the sidebar show nested file changes from `This Session`.
-    @Published var showSidebarFileChanges: Bool = {
-        if let stored = UserDefaults.standard.object(forKey: PCodeWorkspace.showSidebarFileChangesKey) as? Bool {
-            return stored
-        }
-        return true
-    }() {
-        didSet { UserDefaults.standard.set(showSidebarFileChanges, forKey: Self.showSidebarFileChangesKey) }
-    }
-
     /// Whether the auto-hiding sidebar is currently slid open.
     @Published var sidebarRevealed = false
 
@@ -2378,7 +2431,6 @@ final class PCodeWorkspace: ObservableObject {
     private static let folderHeightsKey = "PCodeWorkspaceFolderHeights"
     private static let sidebarWidthKey = "PCodeWorkspaceSidebarWidth"
     private static let sidebarAutoHideKey = "PCodeWorkspaceSidebarAutoHide"
-    private static let showSidebarFileChangesKey = "PCodeWorkspaceShowSidebarFileChanges"
 
     func isStarred(_ sessionID: String?) -> Bool {
         guard let sessionID, !sessionID.isEmpty else { return false }
@@ -3096,14 +3148,14 @@ final class PCodeWorkspace: ObservableObject {
         return "\(seconds / (86_400 * 7))w"
     }
 
-    static func sessionSubtitle(worktreeName: String?, updatedDate: Date?, now: Date = Date()) -> String? {
-        let rel = relativeTime(updatedDate, now: now)
-        switch (worktreeName?.isEmpty == false ? worktreeName : nil, rel) {
-        case (let wt?, let age?): return "\(wt) · \(age)"
-        case (let wt?, nil): return wt
-        case (nil, let age?): return age
-        case (nil, nil): return nil
-        }
+    /// A row's second line: its worktree and how long ago it last answered, after
+    /// its folder's name where the row is shown outside its folder (the unread list).
+    static func sessionSubtitle(
+        folderName: String? = nil, worktreeName: String?, updatedDate: Date?, now: Date = Date()
+    ) -> String? {
+        let parts = [folderName, worktreeName, relativeTime(updatedDate, now: now)]
+            .compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     // MARK: Sidebar actions
@@ -3338,11 +3390,22 @@ final class PCodeWorkspace: ObservableObject {
         if let id = pane.sessionID, unseenIDs.contains(id) { pane.unseen = true }
         pane.onTurnFinished = { [weak self, weak pane] in
             guard let self, let pane else { return }
-            if self.isViewed(pane) { self.markSeen(pane) } else { self.markUnseen(pane) }
+            if PCodeUnread.finishedResponseStaysRead(viewed: self.isViewed(pane), alreadyUnread: pane.unseen) {
+                self.markSeen(pane)
+            } else {
+                self.markUnseen(pane)
+                // Watching it with something older unread: reading starts counting now.
+                if pane.id == self.selected { self.restartDwell() }
+            }
         }
         pane.onActivityChange = { [weak self] in
             // Folder headers always surface live running/failed dots (collapsed or expanded).
             self?.objectWillChange.send()
+        }
+        // Sending a prompt in a session is as deliberate as reading gets.
+        pane.composer?.onUserSubmit = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            self.markSeen(pane)
         }
         pane.onBlankEnded = { [weak self] in
             // The draft row becomes a session row, sorted with the others.
@@ -3350,13 +3413,18 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    // MARK: Unseen responses
+    // MARK: Unread responses
 
     /// Whether the user is looking at `pane`: it is the one shown, in the key
     /// window (no window is key while the app is in the background), and that
     /// window is on screen (a locked screen or asleep display leaves it key).
     private func isViewed(_ pane: PCodeSessionPane) -> Bool {
         pane.id == selected && (window?.isKeyWindow ?? false) && windowVisible()
+    }
+
+    /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
+    private func hostReportsUnseen(_ host: PCodeHostStatus) -> Bool {
+        host.unseen && hostUnseenDismissed[host.sessionID] != host.turns
     }
 
     private func markUnseen(_ pane: PCodeSessionPane) {
@@ -3379,32 +3447,204 @@ final class PCodeWorkspace: ObservableObject {
     /// first report): carry an unseen response over to the new ID.
     private func sessionIDChanged(_ pane: PCodeSessionPane, from old: String?) {
         guard old != pane.sessionID else { return }
+        if let sticky = unreadFilterSticky, sticky == PCodeUnread.key(sessionID: old, paneID: pane.id) {
+            unreadFilterSticky = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
+        }
         publishHistory()  // The open set changed without `panes` changing.
         // Recompute sidebar grouping/sorting even when `history` itself didn't change.
         objectWillChange.send()
         // A response that ended before the new ID arrived belongs to it, not the old one.
         let carried = pane.unseen && (old.map { unseenIDs.contains($0) } ?? true)
         if let old, carried { unseenIDs.remove(old) }
-        if isViewed(pane) {
-            markSeen(pane)
-        } else if carried || pane.sessionID.map(unseenIDs.contains) == true {
+        if carried || pane.sessionID.map(unseenIDs.contains) == true {
             markUnseen(pane)
+            if pane.id == selected { restartDwell() }
         } else if pane.unseen {
             pane.unseen = false
             objectWillChange.send()
         }
     }
 
-    /// The window became key or came on screen: the session it shows has now been seen.
+    /// The window became key or came on screen: the session it shows starts being read.
     func selectedMaybeSeen() {
-        if let pane = selectedPane, isViewed(pane) { markSeen(pane) }
+        // Back at a session that got a response meanwhile: mark where it starts,
+        // leaving the scroll position to the transcript's own return-to-pane glide.
+        if let pane = selectedPane, pane.unseen, pane.newDividerPosition == nil, isViewed(pane),
+           let position = pane.sessionID.flatMap({ lastSeenPositions[$0] })
+            .flatMap(PCodeNewDivider.Position.init(encoded:)) {
+            pane.newDividerPosition = position
+            pane.shownTranscript?.transcriptDocumentView.showNewDivider(after: position, scroll: false)
+        }
+        restartDwell()
+    }
+
+    /// The window stopped being key: nobody is reading, and what the session showed
+    /// then is what the user has seen of it.
+    func windowStoppedViewing() {
+        cancelDwell()
+        guard let pane = selectedPane else { return }
+        recordLastSeen(pane)
+        if !pane.unseen, pane.newDividerPosition != nil {
+            pane.newDividerPosition = nil
+            pane.shownTranscript?.transcriptDocumentView.showNewDivider(after: nil, scroll: false)
+        }
+    }
+
+    private func cancelDwell() {
+        dwellWork?.cancel()
+        dwellWork = nil
+        viewedSince = nil
+    }
+
+    /// Count the selected session as read once it has been viewed for `PCodeUnread.dwell`.
+    /// Restarted whenever what is viewed changes, so stepping past a session with the
+    /// next-session shortcuts never reads it.
+    private func restartDwell() {
+        cancelDwell()
+        guard let pane = selectedPane, pane.unseen, isViewed(pane) else { return }
+        viewedSince = Date()
+        let id = pane.id
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let pane = self.selectedPane, pane.id == id, self.isViewed(pane),
+                  PCodeUnread.dwellElapsed(viewedSince: self.viewedSince, now: Date()) else { return }
+            self.viewedSince = nil
+            self.markSeen(pane)
+        }
+        dwellWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + PCodeUnread.dwell, execute: work)
+    }
+
+    /// The user scrolled `pane`'s transcript to its end: read at once.
+    func userReachedTranscriptEnd(_ pane: PCodeSessionPane) {
+        if pane.unseen, isViewed(pane) { markSeen(pane) }
+    }
+
+    /// Remember how much of `pane`'s transcript the user has seen, as they leave it
+    /// read. Left unread (stepped past), what they had seen before still stands.
+    private func recordLastSeen(_ pane: PCodeSessionPane) {
+        guard !pane.unseen, let id = pane.sessionID,
+              let prompts = pane.shownTranscript?.transcriptDocumentView.mainPromptCount, prompts > 0
+        else { return }
+        lastSeenPositions[id] = PCodeNewDivider.Position(
+            prompts: prompts, complete: pane.activity != .running).encoded
+    }
+
+    /// Context menu: mark a session unread or read, whatever kind of row shows it.
+    func setUnread(_ unread: Bool, row: PCodeSidebarRow) {
+        if case .pane(let pane) = row {
+            if unread { markUnseen(pane) } else { markSeen(pane) }
+            if pane.id == selected { cancelDwell() }
+            return
+        }
+        guard let id = row.sessionID else { return }
+        if unread {
+            hostUnseenDismissed[id] = nil
+            unseenIDs.insert(id)
+        } else {
+            if let host = allHostStatuses[id], host.unseen { hostUnseenDismissed[id] = host.turns }
+            unseenIDs.remove(id)
+        }
+    }
+
+    func isUnread(_ row: PCodeSidebarRow) -> Bool {
+        PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
+    }
+
+    /// Every session row, in sidebar order (folders top to bottom, collapsed ones included).
+    var sidebarRows: [PCodeSidebarRow] {
+        projectGroups.flatMap(\.visualRows)
+    }
+
+    /// How many sessions have an unread response.
+    var unreadCount: Int {
+        sidebarRows.filter(isUnread).count
+    }
+
+    /// When `row`'s latest response finished, as its subtitle shows it.
+    func responseDate(for row: PCodeSidebarRow) -> Date? {
+        switch row {
+        case .pane(let pane): return pane.lastResponseDate(saved: info(for: pane))
+        case .dormant(let info), .recent(let info): return info.updatedDate
+        case .hosted(let hosted): return hosted.updatedDate
+        }
+    }
+
+    /// The unread filter's flat list: unread rows from every folder, oldest finished
+    /// response first, with the folder each belongs to.
+    var unreadFilterRows: [(row: PCodeSidebarRow, folder: String)] {
+        var byKey: [String: (row: PCodeSidebarRow, folder: String)] = [:]
+        var candidates: [PCodeUnreadCandidate] = []
+        for group in projectGroups {
+            for row in group.visualRows {
+                byKey[row.key] = (row, group.name)
+                candidates.append(PCodeUnreadCandidate(
+                    key: row.key, finishedAt: responseDate(for: row), unread: isUnread(row)))
+            }
+        }
+        return PCodeUnread.filterOrder(candidates, sticky: unreadFilterSticky).compactMap { byKey[$0] }
+    }
+
+    /// The selected session's row key.
+    private var selectedRowKey: String? {
+        selectedPane.map { PCodeUnread.key(sessionID: $0.sessionID, paneID: $0.id) }
+    }
+
+    /// Show `row`'s session, starting it if it has no pane, as a click on it does.
+    func activate(_ row: PCodeSidebarRow) {
+        switch row {
+        case .pane(let pane): select(pane)
+        case .dormant(let info): wake(info.id)
+        case .hosted(let hosted): open(hosted.info)
+        case .recent(let info): open(info)
+        }
+    }
+
+    /// Next/Previous Unread: the next unread session after the selected one, in sidebar
+    /// order (the filter's order while it is on), wrapping around.
+    func selectUnread(forward: Bool) {
+        let rows = unreadFilterOn ? unreadFilterRows.map(\.row) : sidebarRows
+        let unread = Set(rows.filter(isUnread).map(\.key))
+        guard let key = PCodeUnread.neighbour(
+            in: rows.map(\.key), unread: unread, current: selectedRowKey, forward: forward),
+            let row = rows.first(where: { $0.key == key })
+        else {
+            nothingUnreadSignal += 1
+            return
+        }
+        if showingDirectoryPicker { showingDirectoryPicker = false }
+        activate(row)
+    }
+
+    func toggleUnreadFilter() {
+        unreadFilterOn.toggle()
+    }
+
+    private func updateDockBadge() {
+        let label = PCodeUnread.badgeLabel(unreadCount)
+        if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }
 
     func select(_ pane: PCodeSessionPane) {
         peek.dismiss(restoreFocus: false)
         let previous = selectedPane
-        // The composer being left keeps its unsent text as a draft (`drafts.py`).
-        if selected != pane.id { previous?.composer?.saveDrafts() }
+        let changing = selected != pane.id
+        if changing, let leaving = previous {
+            // The composer being left keeps its unsent text as a draft (`drafts.py`).
+            leaving.composer?.saveDrafts()
+            recordLastSeen(leaving)
+            leaving.newDividerPosition = nil
+        }
+        if changing {
+            // Unread as it is opened: the transcript marks where the new part starts.
+            pane.newDividerPosition = pane.unseen
+                ? pane.sessionID.flatMap { lastSeenPositions[$0] }.flatMap(PCodeNewDivider.Position.init(encoded:))
+                : nil
+            if unreadFilterOn {
+                let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
+                unreadFilterSticky = PCodeUnread.sticky(
+                    afterSelecting: key, shown: unreadFilterRows.map(\.row.key))
+            }
+        }
         // Hibernation counts from when a pane was last on screen, the one left included.
         let now = Date()
         previous?.lastShownAt = now
@@ -3422,7 +3662,7 @@ final class PCodeWorkspace: ObservableObject {
                restarting: restarting) {
             close(previous)
         }
-        if isViewed(pane) { markSeen(pane) }
+        if changing { restartDwell() }
         syncOcclusion()
         // The pane just hidden keeps its size; the others follow the shown one.
         schedulePresize()
@@ -3542,6 +3782,9 @@ final class PCodeWorkspace: ObservableObject {
         MainActor.assumeIsolated {
             fresh.inspectorState.isOpen = pane.inspectorState.isOpen
             fresh.inspectorState.activeTab = pane.inspectorState.activeTab
+            fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
+            fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
+            fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
             fresh.inspectorState.diffScope = pane.inspectorState.diffScope
             fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
             fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction
@@ -3611,6 +3854,10 @@ final class PCodeWorkspace: ObservableObject {
     func close(_ pane: PCodeSessionPane) {
         peek.clearHover(paneID: pane.id)
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
+        if selected == pane.id {
+            recordLastSeen(pane)
+            cancelDwell()
+        }
         panes.remove(at: index)
         let shouldStopHost = !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
@@ -3647,10 +3894,6 @@ final class PCodeWorkspace: ObservableObject {
         panes.first { $0.surface === surface }
     }
 
-    func toggleSidebarFileChanges() {
-        showSidebarFileChanges.toggle()
-    }
-
     func toggleInspector() {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
@@ -3661,8 +3904,15 @@ final class PCodeWorkspace: ObservableObject {
     func selectInspectorTab(_ tab: PCodeInspectorTab) {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            pane.inspectorState.activeTab = tab
-            pane.inspectorState.isOpen = true
+            pane.inspectorState.selectTab(tab)
+        }
+    }
+
+    /// The conversation tree popup (`/tree`, ⌥⌘3) for the selected session.
+    func showConversationTree() {
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        MainActor.assumeIsolated {
+            PCodeConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
         }
     }
 
@@ -3670,13 +3920,6 @@ final class PCodeWorkspace: ObservableObject {
         guard !showingDirectoryPicker, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             pane.inspectorState.toggleExpanded()
-        }
-    }
-
-    func openInspectorFile(_ path: String, in pane: PCodeSessionPane) {
-        select(pane)
-        MainActor.assumeIsolated {
-            pane.inspectorState.openChanges(filePath: path, scope: .session)
         }
     }
 
@@ -3692,7 +3935,7 @@ final class PCodeWorkspace: ObservableObject {
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             pane.filesStore.ensureTreeAndIndexLoaded()
-            pane.inspectorState.openFiles()
+            pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true
         }
     }
@@ -3801,6 +4044,9 @@ final class PCodeWorkspace: ObservableObject {
         session.onCloseRequested = { [weak self, weak pane] in
             guard let self, let pane else { return }
             self.close(pane)
+        }
+        session.onShowPlan = { [weak pane] in
+            MainActor.assumeIsolated { pane?.inspectorState.openPlan() }
         }
         session.start()
         return pane
@@ -4152,18 +4398,14 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Button("") { workspace.toggleInspector() }
                     .keyboardShortcut("i", modifiers: .command)
-                Button("") { workspace.selectInspectorTab(.changes) }
-                    .keyboardShortcut("1", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.files) }
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+                Button("") { workspace.selectInspectorTab(.activity) }
                     .keyboardShortcut("2", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.agents) }
+                Button("") { workspace.showConversationTree() }
                     .keyboardShortcut("3", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.commands) }
-                    .keyboardShortcut("4", modifiers: [.command, .option])
-                Button("") { workspace.selectInspectorTab(.tree) }
-                    .keyboardShortcut("5", modifiers: [.command, .option])
                 Button("") { workspace.selectInspectorTab(.browser) }
-                    .keyboardShortcut("6", modifiers: [.command, .option])
+                    .keyboardShortcut("4", modifiers: [.command, .option])
                 Button("") { workspace.openQuickFilePicker() }
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }
@@ -4229,15 +4471,10 @@ struct PCodeWorkspaceView: View {
 
     private var sidebarHeader: some View {
         HStack(spacing: 6) {
-            Text("Projects")
+            Text(workspace.unreadFilterOn ? "Unread" : "Projects")
                 .font(.headline)
                 .lineLimit(1)
             Spacer(minLength: 4)
-            Button { workspace.toggleSidebarFileChanges() } label: {
-                Image(systemName: "list.bullet.indent")
-                    .foregroundStyle(workspace.showSidebarFileChanges ? Color.accentColor : Color.primary)
-            }
-            .help(workspace.showSidebarFileChanges ? "Hide changed files in sidebar" : "Show changed files in sidebar")
             Button { workspace.toggleShell() } label: { Image(systemName: "terminal") }
                 .help("Toggle the shell under this session (⌘J)")
             Button { workspace.openDirectoryPicker() } label: { Image(systemName: "folder.badge.plus") }
@@ -4258,12 +4495,30 @@ struct PCodeWorkspaceView: View {
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+    }
+
+    /// The `Unread` toggle, on its own line under the header controls.
+    private var sidebarFilterBar: some View {
+        HStack(spacing: 6) {
+            PCodeUnreadFilterToggle(
+                count: workspace.unreadCount,
+                isOn: workspace.unreadFilterOn,
+                action: { workspace.toggleUnreadFilter() }
+            )
+            // Next/Previous Unread with nothing unread: a short nudge, no sound.
+            .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
             sidebarHeader
+            sidebarFilterBar
             sessionList
         }
         .overlay(
@@ -4285,24 +4540,48 @@ struct PCodeWorkspaceView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(workspace.projectGroups) { group in
-                        PCodeFolderSectionView(
-                            workspace: workspace,
-                            group: group,
-                            now: now,
-                            dividerColor: ghostty.config.splitDividerColor,
-                            folderMenu: { folderMenu(group) },
-                            openMenu: { openMenu($0) },
-                            dormantMenu: { dormantMenu($0) },
-                            hostedMenu: { hostedMenu($0) },
-                            recentMenu: { recentMenu($0) }
-                        )
+                if workspace.unreadFilterOn {
+                    unreadList(now: now)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(workspace.projectGroups) { group in
+                            PCodeFolderSectionView(
+                                workspace: workspace,
+                                group: group,
+                                now: now,
+                                dividerColor: ghostty.config.splitDividerColor,
+                                folderMenu: { folderMenu(group) },
+                                rowMenu: { rowMenu($0) }
+                            )
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 12)
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 12)
             }
+        }
+    }
+
+    /// The unread filter: one flat list, each row naming its folder.
+    @ViewBuilder
+    private func unreadList(now: Date) -> some View {
+        let rows = workspace.unreadFilterRows
+        if rows.isEmpty {
+            PCodeUnreadEmptyState { workspace.unreadFilterOn = false }
+        } else {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(rows, id: \.row.id) { entry in
+                    PCodeSidebarRowView(
+                        workspace: workspace,
+                        row: entry.row,
+                        now: now,
+                        folderName: entry.folder,
+                        menu: { rowMenu($0) }
+                    )
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 12)
         }
     }
 
@@ -4348,6 +4627,25 @@ struct PCodeWorkspaceView: View {
         }
     }
 
+    /// The context and … menu of any session row.
+    @ViewBuilder private func rowMenu(_ row: PCodeSidebarRow) -> some View {
+        switch row {
+        case .pane(let pane): openMenu(pane)
+        case .dormant(let info): dormantMenu(info)
+        case .hosted(let hosted): hostedMenu(hosted)
+        case .recent(let info): recentMenu(info)
+        }
+    }
+
+    @ViewBuilder private func readStateItem(_ row: PCodeSidebarRow) -> some View {
+        let unread = workspace.isUnread(row)
+        Button {
+            workspace.setUnread(!unread, row: row)
+        } label: {
+            Label(unread ? "Mark as Read" : "Mark as Unread", systemImage: unread ? "circle" : "circle.fill")
+        }
+    }
+
     @ViewBuilder private func openMenu(_ pane: PCodeSessionPane) -> some View {
         if pane.id != workspace.selected {
             Button {
@@ -4357,6 +4655,7 @@ struct PCodeWorkspaceView: View {
             }
             Divider()
         }
+        readStateItem(.pane(pane))
         if let id = pane.sessionID {
             let starred = workspace.isStarred(id)
             Button {
@@ -4364,8 +4663,8 @@ struct PCodeWorkspaceView: View {
             } label: {
                 Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
             }
-            Divider()
         }
+        Divider()
         Button("Close Session") { workspace.requestClose(pane) }
         if pane.sessionID != nil {
             Button("Delete Session…", role: .destructive) { workspace.confirmDelete(pane: pane) }
@@ -4384,6 +4683,7 @@ struct PCodeWorkspaceView: View {
             Label("Peek (⌥ Hover)", systemImage: "eye")
         }
         Divider()
+        readStateItem(.dormant(info))
         let starred = workspace.isStarred(info.id)
         Button {
             workspace.toggleStar(info.id)
@@ -4405,6 +4705,8 @@ struct PCodeWorkspaceView: View {
             Label("Peek (⌥ Hover)", systemImage: "eye")
         }
         Button("Attach") { workspace.open(hosted.info) }
+        Divider()
+        readStateItem(.hosted(hosted))
         let starred = workspace.isStarred(hosted.id)
         Button {
             workspace.toggleStar(hosted.id)
@@ -4423,6 +4725,8 @@ struct PCodeWorkspaceView: View {
             Label("Peek (⌥ Hover)", systemImage: "eye")
         }
         Button("Open") { workspace.open(info) }
+        Divider()
+        readStateItem(.recent(info))
         let starred = workspace.isStarred(info.id)
         Button {
             workspace.toggleStar(info.id)
@@ -4436,17 +4740,134 @@ struct PCodeWorkspaceView: View {
     }
 }
 
+/// A brief sideways nudge each time `trigger` changes: "nothing to go to".
+private struct PCodeNudge: ViewModifier {
+    let trigger: Int
+    @State private var offset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offset)
+            .onChange(of: trigger) { _ in
+                withAnimation(.easeOut(duration: 0.07)) { offset = 4 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.45)) { offset = 0 }
+                }
+            }
+    }
+}
+
+/// One session row of any kind: its title, subtitle, status and unread state, wired to
+/// the workspace. Shared by the folder sections and the flat unread list.
+private struct PCodeSidebarRowView<RowMenu: View>: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let row: PCodeSidebarRow
+    let now: Date
+    /// Named in the subtitle when the row is shown outside its folder (the unread list).
+    var folderName: String? = nil
+    @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
+
+    var body: some View {
+        switch row {
+        case .pane(let pane): paneRow(pane)
+        case .dormant(let info): dormantRow(info)
+        case .hosted(let hosted): hostedRow(hosted)
+        case .recent(let info): recentRow(info)
+        }
+    }
+
+    private func subtitle(worktreeName: String?, updatedDate: Date?) -> String? {
+        PCodeWorkspace.sessionSubtitle(
+            folderName: folderName, worktreeName: worktreeName, updatedDate: updatedDate, now: now)
+    }
+
+    @ViewBuilder
+    private func paneRow(_ pane: PCodeSessionPane) -> some View {
+        let sessionID = pane.sessionID
+        PCodePaneRow(
+            pane: pane,
+            info: workspace.info(for: pane),
+            now: now,
+            folderName: folderName,
+            isSelected: pane.id == workspace.selected,
+            isStarred: workspace.isStarred(sessionID),
+            onSelect: { workspace.select(pane) },
+            onToggleStar: sessionID.map { id in { workspace.toggleStar(id) } },
+            onShowChanges: { workspace.openInspectorChanges(in: pane) },
+            onHoverChange: { hovering in
+                guard pane.id != workspace.selected else { return }
+                workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
+            }
+        ) { menu(row) }
+            .contextMenu { menu(row) }
+    }
+
+    /// An open session with no pcode running yet: drawn as an open idle row,
+    /// started in a pane when selected.
+    @ViewBuilder
+    private func dormantRow(_ info: PCodeSessionInfo) -> some View {
+        let host = workspace.hostStatus(forSession: info.id)
+        PCodeSessionRow(
+            title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
+            subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
+            activity: host.map { PCodeHostedSession(info: info, host: $0).activity } ?? .idle,
+            unread: workspace.isUnread(row),
+            isSelected: false,
+            isStarred: workspace.isStarred(info.id),
+            onSelect: { workspace.wake(info.id) },
+            onToggleStar: { workspace.toggleStar(info.id) },
+            onHoverChange: { hovering in
+                workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
+            }
+        ) { menu(row) }
+            .contextMenu { menu(row) }
+    }
+
+    @ViewBuilder
+    private func hostedRow(_ hosted: PCodeHostedSession) -> some View {
+        PCodeSessionRow(
+            title: hosted.title,
+            subtitle: subtitle(worktreeName: hosted.info.worktreeName, updatedDate: hosted.updatedDate),
+            activity: hosted.activity,
+            unread: workspace.isUnread(row),
+            isSelected: false,
+            isStarred: workspace.isStarred(hosted.id),
+            onSelect: { workspace.open(hosted.info) },
+            onToggleStar: { workspace.toggleStar(hosted.id) },
+            onHoverChange: { hovering in
+                workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
+            }
+        ) { menu(row) }
+            .contextMenu { menu(row) }
+    }
+
+    @ViewBuilder
+    private func recentRow(_ info: PCodeSessionInfo) -> some View {
+        PCodeSessionRow(
+            title: info.label,
+            subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
+            activity: nil,
+            unread: workspace.isUnread(row),
+            isSelected: false,
+            isStarred: workspace.isStarred(info.id),
+            onSelect: { workspace.open(info) },
+            onToggleStar: { workspace.toggleStar(info.id) },
+            onHoverChange: { hovering in
+                workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
+            }
+        ) { menu(row) }
+            .contextMenu { menu(row) }
+    }
+}
+
 /// One project folder section in the sidebar: auto-fits its sessions until the user drags its bottom divider.
-private struct PCodeFolderSectionView<FolderMenu: View, OpenMenu: View, DormantMenu: View, HostedMenu: View, RecentMenu: View>: View {
+private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     let group: PCodeProjectGroup
     let now: Date
     let dividerColor: Color
     @ViewBuilder var folderMenu: () -> FolderMenu
-    @ViewBuilder var openMenu: (PCodeSessionPane) -> OpenMenu
-    @ViewBuilder var dormantMenu: (PCodeSessionInfo) -> DormantMenu
-    @ViewBuilder var hostedMenu: (PCodeHostedSession) -> HostedMenu
-    @ViewBuilder var recentMenu: (PCodeSessionInfo) -> RecentMenu
+    @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
     @State private var measuredHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
@@ -4460,7 +4881,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, OpenMenu: View, DormantM
             PCodeFolderHeader(
                 group: group,
                 isCollapsed: collapsed,
-                hasUnseen: group.hasUnseen(workspace.unseenIDs),
+                unreadCount: group.unreadCount(workspace.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) }
             )
@@ -4490,32 +4911,11 @@ private struct PCodeFolderSectionView<FolderMenu: View, OpenMenu: View, DormantM
     @ViewBuilder
     private var rowsContent: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // A new session nothing has been sent from yet leads, as a draft.
-            ForEach(group.draftOpenRows) { row in
-                openRow(row)
-            }
-            // Starred sessions always float to the top of their folder.
-            ForEach(group.starredOpenRows) { row in
-                openRow(row)
-            }
-            ForEach(group.starredHostedSessions) { hosted in
-                hostedSessionRow(hosted)
-            }
-            ForEach(group.starredRecentSessions) { info in
-                recentSessionRow(info)
-            }
-
-            // Unstarred sessions: open (sorted by creation time), detached hosts, then recent saved.
-            ForEach(group.unstarredOpenRows) { row in
-                openRow(row)
-            }
-            ForEach(group.unstarredHostedSessions) { hosted in
-                hostedSessionRow(hosted)
-            }
-            // The workspace publishes only the first page or so of each
-            // folder's recent sessions; the rest are counted.
-            ForEach(group.unstarredRecentSessions) { info in
-                recentSessionRow(info)
+            // Draft panes first, then starred sessions, then open (by creation time),
+            // detached hosts and recent saved ones. The workspace publishes only the
+            // first page or so of each folder's recent sessions; the rest are counted.
+            ForEach(group.visualRows) { row in
+                PCodeSidebarRowView(workspace: workspace, row: row, now: now, menu: rowMenu)
             }
 
             if group.remainingRecentCount > 0 {
@@ -4553,122 +4953,6 @@ private struct PCodeFolderSectionView<FolderMenu: View, OpenMenu: View, DormantM
         // Stay leading-aligned once a dragged section switches into a ScrollView.
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
-    }
-
-    @ViewBuilder
-    private func openRow(_ row: PCodeOpenRow) -> some View {
-        switch row {
-        case .pane(let pane): openPaneRow(pane)
-        case .dormant(let info): dormantSessionRow(info)
-        }
-    }
-
-    /// An open session with no pcode running yet: drawn as an open idle row,
-    /// started in a pane when selected.
-    @ViewBuilder
-    private func dormantSessionRow(_ info: PCodeSessionInfo) -> some View {
-        let host = workspace.hostStatus(forSession: info.id)
-        PCodeSessionRow(
-            title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
-            subtitle: PCodeWorkspace.sessionSubtitle(
-                worktreeName: info.worktreeName,
-                updatedDate: info.updatedDate,
-                now: now
-            ),
-            activity: host.map { PCodeHostedSession(info: info, host: $0).activity } ?? .idle,
-            unseen: workspace.unseenIDs.contains(info.id) || host?.unseen == true,
-            isSelected: false,
-            isStarred: workspace.isStarred(info.id),
-            onSelect: { workspace.wake(info.id) },
-            onToggleStar: { workspace.toggleStar(info.id) },
-            onHoverChange: { hovering in
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
-            }
-        ) {
-            dormantMenu(info)
-        }
-        .contextMenu { dormantMenu(info) }
-    }
-
-    @ViewBuilder
-    private func openPaneRow(_ pane: PCodeSessionPane) -> some View {
-        let sessionID = pane.sessionID
-        let isSelected = pane.id == workspace.selected
-        VStack(alignment: .leading, spacing: 0) {
-            PCodePaneRow(
-                pane: pane,
-                info: workspace.info(for: pane),
-                now: now,
-                isSelected: isSelected,
-                isStarred: workspace.isStarred(sessionID),
-                onSelect: { workspace.select(pane) },
-                onToggleStar: sessionID.map { id in { workspace.toggleStar(id) } },
-                onHoverChange: { hovering in
-                    guard pane.id != workspace.selected else { return }
-                    workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
-                }
-            ) { openMenu(pane) }
-                .contextMenu { openMenu(pane) }
-
-            if workspace.showSidebarFileChanges {
-                PCodeSidebarFileChangesList(
-                    changesStore: pane.changesStore,
-                    inspectorState: pane.inspectorState,
-                    isSelectedPane: isSelected,
-                    onSelectFile: { path in
-                        workspace.openInspectorFile(path, in: pane)
-                    }
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func hostedSessionRow(_ hosted: PCodeHostedSession) -> some View {
-        PCodeSessionRow(
-            title: hosted.title,
-            subtitle: PCodeWorkspace.sessionSubtitle(
-                worktreeName: hosted.info.worktreeName,
-                updatedDate: hosted.updatedDate,
-                now: now
-            ),
-            activity: hosted.activity,
-            unseen: hosted.host.unseen || workspace.unseenIDs.contains(hosted.id),
-            isSelected: false,
-            isStarred: workspace.isStarred(hosted.id),
-            onSelect: { workspace.open(hosted.info) },
-            onToggleStar: { workspace.toggleStar(hosted.id) },
-            onHoverChange: { hovering in
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
-            }
-        ) {
-            hostedMenu(hosted)
-        }
-        .contextMenu { hostedMenu(hosted) }
-    }
-
-    @ViewBuilder
-    private func recentSessionRow(_ info: PCodeSessionInfo) -> some View {
-        PCodeSessionRow(
-            title: info.label,
-            subtitle: PCodeWorkspace.sessionSubtitle(
-                worktreeName: info.worktreeName,
-                updatedDate: info.updatedDate,
-                now: now
-            ),
-            activity: nil,
-            unseen: workspace.unseenIDs.contains(info.id),
-            isSelected: false,
-            isStarred: workspace.isStarred(info.id),
-            onSelect: { workspace.open(info) },
-            onToggleStar: { workspace.toggleStar(info.id) },
-            onHoverChange: { hovering in
-                workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
-            }
-        ) {
-            recentMenu(info)
-        }
-        .contextMenu { recentMenu(info) }
     }
 
     private func folderResizeDivider(currentHeight: CGFloat) -> some View {
@@ -4737,8 +5021,7 @@ struct PCodeWindowVisibilityReader<Content: View>: View {
 }
 
 /// A turn running: a soft accent center dot with a thin orbiting arc, distinct
-/// in both color and motion from settled unseen (`Color.green`) and failed
-/// (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
+/// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
 /// a 12pt slot) so the orbiting arc reads cleanly.
 private struct PCodeRunningDot: View {
     private static let period = 1.5
@@ -4954,11 +5237,12 @@ struct PCodeResizeHandle: NSViewRepresentable {
     }
 }
 
-/// A project folder header in the sidebar: disclosure chevron, name, live status dots, and hover + button.
+/// A project folder header in the sidebar: disclosure chevron, name, live status dots,
+/// unread count, and hover + button.
 private struct PCodeFolderHeader: View {
     let group: PCodeProjectGroup
     let isCollapsed: Bool
-    let hasUnseen: Bool
+    let unreadCount: Int
     let onToggle: () -> Void
     let onNewSession: () -> Void
     @State private var hovering = false
@@ -4986,37 +5270,41 @@ private struct PCodeFolderHeader: View {
             }
             .buttonStyle(.plain)
             .help(group.abbreviatedPath)
+            .accessibilityLabel(group.name)
+            .accessibilityValue(unreadCount > 0 ? PCodeUnread.countDescription(unreadCount) : "")
 
-            if group.hasRunning || hasUnseen || group.hasFailed {
+            if group.hasRunning || group.hasFailed {
                 HStack(spacing: 4) {
                     if group.hasRunning {
                         PCodeRunningDot().frame(width: 12, height: 12)
-                    }
-                    if hasUnseen {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 6, height: 6)
-                            .help("New response")
                     }
                     if group.hasFailed {
                         Circle()
                             .fill(Color.red)
                             .frame(width: 6, height: 6)
                             .help("Failed turn")
+                            .accessibilityLabel("Failed turn")
                     }
                 }
             }
 
-            Button(action: onNewSession) {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
+            // The + takes the pill's place on hover, so the header never grows.
+            ZStack(alignment: .trailing) {
+                PCodeUnreadCountPill(count: unreadCount)
+                    .help(PCodeUnread.countDescription(unreadCount))
+                    .opacity(hovering ? 0 : 1)
+                Button(action: onNewSession) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(hovering ? 1 : 0)
+                .help("New session in \(group.name)")
             }
-            .buttonStyle(.plain)
-            .opacity(hovering ? 1 : 0)
-            .help("New session in \(group.name)")
+            .frame(minWidth: 18)
         }
         .textCase(nil)
         .padding(.vertical, 4)
@@ -5029,10 +5317,12 @@ private struct PCodePaneRow<Actions: View>: View {
     @ObservedObject var pane: PCodeSessionPane
     var info: PCodeSessionInfo?
     var now: Date = Date()
+    var folderName: String? = nil
     var isSelected = false
     var isStarred = false
     var onSelect: () -> Void
     var onToggleStar: (() -> Void)? = nil
+    var onShowChanges: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
 
@@ -5056,14 +5346,16 @@ private struct PCodePaneRow<Actions: View>: View {
         let responseDate = pane.lastResponseDate(saved: info)
         PCodeSessionRow(
             title: title,
-            subtitle: PCodeWorkspace.sessionSubtitle(worktreeName: worktree, updatedDate: responseDate, now: now),
+            subtitle: PCodeWorkspace.sessionSubtitle(
+                folderName: folderName, worktreeName: worktree, updatedDate: responseDate, now: now),
             activity: pane.activity,
-            unseen: pane.unseen,
+            unread: pane.unseen,
             isSelected: isSelected,
             isStarred: isStarred,
             changesStore: pane.changesStore,
             onSelect: onSelect,
             onToggleStar: onToggleStar,
+            onShowChanges: onShowChanges,
             onHoverChange: onHoverChange,
             actions: actions)
     }
@@ -5093,13 +5385,17 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
 }
 
 /// A sidebar row; its actions are a click to select, star button, right-click menu, and hover … button.
+///
+/// Weight carries unread and the leading dot carries status: an unread row has a
+/// semibold, full-contrast title and a small accent dot at its trailing edge (where the
+/// … button appears on hover); a read row is regular weight and slightly dimmed.
 private struct PCodeSessionRow<Actions: View>: View {
     var title: String
     var subtitle: String?
     /// Nil for a session not open here.
     var activity: PCodeSessionPane.Activity?
-    /// A finished response not yet looked at here.
-    var unseen = false
+    /// A finished response not yet read here.
+    var unread = false
     var isSelected = false
     var isStarred = false
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
@@ -5107,9 +5403,22 @@ private struct PCodeSessionRow<Actions: View>: View {
     var changesStore: PCodeSessionChangesStore? = nil
     var onSelect: () -> Void
     var onToggleStar: (() -> Void)? = nil
+    var onShowChanges: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
+
+    /// What VoiceOver says of the row's state, e.g. "Unread, running".
+    static func stateDescription(unread: Bool, activity: PCodeSessionPane.Activity?) -> String {
+        var parts: [String] = []
+        if unread { parts.append("Unread") }
+        switch activity {
+        case .running?: parts.append("Running")
+        case .failed?: parts.append("Failed")
+        case .idle?, nil: break
+        }
+        return parts.joined(separator: ", ")
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -5119,20 +5428,28 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                 } else {
-                    PCodeActivityIndicator(activity: activity, unseen: unseen)
+                    PCodeActivityIndicator(activity: activity)
                 }
             }
             .frame(width: 12, height: 12)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(isDraft ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
+                Text(title)
+                    .fontWeight(unread ? .semibold : .regular)
+                    .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
+                        .lineLimit(1)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
             Spacer(minLength: 4)
-            if let changesStore, !hovering {
-                PCodeSidebarSessionChangeStats(changesStore: changesStore)
+            if let changesStore {
+                PCodeSidebarSessionChangeStats(changesStore: changesStore, action: onShowChanges)
             }
             if let onToggleStar, isStarred || hovering {
                 Button(action: onToggleStar) {
@@ -5145,12 +5462,21 @@ private struct PCodeSessionRow<Actions: View>: View {
                 .buttonStyle(.plain)
                 .help(isStarred ? "Unstar session" : "Star session")
             }
-            Menu { actions() } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .opacity(hovering ? 1 : 0)
-                .help("Session actions")
+            // The unread dot and the … button share the trailing slot: the dot at rest,
+            // the button on hover, so neither meets the status dot, chip or star.
+            ZStack {
+                if unread {
+                    PCodeUnreadDot()
+                        .opacity(hovering ? 0 : 1)
+                        .help("Unread response")
+                }
+                Menu { actions() } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .opacity(hovering ? 1 : 0)
+                    .help("Session actions")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -5168,6 +5494,8 @@ private struct PCodeSessionRow<Actions: View>: View {
             hovering = inside
             onHoverChange?(inside)
         }
+        .animation(.easeOut(duration: 0.15), value: unread)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 
@@ -5711,25 +6039,28 @@ private struct PCodeProjectLauncher: View {
     }
 }
 
-/// Open and idle: a grey dot. A turn running: an accent dot with an orbiting
-/// arc. Failed: red. A response not yet looked at: solid green, open or not.
+/// A session's status, and only that: open and idle is a grey dot, a turn running an
+/// accent dot with an orbiting arc, failed red, and a session not open here nothing.
+/// Unread is not shown here (the row's weight and trailing dot carry it), so a failed
+/// or running session with an unread response shows both.
 private struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
-    var unseen = false
 
     var body: some View {
         switch activity {
         case .running?:
             PCodeRunningDot()
+                .accessibilityLabel("Running")
         case .failed?:
             Circle().fill(Color.red).frame(width: 6, height: 6)
-        case _ where unseen:
-            Circle().fill(Color.green).frame(width: 6, height: 6)
-                .help("New response")
+                .help("Failed turn")
+                .accessibilityLabel("Failed turn")
         case .idle?:
             Circle().fill(Color.secondary.opacity(0.7)).frame(width: 6, height: 6)
+                .accessibilityHidden(true)
         case nil:
             Color.clear
+                .accessibilityHidden(true)
         }
     }
 }
@@ -6192,7 +6523,7 @@ private struct PCodeActiveSessionTitleContent: View {
 
     private var titleCluster: some View {
         HStack(spacing: 7) {
-            PCodeActivityIndicator(activity: pane.activity, unseen: false)
+            PCodeActivityIndicator(activity: pane.activity)
                 .frame(width: 10, height: 10)
 
             Text(title)
@@ -6451,7 +6782,11 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
         workspace.syncOcclusion()
-        workspace.selectedMaybeSeen()
+        if workspace.windowVisible() {
+            workspace.selectedMaybeSeen()
+        } else {
+            workspace.windowStoppedViewing()
+        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -6459,6 +6794,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
+        workspace.windowStoppedViewing()
         workspace.peek.windowDidResignKey()
         workspace.sidebarWindowDidResignKey()
     }

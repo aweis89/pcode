@@ -187,7 +187,6 @@ final class PCodeInspectorFilesStore: ObservableObject {
     static let maxRecentlyRead: Int = 30
     static let maxQuickOpenFiles: Int = 20_000
 
-    static let showFileTreeKey = "PCodeInspectorShowFileTree"
     static let followReadsKey = "PCodeInspectorFollowReads"
     static let markdownReaderModeKey = "PCodeInspectorMarkdownReaderMode"
 
@@ -231,12 +230,6 @@ final class PCodeInspectorFilesStore: ObservableObject {
     @Published private(set) var allProjectFiles: [String] = []
     @Published private(set) var isIndexingFiles: Bool = false
     @Published private(set) var statusMessage: String?
-
-    @Published var showFileTree: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.showFileTreeKey) {
-        didSet {
-            UserDefaults.standard.set(showFileTree, forKey: Self.showFileTreeKey)
-        }
-    }
 
     @Published var followReads: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorFilesStore.followReadsKey) {
         didSet {
@@ -497,6 +490,14 @@ final class PCodeInspectorFilesStore: ObservableObject {
         var result: [PCodeFileTreeEntry] = []
         buildTreeEntries(directory: sessionDirectory, depth: 0, into: &result)
         treeEntries = result
+    }
+
+    /// Unfold the directories above `path` so its row is in the tree.
+    func revealInTree(_ path: String) {
+        let ancestors = PCodeInspectorFiles.directoriesToReveal(resolvePath(path), under: sessionDirectory)
+        guard !ancestors.allSatisfy(expandedDirectories.contains) || !hasLoadedInitialTree else { return }
+        expandedDirectories.formUnion(ancestors)
+        refreshTree()
     }
 
     func toggleDirectory(_ path: String) {

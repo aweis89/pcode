@@ -39,6 +39,67 @@ struct PCodeTranscriptTheme: Equatable {
     }
 }
 
+/// The transcript's "New" divider: a hairline across the reading column with a small
+/// label at its trailing end, drawn in the gap above the first row the user has not seen.
+final class PCodeNewDividerView: NSView {
+    static let height: CGFloat = 14
+    private static let label = "New"
+    private var lineColor: NSColor = .controlAccentColor
+    private var backgroundColor: NSColor = .clear
+
+    override var isFlipped: Bool { true }
+    // Never in the way of selecting or clicking the rows around it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
+        setAccessibilityLabel("New messages below")
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func apply(theme: PCodeTranscriptTheme) {
+        guard lineColor != theme.accent || backgroundColor != theme.background else { return }
+        lineColor = theme.accent
+        backgroundColor = theme.background
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let text = NSAttributedString(string: Self.label, attributes: [
+            .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: lineColor,
+            .kern: 0.3,
+        ])
+        let textSize = text.size()
+        let midY = (bounds.height / 2).rounded(.down) + 0.5
+        let labelWidth = ceil(textSize.width) + 12
+        let labelRect = CGRect(x: bounds.maxX - labelWidth, y: 0, width: labelWidth, height: bounds.height)
+
+        lineColor.withAlphaComponent(0.55).setStroke()
+        let line = NSBezierPath()
+        line.lineWidth = 1
+        line.move(to: CGPoint(x: bounds.minX, y: midY))
+        line.line(to: CGPoint(x: labelRect.minX, y: midY))
+        line.stroke()
+
+        // The label sits in a small capsule at the line's end, clear of the text beside it.
+        let capsule = NSBezierPath(roundedRect: labelRect, xRadius: bounds.height / 2, yRadius: bounds.height / 2)
+        backgroundColor.setFill()
+        capsule.fill()
+        lineColor.withAlphaComponent(0.16).setFill()
+        capsule.fill()
+        text.draw(at: CGPoint(
+            x: labelRect.midX - textSize.width / 2,
+            y: (bounds.height - textSize.height) / 2))
+    }
+}
+
 /// One model thinking block: streamed text plus how long it took once settled.
 struct PCodeThinkingPayload: Equatable {
     var text: String
@@ -514,6 +575,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private var smoothGlide = PCodeSmoothScrollGlide()
     private var lastDisplayLinkTargetTimestamp: CFTimeInterval?
     private var streamingTurnCounter: Int = 0
+    /// What the user had seen when this session was opened unread (`showNewDivider`).
+    private var newDividerPosition: PCodeNewDivider.Position?
+    /// The first new raw row, resolved from `newDividerPosition` for the rows loaded now.
+    private var newDividerItemID: String?
+    private var newDividerScrollPending = false
+    private var newDividerWantsScroll = false
+    private var newDividerView: PCodeNewDividerView?
+    /// The user scrolled (wheel, trackpad or the jump pill) to the transcript's end.
+    var onUserScrolledToEnd: (() -> Void)?
     private var streamingMessageCounter: Int = 0
     private var displayLink: CADisplayLink?
     private var isDraggingSelection = false
@@ -819,6 +889,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         isReloadingHistory = false
         setItems(rawItems, pinToBottom: true)
         scrollToBottomAndPin()
+        revealNewDivider()
     }
 
     // MARK: - ID-Addressed Upsert & Streaming Pipeline
@@ -1976,6 +2047,120 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         updateVisibleTurnIfNeeded()
     }
 
+    // MARK: - "New" Divider
+
+    /// How many of the conversation's own prompts the transcript holds (side questions
+    /// and prompts still waiting to be sent aside), for remembering what was seen.
+    var mainPromptCount: Int {
+        rawItems.reduce(0) { $0 + (Self.isMainPrompt($1) ? 1 : 0) }
+    }
+
+    private static func isMainPrompt(_ item: PCodeTranscriptItem) -> Bool {
+        if case .prompt(_, _, let isSide) = item.payload { return !isSide }
+        return false
+    }
+
+    /// Show the "New" divider above the first row past `position` (nil removes it), and
+    /// with `scroll` bring it near the top when what is new does not fit on screen.
+    /// History loads asynchronously, so the divider resolves again each time one lands
+    /// (`revealNewDivider`); a position this transcript cannot place shows nothing.
+    func showNewDivider(after position: PCodeNewDivider.Position?, scroll: Bool) {
+        newDividerPosition = position
+        newDividerWantsScroll = scroll && position != nil
+        newDividerScrollPending = newDividerWantsScroll
+        revealNewDivider()
+    }
+
+    /// Place the divider for the rows now loaded and, once, scroll to it. `rescroll`
+    /// scrolls again after something else (a host's history redraw) moved to the bottom.
+    func revealNewDivider(rescroll: Bool = false) {
+        if rescroll, newDividerWantsScroll { newDividerScrollPending = true }
+        newDividerItemID = nil
+        if let position = newDividerPosition,
+           let index = PCodeNewDivider.firstNewIndex(isPrompt: rawItems.map(Self.isMainPrompt), seen: position) {
+            newDividerItemID = rawItems[index].id
+        }
+        positionNewDivider()
+        guard newDividerScrollPending, let y = newDividerY(), let scrollView = enclosingScrollView else { return }
+        let viewport = unobstructedViewportHeight(in: scrollView)
+        // Wait until the scroll view has laid out before consuming the one-shot scroll.
+        guard viewport > 0 else { return }
+        newDividerScrollPending = false
+        guard PCodeNewDivider.shouldScrollToDivider(
+            dividerY: y, contentHeight: layoutEngine.totalHeight, viewportHeight: viewport) else { return }
+        cancelResumingDwellTimer()
+        resetSmoothGlide()
+        unpinFromBottom()
+        // Twice: mounting replaces estimated heights above the divider with measured ones.
+        for _ in 0..<2 {
+            guard let target = newDividerY() else { break }
+            scrollClip(toY: target - scrollView.contentInsets.top - 14, in: scrollView)
+            mountViews(in: visibleRect)
+        }
+        refreshJumpToBottomVisibility()
+        updateVisibleTurnIfNeeded()
+    }
+
+    /// The displayed row the divider sits above: the first new row, or the group it folded into.
+    private func newDividerRowIndex() -> Int? {
+        guard let id = newDividerItemID else { return nil }
+        let index = itemIndexByID[id] ?? groupIDByRawItemID[id].flatMap { itemIndexByID[$0] }
+        guard let index, index > 0, layoutEngine.entries.indices.contains(index) else { return nil }
+        return index
+    }
+
+    /// The divider's line, centred in the gap above its row.
+    private func newDividerY() -> CGFloat? {
+        guard let index = newDividerRowIndex() else { return nil }
+        let row = layoutEngine.entries[index]
+        let previous = layoutEngine.entries[index - 1]
+        let gap = max(0, row.yOffset - (previous.yOffset + previous.height))
+        return row.yOffset - gap / 2
+    }
+
+    private func positionNewDivider() {
+        guard let y = newDividerY() else {
+            newDividerView?.isHidden = true
+            return
+        }
+        let divider: PCodeNewDividerView
+        if let existing = newDividerView {
+            divider = existing
+        } else {
+            divider = PCodeNewDividerView()
+            newDividerView = divider
+        }
+        // Above the rows, which mount and recycle beneath it.
+        if divider.superview !== self || subviews.last !== divider {
+            addSubview(divider, positioned: .above, relativeTo: nil)
+        }
+        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        let column = Self.columnMetrics(forAvailableWidth: availableWidth)
+        divider.apply(theme: theme)
+        let height = PCodeNewDividerView.height
+        let frame = CGRect(
+            x: column.originX, y: layoutEngine.roundToPixel(y - height / 2),
+            width: column.contentWidth, height: height)
+        if divider.frame != frame { divider.frame = frame }
+        divider.isHidden = false
+    }
+
+    private func scrollClip(toY targetY: CGFloat, in scrollView: NSScrollView) {
+        let clipHeight = scrollView.contentView.bounds.height
+        let maxOriginY = PCodeStickyBottomState.bottomOriginY(
+            documentHeight: max(frame.size.height, layoutEngine.totalHeight),
+            clipHeight: clipHeight,
+            topInset: scrollView.contentInsets.top,
+            bottomInset: scrollView.contentInsets.bottom)
+        let minOriginY = -scrollView.contentInsets.top
+        let clampedY = min(max(minOriginY, targetY), maxOriginY)
+        isApplyingDocumentHeight = true
+        scrollView.contentView.scroll(to: CGPoint(x: scrollView.contentView.bounds.origin.x, y: clampedY))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        lastClipOriginY = scrollView.contentView.bounds.origin.y
+        isApplyingDocumentHeight = false
+    }
+
     /// Scroll the transcript to the prompt row anchored to `turnID`, unpinning sticky-bottom.
     /// Returns `true` if a matching turn row was found and scrolled to.
     @discardableResult
@@ -2372,6 +2557,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             if movedUp && stickyBottom.mode == .userScrolledUp {
                 resetSmoothGlide()
             }
+            // Only the user's own scrolling: streaming follows the bottom by itself.
+            if !movedUp, dist <= stickyBottom.bottomThreshold, NSApp.currentEvent?.type == .scrollWheel {
+                onUserScrolledToEnd?()
+            }
             lastClipOriginY = originY
             trimBottomSlackAfterUserScroll(in: scrollView)
         }
@@ -2396,6 +2585,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private func mountViews(in rect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory else { return }
+        // Rows above the divider change height as they mount and stream.
+        defer { if pass == 0 { positionNewDivider() } }
         guard !items.isEmpty else {
             let unobstructedH = unobstructedViewportHeight(in: enclosingScrollView)
             let targetHeight = max(layoutEngine.totalHeight, unobstructedH)
@@ -4255,6 +4446,7 @@ final class PCodeTranscriptScrollView: NSScrollView {
 
     @objc private func jumpToBottomPressed() {
         transcriptDocumentView.scrollToBottomAndPin()
+        transcriptDocumentView.onUserScrolledToEnd?()
     }
 
     /// Whether Cmd+C should copy the transcript's selection although the keyboard is

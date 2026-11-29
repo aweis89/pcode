@@ -945,7 +945,7 @@ final class PCodeDiffFileHeaderRowView: NSView, PCodeDiffReusableRowView {
         wantsLayer = true
         addSubview(dotView)
 
-        configureIconButton(editButton, symbol: "pencil.line", tooltip: "Edit in Files tab")
+        configureIconButton(editButton, symbol: "pencil.line", tooltip: "Open as source")
         editButton.target = self
         editButton.action = #selector(handleEditClick)
         addSubview(editButton)

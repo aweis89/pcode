@@ -43,12 +43,12 @@ struct PCodeNativeCommandsTests {
             ("/exit", .action(.closePane)),
             ("/stop", .action(.closePane)),
             ("/paste-image", .action(.pasteImage)),
-            ("/diffs", .action(.inspector(.changes))),
-            ("/tools", .action(.inspector(.commands))),
-            ("/tools failed", .action(.inspector(.commands))),
-            ("/tools edits", .action(.inspector(.changes))),
-            ("/tree", .action(.inspector(.tree))),
-            ("/agents", .action(.inspector(.agents))),
+            ("/diffs", .action(.inspector("changes"))),
+            ("/tools", .action(.inspector("commands"))),
+            ("/tools failed", .action(.inspector("commands"))),
+            ("/tools edits", .action(.inspector("changes"))),
+            ("/tree", .action(.tree)),
+            ("/agents", .action(.inspector("agents"))),
             ("/resume", .action(.resume)),
             ("/attach", .action(.attach(nil))),
             ("/switch ab12cd34", .action(.attach("ab12cd34"))),
@@ -136,7 +136,7 @@ struct PCodeNativeCommandsTests {
         #expect(!PCodeNativeCommands.run("/model x", context: context))
         #expect(PCodeNativeCommands.run("/tree", context: context))
         #expect(PCodeNativeCommands.run("/quit", context: context))
-        #expect(recorder.actions == [.inspector(.tree), .closePane])
+        #expect(recorder.actions == [.tree, .closePane])
         #expect(PCodeNativeCommands.run("/help", context: context))
         #expect(PCodeNativeCommands.run("/status", context: context))
         #expect(recorder.presented == ["Commands", "Session"])
