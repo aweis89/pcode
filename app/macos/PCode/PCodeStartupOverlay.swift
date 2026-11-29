@@ -426,9 +426,9 @@ struct PCodeHelixSpinner: View {
                 let scaleY = h * 0.5
                 let cy = h * 0.5
                 let nPairs = 5
-                let padX = max(2.6, scaleY * 0.36)
+                let padX = max(4.2, scaleY * 0.54)
                 let usableW = max(1.0, w - 2.0 * padX)
-                let ampY = 0.68 * scaleY
+                let ampY = 0.56 * scaleY
                 let phaseStep = 0.78
 
                 var beads: [Bead] = []
@@ -566,7 +566,7 @@ struct PCodeBreathingDotSpinner: View {
                 let cx = size.width * 0.5
                 let cy = size.height * 0.5
                 let r = 2.4 + 1.1 * pulse
-                let glowR = r * 2.1
+                let glowR = min(r * 2.0, min(size.width, size.height) * 0.5)
 
                 let grad = Gradient(stops: [
                     .init(color: primary.opacity(0.32 * pulse), location: 0),
@@ -608,28 +608,24 @@ struct PCodePhaseText: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
-                // Sweep from -0.35 to 1.35 so the band enters and exits smoothly.
+                // Sweep endpoints outside [0, 1] so the highlight enters and exits smoothly.
                 let center = -0.35 + frac * 1.7
                 let band = 0.24
-                let highlight: Color = isLight ? primary : .white
+                let baseColor = Color.primary.opacity(0.52)
+                let highlightColor = (isLight ? primary : Color.white).opacity(0.95)
 
                 baseText
-                    .foregroundStyle(.primary.opacity(0.52))
-                    .overlay {
-                        GeometryReader { geo in
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: max(0, min(1, center - band))),
-                                    .init(color: highlight.opacity(0.95), location: max(0, min(1, center))),
-                                    .init(color: .clear, location: max(0, min(1, center + band))),
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                            .frame(width: geo.size.width, height: geo.size.height)
-                        }
-                        .mask(baseText)
-                    }
+                    .foregroundStyle(
+                        LinearGradient(
+                            stops: [
+                                .init(color: baseColor, location: 0),
+                                .init(color: highlightColor, location: 0.5),
+                                .init(color: baseColor, location: 1),
+                            ],
+                            startPoint: UnitPoint(x: center - band, y: 0.5),
+                            endPoint: UnitPoint(x: center + band, y: 0.5)
+                        )
+                    )
             }
         } else {
             baseText
@@ -657,13 +653,13 @@ struct PCodeStripActivityIndicator: View {
             switch style {
             case .helix:
                 PCodeHelixSpinner(primary: primary, secondary: secondary, isLight: isLight)
-                    .frame(width: 26, height: 14)
+                    .frame(width: 28, height: 16)
             case .shimmerArc:
                 PCodeMinimalArcSpinner(primary: primary, secondary: secondary)
                     .frame(width: 12, height: 12)
             case .shimmerDot:
                 PCodeBreathingDotSpinner(primary: primary)
-                    .frame(width: 12, height: 12)
+                    .frame(width: 14, height: 14)
             case .gyro:
                 PCodeGyroSpinner(primary: primary, secondary: secondary, isLight: isLight, compact: true)
                     .frame(width: 14, height: 14)

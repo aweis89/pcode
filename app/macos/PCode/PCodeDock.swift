@@ -657,7 +657,6 @@ struct PCodeComposerStatusStrip: View {
         .clipped()
         .background(ghostty.config.backgroundColor)
         .environment(\.colorScheme, stripColorScheme)
-        .allowsHitTesting(false)
     }
 
     private var sendModePill: some View {
