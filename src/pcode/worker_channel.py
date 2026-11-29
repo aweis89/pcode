@@ -609,11 +609,80 @@ def render_brief(
     return "\n\n".join(parts)
 
 
+_YAML_SPECIAL_START = frozenset("\"'[{&*!|>%@`#?-:,")
+_YAML_RESERVED = frozenset({"true", "false", "null", "yes", "no", "on", "off", "~"})
+_FRONTMATTER_SKIP_KEYS = frozenset({"worker_id", "summary", "pid", "process_started"})
+
+
+def _yaml_scalar(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return str(value)
+    text = str(value)
+    if (
+        not text
+        or text != text.strip()
+        or text.lower() in _YAML_RESERVED
+        or text[0] in _YAML_SPECIAL_START
+        or any(ch in text for ch in ("\n", "\r"))
+        or ": " in text
+        or " #" in text
+    ):
+        return json.dumps(text)
+    return text
+
+
+def parse_frontmatter(text: str) -> tuple[dict[str, Any], str] | None:
+    """Split a leading `---` YAML frontmatter block into `(fields, body)`, or `None`."""
+    if not text.startswith("---\n") and not text.startswith("---\r\n"):
+        return None
+    lines = text.splitlines()
+    end = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end = idx
+            break
+    if end is None or end == 1:
+        return None
+    fields: dict[str, Any] = {}
+    for line in lines[1:end]:
+        key, sep, raw_value = line.partition(":")
+        key = key.strip()
+        if not sep or not key or not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+            return None
+        value = raw_value.strip()
+        if value == "true":
+            parsed: Any = True
+        elif value == "false":
+            parsed = False
+        elif value == "null":
+            parsed = None
+        elif len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                parsed = value
+        else:
+            parsed = value
+        fields[key] = parsed
+    body_lines = lines[end + 1 :]
+    while body_lines and body_lines[0] == "":
+        body_lines.pop(0)
+    return fields, "\n".join(body_lines)
+
+
 def report_text(result: Any) -> str:
     """The worker's report from a delegate result: its output, or an isolated record's summary."""
     if isinstance(result, dict):
         return str(result.get("summary") or "")
-    return str(result or "")
+    text = str(result or "")
+    parsed = parse_frontmatter(text)
+    if parsed is not None:
+        return parsed[1]
+    return text
 
 
 def resume_hint(handle: WorkerHandle) -> str:
@@ -654,11 +723,26 @@ def interrupted_note(handle: WorkerHandle) -> str:
     )
 
 
-def labelled(handle: WorkerHandle, result: Any) -> Any:
-    """A delegate result that names its worker, so later calls can refer to it."""
+def labelled(handle: WorkerHandle, result: Any) -> str:
+    """Format a delegate result as Markdown with YAML frontmatter."""
     if isinstance(result, dict):
-        return {"worker_id": handle.id, **result}
-    return f"[worker {handle.id}]\n{result}"
+        body = str(result.get("summary") or "")
+        fields: dict[str, Any] = {"worker_id": handle.id}
+        for key, value in result.items():
+            if key in _FRONTMATTER_SKIP_KEYS:
+                continue
+            fields[key] = value
+    else:
+        body = str(result or "")
+        fields = {
+            "worker_id": handle.id,
+            "workspace_mode": handle.workspace_mode or "shared",
+        }
+    lines = ["---", *(f"{key}: {_yaml_scalar(value)}" for key, value in fields.items()), "---"]
+    header = "\n".join(lines)
+    if not body:
+        return header
+    return f"{header}\n\n{body}"
 
 
 async def ask_parent(
