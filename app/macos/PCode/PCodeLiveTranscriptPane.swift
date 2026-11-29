@@ -420,7 +420,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 }
                 // Kept rows keep the reader's scroll position; catch-up on top of them
                 // follows the bottom only if they were already pinned there.
-                if redraw { documentView.scrollToBottomAndPin() }
+                if redraw {
+                    documentView.scrollToBottomAndPin()
+                    documentView.revealNewDivider(rescroll: true)
+                }
             },
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }
@@ -804,6 +807,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         // So a live peek of this pane scrolls this transcript, not another pane's.
         composerSurface?.pcodeTranscriptScrollView = scrollView
         nativePane?.transcriptScrollView = scrollView
+        // Opened with a response unread: mark where the new part starts once history lands.
+        if let position = paneResolver()()?.newDividerPosition {
+            scrollView.transcriptDocumentView.showNewDivider(after: position, scroll: true)
+        }
         wireFocusHandlers(on: scrollView)
         wireWorkspaceRecovery()
         context.coordinator.lastTheme = theme
@@ -911,6 +918,10 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             } else {
                 paneFor()?.focusInput()
             }
+        }
+        scrollView.transcriptDocumentView.onUserScrolledToEnd = {
+            guard let pane = paneFor() else { return }
+            PCodeWorkspaceController.existing?.workspace.userReachedTranscriptEnd(pane)
         }
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }

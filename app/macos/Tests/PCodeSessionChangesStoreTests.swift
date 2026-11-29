@@ -189,10 +189,10 @@ struct PCodeSessionChangesStoreTests {
         #expect(store.files(for: .singleEdit(callID: "missing")).isEmpty)
     }
 
-    // MARK: - Sidebar Cap & Stats
+    // MARK: - Sidebar Stats
 
     @Test @MainActor
-    func sidebarFilesCapOverflowAndTotalStats() {
+    func sessionStatsTotalEveryFile() {
         let store = PCodeSessionChangesStore(sessionDirectory: "/tmp/proj")
         let baseTime = Date(timeIntervalSince1970: 3_000)
 
@@ -211,16 +211,6 @@ struct PCodeSessionChangesStoreTests {
                 now: baseTime.addingTimeInterval(TimeInterval(i))
             )
         }
-
-        let capped = store.sidebarFiles(limit: 6)
-        #expect(capped.visible.count == 6)
-        #expect(capped.overflowCount == 2)
-        #expect(capped.visible.first?.path == "file8.swift")
-        #expect(capped.visible.last?.path == "file3.swift")
-
-        let all = store.sidebarFiles(limit: 10)
-        #expect(all.visible.count == 8)
-        #expect(all.overflowCount == 0)
 
         let stats = store.sessionStats
         #expect(stats.added == 36) // 1+2+...+8

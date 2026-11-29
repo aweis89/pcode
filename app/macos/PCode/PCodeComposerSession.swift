@@ -99,6 +99,8 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The pane transcript's controller, owned here so prompts sent before attach show in it.
     let transcript = PCodeLiveTranscriptController()
+    /// Called when the user sends anything from the composer (the workspace marks the session read).
+    var onUserSubmit: (() -> Void)?
     /// The composer's text view and its scroll view, made on first mount and kept here so
     /// the draft survives pane switches.
     lazy var editor: PCodeComposerEditorView = {
@@ -700,6 +702,7 @@ final class PCodeComposerSession: ObservableObject {
     func submit(_ raw: String, interrupt: Bool = false) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        onUserSubmit?()
         // With a /btw thread open, Enter answers the thread (`PreviewApp.btw_submit`).
         if !interrupt, let taken = btwSubmit(text) { return taken }
         if interrupt { closeBtw() }

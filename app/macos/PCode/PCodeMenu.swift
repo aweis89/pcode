@@ -99,6 +99,7 @@ enum PCodeMenu {
                     actions: windowWorkspaceRemovedActions,
                     submenuTitles: windowWorkspaceRemovedSubmenus
                 )
+                PCodeUnreadMenu.shared.install(in: windowMenu)
             }
         }
 
