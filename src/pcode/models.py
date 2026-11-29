@@ -348,5 +348,5 @@ def offered_models() -> list[str]:
     """
     # Not the picker's recency order: that follows every session's /model, and
     # a reordered tool description would break the prompt cache.
-    catalog = sorted(model_catalog(active_providers(None)), key=model_sort_key)
+    catalog = sorted(model_catalog(active_providers(None), None), key=model_sort_key)
     return latest_models(catalog)
