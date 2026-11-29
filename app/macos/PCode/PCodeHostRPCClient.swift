@@ -333,10 +333,9 @@ struct PCodeSandboxState: Equatable {
     }
 
     /// Seed from local preferences before the host attaches so the toolbar pill does not flash.
-    static func fromPreferences() -> PCodeSandboxState {
-        let prefs = PCodePreferences.load()
+    static func fromPreferences(_ prefs: [String: Any] = PCodePreferences.load()) -> PCodeSandboxState {
         let defaultOn: Bool
-        if let explicit = prefs["sandbox"] as? String {
+        if let explicit = prefs["sandbox"] as? String, explicit == "on" || explicit == "off" {
             defaultOn = explicit == "on"
         } else if let rawOn = prefs["extensions_on"] as? String {
             let names = rawOn.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }

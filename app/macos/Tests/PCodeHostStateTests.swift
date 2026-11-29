@@ -747,4 +747,12 @@ struct PCodeHostStateTests {
             configPath: "/Users/test/.config/pcode/sandbox.json",
             configError: ""))
     }
+
+    @Test func sandboxFromPreferencesMatchesPythonFallback() {
+        #expect(PCodeSandboxState.fromPreferences([:]).enabled == false)
+        #expect(PCodeSandboxState.fromPreferences(["sandbox": "on"]).enabled == true)
+        #expect(PCodeSandboxState.fromPreferences(["sandbox": "off", "extensions_on": "sandbox"]).enabled == false)
+        #expect(PCodeSandboxState.fromPreferences(["extensions_on": "manager, sandbox"]).enabled == true)
+        #expect(PCodeSandboxState.fromPreferences(["sandbox": "", "extensions_on": "sandbox"]).enabled == true)
+    }
 }

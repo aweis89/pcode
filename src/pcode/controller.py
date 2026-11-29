@@ -216,6 +216,7 @@ FRONTEND_COMMANDS = frozenset(
         "/group-tools",
         "/redraw",
         "/config",
+        "/sandbox",
         "/bind",
         "/unbind",
         # Only fills the draft; pasting while the agent starts must work too.
@@ -1038,9 +1039,16 @@ class SessionController:
 
     def set_sandbox_default(self, enabled: bool) -> None:
         """Persist the default sandbox mode for future sessions."""
+        from filelock import Timeout
+
         from pcode import sandbox
 
-        sandbox.set_default_enabled(enabled)
+        try:
+            sandbox.set_default_enabled(enabled)
+        except (ValueError, OSError, Timeout) as error:
+            self.view.warning(str(error))
+            self.view.session_changed()
+            return
         self.view.note(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
         self.view.session_changed()
 
@@ -2917,6 +2925,11 @@ class SessionController:
             if len(parts) != 2 or parts[0] not in {"on", "off"}:
                 raise ValueError("Usage: /extensions [list] | /extensions on|off NAME")
             action, name = parts
+            if name == "sandbox" and action == "off":
+                raise ValueError(
+                    "The sandbox extension stays loaded; use `/sandbox off` for this session "
+                    "or `/sandbox default off` for new sessions."
+                )
             known = {e.name for e in self.extensions.extensions} if self.extensions else set()
             if name not in known:
                 listing = f" Known: {', '.join(sorted(known))}" if known else ""

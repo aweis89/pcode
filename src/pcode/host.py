@@ -1897,12 +1897,15 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             )
     if host.successor is None:
         return None
+    from pcode import sandbox
+
     return {
         "identity": host.successor,
         "model": controller.model,
         "workspace": controller.workspace,
         "resume": entry.session_id,
         "session_dir": controller.session_dir,
+        "sandbox": None if profile is not None else sandbox.is_enabled(),
         "profile": profile,
         "carry": host.carry,
     }

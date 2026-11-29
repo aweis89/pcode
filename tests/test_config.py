@@ -39,6 +39,7 @@ def test_defaults_and_path_do_not_create_files():
         "extensions_off": "",
         "extensions_on": "",
         "worktree": "off",
+        "sandbox": "off",
         "worker_isolation": "off",
         "worker_concurrency": "0",
         "manager_worker_model": None,

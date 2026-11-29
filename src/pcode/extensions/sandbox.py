@@ -124,7 +124,7 @@ def setup(pcode) -> None:
 
     def _summary(current: sandbox.Policy) -> str:
         shell = sandbox.backend() or "unavailable, shell disabled"
-        if sandbox.load_config().get("shell_sandbox", True) is False:
+        if not sandbox.is_locked() and sandbox.load_config().get("shell_sandbox", True) is False:
             shell = "off (sandbox.json)"
         state = "on" if sandbox.is_enabled() else "off"
         if sandbox.is_locked():

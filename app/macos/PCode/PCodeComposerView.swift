@@ -1223,6 +1223,7 @@ private struct PCodeSandboxPopover: View {
     private var sandbox: PCodeSandboxState { session.sandboxState }
 
     private var backendBadge: String? {
+        guard sandbox.enabled else { return nil }
         if sandbox.locked { return "Locked" }
         if !sandbox.shellSandbox { return "Files only" }
         switch sandbox.backend {

@@ -951,6 +951,7 @@ USER_ONLY = frozenset(
         "extension_dirs",
         "extensions_off",
         "extensions_on",
+        "sandbox",
         *(key for key in SETTINGS if key.startswith("email_")),
     }
 )

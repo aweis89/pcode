@@ -2189,6 +2189,7 @@ class PreviewApp:
                 workspace=self.workspace,
                 resume=saved.info.id,
                 session_dir=self.session_dir,
+                sandbox=self._sandbox_enabled(),
                 # No `carry`: the host continues the turn only once this terminal
                 # has it (`adopt_controller`), so a host that fails to come up and
                 # is killed never runs it alongside `resume_here`.
@@ -2543,6 +2544,7 @@ class PreviewApp:
                 workspace=base,
                 resume=resume,
                 session_dir=self.session_dir,
+                sandbox=self._sandbox_enabled() if fork else None,
                 fork=fork,
                 worktree=fork,
             )

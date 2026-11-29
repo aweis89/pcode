@@ -88,6 +88,10 @@ final class PCodeComposerSession: ObservableObject {
     @Published private(set) var sendModeOnce: String?
     /// Seeded from preferences before the host reports its live sandbox state.
     private let initialSandbox: PCodeSandboxState
+    /// Sandbox toggles made before the host attached, flushed via RPC on attach
+    /// (kept out of `outbox` so they never mark the pane busy or get dropped by Ctrl+C).
+    private var pendingSandboxEnabled: Bool?
+    private var pendingSandboxDefault: Bool?
     /// The host this pane talks to, once spawned or found.
     @Published private(set) var hostID: String?
     @Published private(set) var toast: String?
@@ -559,6 +563,27 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         flushOutbox()
+        flushPendingSandbox()
+    }
+
+    private func flushPendingSandbox() {
+        guard let client, connection == .attached else { return }
+        if let enabled = pendingSandboxEnabled {
+            pendingSandboxEnabled = nil
+            if !(sandboxState.locked && !enabled) {
+                var optimistic = sandboxState
+                optimistic.enabled = enabled
+                state.sandbox = optimistic
+                client.notify("set_sandbox", [enabled])
+            }
+        }
+        if let defaultOn = pendingSandboxDefault {
+            pendingSandboxDefault = nil
+            var optimistic = sandboxState
+            optimistic.defaultEnabled = defaultOn
+            state.sandbox = optimistic
+            client.notify("set_sandbox_default", [defaultOn])
+        }
     }
 
     private func flushOutbox() {
@@ -846,9 +871,10 @@ final class PCodeComposerSession: ObservableObject {
         optimistic.enabled = enabled
         state.sandbox = optimistic
         if let client, connection == .attached {
+            pendingSandboxEnabled = nil
             client.notify("set_sandbox", [enabled])
         } else {
-            send(.command(enabled ? "/sandbox on" : "/sandbox off", marksSent: false))
+            pendingSandboxEnabled = enabled
         }
     }
 
@@ -858,9 +884,10 @@ final class PCodeComposerSession: ObservableObject {
         optimistic.defaultEnabled = enabled
         state.sandbox = optimistic
         if let client, connection == .attached {
+            pendingSandboxDefault = nil
             client.notify("set_sandbox_default", [enabled])
         } else {
-            send(.command(enabled ? "/sandbox default on" : "/sandbox default off", marksSent: false))
+            pendingSandboxDefault = enabled
         }
     }
 
