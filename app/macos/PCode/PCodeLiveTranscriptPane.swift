@@ -58,6 +58,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
     @Published private(set) var sessionState = PCodeHostSessionState()
     /// Host connection lifecycle state for native startup, error and host-stopped cards.
     @Published private(set) var connectionState: ConnectionState = .starting
+    /// Whether the transcript this controller draws into shows any row
+    /// (`PCodeBlankPane`: a pane with rows isn't blank).
+    @Published private(set) var hasItems = false
 
     /// Asked when the host does not appear in time (or when the user clicks Reopen).
     /// Receives `(isManual, unavailableDuration)` where `unavailableDuration` is how long
@@ -148,6 +151,13 @@ final class PCodeLiveTranscriptController: ObservableObject {
         attachGeneration &+= 1
         let gen = attachGeneration
         self.documentView = documentView
+        documentView.onHasItemsChange = { [weak self, weak documentView] hasItems in
+            guard let self, let documentView, self.documentView === documentView else { return }
+            if self.hasItems != hasItems { self.hasItems = hasItems }
+        }
+        if self.hasItems != documentView.reportedHasItems {
+            self.hasItems = documentView.reportedHasItems
+        }
         self.attachedSessionID = normalizedSession
         self.attachedHostID = normalizedHost
         documentView.paceMode = paceMode
@@ -204,7 +214,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
         isHydratingInspectorFromJournal = false
         bufferedInspectorLiveEvents.removeAll()
         reducer = nil
+        documentView?.onHasItemsChange = nil
         documentView = nil
+        if hasItems { hasItems = false }
         attachedSessionID = nil
         attachedHostID = nil
         resetSessionState(sessionID: "")
