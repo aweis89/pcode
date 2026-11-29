@@ -701,6 +701,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             return count > 0 ? "Files, \(count) changed" : "Files"
         case .activity:
             return running ? "Activity, \(count) running" : "Activity"
+        case .browser:
+            return count > 0 ? "Browser, \(count) errors" : "Browser"
         }
     }
 

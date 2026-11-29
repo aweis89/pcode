@@ -1559,7 +1559,7 @@ extension PCodeInspectorActivityView {
                     markdown: slice.text,
                     isDark: isDark,
                     onOpenFileLink: { path, startLine, endLine in
-                        actions.openInFilesTab(path, startLine, endLine)
+                        actions.openSource(path, startLine, endLine)
                     }
                 )
                     .padding(9)

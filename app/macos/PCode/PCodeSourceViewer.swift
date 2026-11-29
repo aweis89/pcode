@@ -238,7 +238,7 @@ struct PCodeSourceViewer: View {
                         actions.copyToClipboard(code)
                     },
                     onOpenFileLink: { path, startLine, endLine in
-                        actions.openInFilesTab(path, startLine, endLine)
+                        actions.openSource(path, startLine, endLine)
                     }
                 )
                 .id("reader:\(buffer.path)#\(store.reloadGeneration)")
