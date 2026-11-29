@@ -903,7 +903,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             guard case .attached = composer.connection else { return nil }
             let state = composer.state
             return PCodePaneWork(
-                busy: state.busy, starting: state.startupPending,
+                // Starting with nothing sent loses nothing, as the strip shows.
+                busy: state.busy, starting: state.startupPending && state.busy,
                 draft: !(composer.textView?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                 queued: state.queuedPrompts.count + composer.outbox.count, jobs: state.jobCount,
                 asidesRunning: state.asidesRunning, asidesReady: state.asidesReady)
