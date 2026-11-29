@@ -80,8 +80,14 @@ struct PCodeInspectorFilesView: View {
             store.ensureTreeAndIndexLoaded()
             syncJumpIfNeeded()
         }
-        .onChange(of: store.activeFilePath) { _ in
+        .onChange(of: store.activeFilePath) { newPath in
+            jumpCoordinator.clearPendingIfNotMatching(path: newPath)
             syncJumpIfNeeded()
+        }
+        .onChange(of: store.markdownReaderMode) { isReader in
+            if !isReader {
+                syncJumpIfNeeded()
+            }
         }
         .onChange(of: store.openBuffers.map(\.path)) { openPaths in
             let openSet = Set(openPaths)
@@ -216,7 +222,7 @@ struct PCodeInspectorFilesView: View {
                 .buttonStyle(.plain)
                 .help("Open in External Editor (⌘O)")
 
-                if buffer.canEdit {
+                if buffer.canEdit && buffer.isDirty {
                     Button {
                         _ = store.saveFile(path: buffer.path)
                     } label: {
@@ -224,16 +230,15 @@ struct PCodeInspectorFilesView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                            .foregroundStyle(buffer.isDirty ? Color.white : Color.secondary)
+                            .foregroundStyle(Color.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(
                                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(buffer.isDirty ? Color.accentColor : Color.primary.opacity(isDark ? 0.08 : 0.06))
+                                    .fill(Color.accentColor)
                             )
                     }
                     .buttonStyle(.plain)
-                    .disabled(!buffer.isDirty)
                     .help("Save file (⌘S)")
                 }
             }
@@ -846,6 +851,10 @@ struct PCodeInspectorFilesView: View {
               let jumpLine = buffer.pendingJumpLine,
               buffer.pendingJumpToken != lastAppliedJumpToken
         else { return }
+        if buffer.isMarkdown && store.markdownReaderMode {
+            // Defer jump until SourceEditor is mounted (e.g. when switching back to Source).
+            return
+        }
         lastAppliedJumpToken = buffer.pendingJumpToken
         let positions: [CursorPosition]
         if let range = buffer.highlightedLineRange, range.upperBound > range.lowerBound {
@@ -861,7 +870,7 @@ struct PCodeInspectorFilesView: View {
         var currentState = editorStatesByPath[buffer.path] ?? SourceEditorState()
         currentState.cursorPositions = positions
         editorStatesByPath[buffer.path] = currentState
-        jumpCoordinator.jump(to: positions)
+        jumpCoordinator.jump(to: positions, for: buffer.path)
     }
 
     private func reportSelectionToStore(_ positions: [CursorPosition]?, for path: String) {
@@ -897,6 +906,9 @@ private struct PCodeMarkdownReaderView: View {
     let onCopyCode: (String) -> Void
     let onOpenFileLink: (_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void
 
+    @State private var cachedMarkdown: String = ""
+    @State private var cachedBlocks: [PCodeMarkdownBlock] = []
+
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
             background: NSColor(surfaceBackground),
@@ -904,12 +916,36 @@ private struct PCodeMarkdownReaderView: View {
         )
     }
 
+    private var blocks: [PCodeMarkdownBlock] {
+        cachedMarkdown == markdown ? cachedBlocks : Self.parseReaderBlocks(markdown)
+    }
+
+    /// Coalesce chunked code blocks back into single cards so long fenced blocks stay contiguous.
+    private static func parseReaderBlocks(_ markdown: String) -> [PCodeMarkdownBlock] {
+        PCodeTranscriptMarkdown.parseBlocks(markdown).filter { block in
+            if case .codeBlock(_, _, _, let chunkIndex, _) = block {
+                return chunkIndex == 0
+            }
+            return true
+        }
+    }
+
+    private static func isThematicBreak(_ markdown: String) -> Bool {
+        let stripped = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "\t", with: "")
+        guard stripped.count >= 3, let first = stripped.first, "-*_".contains(first) else {
+            return false
+        }
+        return stripped.allSatisfy { $0 == first }
+    }
+
     var body: some View {
-        let blocks = PCodeTranscriptMarkdown.parseBlocks(markdown)
+        let resolvedBlocks = blocks
         let resolvedTheme = theme
 
         ScrollView(.vertical) {
-            if blocks.isEmpty {
+            if resolvedBlocks.isEmpty {
                 Text("Empty Markdown file")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -917,20 +953,24 @@ private struct PCodeMarkdownReaderView: View {
                     .padding(20)
             } else {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { _, block in
                         switch block {
                         case .prose(let slice, let refDefs):
-                            proseBlockView(
-                                markdown: slice,
-                                referenceDefinitions: refDefs,
-                                theme: resolvedTheme
-                            )
-                        case .codeBlock(let language, let code, let fullCode, let chunkIndex, _):
+                            if Self.isThematicBreak(slice) {
+                                Divider()
+                                    .opacity(0.45)
+                                    .padding(.vertical, 4)
+                            } else {
+                                proseBlockView(
+                                    markdown: slice,
+                                    referenceDefinitions: refDefs,
+                                    theme: resolvedTheme
+                                )
+                            }
+                        case .codeBlock(let language, _, let fullCode, _, _):
                             PCodeMarkdownReaderCodeBlock(
                                 language: language,
-                                code: code,
-                                fullCode: fullCode,
-                                showHeader: chunkIndex == 0,
+                                code: fullCode,
                                 typography: typography,
                                 foregroundColor: foregroundColor,
                                 isDark: isDark,
@@ -954,6 +994,16 @@ private struct PCodeMarkdownReaderView: View {
             }
         }
         .background(surfaceBackground)
+        .onAppear {
+            if cachedMarkdown != markdown {
+                cachedMarkdown = markdown
+                cachedBlocks = Self.parseReaderBlocks(markdown)
+            }
+        }
+        .onChange(of: markdown) { newValue in
+            cachedMarkdown = newValue
+            cachedBlocks = Self.parseReaderBlocks(newValue)
+        }
         .environment(\.openURL, OpenURLAction { url in
             guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
                 return .discarded
@@ -1003,15 +1053,36 @@ private struct PCodeMarkdownReaderView: View {
 private struct PCodeMarkdownReaderCodeBlock: View {
     let language: String?
     let code: String
-    let fullCode: String
-    let showHeader: Bool
     let typography: PCodeTypographySnapshot
     let foregroundColor: NSColor
     let isDark: Bool
     let onCopy: () -> Void
 
     @State private var highlighted: AttributedString?
+    @State private var highlightedCode: String?
     @State private var copied = false
+
+    private struct HighlightKey: Equatable {
+        let language: String?
+        let code: String
+        let typography: PCodeTypographySnapshot
+        let isDark: Bool
+        let foregroundHex: String
+    }
+
+    private var highlightKey: HighlightKey {
+        let rgb = foregroundColor.usingColorSpace(.sRGB)
+        let hex = rgb.map {
+            String(format: "%02x%02x%02x", Int($0.redComponent * 255), Int($0.greenComponent * 255), Int($0.blueComponent * 255))
+        } ?? ""
+        return HighlightKey(
+            language: language,
+            code: code,
+            typography: typography,
+            isDark: isDark,
+            foregroundHex: hex
+        )
+    }
 
     private var codeFont: NSFont {
         typography.codeNSFont(scale: typography.codeBlockScale)
@@ -1019,38 +1090,36 @@ private struct PCodeMarkdownReaderCodeBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if showHeader {
-                HStack(spacing: 6) {
-                    Text(language ?? "code")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 4)
-                    Button {
-                        onCopy()
-                        copied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                            copied = false
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.system(size: 9.5, weight: .medium))
-                            Text(copied ? "Copied" : "Copy")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .foregroundStyle(copied ? Color.accentColor : .secondary)
+            HStack(spacing: 6) {
+                Text(language ?? "code")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button {
+                    onCopy()
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        copied = false
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9.5, weight: .medium))
+                        Text(copied ? "Copied" : "Copy")
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .foregroundStyle(copied ? Color.accentColor : .secondary)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(isDark ? 0.05 : 0.035))
-
-                Divider().opacity(0.3)
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(isDark ? 0.05 : 0.035))
+
+            Divider().opacity(0.3)
 
             ScrollView(.horizontal, showsIndicators: true) {
-                if let highlighted {
+                if let highlighted, highlightedCode == code {
                     Text(highlighted)
                         .fixedSize(horizontal: true, vertical: true)
                         .padding(10)
@@ -1072,7 +1141,7 @@ private struct PCodeMarkdownReaderCodeBlock: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.09), lineWidth: 1)
         )
-        .task(id: "\(language ?? ""):\(isDark):\(code.hashValue)") {
+        .task(id: highlightKey) {
             await loadHighlighting()
         }
     }
@@ -1081,19 +1150,25 @@ private struct PCodeMarkdownReaderCodeBlock: View {
         let normalized = PCodePrismSyntaxHighlighter.normalizeLanguage(language)
         guard normalized != "plain" else {
             highlighted = nil
+            highlightedCode = nil
             return
+        }
+        if highlightedCode != code {
+            highlighted = nil
         }
         let palette = PCodeSyntaxPalette.make(isDark: isDark, foreground: foregroundColor)
         let lh = typography.lineHeight(scale: typography.codeBlockScale)
         if let cached = PCodePrismSyntaxHighlighter.shared.cachedTokens(code: code, language: language) {
             let ns = PCodePrismSyntaxHighlighter.attributedString(from: cached, font: codeFont, palette: palette, lineHeight: lh)
             highlighted = try? AttributedString(ns, including: \.appKit)
+            highlightedCode = code
             return
         }
         let tokens = await PCodePrismSyntaxHighlighter.shared.tokenize(code: code, language: language)
         guard !Task.isCancelled else { return }
         let ns = PCodePrismSyntaxHighlighter.attributedString(from: tokens, font: codeFont, palette: palette, lineHeight: lh)
         highlighted = try? AttributedString(ns, including: \.appKit)
+        highlightedCode = code
     }
 }
 
@@ -1253,14 +1328,15 @@ private struct PCodeQuickOpenSearchField: NSViewRepresentable {
 @MainActor
 private final class PCodeSourceEditorJumpCoordinator: TextViewCoordinator {
     private weak var controller: TextViewController?
-    private var pendingPositions: [CursorPosition]?
+    private var pendingJump: (path: String, positions: [CursorPosition])?
 
     func prepareCoordinator(controller: TextViewController) {
         self.controller = controller
-        if let pendingPositions {
-            self.pendingPositions = nil
+        if let pendingJump {
+            self.pendingJump = nil
+            let positions = pendingJump.positions
             DispatchQueue.main.async { [weak controller] in
-                controller?.setCursorPositions(pendingPositions, scrollToVisible: true)
+                controller?.setCursorPositions(positions, scrollToVisible: true)
             }
         }
     }
@@ -1269,11 +1345,17 @@ private final class PCodeSourceEditorJumpCoordinator: TextViewCoordinator {
         controller = nil
     }
 
-    func jump(to positions: [CursorPosition]) {
+    func clearPendingIfNotMatching(path: String?) {
+        if let pending = pendingJump, pending.path != path {
+            pendingJump = nil
+        }
+    }
+
+    func jump(to positions: [CursorPosition], for path: String) {
         if let controller {
             controller.setCursorPositions(positions, scrollToVisible: true)
         } else {
-            pendingPositions = positions
+            pendingJump = (path: path, positions: positions)
         }
     }
 }

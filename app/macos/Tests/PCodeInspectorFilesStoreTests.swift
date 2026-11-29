@@ -16,7 +16,14 @@ struct PCodeInspectorFilesStoreTests {
         let parens = PCodeReadFileReference.parse(detail: "app/macos/PCode/PCode.swift (lines 5-18)")
         #expect(parens == PCodeReadFileReference(path: "app/macos/PCode/PCode.swift", startLine: 5, endLine: 18))
 
+        let writeSummary = PCodeReadFileReference.parse(detail: "docs/plan.md → 42 lines written · 1234 chars")
+        #expect(writeSummary == PCodeReadFileReference(path: "docs/plan.md", startLine: nil, endLine: nil))
+
+        let readSummary = PCodeReadFileReference.parse(detail: "src/app.py → lines 10–25 · 16 lines")
+        #expect(readSummary == PCodeReadFileReference(path: "src/app.py", startLine: 10, endLine: 25))
+
         #expect(PCodeReadFileReference.parse(detail: "path unavailable") == nil)
+        #expect(PCodeReadFileReference.parse(detail: "path unavailable → 10 lines") == nil)
         #expect(PCodeReadFileReference.parse(detail: "   ") == nil)
         #expect(PCodeReadFileReference.isReadFileTool("read_file"))
         #expect(PCodeReadFileReference.isReadFileTool("view_file"))
@@ -96,6 +103,56 @@ struct PCodeInspectorFilesStoreTests {
             startLine: nil,
             endLine: nil
         ))
+
+        let colRangeURL = URL(string: "file:///Users/dev/app.py#L10C4-L20C8")!
+        let colRange = PCodeExternalEditor.inspectorFileTarget(for: colRangeURL, fileExists: { _ in true })
+        #expect(colRange == PCodeExternalEditor.InspectorFileLinkTarget(
+            path: "/Users/dev/app.py",
+            startLine: 10,
+            endLine: 20
+        ))
+
+        let reversedURL = URL(string: "file:///Users/dev/app.py#L25-L10")!
+        let reversed = PCodeExternalEditor.inspectorFileTarget(for: reversedURL, fileExists: { _ in true })
+        #expect(reversed == PCodeExternalEditor.InspectorFileLinkTarget(
+            path: "/Users/dev/app.py",
+            startLine: 25,
+            endLine: 25
+        ))
+
+        let zeroURL = URL(string: "file:///Users/dev/app.py#L0-L10")!
+        let zero = PCodeExternalEditor.inspectorFileTarget(for: zeroURL, fileExists: { _ in true })
+        #expect(zero == PCodeExternalEditor.InspectorFileLinkTarget(
+            path: "/Users/dev/app.py",
+            startLine: nil,
+            endLine: nil
+        ))
+
+        let remoteURL = URL(string: "file://evil.com/etc/passwd")!
+        #expect(PCodeExternalEditor.inspectorFileTarget(for: remoteURL, fileExists: { _ in true }) == nil)
+    }
+
+    @Test func canOpenInInspectorFilesFiltersNonTextDirectoriesAndLargeFiles() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("pcode-can-open-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let textFile = tempDir.appendingPathComponent("notes.md")
+        try "# Hello\n".write(to: textFile, atomically: true, encoding: .utf8)
+        #expect(PCodeExternalEditor.canOpenInInspectorFiles(atPath: textFile.path) == true)
+
+        let pngFile = tempDir.appendingPathComponent("img.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: pngFile)
+        #expect(PCodeExternalEditor.canOpenInInspectorFiles(atPath: pngFile.path) == false)
+
+        #expect(PCodeExternalEditor.canOpenInInspectorFiles(atPath: tempDir.path) == false)
+        #expect(PCodeExternalEditor.canOpenInInspectorFiles(atPath: tempDir.appendingPathComponent("missing.txt").path) == false)
+
+        let hugeFile = tempDir.appendingPathComponent("huge.log")
+        let overLimit = Int(PCodeInspectorFilesStore.maxEditableFileBytes) + 16
+        try Data(repeating: 0x41, count: overLimit).write(to: hugeFile)
+        #expect(PCodeExternalEditor.canOpenInInspectorFiles(atPath: hugeFile.path) == false)
     }
 
     @Test @MainActor func openEditSaveAndReloadBuffer() throws {

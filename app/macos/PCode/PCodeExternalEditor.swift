@@ -340,13 +340,16 @@ enum PCodeExternalEditor {
         return InspectorFileLinkTarget(path: target.path, startLine: target.line, endLine: endLine)
     }
 
-    /// Returns `true` if `path` exists as a regular text file suitable for the sidebar Files editor.
+    /// Returns `true` if `path` exists as a regular text file within the inline editor's size limit.
     static func canOpenInInspectorFiles(atPath path: String) -> Bool {
-        var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir),
-              !isDir.boolValue
+        let resolvedURL = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        guard let values = try? resolvedURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true
         else { return false }
-        return isLikelyTextFile(atPath: path)
+        if let fileSize = values.fileSize, Int64(fileSize) > PCodeInspectorFilesStore.maxEditableFileBytes {
+            return false
+        }
+        return isLikelyTextFile(atPath: resolvedURL.path)
     }
 
     private static func parseLineFragment(_ fragment: String) -> Int? {
