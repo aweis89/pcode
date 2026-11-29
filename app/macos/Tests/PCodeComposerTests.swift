@@ -139,6 +139,14 @@ struct PCodeComposerTests {
         status = state.composerStatus(sendMode: "queue", sendModeOnce: false)
         #expect(status.busy && status.starting && status.phase == "Starting")
         #expect(status.queued == 1)
+
+        // Steering is the default mode: the first message is no "1 steering" either.
+        state.queuedPrompts = ["first"]
+        state.queuedModes = ["steering"]
+        #expect(state.pendingCounts == (0, 0))
+        state.queuedPrompts = ["first", "second"]
+        state.queuedModes = ["steering", "queue"]
+        #expect(state.pendingCounts == (0, 1))
     }
 
     @Test func pendingBubblesSkipMessagesAStandInAlreadyShows() {
@@ -389,13 +397,16 @@ struct PCodeComposerTests {
 
     // MARK: Review fixes
 
-    @Test func echoesAnswerTheOldestSentStandInOnly() {
+    @Test func echoesAnswerTheOldestSentStandInWithTheirText() {
         let prompts = [
             PCodeLocalPrompt(id: "a", text: "again", sent: true),
             PCodeLocalPrompt(id: "b", text: "next", sent: true),
+            PCodeLocalPrompt(id: "c", text: "again", sent: true),
         ]
         #expect(PCodeLiveTranscriptController.echoAnswers("again", prompts) == 0)
-        #expect(PCodeLiveTranscriptController.echoAnswers("next", prompts) == nil)  // Not by text alone.
+        // A steering message the host let pass a queued one is echoed out of order.
+        #expect(PCodeLiveTranscriptController.echoAnswers("next", prompts) == 1)
+        #expect(PCodeLiveTranscriptController.echoAnswers("other", prompts) == nil)
         let unsent = [PCodeLocalPrompt(id: "a", text: "again", sent: false)]
         #expect(PCodeLiveTranscriptController.echoAnswers("again", unsent) == nil)
     }

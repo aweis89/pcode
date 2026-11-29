@@ -403,11 +403,12 @@ struct PCodeHostClientState: Equatable {
     /// Messages waiting while a turn runs: steering ones and the rest.
     var pendingCounts: (steering: Int, queued: Int) {
         guard busy else { return (0, 0) }
-        let steering = queuedModes.filter { $0 == "steering" }.count
-        var typed = queuedModes.filter { ["queue", "steering", "interrupt", "shell"].contains($0) }.count
-        // While starting, the first message is the one about to run, not one in line.
-        if startupPending, typed > steering { typed -= 1 }
-        return (steering, max(0, typed - steering))
+        var typed = queuedModes.filter { ["queue", "steering", "interrupt", "shell"].contains($0) }
+        // While starting, the first message (in whatever mode) is the one about to run,
+        // not one in line.
+        if startupPending, !typed.isEmpty { typed.removeFirst() }
+        let steering = typed.filter { $0 == "steering" }.count
+        return (steering, typed.count - steering)
     }
 
     /// The status strip's model, from socket state alone.

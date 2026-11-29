@@ -232,7 +232,10 @@ final class PCodeComposerSession: ObservableObject {
         btwDrawer.close()
         client?.close()
         client = nil
+        failWaitingRequests(Self.closedMessage)
     }
+
+    private static let closedMessage = "The pane closed."
 
     func answerTrust(_ trusted: Bool) {
         guard case .needsTrust = connection else { return }
@@ -666,6 +669,7 @@ final class PCodeComposerSession: ObservableObject {
     /// only if the host never comes.
     func request(_ method: String, _ args: [Any], completion: @escaping (Any?, String?) -> Void) {
         guard let client, connection == .attached else {
+            if stopped { return completion(nil, Self.closedMessage) }
             if case .failed(let message) = connection { return completion(nil, message) }
             waitingRequests.append((method, args, completion))
             return

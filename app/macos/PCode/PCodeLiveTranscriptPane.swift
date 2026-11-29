@@ -295,11 +295,12 @@ final class PCodeLiveTranscriptController: ObservableObject {
         localPrompts.remove(at: index)
     }
 
-    /// Which stand-in `echoed` answers: the oldest one, if it was sent and has that text.
+    /// Which stand-in `echoed` answers: the oldest sent one with that text. Not only the
+    /// very oldest: the host lets steering messages pass queued ones, so their echoes can
+    /// come out of the order they were sent in.
     static func echoAnswers(_ echoed: String, _ prompts: [PCodeLocalPrompt]) -> Int? {
-        guard let first = prompts.first, first.sent,
-              first.text == echoed.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        return 0
+        let text = echoed.trimmingCharacters(in: .whitespacesAndNewlines)
+        return prompts.firstIndex { $0.sent && $0.text == text }
     }
 
     /// After a redraw dropped every row: put back the stand-ins `history` doesn't already
