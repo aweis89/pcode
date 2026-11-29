@@ -382,7 +382,10 @@ def test_a_typed_name_new_conversation_ctrl_c_or_exit_stops_the_request(tmp_path
 
 @pytest.mark.parametrize("failure", ["error", "timeout", "empty"])
 def test_a_failed_name_request_warns_and_keeps_the_name(tmp_path, monkeypatch, failure):
-    monkeypatch.setattr("pcode.aside.ASIDE_TIMEOUT_SECONDS", 0.1)
+    # Only the timeout case waits out the limit; the others keep the default
+    # so a slow runner can't let the timeout beat the failure under test.
+    if failure == "timeout":
+        monkeypatch.setattr("pcode.aside.ASIDE_TIMEOUT_SECONDS", 0.1)
 
     async def stream(messages, info):
         if failure == "error":
