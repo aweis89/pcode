@@ -104,7 +104,7 @@ def test_worker_uses_automatic_context(tmp_path, monkeypatch):
     assert "inventory_agent_context" not in context.preload().instructions_text()
 
 
-def test_startup_summary_reports_only_selected_instructions(tmp_path):
+def test_instruction_files_report_only_selected_instructions(tmp_path):
     (tmp_path / "CLAUDE.md").write_text("selected instruction body")
     (tmp_path / "AGENTS.md").write_text("selected instruction body")
     root = tmp_path / ".claude"
@@ -122,26 +122,24 @@ def test_startup_summary_reports_only_selected_instructions(tmp_path):
         return original(path, *args, **kwargs)
 
     with patch.object(Path, "read_text", read):
-        text = "\n".join(capability.startup_summary())
-    assert text == "Loaded repository instructions: CLAUDE.md"
+        files = capability.instruction_files()
+    assert files == ["CLAUDE.md"]
     # The asset inventory reaches the model, not the startup notes.
     assert ".claude" in capability.preload().instructions_text()
 
 
-def test_startup_summary_empty_repository(tmp_path):
-    summary = AutomaticRepoContext(root=tmp_path).startup_summary()
-    assert summary == []
+def test_instruction_files_empty_repository(tmp_path):
+    assert AutomaticRepoContext(root=tmp_path).instruction_files() == []
 
 
-def test_startup_summary_instructions_only(tmp_path):
+def test_instruction_files_instructions_only(tmp_path):
     (tmp_path / "AGENTS.md").write_text("Repository guidance")
-    summary = AutomaticRepoContext(root=tmp_path).startup_summary()
-    assert summary == ["Loaded repository instructions: AGENTS.md"]
+    assert AutomaticRepoContext(root=tmp_path).instruction_files() == ["AGENTS.md"]
 
 
-def test_startup_summary_omits_discovered_configuration(tmp_path):
+def test_instruction_files_omit_discovered_configuration(tmp_path):
     (tmp_path / ".claude").mkdir()
-    assert AutomaticRepoContext(root=tmp_path).startup_summary() == []
+    assert AutomaticRepoContext(root=tmp_path).instruction_files() == []
 
 
 def test_app_displays_actual_agent_context_and_preview_stays_local(tmp_path, monkeypatch):
@@ -161,42 +159,17 @@ def test_app_displays_actual_agent_context_and_preview_stays_local(tmp_path, mon
         console=Console(file=output, width=160, color_system=None),
         runtime=AgentRuntime(create_agent("test", tmp_path)),
     )
-    app.controller.show_startup_context()
-    assert "Loaded repository instructions: AGENTS.md" in output.getvalue()
-    assert "do not display this body" not in output.getvalue()
-    output.seek(0)
-    output.truncate()
-    preview = PreviewApp(console=Console(file=output), workspace=tmp_path)
-    preview.controller.show_startup_context()
-    assert output.getvalue() == ""
-
-
-def test_startup_context_is_not_repeated_after_a_model_switch(tmp_path, monkeypatch):
-    from io import StringIO
-
-    from rich.console import Console
-
-    from pcode.app import PreviewApp
-    from pcode.live import AgentRuntime
-
-    monkeypatch.delenv("EXA_API_KEY", raising=False)
-    (tmp_path / "AGENTS.md").write_text("guidance")
-    output = StringIO()
-    app = PreviewApp(
-        model="test",
-        workspace=tmp_path,
-        console=Console(file=output, width=160, color_system=None),
-        runtime=AgentRuntime(create_agent("test", tmp_path)),
-    )
     app.skill_command_names = ["/skill:review"]
-    app.controller.show_startup_context()
-    first = output.getvalue()
-    assert "Loaded repository instructions: AGENTS.md" in first
-    assert "Skill commands: /skill:review" in first
-    output.seek(0)
-    output.truncate()
+    # Same at every launch, so it stays out of the scrollback...
     app.controller.show_startup_context()
     assert output.getvalue() == ""
+    # ...and /status carries it instead, without the file's body.
+    rows = dict(app.controller.session_overview())
+    assert rows["Instructions"] == "AGENTS.md"
+    assert rows["Skills"] == "/skill:review"
+    assert "do not display this body" not in str(rows)
+    preview = PreviewApp(console=Console(file=output), workspace=tmp_path)
+    assert preview.controller.context_overview() == []
 
 
 def test_walk_up_loads_both_filenames_in_ancestor_first_order(tmp_path, monkeypatch):
@@ -227,9 +200,12 @@ def test_walk_up_loads_both_filenames_in_ancestor_first_order(tmp_path, monkeypa
     positions = [instructions.index(body) for body in bodies]
     assert positions == sorted(positions)
     assert "must not load" not in instructions
-    assert context.startup_summary() == [
+    assert context.instruction_files() == [
         # Ancestors relative to the workspace, so no host path is shown.
-        "Loaded repository instructions: ../../AGENTS.md, ../CLAUDE.md, ../AGENTS.md, AGENTS.md"
+        "../../AGENTS.md",
+        "../CLAUDE.md",
+        "../AGENTS.md",
+        "AGENTS.md",
     ]
 
 
@@ -249,9 +225,10 @@ def test_local_instruction_files_load_after_shared_ones(tmp_path, monkeypatch):
     bodies = ["Shared guidance", "Claude local guidance", "Agents local guidance"]
     positions = [instructions.index(body) for body in bodies]
     assert positions == sorted(positions)
-    assert context.startup_summary() == [
-        "Loaded repository instructions: "
-        "../../AGENTS.md, ../../CLAUDE.local.md, ../../AGENTS.local.md"
+    assert context.instruction_files() == [
+        "../../AGENTS.md",
+        "../../CLAUDE.local.md",
+        "../../AGENTS.local.md",
     ]
 
 
@@ -266,7 +243,7 @@ def test_workspace_at_home_loads_home_only(tmp_path):
     context = create_repo_context(tmp_path)
     assert context.home_dir == tmp_path.resolve()
     assert "Home workspace guidance" in context.preload().instructions_text()
-    assert context.startup_summary() == ["Loaded repository instructions: AGENTS.md"]
+    assert context.instruction_files() == ["AGENTS.md"]
 
 
 def test_workspace_outside_home_still_loads_ancestors(tmp_path, monkeypatch):
@@ -311,7 +288,7 @@ def test_walk_up_deduplicates_contents_and_symlink_targets(tmp_path):
     (workspace / "AGENTS.md").write_text("Shared guidance")
     context = create_repo_context(workspace)
     assert context.preload().instructions_text().count("Shared guidance") == 1
-    assert context.startup_summary() == ["Loaded repository instructions: ../CLAUDE.md"]
+    assert context.instruction_files() == ["../CLAUDE.md"]
 
 
 def test_ancestor_instructions_refresh_between_runs_not_within_run(tmp_path):

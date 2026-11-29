@@ -213,22 +213,16 @@ class AutomaticRepoContext(RepoContext):
             pool.submit(asyncio.run, load()).result()
         return self
 
-    def startup_summary(self) -> list[str]:
-        """Name the loaded instruction files without displaying their bodies.
+    def instruction_files(self) -> list[str]:
+        """Label the loaded instruction files (for `/status`), never their bodies.
 
         The discovered asset inventory still reaches the model through
-        `get_instructions`; repeating it at startup duplicates the skill and
-        sub-agent lists the terminal already prints.
+        `get_instructions`; `/status` already lists skills separately.
         """
         if not self.autoload_instructions:
             return []
         files = self.preload()._context_files or []
-        if not files:
-            return []
-        labels = ", ".join(
-            context_file_label(file.path, self._cached_working_dir) for file in files
-        )
-        return [f"Loaded repository instructions: {labels}"]
+        return [context_file_label(file.path, self._cached_working_dir) for file in files]
 
 
 def create_repo_context(workspace: Path) -> AutomaticRepoContext:

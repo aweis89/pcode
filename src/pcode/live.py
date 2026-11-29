@@ -378,15 +378,15 @@ class AgentRuntime:
         track(self.agent.model)
         await refresh_context(self.agent.model)
 
-    def startup_context(self) -> list[str]:
-        """Report only repository context configured on this agent."""
+    def instruction_files(self) -> list[str]:
+        """Labels of the instruction files loaded by this agent's repo context."""
         from pcode.repo_context import AutomaticRepoContext
 
-        lines = []
+        labels = []
         for capability in self.agent.root_capability.capabilities:
             if isinstance(capability, AutomaticRepoContext):
-                lines.extend(capability.startup_summary())
-        return lines
+                labels.extend(capability.instruction_files())
+        return labels
 
     def _mcp_connect_failed(self, name: str, error: BaseException) -> None:
         """One server is down; the turn continues with every other tool."""
