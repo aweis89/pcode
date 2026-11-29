@@ -304,7 +304,7 @@ final class PCodeComposerEditorView: NSScrollView {
         textView.textContainer?.widthTracksTextView = true
         textView.minSize = NSSize(width: 0, height: 0)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.placeholder = "Message pcode…"
+        textView.placeholder = "Message pcode… (⇧↩ for newline)"
         textView.setAccessibilityLabel("Message")
         documentView = textView
         textView.postsFrameChangedNotifications = true
@@ -596,7 +596,7 @@ struct PCodeNativeSessionPaneContent: View {
                         isFocused: $isFocused)
                 } else {
                     let draft = session.textView?.string ?? ""
-                    Text(draft.isEmpty ? "Message pcode…" : draft)
+                    Text(draft.isEmpty ? "Message pcode… (⇧↩ for newline)" : draft)
                         .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                         .foregroundStyle(
                             draft.isEmpty
