@@ -703,4 +703,35 @@ struct PCodeComposerTests {
         #expect(PCodeBlankPane.identityDetail(branch: "wt", worktree: "wt") == "wt")
         #expect(PCodeBlankPane.identityDetail(branch: "fix/x", worktree: "wt") == "fix/x · wt")
     }
+
+    @Test func outgoingMarksSentDistinguishesNonInputCommands() {
+        let prompt = PCodeComposerSession.Outgoing.submit(text: "hi", mode: "steer")
+        let cmd = PCodeComposerSession.Outgoing.command("/status")
+        let picker = PCodeComposerSession.Outgoing.command("/model", marksSent: false)
+        #expect(prompt.marksSent)
+        #expect(cmd.marksSent)
+        #expect(!picker.marksSent)
+        #expect([picker].filter(\.marksSent).isEmpty)
+    }
+
+    @MainActor
+    @Test func transcriptHasItemsTransitionsAndResetsOnDetach() {
+        let controller = PCodeLiveTranscriptController()
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let documentView = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        controller.attach(sessionID: nil, hostID: nil, documentView: documentView)
+        #expect(!controller.hasItems)
+
+        let item = PCodeTranscriptItem(id: "p1", payload: .prompt(label: "You", text: "hello", isSide: false), spacingAfter: 10)
+        documentView.setItems([item], pinToBottom: true)
+        #expect(controller.hasItems)
+
+        documentView.setItems([], pinToBottom: true)
+        #expect(!controller.hasItems)
+
+        documentView.setItems([item], pinToBottom: true)
+        #expect(controller.hasItems)
+        controller.detach()
+        #expect(!controller.hasItems)
+    }
 }

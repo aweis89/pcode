@@ -22,6 +22,7 @@ extension EnvironmentValues {
 struct PCodeEmptyPaneView: View {
     @ObservedObject var workspace: PCodeWorkspace
     let pane: PCodeSessionPane
+    @ObservedObject var transcript: PCodeLiveTranscriptController
     let theme: PCodeTranscriptTheme
     @ObservedObject private var typography = PCodeTypography.shared
     @StateObject private var location: Location
@@ -32,9 +33,15 @@ struct PCodeEmptyPaneView: View {
     /// shortcuts bind them.
     static let keyHints = "/ commands  ·  @ files  ·  ⌘L model  ·  ⇧↩ newline"
 
-    init(workspace: PCodeWorkspace, pane: PCodeSessionPane, theme: PCodeTranscriptTheme) {
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane,
+        transcript: PCodeLiveTranscriptController,
+        theme: PCodeTranscriptTheme
+    ) {
         self.workspace = workspace
         self.pane = pane
+        self.transcript = transcript
         self.theme = theme
         // Read once, when the block first appears: a couple of small file reads.
         _location = StateObject(wrappedValue: Location(directory: pane.directory))
@@ -50,19 +57,22 @@ struct PCodeEmptyPaneView: View {
     }
 
     var body: some View {
-        let recents = PCodeBlankPane.recentSessions(
-            workspace.history,
-            project: workspace.projectPath(for: pane),
-            openIDs: workspace.openSessionIDs)
-        // Too short for all of it: the recent list goes first, then the whole block.
-        ViewThatFits(in: .vertical) {
-            column(recents: recents)
-            if !recents.isEmpty {
-                column(recents: [])
+        // Yield to the host error / reopen card if host startup failed.
+        if !transcript.connectionState.showsAction {
+            let recents = PCodeBlankPane.recentSessions(
+                workspace.history,
+                project: workspace.projectPath(for: pane),
+                openIDs: workspace.openSessionIDs)
+            // Too short for all of it: the recent list goes first, then the whole block.
+            ViewThatFits(in: .vertical) {
+                column(recents: recents)
+                if !recents.isEmpty {
+                    column(recents: [])
+                }
+                Color.clear.frame(width: 0, height: 0)
             }
-            Color.clear.frame(width: 0, height: 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: Pieces

@@ -609,11 +609,14 @@ struct PCodeSidebarTests {
     @Test func newSessionReusesTheBlankPaneInTheSameDirectory() {
         let candidates = [
             PCodeBlankPane.Candidate(directory: "/tmp/a", isBlank: false),
-            PCodeBlankPane.Candidate(directory: "/tmp/b", isBlank: true),
+            PCodeBlankPane.Candidate(directory: "/tmp/b", isBlank: true, hasDraft: true),
             PCodeBlankPane.Candidate(directory: "/tmp/a/", isBlank: true),
         ]
         #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/a") == 2)
         #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/b") == 1)
+        // `/new PROMPT` (`allowDraft: false`) never hijacks a blank pane holding a draft.
+        #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/b", allowDraft: false) == nil)
+        #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/a", allowDraft: false) == 2)
         // A pane that has had something sent from it is a session: never reused.
         #expect(PCodeBlankPane.reusableIndex(in: Array(candidates.prefix(1)), directory: "/tmp/a") == nil)
         #expect(PCodeBlankPane.reusableIndex(in: candidates, directory: "/tmp/c") == nil)
@@ -623,6 +626,7 @@ struct PCodeSidebarTests {
     @Test func onlyAnUntouchedBlankPaneIsDiscardedOnDeselect() {
         #expect(PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: false, restarting: false))
         #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: true, restarting: false))
+        #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: false, hasShell: true, restarting: false))
         #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: false, hasDraft: false, restarting: false))
         #expect(!PCodeBlankPane.shouldDiscardOnDeselect(isBlank: true, hasDraft: false, restarting: true))
     }

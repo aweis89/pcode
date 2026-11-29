@@ -63,7 +63,15 @@ final class PCodeComposerSession: ObservableObject {
     /// Sent before the host attached, delivered in order once it has.
     enum Outgoing: Equatable {
         case submit(text: String, mode: String)
-        case command(String)
+        case command(String, marksSent: Bool = true)
+
+        /// Whether this queued item counts as user input that ends a blank pane.
+        var marksSent: Bool {
+            switch self {
+            case .submit: return true
+            case .command(_, let marksSent): return marksSent
+            }
+        }
     }
 
     @Published private(set) var connection: Connection = .starting {
@@ -87,6 +95,10 @@ final class PCodeComposerSession: ObservableObject {
     /// The user has sent something from this composer: a prompt, a `!command`, or a
     /// command queued before the host attached (`PCodeBlankPane`). Never reset.
     @Published private(set) var hasSentInput = false
+    /// True while `perform(.submit)` / `perform(.interruptSubmit)` is running `submit(text)`
+    /// before `clearDraft()`, so synchronous pane switches (e.g. `/attach`) don't treat
+    /// the command being executed as an unsent draft.
+    private(set) var isSubmitting = false
     /// The draft's first line, for a blank pane's sidebar row. Its own object, so typing
     /// redraws only that row rather than everything observing this session.
     let draftTitle = PCodeComposerDraftTitle()
@@ -566,7 +578,7 @@ final class PCodeComposerSession: ObservableObject {
             client.notify("submit", [text, mode])
             // Set now so Ctrl+C right after Enter cancels it rather than clearing the draft.
             markBusyOptimistically()
-        case .command(let text):
+        case .command(let text, _):
             client.notify("command", [text, NSNull()])
         }
     }
@@ -744,12 +756,12 @@ final class PCodeComposerSession: ObservableObject {
         return !command.isEmpty && !command.hasPrefix("!")
     }
 
-    /// `marksSent`: whether this counts as the user sending something (`hasSentInput`).
-    /// A prompt always does; a command only if it waits for the host, since one sent
-    /// to an attached host shows its effect (a turn, transcript rows) on its own.
-    private func send(_ item: Outgoing, marksSent: Bool = true) {
+    /// A prompt always ends a blank pane (`hasSentInput`); a command only if it has
+    /// `marksSent` and waits for the host, since one sent to an attached host shows
+    /// its effect (a turn, transcript rows) on its own.
+    private func send(_ item: Outgoing) {
         let attached = client != nil && connection == .attached
-        if marksSent, !hasSentInput {
+        if item.marksSent, !hasSentInput {
             switch item {
             case .submit: hasSentInput = true
             case .command: if !attached { hasSentInput = true }
@@ -815,7 +827,7 @@ final class PCodeComposerSession: ObservableObject {
     func openModelPicker() {
         guard modelPicker == nil else { return }
         // Opening a picker sends nothing the user wrote: a blank pane stays blank.
-        send(.command("/model"), marksSent: false)
+        send(.command("/model", marksSent: false))
     }
 
     /// Refresh coarse draft indicators only when their values actually change.
@@ -908,16 +920,24 @@ final class PCodeComposerSession: ObservableObject {
                 return true
             }
             let text = textView.string
-            if submit(text) {
+            isSubmitting = true
+            let sent = submit(text)
+            isSubmitting = false
+            if sent {
                 history.send(text)
                 clearDraft()
             }
             return true
         case .interruptSubmit:
             let text = textView.string
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, submit(text, interrupt: true) {
-                history.send(text)
-                clearDraft()
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                isSubmitting = true
+                let sent = submit(text, interrupt: true)
+                isSubmitting = false
+                if sent {
+                    history.send(text)
+                    clearDraft()
+                }
             }
             return true
         case .clearOrCancel:

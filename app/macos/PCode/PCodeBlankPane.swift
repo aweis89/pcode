@@ -61,22 +61,28 @@ enum PCodeBlankPane {
     }
 
     /// Whether leaving a pane (selection moving elsewhere) should close it quietly:
-    /// a blank pane with no draft, unless the app is quitting to restart.
-    static func shouldDiscardOnDeselect(isBlank: Bool, hasDraft: Bool, restarting: Bool) -> Bool {
-        isBlank && !hasDraft && !restarting
+    /// a blank pane with no draft and no live bottom shell, unless the app is quitting to restart.
+    static func shouldDiscardOnDeselect(
+        isBlank: Bool, hasDraft: Bool, hasShell: Bool = false, restarting: Bool
+    ) -> Bool {
+        isBlank && !hasDraft && !hasShell && !restarting
     }
 
     /// One open pane, as `reusableIndex` sees it.
     struct Candidate: Equatable {
         var directory: String
         var isBlank: Bool
+        var hasDraft = false
     }
 
     /// The pane a new session in `directory` should reuse: the first blank one opened
-    /// in that same directory (paths compared normalized), if any.
-    static func reusableIndex(in candidates: [Candidate], directory: String) -> Int? {
+    /// in that same directory (paths compared normalized), if any. When `allowDraft` is
+    /// false (e.g. `/new PROMPT`), a blank pane holding an unsent draft is left alone.
+    static func reusableIndex(in candidates: [Candidate], directory: String, allowDraft: Bool = true) -> Int? {
         let target = PCodeWorkspace.normalizePath(directory)
-        return candidates.firstIndex { $0.isBlank && PCodeWorkspace.normalizePath($0.directory) == target }
+        return candidates.firstIndex {
+            $0.isBlank && (allowDraft || !$0.hasDraft) && PCodeWorkspace.normalizePath($0.directory) == target
+        }
     }
 
     /// How many recent sessions the empty-pane block lists.

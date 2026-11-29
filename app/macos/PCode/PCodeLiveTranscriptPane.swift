@@ -155,6 +155,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
             guard let self, let documentView, self.documentView === documentView else { return }
             if self.hasItems != hasItems { self.hasItems = hasItems }
         }
+        if self.hasItems != documentView.reportedHasItems {
+            self.hasItems = documentView.reportedHasItems
+        }
         self.attachedSessionID = normalizedSession
         self.attachedHostID = normalizedHost
         documentView.paceMode = paceMode
@@ -211,7 +214,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
         isHydratingInspectorFromJournal = false
         bufferedInspectorLiveEvents.removeAll()
         reducer = nil
+        documentView?.onHasItemsChange = nil
         documentView = nil
+        if hasItems { hasItems = false }
         attachedSessionID = nil
         attachedHostID = nil
         resetSessionState(sessionID: "")

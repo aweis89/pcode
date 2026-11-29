@@ -1000,8 +1000,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         self.init(surface: surface, composer: nil, directory: directory, projectPath: projectPath, sessionID: sessionID)
     }
 
-    convenience init(composer: PCodeComposerSession, directory: String, projectPath: String? = nil, sessionID: String?) {
-        self.init(surface: nil, composer: composer, directory: directory, projectPath: projectPath, sessionID: sessionID)
+    convenience init(
+        composer: PCodeComposerSession,
+        directory: String,
+        projectPath: String? = nil,
+        sessionID: String?,
+        restoringHost: Bool = false
+    ) {
+        self.init(
+            surface: nil, composer: composer, directory: directory,
+            projectPath: projectPath, sessionID: sessionID, restoringHost: restoringHost)
     }
 
     private init(
@@ -1009,14 +1017,15 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         composer: PCodeComposerSession?,
         directory: String,
         projectPath: String?,
-        sessionID: String?
+        sessionID: String?,
+        restoringHost: Bool = false
     ) {
         self.surface = surface
         self.composer = composer
         surface?.pcodeIsSessionPane = true
         self.directory = directory
         self.projectPath = PCodeWorkspace.normalizePath(projectPath ?? directory)
-        self.resuming = sessionID != nil
+        self.resuming = sessionID != nil || restoringHost
         self.sessionID = sessionID
         let inspectorBundle = MainActor.assumeIsolated {
             (
@@ -1088,7 +1097,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         isBlank = PCodeBlankPane.isBlank(inputs)
         guard isBlank else { return }
         let composerInputs = composer.$hasSentInput
-            .combineLatest(composer.$outbox.map(\.count), composer.$state)
+            .combineLatest(composer.$outbox.map { $0.filter(\.marksSent).count }, composer.$state)
         blankSubscription = composerInputs
             .combineLatest($sessionID.map { $0 != nil }, composer.transcript.$hasItems)
             .map { composerPart, hasSessionID, hasItems -> PCodeBlankPane.Inputs in
@@ -1114,7 +1123,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     /// Whether the composer holds unsent text (a pasted image is named in it).
     var hasDraft: Bool {
-        PCodeBlankPane.hasDraft(composer?.textView?.string ?? "")
+        !(composer?.isSubmitting ?? false) && PCodeBlankPane.hasDraft(composer?.textView?.string ?? "")
     }
 
     private func observeSurface(_ surface: Ghostty.SurfaceView) {
@@ -1383,6 +1392,7 @@ struct PCodeProjectGroup: Identifiable {
     /// Recent saved sessions in the folder beyond `recentSessions` ("Show more…").
     let remainingRecentCount: Int
     let starredSessionIDs: Set<String>
+    let draftPaneIDs: Set<UUID>
 
     init(
         path: String,
@@ -1392,7 +1402,8 @@ struct PCodeProjectGroup: Identifiable {
         hostedSessions: [PCodeHostedSession] = [],
         recentSessions: [PCodeSessionInfo],
         remainingRecentCount: Int = 0,
-        starredSessionIDs: Set<String> = []
+        starredSessionIDs: Set<String> = [],
+        draftPaneIDs: Set<UUID>? = nil
     ) {
         self.path = path
         self.openPanes = openPanes
@@ -1402,6 +1413,7 @@ struct PCodeProjectGroup: Identifiable {
         self.recentSessions = recentSessions
         self.remainingRecentCount = remainingRecentCount
         self.starredSessionIDs = starredSessionIDs
+        self.draftPaneIDs = draftPaneIDs ?? Set(openPanes.filter(\.isBlank).map(\.id))
     }
 
     /// Every recent saved session in the folder, shown or not.
@@ -1425,17 +1437,22 @@ struct PCodeProjectGroup: Identifiable {
         openPanes.filter { pane in pane.sessionID.map(starredSessionIDs.contains) != true }
     }
 
+    private func isDraftRow(_ row: PCodeOpenRow) -> Bool {
+        if case .pane(let pane) = row { return draftPaneIDs.contains(pane.id) }
+        return false
+    }
+
     var starredOpenRows: [PCodeOpenRow] {
-        openRows.filter { $0.sessionID.map(starredSessionIDs.contains) == true }
+        openRows.filter { !isDraftRow($0) && $0.sessionID.map(starredSessionIDs.contains) == true }
     }
 
     var unstarredOpenRows: [PCodeOpenRow] {
-        openRows.filter { !$0.isDraft && $0.sessionID.map(starredSessionIDs.contains) != true }
+        openRows.filter { !isDraftRow($0) && $0.sessionID.map(starredSessionIDs.contains) != true }
     }
 
     /// Blank panes' rows, listed first in the folder.
     var draftOpenRows: [PCodeOpenRow] {
-        openRows.filter(\.isDraft)
+        openRows.filter(isDraftRow)
     }
 
     var starredHostedSessions: [PCodeHostedSession] {
@@ -2681,7 +2698,8 @@ final class PCodeWorkspace: ObservableObject {
                 hostedSessions: sortedHosted,
                 recentSessions: sortedRecent,
                 remainingRecentCount: showsUnstarred ? remainingRecentCounts[path] ?? 0 : 0,
-                starredSessionIDs: starredSessionIDs)
+                starredSessionIDs: starredSessionIDs,
+                draftPaneIDs: Set(sortedOpen.filter(isBlankPane).map(\.id)))
         }
     }
 
@@ -2770,7 +2788,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// ⌘N: new session in the current session's project, or open the picker if none is open.
-    func newSession(directory: String? = nil) {
+    func newSession(directory: String? = nil, reuseDraft: Bool = true) {
         let dir: String
         if let directory {
             dir = Self.normalizePath(directory)
@@ -2784,8 +2802,10 @@ final class PCodeWorkspace: ObservableObject {
         collapsedFolders.remove(dir)
         showingDirectoryPicker = false
         // One blank pane per directory: show the one already waiting instead of stacking another.
-        let candidates = panes.map { PCodeBlankPane.Candidate(directory: $0.directory, isBlank: $0.isBlank) }
-        if let index = PCodeBlankPane.reusableIndex(in: candidates, directory: dir) {
+        let candidates = panes.map {
+            PCodeBlankPane.Candidate(directory: $0.directory, isBlank: $0.isBlank, hasDraft: $0.hasDraft)
+        }
+        if let index = PCodeBlankPane.reusableIndex(in: candidates, directory: dir, allowDraft: reuseDraft) {
             select(panes[index])
             return
         }
@@ -3378,7 +3398,10 @@ final class PCodeWorkspace: ObservableObject {
         // removed first is no longer `selectedPane` when it selects the next one.
         if let previous, previous !== pane,
            PCodeBlankPane.shouldDiscardOnDeselect(
-               isBlank: previous.isBlank, hasDraft: previous.hasDraft, restarting: restarting) {
+               isBlank: previous.isBlank,
+               hasDraft: previous.hasDraft,
+               hasShell: previous.shell != nil,
+               restarting: restarting) {
             close(previous)
         }
         if isViewed(pane) { markSeen(pane) }
@@ -3745,7 +3768,9 @@ final class PCodeWorkspace: ObservableObject {
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
             existingHostID: existingHostID)
-        let pane = PCodeSessionPane(composer: session, directory: directory, projectPath: projectPath, sessionID: sessionID)
+        let pane = PCodeSessionPane(
+            composer: session, directory: directory, projectPath: projectPath,
+            sessionID: sessionID, restoringHost: existingHostID != nil)
         pane.launchHostID = launchHostID
         session.onSessionReported = { [weak self, weak pane] sessionID, hostID in
             guard let self, let pane else { return }

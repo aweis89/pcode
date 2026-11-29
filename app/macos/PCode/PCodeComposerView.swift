@@ -518,7 +518,8 @@ struct PCodeNativeSessionPaneContent: View {
                         // An empty state, not transcript content: it fades as the pane
                         // stops being blank and never scrolls into history.
                         if interactive, pane.isBlank, let workspace {
-                            PCodeEmptyPaneView(workspace: workspace, pane: pane, theme: theme)
+                            PCodeEmptyPaneView(
+                                workspace: workspace, pane: pane, transcript: session.transcript, theme: theme)
                                 .transition(.opacity)
                         }
                     }
