@@ -293,6 +293,7 @@ struct PCodeUsagePopoverView: View {
 
     private func providerSection(_ provider: String) -> some View {
         let isActive = provider == activeProvider
+        let isHidden = usageStore.isHidden(provider)
         let isLoading = usageStore.loadingProviders.contains(provider)
         let usage = usageStore.usageByProvider[provider]
         let error = usageStore.errorByProvider[provider]
@@ -301,7 +302,7 @@ struct PCodeUsagePopoverView: View {
             HStack(spacing: 6) {
                 Text(PCodeUsageStore.displayName(for: provider))
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(isHidden ? .secondary : .primary)
 
                 if isActive {
                     Text("Active")
@@ -322,6 +323,19 @@ struct PCodeUsagePopoverView: View {
                         .controlSize(.mini)
                         .scaleEffect(0.75)
                 }
+
+                Button {
+                    usageStore.toggleHidden(provider)
+                } label: {
+                    Image(systemName: isHidden ? "eye.slash" : "eye")
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(isHidden ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.85))
+                        .frame(width: 20, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isHidden ? "Show in titlebar" : "Hide from titlebar")
+                .accessibilityLabel(isHidden ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar" : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar")
             }
 
             if let usage {

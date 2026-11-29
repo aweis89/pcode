@@ -417,6 +417,62 @@ struct PCodeHostStateTests {
         #expect(PCodeUsageStyle.relativeUpdatedText(from: t0, now: t0.addingTimeInterval(180)) == "Updated 3m ago")
     }
 
+    @Test @MainActor func usageStoreEvictsOnLogoutAndHonorsHiddenProviders() throws {
+        let suiteName = "PCodeUsageStoreHideTest.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var fetches: [String] = []
+        var codexError: String?
+        let store = PCodeUsageStore(
+            ttl: 180,
+            failureBackoff: 120,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache"
+        ) { provider, _, done in
+            fetches.append(provider)
+            if provider == "openai-codex", let codexError {
+                done(.failure(codexError))
+                return
+            }
+            done(.success(PCodeProviderUsage(
+                provider: provider,
+                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 25)],
+                groups: nil)))
+        }
+        let t0 = Date(timeIntervalSince1970: 10_000)
+        store.refreshIfNeeded(forModel: "openai-codex:gpt-5.4", directory: "/tmp", now: t0)
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
+        #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0) == ["claude", "openai-codex"])
+
+        // Transient timeout keeps cached usage intact.
+        codexError = "Timed out"
+        store.refreshRecentIfNeeded(activeModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(200))
+        #expect(store.windows(forProvider: "openai-codex").map(\.usedPercent) == [25])
+        #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0.addingTimeInterval(200)) == ["claude", "openai-codex"])
+
+        // Logged-out error evicts cached usage and recency so it leaves the titlebar immediately.
+        codexError = "No Codex login; run /login openai-codex."
+        store.refreshRecentIfNeeded(activeModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(400))
+        #expect(store.windows(forProvider: "openai-codex").isEmpty)
+        #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0.addingTimeInterval(400)) == ["claude"])
+        #expect(store.errorByProvider["openai-codex"] == codexError)
+
+        // Hiding a provider excludes it from titlebar and skips background polling, and persists.
+        store.toggleHidden("claude")
+        #expect(store.isHidden("claude"))
+        #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0.addingTimeInterval(400)).isEmpty)
+        let fetchCountBefore = fetches.count
+        store.refreshRecentIfNeeded(activeModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(700))
+        #expect(fetches.count == fetchCountBefore)
+
+        let reloaded = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloaded.isHidden("claude"))
+        #expect(reloaded.windows(forProvider: "openai-codex").isEmpty)
+    }
+
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
         let json = """
         {"busy":true,"phase":"Thinking","send_mode":"steering","send_mode_once":true,"starting":false,"steering_pending":1,"queued":2,"jobs":0,"btw_running":0,"btw_ready":1,"cache_note":""}

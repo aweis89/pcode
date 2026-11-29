@@ -141,6 +141,7 @@ final class PCodeUsageStore: ObservableObject {
         var lastUpdatedByProvider: [String: Date]
         var lastUsedByProvider: [String: Date]
         var lastModelByProvider: [String: String]
+        var hiddenProviders: Set<String>?
     }
 
     @Published private(set) var usageByProvider: [String: PCodeProviderUsage] = [:]
@@ -148,6 +149,7 @@ final class PCodeUsageStore: ObservableObject {
     @Published private(set) var errorByProvider: [String: String] = [:]
     @Published private(set) var lastUpdatedByProvider: [String: Date] = [:]
     @Published private(set) var lastUsedByProvider: [String: Date] = [:]
+    @Published private(set) var hiddenProviders: Set<String> = []
 
     static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity"]
     static let supportedProviders: Set<String> = Set(orderedProviders)
@@ -222,15 +224,49 @@ final class PCodeUsageStore: ObservableObject {
         saveCache()
     }
 
-    /// Providers to display in the titlebar: the active pane's provider first (if supported),
-    /// followed by any other provider used within `recentWindowSeconds` in canonical order.
+    func isHidden(_ provider: String) -> Bool {
+        hiddenProviders.contains(provider)
+    }
+
+    func toggleHidden(_ provider: String) {
+        guard Self.supportedProviders.contains(provider) else { return }
+        if hiddenProviders.contains(provider) {
+            hiddenProviders.remove(provider)
+        } else {
+            hiddenProviders.insert(provider)
+        }
+        saveCache()
+    }
+
+    /// True when a CLI usage error indicates the provider is logged out rather than
+    /// a transient network/timeout error.
+    static func isLoggedOutError(_ message: String?) -> Bool {
+        guard let raw = message?.lowercased(), !raw.isEmpty else { return false }
+        if raw.contains("not logged in")
+            || raw.contains("/login")
+            || raw.contains("log in")
+            || raw.contains("unauthorized")
+            || raw.contains("http 401")
+            || raw.contains("authentication required")
+        {
+            return true
+        }
+        if raw.contains("no ") && raw.contains(" login") {
+            return true
+        }
+        return false
+    }
+
+    /// Providers to display in the titlebar: the active pane's provider first (if supported
+    /// and not hidden), followed by any other non-hidden provider used within `recentWindowSeconds`
+    /// in canonical order.
     func recentProviders(activeModel: String, now: Date = Date()) -> [String] {
         var result: [String] = []
         let activeProvider = Self.provider(forModel: activeModel)
-        if let activeProvider {
+        if let activeProvider, !hiddenProviders.contains(activeProvider) {
             result.append(activeProvider)
         }
-        for provider in Self.orderedProviders where provider != activeProvider {
+        for provider in Self.orderedProviders where provider != activeProvider && !hiddenProviders.contains(provider) {
             if let lastUsed = lastUsedByProvider[provider],
                now.timeIntervalSince(lastUsed) <= recentWindowSeconds {
                 result.append(provider)
@@ -348,6 +384,13 @@ final class PCodeUsageStore: ObservableObject {
                     self.errorByProvider.removeValue(forKey: provider)
                     self.saveCache()
                 case .failure(let message):
+                    if Self.isLoggedOutError(message) {
+                        self.usageByProvider.removeValue(forKey: provider)
+                        self.lastUpdatedByProvider.removeValue(forKey: provider)
+                        self.lastUsedByProvider.removeValue(forKey: provider)
+                        self.lastModelByProvider.removeValue(forKey: provider)
+                        self.saveCache()
+                    }
                     if let message, !message.isEmpty {
                         self.errorByProvider[provider] = message
                     } else if self.usageByProvider[provider] == nil {
@@ -374,6 +417,7 @@ final class PCodeUsageStore: ObservableObject {
         lastUpdatedByProvider = decoded.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) }
         lastUsedByProvider = decoded.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) }
         lastModelByProvider = decoded.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) }
+        hiddenProviders = (decoded.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) }
     }
 
     private func saveCache() {
@@ -382,7 +426,8 @@ final class PCodeUsageStore: ObservableObject {
             usageByProvider: usageByProvider,
             lastUpdatedByProvider: lastUpdatedByProvider,
             lastUsedByProvider: lastUsedByProvider,
-            lastModelByProvider: lastModelByProvider)
+            lastModelByProvider: lastModelByProvider,
+            hiddenProviders: hiddenProviders)
         if let data = try? JSONEncoder().encode(payload) {
             defaults.set(data, forKey: cacheKey)
         }
