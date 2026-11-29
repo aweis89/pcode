@@ -20,6 +20,10 @@ struct PCodeComposerStatus: Equatable, Decodable {
 
     var hasDraft: Bool { draft == true }
 
+    /// The one sign of pcode starting a native pane shows: a sent message's phase while
+    /// it waits for the session to come up.
+    static let startupPhase = "Starting"
+
     private enum CodingKeys: String, CodingKey {
         case busy
         case phase

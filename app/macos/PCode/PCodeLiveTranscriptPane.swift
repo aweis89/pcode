@@ -10,8 +10,8 @@ import SwiftUI
 /// Connects via `PCodeHostSocketClient` (`observe_transcript` v1) to the session's
 /// background host (`pcode --host`), preloading settled `transcript.jsonl` history
 /// while a resumed session's host boots and publishing `ConnectionState` so the
-/// pane can show native startup, error and host-stopped cards instead of tailing
-/// the journal.
+/// pane can show native error cards (and, in terminal panes, startup and
+/// host-stopped ones) instead of tailing the journal.
 /// A prompt the native composer showed before the host echoed it.
 struct PCodeLocalPrompt: Equatable {
     let id: String
@@ -100,7 +100,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     private var waitStartedAt: Date?
     private var waitingAfterStop = false
     /// Prompts the native composer sent before its host attached (`showLocalPrompt`).
-    private var localPrompts: [PCodeLocalPrompt] = []
+    @Published private var localPrompts: [PCodeLocalPrompt] = []
     private var localPromptCounter = 0
 
     init(
@@ -234,6 +234,22 @@ final class PCodeLiveTranscriptController: ObservableObject {
         guard let documentView else { return }
         documentView.upsertItem(Self.localPromptItem(entry), reveal: true)
         documentView.scrollToBottomAndPin()
+    }
+
+    /// The host's pending messages, less those a stand-in row already shows: one sent
+    /// while the session was starting is in the conversation, not waiting beside it.
+    var visiblePendingPrompts: [PCodePendingPrompt] {
+        Self.pending(sessionState.pendingPrompts, shownAs: localPrompts)
+    }
+
+    /// `pending` without one entry per sent stand-in with its text (each covers one).
+    static func pending(_ pending: [PCodePendingPrompt], shownAs prompts: [PCodeLocalPrompt]) -> [PCodePendingPrompt] {
+        var shown = prompts.filter(\.sent).map(\.text)
+        return pending.filter { prompt in
+            guard let index = shown.firstIndex(of: prompt.text) else { return true }
+            shown.remove(at: index)
+            return false
+        }
     }
 
     /// The composer sent every waiting prompt to the host: from now on an echo may answer them.
@@ -1055,8 +1071,18 @@ struct PCodeMainWindowTranscriptView: View {
     }
     @State private var pendingOverlayHeight: CGFloat = 0
 
+    /// A native pane says nothing while its host starts, restarts or reconnects: sent
+    /// messages wait in the composer, whose strip is the one sign of it. Only a failure,
+    /// which needs the user, shows.
+    private var showsConnectionCard: Bool {
+        let state = controller.connectionState
+        if state == .connected { return false }
+        if nativePane != nil { return state.showsAction }
+        return !(booting && state == .starting)
+    }
+
     private var pendingScrollPadding: CGFloat {
-        controller.sessionState.pendingPrompts.isEmpty
+        controller.visiblePendingPrompts.isEmpty
             ? 0
             : (pendingOverlayHeight > 0 ? pendingOverlayHeight + 10 : 0)
     }
@@ -1106,9 +1132,9 @@ struct PCodeMainWindowTranscriptView: View {
             }
 
             VStack(spacing: 8) {
-                if !controller.sessionState.pendingPrompts.isEmpty {
+                if !controller.visiblePendingPrompts.isEmpty {
                     PCodePendingPromptsOverlay(
-                        prompts: controller.sessionState.pendingPrompts,
+                        prompts: controller.visiblePendingPrompts,
                         theme: transcriptTheme,
                         typography: typography)
                         .background(
@@ -1123,7 +1149,7 @@ struct PCodeMainWindowTranscriptView: View {
                         .allowsHitTesting(false)
                 }
 
-                if controller.connectionState != .connected && !(booting && controller.connectionState == .starting) {
+                if showsConnectionCard {
                     PCodeHostConnectionCard(
                         state: controller.connectionState,
                         onReopen: { controller.reopenHost() })
@@ -1135,8 +1161,8 @@ struct PCodeMainWindowTranscriptView: View {
             .padding(.bottom, max(12, bottomContentInset + 10))
         }
         .animation(.easeOut(duration: 0.15), value: controller.connectionState)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: controller.sessionState.pendingPrompts)
-        .onChange(of: controller.sessionState.pendingPrompts.isEmpty) { _, isEmpty in
+        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: controller.visiblePendingPrompts)
+        .onChange(of: controller.visiblePendingPrompts.isEmpty) { _, isEmpty in
             if isEmpty { pendingOverlayHeight = 0 }
         }
         .background(ghostty.config.backgroundColor)
@@ -1287,8 +1313,8 @@ private struct PCodePendingPromptBubble: View {
     }
 }
 
-/// Native status card shown in the transcript pane while a session host is starting,
-/// relaunching, has stopped and is waiting to reconnect (e.g. across `/restart`), or failed.
+/// Native status card shown in the transcript pane when a session host failed and, in
+/// terminal panes only, while it is starting, relaunching or waiting to reconnect.
 struct PCodeHostConnectionCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let state: PCodeLiveTranscriptController.ConnectionState
