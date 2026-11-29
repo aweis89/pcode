@@ -339,6 +339,7 @@ def _delegation(
     nested: bool = False,
     depth: int = 0,
     models: dict | None = None,
+    suggested_models: Sequence[str] | None = None,
 ) -> WorkspaceSubAgents:
     """The `delegate_task` tool: the worker beside extension sub-agents."""
 
@@ -386,6 +387,7 @@ def _delegation(
         agent_folders=None,
         # Unavailable names are left out here and reported by /subagents.
         models=models if models is not None else subagent_menu(subagent_models())[0],
+        suggested_models=suggested_models,
         event_stream_handler=stream_child_activity,
         # One child's crash (a dropped connection past its retries, a bug in a
         # tool) comes back to the parent as a retryable failure. Propagating it
@@ -458,6 +460,9 @@ def create_coder(
         return CombinedCapability(worker_capabilities)
 
     models = subagent_menu(subagent_models())[0]
+    from pcode.models import offered_models
+
+    suggested_models = () if models else tuple(offered_models())
     # Build the worker chain bottom-up: leaf workers at the depth limit have no
     # delegation, while shallower workers can delegate (e.g. a work sub-agent
     # spinning up a review sub-agent) up to `MAX_DELEGATION_DEPTH - 1` levels deep.
@@ -476,6 +481,7 @@ def create_coder(
                 nested=True,
                 depth=level,
                 models=models,
+                suggested_models=suggested_models,
             ),
             BackgroundDelegation(),
         ]
@@ -497,6 +503,7 @@ def create_coder(
             nested=delegation_depth > 0,
             depth=delegation_depth,
             models=models,
+            suggested_models=suggested_models,
         )
     )
     # Steering mid-delegation reaches the parent; the child keeps working.
