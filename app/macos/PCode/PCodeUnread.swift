@@ -243,7 +243,7 @@ struct PCodeUnreadFilterToggle: View {
                     .font(.system(size: 11, weight: .medium))
                 PCodeUnreadCountPill(count: count, prominent: isOn)
             }
-            .foregroundStyle(isOn ? Color.white : (enabled ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.6)))
+            .foregroundStyle(isOn ? Color.white : (enabled ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.85)))
             .padding(.leading, 7)
             .padding(.trailing, count > 0 ? 4 : 8)
             .frame(height: 22)
@@ -251,7 +251,13 @@ struct PCodeUnreadFilterToggle: View {
                 Capsule().fill(
                     isOn
                         ? Color.accentColor
-                        : Color.primary.opacity(hovering && enabled ? 0.10 : 0.06))
+                        : Color.primary.opacity(hovering && enabled ? 0.12 : 0.07))
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    Color.primary.opacity(isOn ? 0 : 0.08),
+                    lineWidth: 0.5
+                )
             )
             .contentShape(Capsule())
         }

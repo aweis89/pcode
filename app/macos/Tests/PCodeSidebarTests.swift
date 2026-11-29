@@ -321,7 +321,7 @@ struct PCodeSidebarTests {
         #expect(group.starredOpenRows.map(\.sessionID) == ["old"])
         #expect(group.recentSessions.map(\.id) == ["recent"])
         #expect(group.activity == .idle)
-        #expect(group.hasUnseen(["new"]))
+        #expect(group.unreadCount(["new"]) == 1)
     }
 
     private func composer(jobs: Int = 0, btwReady: Int = 0, draft: Bool? = false) throws -> PCodeComposerStatus {
@@ -457,8 +457,8 @@ struct PCodeSidebarTests {
 
         let workingGroup = PCodeProjectGroup(path: "/tmp/proj", openPanes: [], hostedSessions: [working], recentSessions: [])
         #expect(workingGroup.activity == .running)
-        #expect(!workingGroup.hasUnseen([]))
-        #expect(workingGroup.hasUnseen(["s1"]))
+        #expect(workingGroup.unreadCount([]) == 0)
+        #expect(workingGroup.unreadCount(["s1"]) == 1)
 
         let failedHost = PCodeHostStatus(
             hostID: "h1", pid: 42, sessionID: "s1", state: "idle",
@@ -470,7 +470,9 @@ struct PCodeSidebarTests {
 
         let failedGroup = PCodeProjectGroup(path: "/tmp/proj", openPanes: [], hostedSessions: [failed], recentSessions: [])
         #expect(failedGroup.activity == .failed)
-        #expect(failedGroup.hasUnseen([]))
+        // Hosted unread state is tracked via workspace unseenIDs (so Mark as Read can dismiss it).
+        #expect(failedGroup.unreadCount([]) == 0)
+        #expect(failedGroup.unreadCount(["s1"]) == 1)
 
         let startingHost = PCodeHostStatus(
             hostID: "h1", pid: 42, sessionID: "s1", state: "starting",
@@ -578,7 +580,7 @@ struct PCodeSidebarTests {
         // Folder status flags surface running, failed, and unseen simultaneously.
         #expect(groups[0].hasRunning)
         #expect(groups[0].hasFailed)
-        #expect(groups[0].hasUnseen([]))
+        #expect(groups[0].unreadCount(["hosted-starred"]) == 1)
         // Hidden folder stays visible because it contains a starred session.
         #expect(groups[1].starredRecentSessions.map(\.id) == ["hidden-starred"])
     }
