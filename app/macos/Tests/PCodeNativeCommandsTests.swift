@@ -26,7 +26,7 @@ struct PCodeNativeCommandsTests {
     }
 
     @Test func sessionCommandsGoToTheHost() {
-        for line in ["/model", "/compact now", "/btw what?", "/new", "/new   ", "hello", "", "/unknown"] {
+        for line in ["/model", "/compact now", "/btw what?", "/new", "/new   ", "/usage claude", "/usage all", "hello", "", "/unknown"] {
             #expect(PCodeNativeCommands.route(for: line) == nil, "\(line)")
         }
     }
@@ -36,6 +36,7 @@ struct PCodeNativeCommandsTests {
             ("/help", .help),
             ("/commands", .help),
             ("/status", .sessionInfo),
+            ("/usage", .action(.usage)),
             ("/links", .links),
             ("/copy", .copy),
             ("/quit", .action(.closePane)),

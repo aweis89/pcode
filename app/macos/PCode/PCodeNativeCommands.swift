@@ -31,6 +31,8 @@ enum PCodeNativeCommands {
         case restartHost
         /// The `/btw` drawer on the latest side thread (`read_asides`).
         case btw
+        /// The native Plan Usage popover (`/usage`).
+        case usage
     }
 
     /// Where a terminal command goes.
@@ -119,6 +121,10 @@ enum PCodeNativeCommands {
             return .unsupported("A native pane's host runs as long as the pane: switch panes to leave it running, or close it to stop it.")
         case "/status":
             return argument.isEmpty ? .sessionInfo : .usage("Usage: /status")
+        case "/usage":
+            // Bare `/usage` opens the native Plan Usage popover; explicit provider args
+            // pass through to the host for transcript output.
+            return argument.isEmpty ? .action(.usage) : nil
         case "/tools":
             switch argument {
             case "edits": return .action(.inspector(.changes))
