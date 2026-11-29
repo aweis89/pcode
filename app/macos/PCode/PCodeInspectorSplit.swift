@@ -399,11 +399,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             },
             openInEditor: { path, line in
                 let resolved = Self.resolvePath(path, relativeTo: directory)
-                // Markdown stays in the built-in editor: with no GUI editor configured the
-                // system handler would hand it to whatever owns `.md` (often a notes app).
-                if PCodeOpenFileBuffer.isMarkdownPath(resolved),
+                if PCodeExternalEditor.prefersBuiltInEditor(atPath: resolved),
                    PCodeExternalEditor.canOpenInInspectorFiles(atPath: resolved)
                 {
+                    pane.filesStore.markdownReaderMode = false
                     pane.openFileInInspector(path: resolved, line: line, endLine: line)
                     return
                 }

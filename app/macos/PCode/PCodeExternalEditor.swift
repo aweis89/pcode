@@ -474,6 +474,15 @@ enum PCodeExternalEditor {
         )
     }
 
+    /// Whether `path` should stay in the built-in editor rather than go to `open(path:)`:
+    /// Markdown when no GUI editor is configured, since the system handler would hand
+    /// it to whatever owns `.md` (often a notes app) instead of an editor.
+    static func prefersBuiltInEditor(atPath path: String) -> Bool {
+        guard PCodeOpenFileBuffer.isMarkdownPath(path) else { return false }
+        let spec = launchSpec(path: path, line: nil, editorEnv: preferredEditorCommand())
+        return spec == nil || spec?.isTerminalEditor == true
+    }
+
     /// Testable core implementation of `open(path:line:)`.
     @discardableResult
     static func open(

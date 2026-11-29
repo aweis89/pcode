@@ -376,13 +376,13 @@ struct PCodeSourceViewer: View {
         actions.insertIntoComposer(buffer.composerReference())
     }
 
-    /// `⌘O`: the open file in the external editor, at the caret's line. Markdown
-    /// stays here instead: `⌘O` leaves the reader view for the built-in editor.
+    /// `⌘O`: the open file in the external editor, at the caret's line. Markdown with
+    /// no GUI editor stays here instead: `⌘O` leaves the reader view for the editor.
     @MainActor
     static func openActiveFileExternally(in store: PCodeInspectorFilesStore, actions: PCodeInspectorActions) {
         guard let buffer = store.activeBuffer else { return }
-        if buffer.isMarkdown {
-            if buffer.canEdit { store.markdownReaderMode = false }
+        if buffer.canEdit, PCodeExternalEditor.prefersBuiltInEditor(atPath: buffer.path) {
+            store.markdownReaderMode = false
             return
         }
         actions.openInEditor(buffer.path, buffer.preferredExternalEditorLine)

@@ -490,7 +490,7 @@ struct PCodeInspectorFilesTabView: View {
                         Button("Reference in Prompt") {
                             PCodeSourceViewer.referenceActiveFile(in: filesStore, actions: actions)
                         }
-                        if !buffer.isMarkdown {
+                        if !(buffer.canEdit && PCodeExternalEditor.prefersBuiltInEditor(atPath: buffer.path)) {
                             Button("Open in External Editor") {
                                 PCodeSourceViewer.openActiveFileExternally(in: filesStore, actions: actions)
                             }

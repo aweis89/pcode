@@ -123,7 +123,10 @@ extension PCodeNativeCommands {
         case .usage:
             MainActor.assumeIsolated { workspace?.showUsagePopover() }
         case .inspectFile(let path, let startLine, let endLine):
-            guard let pane else { return }
+            guard let pane else {
+                if !PCodeExternalEditor.open(path: path, line: startLine) { toast("Could not open \(path).") }
+                return
+            }
             MainActor.assumeIsolated {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
