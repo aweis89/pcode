@@ -122,6 +122,11 @@ extension PCodeNativeCommands {
             session.openBtw()
         case .usage:
             MainActor.assumeIsolated { workspace?.showUsagePopover() }
+        case .inspectFile(let path, let startLine, let endLine):
+            guard let pane else { return }
+            MainActor.assumeIsolated {
+                pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+            }
         }
     }
 

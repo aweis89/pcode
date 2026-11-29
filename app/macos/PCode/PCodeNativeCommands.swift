@@ -36,6 +36,8 @@ enum PCodeNativeCommands {
         case btw
         /// The native Plan Usage popover (`/usage`).
         case usage
+        /// A text file in the Session Inspector's built-in editor (`/links`).
+        case inspectFile(path: String, startLine: Int?, endLine: Int?)
     }
 
     /// Where a terminal command goes.
@@ -362,7 +364,15 @@ enum PCodeNativeCommands {
         let picker = PCodePicker()
         picker.showLocal(linkList(links)) { id, _ in
             guard let id, let url = URL(string: id) else { return }
-            // `file://` links (with a line, `#L12` or `:12`) open as pcode's do: text in the editor.
+            // `file://` links (with a line, `#L12` or `:12`) open as transcript links do:
+            // text in the inspector's editor, anything else with the system handler.
+            if url.isFileURL,
+               let target = PCodeExternalEditor.inspectorFileTarget(for: url),
+               PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+            {
+                return context.perform(
+                    .inspectFile(path: target.path, startLine: target.startLine, endLine: target.endLine))
+            }
             let opened = url.isFileURL ? PCodeExternalEditor.open(fileURL: url) : NSWorkspace.shared.open(url)
             if !opened { context.toast("Could not open \(id).") }
         }
