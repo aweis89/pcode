@@ -108,9 +108,10 @@ def test_parent_and_worker_replace_finish_before_responding_guidance(tmp_path):
     seen = []
 
     async def model(messages, info):
-        parent = any(tool.name == "delegate_task" for tool in info.function_tools)
-        seen.append("parent" if parent else "worker")
         instructions = info.instructions
+        # Workers can delegate too, so tell them apart by their own instructions.
+        parent = "You are a general-purpose worker." not in instructions
+        seen.append("parent" if parent else "worker")
         assert instructions.count("You are a software engineering agent.") == 1
         assert "Finish required long-running work before responding" not in instructions
         assert "poll status and output" not in instructions

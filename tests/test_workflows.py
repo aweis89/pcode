@@ -229,7 +229,8 @@ def test_a_delegate_task_worker_gets_neither_the_tool_nor_its_guidance(tmp_path)
 
     def respond(messages, info):
         names = tool_names(info)
-        if "delegate_task" not in names:
+        # A depth-1 worker can delegate too, so tell it apart by its own instructions.
+        if "You are a general-purpose worker." in (info.instructions or ""):
             seen.append((names, info.instructions or ""))
             return ModelResponse([TextPart("done")])
         assert "run_workflow" in names and "`run_workflow` runs" in info.instructions

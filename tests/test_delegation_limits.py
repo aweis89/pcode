@@ -29,7 +29,8 @@ def test_child_runs_past_the_parents_near_exhausted_request_budget(tmp_path):
 
     async def model(messages, info):
         nonlocal child_requests
-        if any(tool.name == "delegate_task" for tool in info.function_tools):
+        # Workers can delegate too, so tell them apart by their own instructions.
+        if "You are a general-purpose worker." not in info.instructions:
             if any(isinstance(part, ToolReturnPart) for msg in messages for part in msg.parts):
                 yield "Done"
                 return

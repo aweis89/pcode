@@ -46,6 +46,7 @@ PRIVATE_IMPORTS = {
     ("pydantic_ai_harness.repo_context._loader", "render_context_files"),
     ("pydantic_ai_harness.shell._policy", "recoverable"),
     ("pydantic_ai_harness.sub_agents._toolset", "_Ended"),
+    ("pydantic_ai_harness.sub_agents._toolset", "at_max_depth"),
 }
 
 # Underscore methods pcode adds on its subclasses of upstream classes; anything

@@ -174,7 +174,8 @@ def test_coder_and_real_delegated_run_both_receive_limits(metadata, tmp_path, mo
     def handle(req):
         body = json.loads(req.content)
         seen.append(body)
-        parent = any(t["name"] == "delegate_task" for t in body.get("tools", []))
+        # Workers can delegate too, so tell them apart by their own instructions.
+        parent = "You are a general-purpose worker." not in json.dumps(body.get("system", ""))
         already_delegated = any(
             isinstance(m["content"], list) and any(b["type"] == "tool_result" for b in m["content"])
             for m in body["messages"]
