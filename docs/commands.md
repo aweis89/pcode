@@ -109,7 +109,8 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   [images in a prompt](#images-in-a-prompt).
 - `/status`: current model, workspace, session storage path, completed turns, token usage,
   and a breakdown of the prompt overhead re-sent with every request (see
-  [Where the fixed prompt goes](context.md#where-the-fixed-prompt-goes)). Opens a popup in
+  [Where the fixed prompt goes](context.md#where-the-fixed-prompt-goes)), plus the
+  instruction files, skill commands, and extensions this session loaded. Opens a popup in
   the interactive editor; prints inline otherwise.
 - `/usage [claude|openai-codex|antigravity|all]`: plan limits and spend, fetched when you
   run it. With no argument, checks the current model's provider when it is one of those

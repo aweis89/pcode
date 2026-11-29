@@ -25,7 +25,7 @@ folder, the walk stops at home (inclusive); elsewhere it goes to the filesystem
 root. A symlinked workspace inherits from its real location, and a `.git`
 directory does not stop the walk. Instructions load broadest first, workspace
 last, with `CLAUDE.md` before `AGENTS.md` in each directory (both load when they
-differ). The startup banner lists the files loaded without printing them.
+differ). `/status` lists the files loaded without printing them.
 
 **Personal instructions (`AGENTS.local.md` / `CLAUDE.local.md`).** For notes
 that are yours alone (a sandbox URL, a preferred test command, a habit the team
@@ -204,7 +204,7 @@ Naming follows `skill_commands`: `prefix` gives `/skill:NAME` (default), `bare`
 gives `/NAME`, `both` registers the bare name as an alias of the prefixed one,
 and `off` registers nothing. A bare name that collides with a built-in command is
 dropped and the built-in wins. Skills are found at launch, so restart after
-adding one or changing these settings. The startup banner lists the registered
+adding one or changing these settings. `/status` lists the registered
 commands, and each skill's frontmatter `description` labels it in the completion
 menu.
 

@@ -93,13 +93,18 @@ class AutomaticRepoContext(RepoContext):
     """Preserve instruction loading while providing a per-run asset snapshot.
 
     Harness loads instruction files in `before_run` through `ctx.workspace`.
-    `root` is the same directory on this host, for the startup summary and
-    `preload`, which run outside any agent run.
+    `root` is the same directory on this host, for `preload`, which runs
+    outside any agent run.
     """
 
     root: Path = field(default_factory=Path.cwd, kw_only=True)
     expose_inventory_tool: bool = field(default=False, init=False)
     _inventory_context: str | None = field(default=None, init=False, repr=False, compare=False)
+    # Shared with every per-run copy (`for_run` copies shallowly), so `/status`
+    # can name the files the last run loaded without walking the disk again.
+    _loaded_labels: dict[str, list[str]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     async def for_run(self, ctx):
         run = await super().for_run(ctx)
@@ -112,7 +117,14 @@ class AutomaticRepoContext(RepoContext):
         await super().before_run(ctx)
         if self.autoload_instructions:
             self._context_files = await self._discover(ctx.workspace)
+            self._remember_labels()
         await self._load_inventory(ctx.workspace)
+
+    def _remember_labels(self) -> None:
+        self._loaded_labels["files"] = [
+            context_file_label(file.path, self._cached_working_dir)
+            for file in self._context_files or []
+        ]
 
     async def _discover(self, workspace: Workspace):
         working_dir = await self._working_dir(workspace)
@@ -207,6 +219,7 @@ class AutomaticRepoContext(RepoContext):
             self._context_files = (
                 await self._discover(workspace) if self.autoload_instructions else []
             )
+            self._remember_labels()
             await self._load_inventory(workspace)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -214,15 +227,16 @@ class AutomaticRepoContext(RepoContext):
         return self
 
     def instruction_files(self) -> list[str]:
-        """Label the loaded instruction files (for `/status`), never their bodies.
+        """Label the instruction files (for `/status`), never their bodies.
 
-        The discovered asset inventory still reaches the model through
-        `get_instructions`; `/status` already lists skills separately.
+        As the last run loaded them; the disk is only walked when no run has
+        yet, since `/status` blocks the event loop while it waits.
         """
         if not self.autoload_instructions:
             return []
-        files = self.preload()._context_files or []
-        return [context_file_label(file.path, self._cached_working_dir) for file in files]
+        if "files" not in self._loaded_labels:
+            self.preload()
+        return list(self._loaded_labels["files"])
 
 
 def create_repo_context(workspace: Path) -> AutomaticRepoContext:
