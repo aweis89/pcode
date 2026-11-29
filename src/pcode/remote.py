@@ -497,6 +497,12 @@ class RemoteController:
     def set_thinking(self, mode: str) -> None:
         self.peer.notify("set_thinking", mode)
 
+    def set_sandbox(self, enabled: bool) -> None:
+        self.peer.notify("set_sandbox", enabled)
+
+    def set_sandbox_default(self, enabled: bool) -> None:
+        self.peer.notify("set_sandbox_default", enabled)
+
     def adjust_effort(self, direction: int) -> None:
         self.peer.notify("adjust_effort", direction)
 
@@ -629,6 +635,7 @@ def spawn_host(
     no_save: bool = False,
     worktree=None,
     no_worktree: bool = False,
+    sandbox: bool | None = None,
     fork: bool = False,
     directory: Path | None = None,
     profile: RemoteProfile | None = None,
@@ -682,6 +689,8 @@ def spawn_host(
         argv += ["--worktree", worktree]
     elif worktree:
         argv.append("--worktree")
+    if profile is None and sandbox is not None:
+        argv.append("--sandbox" if sandbox else "--no-sandbox")
     inherited = os.environ if profile is None else scrubbed_env(os.environ)
     env = {
         **{key: value for key, value in inherited.items() if key not in TERMINAL_ONLY_ENV},

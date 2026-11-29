@@ -30,10 +30,105 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from pcode.preferences import config_dir
+from pcode.preferences import config_dir, load_preferences, update_preferences
 
-# Process-wide so a grant survives `/reload`, which re-imports the extension.
+# Process-wide so grants and the session toggle survive `/reload`, which
+# re-imports the extension.
 SESSION_GRANTS: list[Path] = []
+SESSION_ENABLED: bool | None = None
+_BASE_ROOTS_CACHE: dict[tuple[str, bool], list[Path]] = {}
+
+
+def is_locked() -> bool:
+    """True under a remote profile, where the sandbox may not be turned off."""
+    from pcode import remote_profile
+
+    return remote_profile.active() is not None
+
+
+def default_enabled() -> bool:
+    """Whether new sessions start sandboxed, from preferences (or legacy extensions_on)."""
+    prefs = load_preferences()
+    configured = prefs.get("sandbox")
+    if configured == "on":
+        return True
+    if configured == "off":
+        return False
+    # Backwards compatibility for users who opted in via `/extensions on sandbox`.
+    raw_on = prefs.get("extensions_on") or ""
+    return "sandbox" in {entry.strip() for entry in str(raw_on).split(",") if entry.strip()}
+
+
+def is_enabled() -> bool:
+    """Whether the sandbox is active for this session right now."""
+    global SESSION_ENABLED
+    if is_locked():
+        return True
+    if SESSION_ENABLED is None:
+        # Freeze the session's initial mode once, so changing the default for
+        # future sessions never flips an already-running session (and avoids
+        # re-reading preferences.json on every frame or tool call).
+        SESSION_ENABLED = default_enabled()
+    return SESSION_ENABLED
+
+
+def set_session_enabled(enabled: bool) -> bool:
+    """Toggle the sandbox for this session without changing the saved default."""
+    global SESSION_ENABLED
+    if is_locked() and not enabled:
+        raise PermissionError("Sandbox is locked on in a remote session.")
+    SESSION_ENABLED = bool(enabled)
+    return is_enabled()
+
+
+def set_default_enabled(enabled: bool) -> None:
+    """Persist the default sandbox mode for future sessions."""
+    global SESSION_ENABLED
+    if SESSION_ENABLED is None and not is_locked():
+        # Preserve this session's current state before mutating the global default.
+        SESSION_ENABLED = default_enabled()
+    update_preferences({"sandbox": "on" if enabled else "off"})
+
+
+def _cached_base_roots(workspace: Path, locked: bool) -> list[Path]:
+    key = (str(workspace), locked)
+    cached = _BASE_ROOTS_CACHE.get(key)
+    if cached is None:
+        cached = base_roots(workspace)
+        _BASE_ROOTS_CACHE[key] = cached
+    return cached
+
+
+def status_dict(workspace: Path) -> dict:
+    """Serializable snapshot of the session's sandbox state for hosts and UI."""
+    locked = is_locked()
+    enabled = is_enabled()
+    default_on = default_enabled()
+    shell_backend = backend() or ""
+    config_error = ""
+    shell_sandbox = True
+    writable: list[str] = []
+    try:
+        config = load_config()
+        shell_sandbox = True if locked else (config.get("shell_sandbox", True) is not False)
+        current = Policy.build(
+            _cached_base_roots(workspace, locked), config=config, grants=SESSION_GRANTS
+        )
+        writable = [str(root) for root in current.write]
+    except (ValueError, subprocess.SubprocessError, OSError) as error:
+        config_error = str(error)
+    return {
+        "enabled": enabled,
+        "default_enabled": default_on,
+        "locked": locked,
+        "backend": shell_backend,
+        "shell_sandbox": shell_sandbox,
+        "writable": writable,
+        "session_grants": [str(path) for path in SESSION_GRANTS],
+        "config_path": str(config_path()),
+        "config_error": config_error,
+    }
+
 
 DEFAULT_DENY_READ = (
     "~/.ssh/id_*",
@@ -81,6 +176,15 @@ def load_config() -> dict:
         raise ValueError(f"{path}: {error}") from error
     if not isinstance(data, dict):
         raise ValueError(f"{path}: expected a JSON object")
+    for field_name in ("write", "deny_read"):
+        value = data.get(field_name)
+        if value is not None and (
+            not isinstance(value, list) or not all(isinstance(entry, str) for entry in value)
+        ):
+            raise ValueError(f"{path}: '{field_name}' must be a list of strings")
+    shell_sandbox = data.get("shell_sandbox")
+    if shell_sandbox is not None and not isinstance(shell_sandbox, bool):
+        raise ValueError(f"{path}: 'shell_sandbox' must be a boolean")
     return data
 
 

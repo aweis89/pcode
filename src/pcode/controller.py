@@ -166,6 +166,8 @@ INTENTS = frozenset(
         "command",
         "cancel",
         "set_thinking",
+        "set_sandbox",
+        "set_sandbox_default",
         "adjust_effort",
         "stop_jobs",
         "watch_job",
@@ -214,6 +216,7 @@ FRONTEND_COMMANDS = frozenset(
         "/group-tools",
         "/redraw",
         "/config",
+        "/sandbox",
         "/bind",
         "/unbind",
         # Only fills the draft; pasting while the agent starts must work too.
@@ -821,6 +824,14 @@ class SessionController:
                 group="Model",
             ),
             Command(
+                "/sandbox",
+                "Filesystem & credential sandbox: on / off / default on|off (bare shows status)",
+                self.manage_sandbox,
+                ("on", "off", "default on", "default off"),
+                free_arguments=True,
+                group="Session",
+            ),
+            Command(
                 "/extensions",
                 "Extensions: list / on NAME / off NAME",
                 self.manage_extensions,
@@ -996,6 +1007,8 @@ class SessionController:
             "jobs_directory": str(self._jobs_home() or ""),
             # What Pcode.app's transcript follows; its editor cycles /show-thinking from it.
             "thinking_mode": self.activity.thinking_mode,
+            # Per-session filesystem/credential sandbox state for Pcode.app's toolbar pill.
+            "sandbox": self._sandbox_state(),
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
             # Not while starting: the first scan imports provider SDKs.
             "models": [] if self.startup_pending else list(self.model_suggestions()),
@@ -1005,6 +1018,83 @@ class SessionController:
         registry = getattr(self.runtime, "jobs", None)
         home = getattr(registry, "home", None)
         return home() if callable(home) else None
+
+    def _sandbox_state(self) -> dict:
+        from pcode import sandbox
+
+        return sandbox.status_dict(self.workspace)
+
+    def set_sandbox(self, enabled: bool) -> None:
+        """Toggle the sandbox for this session without changing the saved default."""
+        from pcode import sandbox
+
+        try:
+            active = sandbox.set_session_enabled(enabled)
+        except PermissionError as error:
+            self.view.warning(str(error))
+            return
+        self.view.note(
+            "Sandbox on for this session."
+            if active
+            else "Sandbox off for this session (full access)."
+        )
+        self.view.session_changed()
+
+    def set_sandbox_default(self, enabled: bool) -> None:
+        """Persist the default sandbox mode for future sessions."""
+        from filelock import Timeout
+
+        from pcode import sandbox
+
+        try:
+            sandbox.set_default_enabled(enabled)
+        except (ValueError, OSError, Timeout) as error:
+            self.view.warning(str(error))
+            self.view.session_changed()
+            return
+        self.view.note(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
+        self.view.session_changed()
+
+    def manage_sandbox(self, argument: str) -> None:
+        """`/sandbox` shows status; `on`/`off` toggles this session; `default on|off` saves."""
+        from pcode import sandbox
+
+        parts = argument.split()
+        if not parts:
+            info = sandbox.status_dict(self.workspace)
+            state = (
+                "on (locked by remote profile)"
+                if info["locked"]
+                else ("on" if info["enabled"] else "off")
+            )
+            default_label = "on" if info["default_enabled"] else "off"
+            shell = info["backend"] or "unavailable (shell disabled when sandboxed)"
+            if not info["shell_sandbox"]:
+                shell = "off (sandbox.json)"
+            lines = [
+                f"Sandbox: {state} (default for new sessions: {default_label})",
+                f"Shell backend: {shell}",
+            ]
+            if info["config_error"]:
+                lines.append(f"Config error: {info['config_error']}")
+            elif info["writable"]:
+                lines.append("Writable:")
+                lines.extend(f"  {root}" for root in info["writable"])
+            lines.append("Toggle this session: /sandbox on | /sandbox off")
+            lines.append("Change default: /sandbox default on | /sandbox default off")
+            lines.append("Grant extra paths: /allow-writes [--global] PATH")
+            self.view.note("\n".join(lines))
+            return
+        if parts == ["on"]:
+            self.set_sandbox(True)
+            return
+        if parts == ["off"]:
+            self.set_sandbox(False)
+            return
+        if len(parts) == 2 and parts[0] == "default" and parts[1] in {"on", "off"}:
+            self.set_sandbox_default(parts[1] == "on")
+            return
+        raise ValueError("Usage: /sandbox [on | off | default on | default off]")
 
     def set_thinking(self, mode: str) -> None:
         """Ask the provider for the readable thinking `mode` needs from the next request."""
@@ -2838,6 +2928,11 @@ class SessionController:
             if len(parts) != 2 or parts[0] not in {"on", "off"}:
                 raise ValueError("Usage: /extensions [list] | /extensions on|off NAME")
             action, name = parts
+            if name == "sandbox" and action == "off":
+                raise ValueError(
+                    "The sandbox extension stays loaded; use `/sandbox off` for this session "
+                    "or `/sandbox default off` for new sessions."
+                )
             known = {e.name for e in self.extensions.extensions} if self.extensions else set()
             if name not in known:
                 listing = f" Known: {', '.join(sorted(known))}" if known else ""

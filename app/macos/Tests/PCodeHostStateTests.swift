@@ -716,4 +716,43 @@ struct PCodeHostStateTests {
         #expect(zero.centerWidth == 0)
         #expect(zero.trailingWidth == 0)
     }
+
+    @Test func sandboxStateDecodesFromSessionState() {
+        var state = PCodeHostClientState()
+        #expect(state.sandbox == nil)
+
+        state.applySession([
+            "model": "anthropic:claude-sonnet-4-6",
+            "sandbox": [
+                "enabled": true,
+                "default_enabled": false,
+                "locked": false,
+                "backend": "seatbelt",
+                "shell_sandbox": true,
+                "writable": ["/tmp/repo", "/tmp/extra"],
+                "session_grants": ["/tmp/extra"],
+                "config_path": "/Users/test/.config/pcode/sandbox.json",
+                "config_error": "",
+            ] as [String: Any],
+        ])
+
+        #expect(state.sandbox == PCodeSandboxState(
+            enabled: true,
+            defaultEnabled: false,
+            locked: false,
+            backend: "seatbelt",
+            shellSandbox: true,
+            writable: ["/tmp/repo", "/tmp/extra"],
+            sessionGrants: ["/tmp/extra"],
+            configPath: "/Users/test/.config/pcode/sandbox.json",
+            configError: ""))
+    }
+
+    @Test func sandboxFromPreferencesMatchesPythonFallback() {
+        #expect(PCodeSandboxState.fromPreferences([:]).enabled == false)
+        #expect(PCodeSandboxState.fromPreferences(["sandbox": "on"]).enabled == true)
+        #expect(PCodeSandboxState.fromPreferences(["sandbox": "off", "extensions_on": "sandbox"]).enabled == false)
+        #expect(PCodeSandboxState.fromPreferences(["extensions_on": "manager, sandbox"]).enabled == true)
+        #expect(PCodeSandboxState.fromPreferences(["sandbox": "", "extensions_on": "sandbox"]).enabled == true)
+    }
 }

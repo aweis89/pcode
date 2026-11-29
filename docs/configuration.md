@@ -280,6 +280,7 @@ Every key works with `pcode config set KEY VALUE` and `/config set KEY VALUE`.
 | `session_host_idle_minutes` | `0` | whole minutes a [background session](sessions.md#idle-hosts-stop) may sit idle with no terminal before its host stops; `0` stops it 15 seconds after it goes idle, `off` never |
 | `native_composer` | `on` | `on`, `off` (Pcode.app only: session panes take input in a native text box, editable before the session has started; `off` runs the terminal editor in each pane instead; applies to panes opened afterwards) |
 | `worktree` | `off` | `on`, `off` (start new sessions in `.worktrees/` git worktrees; does not enable worker isolation on its own) |
+| `sandbox` | `off` | `on`, `off` (start new sessions inside the filesystem and credential sandbox; `--sandbox`/`--no-sandbox` override once and `/sandbox on|off` toggles live per session) |
 | `worktree_exit` | `ask` | `ask`, `merge`, `keep` (what to do with unmerged commits when a session worktree is left) |
 | `worker_isolation` | `off` | `on`, `off` (opt in to isolated built-in worker tasks; also requires effective `worktree=on`, not just the CLI launch override; checked at each delegation) |
 

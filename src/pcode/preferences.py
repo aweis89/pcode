@@ -385,6 +385,12 @@ SETTINGS = {
         ("on", "off"),
         description="Start each session in its own .worktrees/<session> git worktree",
     ),
+    # `--sandbox` and `--no-sandbox` override per run; `/sandbox on|off` toggles live.
+    "sandbox": Setting(
+        "off",
+        ("on", "off"),
+        description="Start new sessions inside the filesystem and credential sandbox",
+    ),
     "worker_isolation": Setting(
         "off",
         ("on", "off"),
@@ -945,6 +951,7 @@ USER_ONLY = frozenset(
         "extension_dirs",
         "extensions_off",
         "extensions_on",
+        "sandbox",
         *(key for key in SETTINGS if key.startswith("email_")),
     }
 )

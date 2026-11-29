@@ -1158,6 +1158,14 @@ class PreviewApp:
                 )
         self.transcript.flash("\n".join(lines))
 
+    def _sandbox_enabled(self) -> bool:
+        if self.hosted:
+            info = getattr(self.controller, "state", {}).get("sandbox")
+            return bool(info.get("enabled")) if isinstance(info, dict) else False
+        from pcode import sandbox
+
+        return sandbox.is_enabled()
+
     @property
     def next_send_mode(self) -> str:
         """The mode the next prompt sends with: a send-mode shortcut pick, else the default."""
@@ -2184,6 +2192,7 @@ class PreviewApp:
                 workspace=self.workspace,
                 resume=saved.info.id,
                 session_dir=self.session_dir,
+                sandbox=self._sandbox_enabled(),
                 # No `carry`: the host continues the turn only once this terminal
                 # has it (`adopt_controller`), so a host that fails to come up and
                 # is killed never runs it alongside `resume_here`.
@@ -2538,6 +2547,7 @@ class PreviewApp:
                 workspace=base,
                 resume=resume,
                 session_dir=self.session_dir,
+                sandbox=self._sandbox_enabled() if fork else None,
                 fork=fork,
                 worktree=fork,
             )
@@ -3206,6 +3216,8 @@ class PreviewApp:
         else:
             once = " (once)" if self.send_mode_once else ""
             segments = [("mode", f"{self.next_send_mode}{once}")]
+        if self._sandbox_enabled():
+            segments.extend([("sep", " · "), ("activity", "sandbox")])
         if self._startup_pending:
             segments.extend([("sep", " · "), ("activity", "starting")])
         # No "working" label: the status on the editor's top border already says so.
@@ -4061,6 +4073,16 @@ def main() -> None:
         action="store_true",
         help="Stay in the current checkout even when the worktree default is on",
     )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Run this session inside the filesystem and credential sandbox",
+    )
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Run this session without the sandbox even when the default is on",
+    )
     # One positional list serves both the message and the `config` subcommand,
     # so an unquoted `pcode fix the bug` works and `config` needs no subparser.
     parser.add_argument(
@@ -4253,6 +4275,8 @@ def main() -> None:
         parser.error("--profile and --no-profile are mutually exclusive")
     if args.worktree and args.no_worktree:
         parser.error("--worktree and --no-worktree are mutually exclusive")
+    if args.sandbox and args.no_sandbox:
+        parser.error("--sandbox and --no-sandbox are mutually exclusive")
     with ExitStack() as stack:
         capture = _profile_capture(args)
         if capture is not None:
@@ -4640,6 +4664,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
             no_save=args.no_save,
             worktree=args.worktree,
             no_worktree=args.no_worktree,
+            sandbox=True if args.sandbox else (False if args.no_sandbox else None),
             fork=args.fork,
         )
         launch = HostLaunch(identity, process, log)
@@ -4797,6 +4822,10 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             fresh.append("--worktree" if args.worktree is True else f"--worktree={args.worktree}")
         if args.no_worktree:
             fresh.append("--no-worktree")
+        if args.sandbox:
+            fresh.append("--sandbox")
+        if args.no_sandbox:
+            fresh.append("--no-sandbox")
         if args.no_save:
             fresh.append("--no-save")
         sys.exit(launch(args.launch, args.session_dir, always=always, fresh=fresh))
@@ -4947,6 +4976,14 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         if not args.resume and not args.model:
             args.model = load_preferences().get("model")
         workspace = args.workspace or Path.cwd()
+        if args.sandbox:
+            from pcode import sandbox
+
+            sandbox.set_session_enabled(True)
+        elif args.no_sandbox:
+            from pcode import sandbox
+
+            sandbox.set_session_enabled(False)
         if not workspace.is_dir():
             from pcode.sessions import SessionError
 

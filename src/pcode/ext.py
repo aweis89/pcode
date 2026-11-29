@@ -632,9 +632,12 @@ def load_extensions(
     # setup, so turning that extension off and reloading cannot leave it forced.
     isolated_delegation.force_isolation = False
     off, on = name_list("extensions_off"), name_list("extensions_on")
+    # The bundled sandbox extension is always loaded; per-session enforcement is
+    # controlled by `sandbox.is_enabled()` (`/sandbox on|off`), never `extensions_off`.
+    off = off - {SANDBOX}
     remote = remote_profile.active() is not None
     if remote:
-        off, on = off - {SANDBOX}, on | {SANDBOX}
+        on = on | {SANDBOX}
     loaded = LoadedExtensions(
         [
             load_extension(extension, workspace, ui, off, on, session_dir=session_dir)

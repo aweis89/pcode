@@ -421,6 +421,7 @@ struct PCodeNativeSessionPaneContent: View {
     @Environment(\.pcodeWorkspace) private var workspace
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
+    @State private var sandboxPopoverShown = false
 
     /// Aligns the composer's inner text column (`14pt` inset each side) with the
     /// transcript's `800pt` reading column on wide windows.
@@ -718,6 +719,9 @@ struct PCodeNativeSessionPaneContent: View {
                     .layoutPriority(1)
             }
 
+            sandboxButton
+                .layoutPriority(1)
+
             sendModeButton(status: status)
                 .layoutPriority(1)
 
@@ -774,6 +778,48 @@ struct PCodeNativeSessionPaneContent: View {
         }
         .padding(.horizontal, 4)
         .help("Context window usage")
+    }
+
+    @ViewBuilder
+    private var sandboxButton: some View {
+        let sandbox = session.sandboxState
+        let iconName = sandbox.locked
+            ? "lock.shield.fill"
+            : (sandbox.enabled ? "checkmark.shield" : "shield.slash")
+        let labelText = sandbox.enabled ? "Sandbox" : "Full access"
+        let pillTint: Color = sandbox.enabled ? .green : .primary
+        let pill = HStack(spacing: 3.5) {
+            Image(systemName: iconName)
+                .font(.system(size: 10, weight: .semibold))
+            Text(labelText)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(sandbox.enabled ? pillTint.opacity(0.92) : .secondary)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(pillTint.opacity(sandbox.enabled ? 0.13 : 0.055)))
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(pillTint.opacity(sandbox.enabled ? 0.28 : 0.08), lineWidth: 0.5))
+        .contentShape(Capsule())
+
+        if interactive {
+            Button { sandboxPopoverShown.toggle() } label: { pill }
+                .buttonStyle(.plain)
+                .help(
+                    sandbox.enabled
+                        ? "Filesystem & credential sandbox is on for this session (/sandbox)"
+                        : "Full local access — click to enable sandbox for this session (/sandbox)")
+                .popover(isPresented: $sandboxPopoverShown, arrowEdge: .top) {
+                    PCodeSandboxPopover(session: session, colorScheme: colorScheme)
+                }
+        } else {
+            pill
+        }
     }
 
     @ViewBuilder
@@ -1159,5 +1205,166 @@ private struct PCodeComposerNotice: View {
         .overlay(
             RoundedRectangle(cornerRadius: 9)
                 .strokeBorder(isError ? Color.red.opacity(0.45) : ghostty.config.splitDividerColor, lineWidth: 1))
+    }
+}
+
+/// Popover anchored to the composer toolbar's sandbox pill.
+private struct PCodeSandboxPopover: View {
+    @ObservedObject var session: PCodeComposerSession
+    let colorScheme: ColorScheme
+    @State private var grantPath = ""
+
+    private var sandbox: PCodeSandboxState { session.sandboxState }
+
+    private var backendBadge: String? {
+        guard sandbox.enabled else { return nil }
+        if sandbox.locked { return "Locked" }
+        if !sandbox.shellSandbox { return "Files only" }
+        switch sandbox.backend {
+        case "seatbelt": return "Seatbelt"
+        case "bwrap": return "bwrap"
+        case "": return nil
+        default: return sandbox.backend
+        }
+    }
+
+    private func displayPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path == home { return "~" }
+        if path.hasPrefix(home + "/") {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: sandbox.locked
+                    ? "lock.shield.fill"
+                    : (sandbox.enabled ? "checkmark.shield.fill" : "shield.slash"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(sandbox.enabled ? Color.green : .secondary)
+                Text(sandbox.enabled ? "Sandbox Active" : "Full Access")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                if let badge = backendBadge {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.08)))
+                }
+            }
+
+            Text(
+                sandbox.enabled
+                    ? "Writes limited to workspace, caches & temp; credential files unreadable; network open."
+                    : "File tools and shell commands run without filesystem restrictions."
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            if !sandbox.configError.isEmpty {
+                Text("Policy error: \(sandbox.configError)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle(isOn: Binding(
+                    get: { sandbox.enabled },
+                    set: { session.setSandboxEnabled($0) }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Sandbox this session")
+                            .font(.system(size: 12, weight: .medium))
+                        if sandbox.locked {
+                            Text("Locked on by remote profile")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .disabled(sandbox.locked)
+
+                Toggle(isOn: Binding(
+                    get: { sandbox.defaultEnabled },
+                    set: { session.setSandboxDefault($0) }
+                )) {
+                    Text("Default for new sessions")
+                        .font(.system(size: 12))
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+
+            if sandbox.enabled {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Writable roots")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+
+                    if !sandbox.writable.isEmpty {
+                        let grants = Set(sandbox.sessionGrants)
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(sandbox.writable, id: \.self) { root in
+                                    HStack(spacing: 4) {
+                                        Text(displayPath(root))
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.primary.opacity(0.85))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if grants.contains(root) {
+                                            Text("session")
+                                                .font(.system(size: 9, weight: .medium))
+                                                .foregroundStyle(.green)
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(
+                                                    Capsule(style: .continuous)
+                                                        .fill(Color.green.opacity(0.14)))
+                                        }
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 96)
+                    }
+
+                    HStack(spacing: 6) {
+                        TextField("Allow path (/allow-writes)…", text: $grantPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11))
+                            .onSubmit(submitGrant)
+                        Button("Allow", action: submitGrant)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(grantPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 310)
+        .environment(\.colorScheme, colorScheme)
+    }
+
+    private func submitGrant() {
+        let trimmed = grantPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        session.allowSandboxWrite(trimmed)
+        grantPath = ""
     }
 }

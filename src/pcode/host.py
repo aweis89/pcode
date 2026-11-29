@@ -372,6 +372,14 @@ class _Client:
         for peer in list(self.host.transcript_observers):
             peer.notify("thinking_mode", self.host.activity.thinking_mode)
 
+    def set_sandbox(self, enabled: bool) -> None:
+        self.host.controller.set_sandbox(bool(enabled))
+        self.host.push_state()
+
+    def set_sandbox_default(self, enabled: bool) -> None:
+        self.host.controller.set_sandbox_default(bool(enabled))
+        self.host.push_state()
+
     def adjust_effort(self, direction: int) -> None:
         self.host.controller.adjust_effort(direction)
         self.host.controller.view.session_changed()
@@ -1670,6 +1678,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--worktree", nargs="?", const=True)
     parser.add_argument("--no-worktree", action="store_true")
+    parser.add_argument("--sandbox", action="store_true")
+    parser.add_argument("--no-sandbox", action="store_true")
     # JSON from `RemoteProfile.to_json`: an unattended host's fixed limits.
     parser.add_argument("--remote-profile")
     # A file `spawn_host(carry=...)` wrote: a turn to continue and messages to
@@ -1795,6 +1805,13 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     )
     # Before anything reads it: extensions, the sandbox policy, the agent.
     remote_profile.activate(profile)
+    if profile is None:
+        from pcode import sandbox
+
+        if args.sandbox:
+            sandbox.set_session_enabled(True)
+        elif args.no_sandbox:
+            sandbox.set_session_enabled(False)
     workspace = args.workspace.resolve()
     entry = HostEntry(
         id=args.id,
@@ -1912,12 +1929,15 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             )
     if host.successor is None:
         return None
+    from pcode import sandbox
+
     return {
         "identity": host.successor,
         "model": controller.model,
         "workspace": controller.workspace,
         "resume": entry.session_id,
         "session_dir": controller.session_dir,
+        "sandbox": None if profile is not None else sandbox.is_enabled(),
         "profile": profile,
         "carry": host.carry,
     }
