@@ -352,36 +352,20 @@ final class PCodeUsageStore: ObservableObject {
         return false
     }
 
-    /// Providers to display in the titlebar: the active pane's provider first (if supported
-    /// and not hidden), followed by any other non-hidden provider used within `recentWindowSeconds`
-    /// in canonical order.
+    /// Providers to display in the titlebar, in canonical order: the active pane's provider
+    /// (if supported and not hidden) plus any other non-hidden provider used within
+    /// `recentWindowSeconds`. The order never depends on which pane is active, so pills
+    /// stay in a fixed position as the user switches sessions.
     func recentProviders(activeModel: String, now: Date = Date()) -> [String] {
-        var result: [String] = []
         let activeProvider = Self.provider(forModel: activeModel)
-        if let activeProvider, !hiddenProviders.contains(activeProvider) {
-            result.append(activeProvider)
+        return Self.orderedProviders.filter { provider in
+            guard !hiddenProviders.contains(provider) else { return false }
+            if provider == activeProvider { return true }
+            guard let lastUsed = lastUsedByProvider[provider] else { return false }
+            return now.timeIntervalSince(lastUsed) <= recentWindowSeconds
         }
-        for provider in Self.orderedProviders where provider != activeProvider && !hiddenProviders.contains(provider) {
-            if let lastUsed = lastUsedByProvider[provider],
-               now.timeIntervalSince(lastUsed) <= recentWindowSeconds {
-                result.append(provider)
-            }
-        }
-        return result
     }
 
-    /// All providers for the popover: active provider first (if supported), then the rest in canonical order.
-    func popoverProviders(activeModel: String) -> [String] {
-        let activeProvider = Self.provider(forModel: activeModel)
-        var result: [String] = []
-        if let activeProvider {
-            result.append(activeProvider)
-        }
-        for provider in Self.orderedProviders where provider != activeProvider {
-            result.append(provider)
-        }
-        return result
-    }
 
     func windows(forModel model: String) -> [PCodeUsageWindow] {
         guard let provider = Self.provider(forModel: model) else { return [] }

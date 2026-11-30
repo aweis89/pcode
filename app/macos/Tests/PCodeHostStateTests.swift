@@ -512,6 +512,8 @@ struct PCodeHostStateTests {
         store.refreshIfNeeded(forModel: "openai-codex:gpt-5.4", directory: "/tmp", now: t0)
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
         #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0) == ["claude", "openai-codex"])
+        // Order is canonical, not active-first, so pills don't jump when switching panes.
+        #expect(store.recentProviders(activeModel: "openai-codex:gpt-5.4", now: t0) == ["claude", "openai-codex"])
 
         // Transient timeout keeps cached usage intact.
         codexError = "Timed out"
