@@ -43,12 +43,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     private(set) lazy var credentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
     private var pendingFill: (tabID: UUID, url: URL, origin: String)?
     private var lastFilledItemByHost: [String: PCodeCredentialItem] = [:]
+    /// Bumped whenever the user moves on (switches or closes a tab, resumes, cancels), so a
+    /// credential lookup or fill still in flight stops instead of acting on a page they left.
+    private var fillGeneration = 0
+    /// Pages (origin + path) already handed to the user for sign-in, so the agent isn't paused
+    /// twice. Pane-wide: the same sign-in page in another tab doesn't pause again.
+    private var authWallHandledPages: Set<String> = []
 
     private var humanContinuation: CheckedContinuation<String, Never>?
     private var pauseWaiters: [CheckedContinuation<Bool, Never>] = []
     private var activeAgentActions = 0
-    /// Re-publishes each tab's changes so views observing the store see the active page update.
-    private var tabSubscriptions: [UUID: AnyCancellable] = [:]
+    /// Re-publishes the active tab's changes, so views reading active-page state through the
+    /// store (the inspector's error badge) update. Background tabs don't redraw the pane.
+    private var activeTabSubscription: AnyCancellable?
 
     override init() {
         let first = PCodeBrowserTab()
@@ -56,6 +63,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         super.init()
         adopt(first)
         tabs = [first]
+        observeActiveTab()
     }
 
     var activeTab: PCodeBrowserTab {
@@ -87,17 +95,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         for tab in tabs {
             tab.teardown()
         }
-        tabSubscriptions.removeAll()
         // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
         let blank = PCodeBrowserTab()
         adopt(blank)
         tabs = [blank]
         activeTabID = blank.id
+        observeActiveTab()
         activeAgentActions = 0
-        credentialChoices = []
-        fillStatus = nil
-        pendingFill = nil
+        invalidateFill()
         lastFilledItemByHost.removeAll()
+        authWallHandledPages.removeAll()
         isWaitingForHuman = false
         isPausedByUser = false
         isAgentDriving = false
@@ -126,14 +133,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func selectTab(_ id: UUID) {
         guard id != activeTabID, tab(withID: id) != nil else { return }
         activeTabID = id
+        observeActiveTab()
         // The picker and fill status belong to the page the user was looking at.
-        clearFillState()
+        invalidateFill()
     }
 
     /// Closes a tab. The last tab is never closed; it is replaced with a blank one instead.
     func closeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let closing = tabs[index]
+        let wasActive = activeTabID == id
         if tabs.count == 1 {
             let blank = PCodeBrowserTab(dataStore: closing.dataStore, profileID: closing.profileID)
             adopt(blank)
@@ -145,11 +154,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 activeTabID = tabs[min(index, tabs.count - 1)].id
             }
         }
-        tabSubscriptions[id] = nil
-        if pendingFill?.tabID == id {
-            clearFillState()
+        observeActiveTab()
+        if wasActive || pendingFill?.tabID == id {
+            invalidateFill()
         }
         closing.teardown()
+    }
+
+    private func observeActiveTab() {
+        activeTabSubscription = activeTab.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     private func adopt(_ tab: PCodeBrowserTab) {
@@ -165,9 +180,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 self.fillStatus = nil
                 self.pendingFill = nil
             }
-        }
-        tabSubscriptions[tabID] = tab.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
         }
     }
 
@@ -194,7 +206,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
-        clearFillState()
+        invalidateFill()
         if let cont = humanContinuation {
             humanContinuation = nil
             cont.resume(returning: "resumed")
@@ -210,7 +222,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         isWaitingForHuman = false
         isPausedByUser = false
         humanHandoffReason = nil
-        clearFillState()
+        invalidateFill()
         if let cont = humanContinuation {
             humanContinuation = nil
             cont.resume(returning: "cancelled")
@@ -298,6 +310,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             )
         }
 
+        // Only the shown tab's WebView is in the window; a background one can't be captured.
+        if action == "screenshot" && tab.id != activeTabID {
+            selectTab(tab.id)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
         return await runAgentAction(action, on: tab, params: params)
     }
 
@@ -342,6 +359,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func requestHumanHandoff(reason: String, tab: PCodeBrowserTab) async -> [String: Any] {
+        guard self.tab(withID: tab.id) != nil else {
+            return ["ok": false, "status": "cancelled", "error": "The browser tab was closed."]
+        }
         _ = tab.webView
         if let existing = humanContinuation {
             humanContinuation = nil
@@ -385,12 +405,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             await tab.waitForPageToSettle()
         }
         let form = await tab.describeLoginForm()
-        guard form.isAuthWall, let url = form.pageURL else { return result }
+        // A tab closed mid-action can't be handed to the user.
+        guard form.isAuthWall, let url = form.pageURL, self.tab(withID: tab.id) != nil else { return result }
         let key = Self.authWallKey(for: url)
-        guard !tab.authWallHandledPages.contains(key) else { return result }
+        guard !authWallHandledPages.contains(key) else { return result }
         tab.pageHasLoginForm = true
-        // The user has to see the page they are asked to sign in on.
-        selectTab(tab.id)
 
         let host = url.host ?? "this page"
         let status: String
@@ -402,6 +421,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             }
             status = resumed ? "resumed" : "cancelled"
         } else {
+            // The user has to see the page they are asked to sign in on. No Fill can be running
+            // here (Fill always pauses first), so switching tabs loses nothing.
+            selectTab(tab.id)
             let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
             let handoff = await requestHumanHandoff(
                 reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent.",
@@ -411,7 +433,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         // Only a completed handoff counts; after a cancel the agent is paused again next time.
         if status == "resumed" {
-            tab.authWallHandledPages.insert(key)
+            authWallHandledPages.insert(key)
         }
         tab.syncNavigationState()
         var merged = result
@@ -445,8 +467,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         isFetchingCredentials = true
         fillStatus = "Looking up logins…"
         let tab = activeTab
+        let generation = fillGeneration
         Task { @MainActor [weak self] in
-            await self?.lookUpCredentials(in: tab)
+            await self?.lookUpCredentials(in: tab, generation: generation)
             self?.isFetchingCredentials = false
         }
     }
@@ -455,8 +478,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         credentialChoices = []
         guard let pending = pendingFill, !isFetchingCredentials, let tab = tab(withID: pending.tabID) else { return }
         isFetchingCredentials = true
+        let generation = fillGeneration
         Task { @MainActor [weak self] in
-            await self?.fill(item, pending: (url: pending.url, origin: pending.origin), in: tab)
+            await self?.fill(item, pending: (url: pending.url, origin: pending.origin), in: tab, generation: generation)
             self?.isFetchingCredentials = false
         }
     }
@@ -474,10 +498,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         pendingFill = nil
     }
 
-    private func lookUpCredentials(in tab: PCodeBrowserTab) async {
+    /// Clears fill state and stops any lookup or fill still running for it.
+    private func invalidateFill() {
+        fillGeneration += 1
+        clearFillState()
+    }
+
+    private func lookUpCredentials(in tab: PCodeBrowserTab, generation: Int) async {
         // Match against the document actually loaded, never `webView.url`: a page can start a
         // navigation to another site and cancel it, leaving `webView.url` pointing elsewhere.
         let form = await tab.describeLoginForm()
+        guard generation == fillGeneration else { return }
         guard let pageURL = form.pageURL else {
             fillStatus = "Open a sign-in page first."
             return
@@ -493,7 +524,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
         // OTP step of a login we just filled: reuse that item instead of asking again.
         if form.otp && !form.password, let remembered = lastFilledItemByHost[host] {
-            await fill(remembered, pending: pending, in: tab)
+            await fill(remembered, pending: pending, in: tab, generation: generation)
             return
         }
 
@@ -506,11 +537,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 errors.append(error.localizedDescription)
             }
         }
+        guard generation == fillGeneration else { return }
         switch items.count {
         case 0:
             fillStatus = errors.first ?? "No saved logins match \(host)."
         case 1:
-            await fill(items[0], pending: pending, in: tab)
+            await fill(items[0], pending: pending, in: tab, generation: generation)
         default:
             credentialChoices = items
             fillStatus = "Choose a login for \(host)."
@@ -557,10 +589,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         fillStatus = "Bitwarden Touch ID unlock removed. Next fill asks for the master password."
     }
 
-    private func fill(_ item: PCodeCredentialItem, pending: (url: URL, origin: String), in tab: PCodeBrowserTab) async {
+    private func fill(
+        _ item: PCodeCredentialItem,
+        pending: (url: URL, origin: String),
+        in tab: PCodeBrowserTab,
+        generation: Int
+    ) async {
         // The page may have redirected since the user clicked Fill; re-check against the
         // document that is loaded now (see lookUpCredentials for why not `webView.url`).
         let form = await tab.describeLoginForm()
+        guard generation == fillGeneration else { return }
         guard let current = form.pageURL,
               form.origin == pending.origin,
               PCodeCredentialMatcher.matchesAny(item.urls, pageURL: current)
@@ -573,9 +611,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         do {
             secret = try await PCodeCredentialService.shared.fetchSecret(item, pageURL: current, includeTOTP: form.otp)
         } catch {
-            fillStatus = error.localizedDescription
+            if generation == fillGeneration {
+                fillStatus = error.localizedDescription
+            }
             return
         }
+        // The user switched tabs, closed this one, or resumed while the vault answered.
+        guard generation == fillGeneration else { return }
         // The bridge refuses unless `location.origin` still equals the origin the user filled for.
         let result = await tab.injectCredentials(origin: pending.origin, secret: secret)
         guard (result["ok"] as? Bool) == true else {

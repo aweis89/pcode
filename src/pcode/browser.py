@@ -1103,15 +1103,23 @@ def pane_browser_capability(pcode: Any):
             url: Optional URL to load in the new tab (waits for it to load).
         """
         result = await _call("new_tab", {"url": url} if url else {})
+        tab_id = result.get("tab_id")
         if not result.get("ok"):
-            return _format_error(result)
+            # The tab opens (and becomes active) before the page loads, so say so on failure.
+            opened = f" (tab {tab_id} is open and active)" if tab_id else ""
+            return _format_error(result) + opened
         if not url:
             tab = result.get("tab") or {}
             return f"Opened a blank tab ({tab.get('id', '?')}); it is now active."
-        tab_id = result.get("tab_id") or "?"
         title = result.get("title") or "(untitled)"
         final_url = result.get("url") or url
-        return _pane_result(result, f"Opened tab {tab_id}: {final_url} — {title}")
+        note = f"Opened tab {tab_id or '?'}: {final_url} — {title}"
+        if result.get("has_password_field") and not result.get("auth_wall"):
+            note += (
+                "\nNote: this page contains a password/sign-in field. "
+                "Call `browser_request_human` if sign-in is required."
+            )
+        return _pane_result(result, note)
 
     async def browser_switch_tab(tab_id: str) -> str:
         """Make another tab active; later browser tools act on it.

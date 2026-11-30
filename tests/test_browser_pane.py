@@ -190,6 +190,7 @@ def test_pane_browser_tab_tools_dispatch_and_format():
                 "title": "App",
                 "auth_wall": {"status": "resumed", "host": "localhost"},
             },
+            {"ok": False, "error": "Page load timed out.", "tab_id": "EEEE"},
             {
                 "ok": True,
                 "tab": {"id": a, "title": "Docs", "url": "https://example.com/", "active": True},
@@ -219,6 +220,9 @@ def test_pane_browser_tab_tools_dispatch_and_format():
         assert opened.startswith("Opened tab DDDD: http://localhost:3000/ — App")
         assert "has resumed you" in opened
 
+        failed = await tools["browser_new_tab"].function("slow.example")
+        assert failed == "Error: Page load timed out. (tab EEEE is open and active)"
+
         switched = await tools["browser_switch_tab"].function(a)
         assert switched == f"Switched to {a} (active): Docs — https://example.com/"
 
@@ -233,6 +237,7 @@ def test_pane_browser_tab_tools_dispatch_and_format():
         ("tabs", {}),
         ("new_tab", {}),
         ("new_tab", {"url": "localhost:3000"}),
+        ("new_tab", {"url": "slow.example"}),
         ("switch_tab", {"tab_id": a}),
         ("switch_tab", {"tab_id": "nope"}),
         ("close_tab", {"tab_id": a}),

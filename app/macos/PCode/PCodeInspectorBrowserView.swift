@@ -128,13 +128,14 @@ private struct PCodeBrowserPageView: View {
                         tab.loadAddressBar()
                     }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(Color.primary.opacity(0.06))
             )
+            .layoutPriority(1)
 
             if !store.credentialProviders.isEmpty {
                 fillButton
@@ -157,8 +158,15 @@ private struct PCodeBrowserPageView: View {
                                 .fill(Color.accentColor)
                                 .frame(width: 6, height: 6)
                         }
-                        Text(store.isAgentDriving ? "Pause" : "Take Control")
-                            .font(.system(size: 11, weight: .medium))
+                        // Narrow panes (tab sidebar showing) fall back to an icon.
+                        ViewThatFits(in: .horizontal) {
+                            Text(store.isAgentDriving ? "Pause" : "Take Control")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                            Image(systemName: store.isAgentDriving ? "pause.fill" : "hand.raised")
+                                .font(.system(size: 11, weight: .medium))
+                        }
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
@@ -378,7 +386,7 @@ private struct PCodeBrowserTabSidebar: View {
             .buttonStyle(.plain)
             .help("Open a new browser tab")
         }
-        .frame(width: 150)
+        .frame(width: 124)
         .background(Color.primary.opacity(0.025))
     }
 }

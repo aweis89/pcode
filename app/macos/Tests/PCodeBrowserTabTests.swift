@@ -129,6 +129,18 @@ struct PCodeBrowserTabTests {
         #expect(store.tabs.count == 2)
     }
 
+    @Test @MainActor
+    func closedTabRefusesPageWork() async {
+        let store = PCodeInspectorBrowserStore()
+        let background = store.activeTab
+        store.newTab()
+        store.closeTab(background.id)
+        #expect(background.isClosed)
+        let result = await background.performAgentAction("snapshot", params: [:])
+        #expect(result["ok"] as? Bool == false)
+        #expect((result["error"] as? String)?.contains("closed") == true)
+    }
+
     @MainActor
     private func load(_ tab: PCodeBrowserTab, _ html: String) async throws {
         tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)

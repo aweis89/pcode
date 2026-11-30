@@ -30,8 +30,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
     @Published var pageHasLoginForm = false
 
-    /// Pages (origin + path) already handed to the user for sign-in, so the agent isn't paused twice.
-    var authWallHandledPages: Set<String> = []
+    /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
+    private(set) var isClosed = false
 
     /// Called on every committed main-frame document (any picker or fill status is stale).
     var onDocumentCommitted: (() -> Void)?
@@ -141,7 +141,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         activeAgentActions = 0
         isAgentDriving = false
         screenshotMaskDepth = 0
-        authWallHandledPages.removeAll()
+        isClosed = true
         onDocumentCommitted = nil
     }
 
@@ -178,6 +178,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Runs one page-level agent action on this tab. The pane gate and auth-wall pause are the
     /// store's job; this only marks the tab as agent-driven while the action runs.
     func performAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
+        guard !isClosed else { return Self.closedResult }
         activeAgentActions += 1
         isAgentDriving = true
         defer {
@@ -391,7 +392,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Wait for a click-triggered navigation or SPA render to settle before looking for a form.
     func waitForPageToSettle() async {
         try? await Task.sleep(nanoseconds: 300_000_000)
-        for _ in 0..<50 where webView.isLoading {
+        for _ in 0..<50 where !isClosed && webView.isLoading {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -414,7 +415,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         pageHasLoginForm = await describeLoginForm().hasFillableFields
     }
 
+    private static let closedResult: [String: Any] = ["ok": false, "error": "The browser tab was closed."]
+
     func evalBridge(_ body: String, arguments: [String: Any]) async -> [String: Any] {
+        guard !isClosed else { return Self.closedResult }
         let view = webView
         do {
             let raw = try await view.callAsyncJavaScript(
