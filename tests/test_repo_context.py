@@ -1,6 +1,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,9 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pcode.agent import create_agent, create_coder
 from pcode.preferences import save_preferences
 from pcode.repo_context import AutomaticRepoContext, create_repo_context
+
+# `for_run` reads only the workspace's authority; a real run supplies both.
+_CTX = SimpleNamespace(workspace=SimpleNamespace(authority="operator"))
 
 
 def _notes(messages) -> list[str]:
@@ -54,11 +58,11 @@ def test_inventory_is_metadata_only_and_preserves_instructions(tmp_path):
 def test_inventory_cached_within_run_and_refreshed_between_runs(tmp_path):
     async def run():
         capability = AutomaticRepoContext(root=tmp_path)
-        first = (await capability.for_run(None)).preload()
+        first = (await capability.for_run(_CTX)).preload()
         assert "No assistant configuration directories" in first.instructions_text()
         (tmp_path / ".agents").mkdir()
         assert "No assistant configuration directories" in first.instructions_text()
-        second = (await first.for_run(None)).preload()
+        second = (await first.for_run(_CTX)).preload()
         assert '"root":".agents"' in second.instructions_text()
 
     asyncio.run(run())
@@ -299,11 +303,11 @@ def test_ancestor_instructions_refresh_between_runs_not_within_run(tmp_path):
 
     async def run():
         context = create_repo_context(workspace)
-        first = (await context.for_run(None)).preload()
+        first = (await context.for_run(_CTX)).preload()
         assert "Original ancestor guidance" in first.instructions_text()
         instruction_file.write_text("Updated ancestor guidance")
         assert "Original ancestor guidance" in first.instructions_text()
-        second = (await first.for_run(None)).preload()
+        second = (await first.for_run(_CTX)).preload()
         assert second.home_dir == context.home_dir
         assert "Updated ancestor guidance" in second.instructions_text()
         assert "Original ancestor guidance" not in second.instructions_text()
@@ -400,7 +404,7 @@ def test_discovery_settings_are_snapshotted_until_agent_recreation(tmp_path):
     save_preferences(repo_context_walk_up="on", repo_context_nested="contents")
 
     async def run():
-        snapshot = await context.for_run(None)
+        snapshot = await context.for_run(_CTX)
         assert snapshot.home_dir is None
         assert snapshot.nested_traversal
         assert snapshot.nested_inject == "pointer"

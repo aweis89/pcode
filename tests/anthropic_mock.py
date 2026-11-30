@@ -79,6 +79,8 @@ WORKSPACE_DERIVED = (
     "<context-file",
     "<assistant-configuration",
     "No assistant configuration",
+    # Harness's AnnounceWorkingDirectory, which FileSystem and Shell bring along.
+    "The working directory is",
 )
 
 
