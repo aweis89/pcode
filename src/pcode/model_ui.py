@@ -16,8 +16,35 @@ def model_items(models: Iterable[str], current: str | None = None) -> list[PickI
 
     So `anth opus` and `anthopus` both find anthropic:claude-opus-5.
     """
+    from pcode.accounts import parse_model_spec
+    from pcode.fallback_chains import is_chain_spec
+
     items = []
     for model in models:
+        if is_chain_spec(model):
+            name = model.removeprefix("chain:")
+            items.append(
+                PickItem(
+                    model,
+                    f"Chain · {name}",
+                    marker="current" if model == current else "",
+                    search=f"{model}\nchain {name}",
+                )
+            )
+            continue
+        parsed = parse_model_spec(model)
+        if parsed.profile is not None:
+            shown = PROVIDERS.get(parsed.provider, parsed.provider)
+            label = f"{shown} ({parsed.profile}) · {parsed.model_id}"
+            items.append(
+                PickItem(
+                    model,
+                    label,
+                    marker="current" if model == current else "",
+                    search=f"{model}\n{shown} {parsed.profile} {parsed.model_id}",
+                )
+            )
+            continue
         provider, _, name = model.partition(":")
         shown = PROVIDERS.get(provider, provider)
         items.append(
@@ -32,10 +59,10 @@ def model_items(models: Iterable[str], current: str | None = None) -> list[PickI
 
 
 def custom_pattern() -> str:
-    """A typed `provider:model-id` the list offers as a row of its own.
+    """A typed `provider:model-id`, `provider@profile:model-id`, or `chain:name` row.
 
     Any supported provider, not only configured ones: the key may be exported
     after launch, and infer_model reports a missing key clearly.
     """
     providers = "|".join(re.escape(provider) for provider in sorted(PROVIDERS))
-    return rf"(?:{providers}):[A-Za-z0-9_.:/-]+"
+    return rf"(?:(?:{providers})(?:@(?:[A-Za-z0-9_-]+|\*))?:[A-Za-z0-9_.:/-]+|chain:[A-Za-z0-9_-]+)"

@@ -204,6 +204,10 @@ def catalog_key(model: str | Model, routes: dict[str, str] | None = None) -> str
     its own (Gemini's), defaults to the catalog's entry for its name.
     """
     identity = model if isinstance(model, str) else model.model_id
+    if isinstance(model, str):
+        from pcode.accounts import strip_profile
+
+        identity = strip_profile(identity)
     provider, sep, name = identity.partition(":")
     if not sep:
         return None
