@@ -4696,16 +4696,22 @@ struct PCodeWorkspaceView: View {
                     .id(browser.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let pane = workspace.selectedPane {
-                PCodeSessionPaneView(
+                // Keep `PCodeInspectorSplit` outside `.id(pane.id)` so a pinned global browser's
+                // `WKWebView` stays mounted in the window across session switches instead of being
+                // torn down, reparented, or losing its compositor surface.
+                PCodeInspectorSplit(
                     pane: pane,
                     workspace: workspace,
                     pinnedGlobalBrowser: workspace.pinnedGlobalBrowser,
                     pinnedSplitTab: workspace.pinnedSplitTab,
                     pinnedSplitFraction: workspace.pinnedSplitFraction
-                )
-                    .environment(\.pcodeWorkspace, workspace)
-                    .id(pane.id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ) {
+                    PCodeSessionPaneView(pane: pane, showInspector: false)
+                        .environment(\.pcodeWorkspace, workspace)
+                        .id(pane.id)
+                }
+                .environment(\.pcodeWorkspace, workspace)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 PCodeProjectLauncher(workspace: workspace, mode: .inline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

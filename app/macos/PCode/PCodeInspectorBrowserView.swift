@@ -575,5 +575,8 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
             webView.topAnchor.constraint(equalTo: container.topAnchor),
             webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
+        container.needsLayout = true
+        webView.needsLayout = true
+        webView.needsDisplay = true
     }
 }

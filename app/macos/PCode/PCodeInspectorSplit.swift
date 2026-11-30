@@ -355,6 +355,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
     @State private var dragStartFraction: CGFloat?
     @State private var dividerHovered = false
+    @State private var lastObservedPaneID: UUID?
+    @State private var pollingChangesStore: PCodeSessionChangesStore?
 
     init(
         pane: PCodeSessionPane,
@@ -568,6 +570,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             )
         }
         .onAppear {
+            lastObservedPaneID = pane.id
             syncChangesStoreGitPolling()
         }
         .onChange(of: inspectorState.diffScope) { _ in
@@ -580,34 +583,50 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             syncChangesStoreGitPolling()
         }
         .onChange(of: inspectorState.activeTab) { nextTab in
+            guard lastObservedPaneID == pane.id else { return }
             if isPinnedBrowserActive, inspectorState.isOpen {
                 workspace?.pinnedSplitTab = nextTab
             }
         }
         .onChange(of: inspectorState.isQuickOpenPresented) { presented in
+            guard lastObservedPaneID == pane.id else { return }
             if presented, isPinnedBrowserActive {
                 workspace?.pinnedSplitTab = .files
             }
         }
         .onChange(of: inspectorState.fileScrollToken) { _ in
+            guard lastObservedPaneID == pane.id else { return }
             if isPinnedBrowserActive {
                 workspace?.pinnedSplitTab = .files
             }
         }
         .onChange(of: inspectorState.activityRevealToken) { _ in
+            guard lastObservedPaneID == pane.id else { return }
             if isPinnedBrowserActive {
                 workspace?.pinnedSplitTab = .activity
             }
         }
+        .onChange(of: pane.id) { newID in
+            lastObservedPaneID = newID
+            dragStartFraction = nil
+            syncChangesStoreGitPolling()
+        }
     }
 
     private func syncChangesStoreGitPolling() {
+        if let previous = pollingChangesStore, previous !== changesStore {
+            previous.setActiveScope(.session, triggerRefresh: false)
+            previous.cancelPendingGitRefresh()
+            pollingChangesStore = nil
+        }
         let shouldPollGit = effectiveIsOpen
             && effectiveActiveTab == .files
             && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
         if shouldPollGit {
+            pollingChangesStore = changesStore
             changesStore.setActiveScope(inspectorState.diffScope, triggerRefresh: true)
         } else {
+            pollingChangesStore = nil
             changesStore.setActiveScope(.session, triggerRefresh: false)
             changesStore.cancelPendingGitRefresh()
         }
@@ -780,6 +799,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 foregroundColor: NSColor(ghostty.config.foregroundColor),
                 dividerColor: ghostty.config.splitDividerColor
             )
+            .id(pane.id)
         case .activity:
             PCodeInspectorActivityView(
                 state: inspectorState,
@@ -791,6 +811,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 codeFont: typography.snapshot.diffCodeNSFont(),
                 foregroundColor: NSColor(ghostty.config.foregroundColor)
             )
+            .id(pane.id)
         case .browser:
             if let pinned = pinnedGlobalBrowser, let workspace {
                 PCodeInspectorBrowserView(store: pinned.store) {
@@ -800,8 +821,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         isFullWidth: false
                     )
                 }
+                .id(ObjectIdentifier(pinned.store))
             } else {
                 PCodeInspectorBrowserView(store: browserStore)
+                    .id(ObjectIdentifier(browserStore))
             }
         }
     }
