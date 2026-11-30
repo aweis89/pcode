@@ -37,6 +37,21 @@ struct PCodeBrowserAddressSuggestions: Equatable {
             }
         }
 
+        /// A history row's host (`www.` aside), shown on its own ahead of the page title so a
+        /// misleading title can't pass for another site.
+        var host: String? {
+            guard case .history(let entry) = self, let host = URL(string: entry.url)?.host, !host.isEmpty else {
+                return nil
+            }
+            return PCodeBrowserHistory.displayURL(host)
+        }
+
+        /// A history row's page title, if it has one.
+        var pageTitle: String? {
+            guard case .history(let entry) = self, !entry.title.isEmpty else { return nil }
+            return entry.title
+        }
+
         /// The row's secondary line (history rows only).
         var subtitle: String? {
             if case .history(let entry) = self { return PCodeBrowserHistory.displayURL(entry.url) }
@@ -118,6 +133,11 @@ extension PCodeBrowserSearchEngine {
 
 /// The browser toolbar's address field: an `NSTextField` (so it can catch ↑/↓/Return/Esc and
 /// select all on focus) whose suggestions float in a child panel above the web view.
+///
+/// One field serves whichever tab is active. When the tab changes (the user or the agent
+/// switched tabs) any edit in progress is dropped, the old tab's text reverts to its URL,
+/// and the field shows the new tab's URL, so typed text and Return never reach a tab the
+/// user didn't type into.
 struct PCodeBrowserAddressField: NSViewRepresentable {
     @ObservedObject var tab: PCodeBrowserTab
 
@@ -130,70 +150,182 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 11.5)
         field.placeholderString = "Search or enter URL"
-        field.lineBreakMode = .byTruncatingTail
         field.usesSingleLineMode = true
-        field.cell?.isScrollable = true
         field.cell?.wraps = false
+        // Idle, a long URL ends in "…"; while editing it scrolls (see `AddressTextField`).
+        field.lineBreakMode = .byTruncatingTail
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        field.delegate = context.coordinator
-        field.stringValue = tab.addressBarText
-        context.coordinator.attach(field)
-        context.coordinator.tab = tab
+        context.coordinator.attach(field, tab: tab)
         return field
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
-        let coordinator = context.coordinator
-        if coordinator.tab !== tab {
-            coordinator.tab = tab
-            coordinator.closeDropdown()
-        }
-        // Don't overwrite what the user is typing; navigation updates land once they leave.
-        if field.currentEditor() == nil, field.stringValue != tab.addressBarText {
-            field.stringValue = tab.addressBarText
-        }
+        context.coordinator.show(tab)
     }
 
     static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) {
         coordinator.detach()
     }
 
-    /// Selects all its text when a click focuses it (a keyboard focus already does).
+    /// Selects all its text when a click focuses it (a keyboard focus already does), scrolls
+    /// only while editing, and tells the coordinator when it leaves its window.
     final class AddressTextField: NSTextField {
+        var willLeaveWindow: (() -> Void)?
+
         override var intrinsicContentSize: NSSize {
             NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
         }
 
+        /// Set while focus has just arrived: a click's `NSWindow.sendEvent` focuses the field
+        /// before calling `mouseDown`, in the same pass. Cleared on the next turn of the run
+        /// loop, so a later click (after a keyboard focus) places the caret as usual.
+        private var justFocused = false
+
+        override func becomeFirstResponder() -> Bool {
+            // Before the field editor is set up, which reads it: the caret can scroll a long
+            // URL while editing, where idle it ends in "…".
+            cell?.isScrollable = true
+            let became = super.becomeFirstResponder()
+            if became {
+                justFocused = true
+                DispatchQueue.main.async { [weak self] in self?.justFocused = false }
+            }
+            return became
+        }
+
+        override func textDidEndEditing(_ notification: Notification) {
+            super.textDidEndEditing(notification)
+            drawIdle()
+        }
+
+        override func abortEditing() -> Bool {
+            let aborted = super.abortEditing()
+            drawIdle()
+            return aborted
+        }
+
+        /// Idle, a long URL ends in "…" rather than showing wherever the caret last scrolled.
+        private func drawIdle() {
+            cell?.isScrollable = false
+            lineBreakMode = .byTruncatingTail
+        }
+
         override func mouseDown(with event: NSEvent) {
-            let wasEditing = currentEditor() != nil
-            super.mouseDown(with: event)
-            if !wasEditing { currentEditor()?.selectAll(nil) }
+            // The click that focuses the field selects everything, like a browser's address
+            // bar, without `super` placing a caret (and tracking the mouse) only for the
+            // selection to be replaced.
+            if currentEditor() == nil, let window {
+                _ = window.makeFirstResponder(self)
+            } else if !justFocused {
+                super.mouseDown(with: event)
+                return
+            }
+            justFocused = false
+            currentEditor()?.selectAll(nil)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== window { willLeaveWindow?() }
+            super.viewWillMove(toWindow: newWindow)
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTextFieldDelegate {
-        weak var tab: PCodeBrowserTab?
+        private(set) weak var tab: PCodeBrowserTab?
         private weak var field: NSTextField?
         private var suggestions: PCodeBrowserAddressSuggestions?
         private var panel: SuggestionPanel?
-        private var windowObservers: [NSObjectProtocol] = []
+        /// While the dropdown is open: window and view-geometry observers, and a local
+        /// mouse-down monitor that closes it on clicks elsewhere.
+        private var observers: [NSObjectProtocol] = []
+        private var mouseMonitor: Any?
 
-        func attach(_ field: NSTextField) {
+        /// Whether the suggestion dropdown is showing.
+        var isDropdownOpen: Bool { suggestions != nil }
+        /// The open dropdown's frame in screen coordinates.
+        var dropdownFrame: NSRect? { isDropdownOpen ? panel?.frame : nil }
+
+        /// A tab whose edit a tab switch abandoned, until its text is reverted.
+        private weak var abandonedTab: PCodeBrowserTab?
+        /// Ancestors made to post frame changes while the dropdown is open, with their
+        /// earlier setting.
+        private var framePosters: [(view: NSView, posted: Bool)] = []
+
+        deinit {
+            // `dismantleNSView` normally gets here first; if it was skipped, don't leave the
+            // child panel attached to the window or the monitor installed.
+            nonisolated(unsafe) let panel = panel
+            nonisolated(unsafe) let monitor = mouseMonitor
+            nonisolated(unsafe) let observers = observers
+            let cleanUp: @Sendable () -> Void = {
+                MainActor.assumeIsolated {
+                    panel?.dismiss()
+                    if let monitor { NSEvent.removeMonitor(monitor) }
+                    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+                }
+            }
+            if Thread.isMainThread { cleanUp() } else { DispatchQueue.main.async(execute: cleanUp) }
+        }
+
+        func attach(_ field: NSTextField, tab: PCodeBrowserTab) {
             self.field = field
+            self.tab = tab
+            field.delegate = self
+            field.stringValue = tab.addressBarText
+            (field as? AddressTextField)?.willLeaveWindow = { [weak self] in self?.closeDropdown() }
         }
 
         func detach() {
             closeDropdown()
-            removeWindowObservers()
+            (field as? AddressTextField)?.willLeaveWindow = nil
+        }
+
+        /// Points the field at `tab` (the active one) and shows its address.
+        func show(_ tab: PCodeBrowserTab) {
+            guard let field else { return }
+            if self.tab !== tab {
+                let previous = self.tab
+                self.tab = tab
+                closeDropdown()
+                if let editor = field.currentEditor() {
+                    // Drop the edit without the end-editing path writing it anywhere, then
+                    // take focus off the detached field editor, which abortEditing leaves as
+                    // the window's first responder (keys would vanish into it).
+                    field.abortEditing()
+                    if let window = field.window, window.firstResponder === editor {
+                        window.makeFirstResponder(nil)
+                    }
+                    if let previous { revertAbandonedText(of: previous) }
+                }
+                field.stringValue = idleText(tab)
+                return
+            }
+            // Don't overwrite what the user is typing; navigation updates land once they leave.
+            if field.currentEditor() == nil, field.stringValue != idleText(tab) {
+                field.stringValue = idleText(tab)
+            }
+        }
+
+        /// What the idle field shows for `tab`: its address-bar text, or its URL while an
+        /// abandoned edit is still waiting to be reverted.
+        private func idleText(_ tab: PCodeBrowserTab) -> String {
+            tab === abandonedTab ? tab.currentURLString : tab.addressBarText
+        }
+
+        /// The tab forgets the text typed into it before a tab switch. Deferred: this runs
+        /// inside a SwiftUI update, which mustn't publish changes.
+        private func revertAbandonedText(of tab: PCodeBrowserTab) {
+            abandonedTab = tab
+            Task { @MainActor [weak self, weak tab] in
+                guard let tab else { return }
+                if !tab.isClosed { tab.addressBarText = tab.currentURLString }
+                if self?.abandonedTab === tab { self?.abandonedTab = nil }
+            }
         }
 
         // MARK: Delegate
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            observeWindow()
-        }
 
         func controlTextDidChange(_ obj: Notification) {
             guard let field, let tab else { return }
@@ -203,7 +335,6 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
 
         func controlTextDidEndEditing(_ obj: Notification) {
             closeDropdown()
-            removeWindowObservers()
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -308,30 +439,65 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                     if self.suggestions?.selection != before { self.renderDropdown() }
                 }
             )
+            if observers.isEmpty { startTracking(field, in: window) }
         }
 
         func closeDropdown() {
             suggestions = nil
             panel?.dismiss()
+            stopTracking()
         }
 
-        private func observeWindow() {
-            removeWindowObservers()
-            guard let window = field?.window else { return }
+        /// Keeps the open dropdown under the field: follows any frame change of the field or
+        /// an ancestor (inspector divider drag, overlay/docked switch, sidebar collapse) and
+        /// window resizes; closes when the window loses key or on a click elsewhere.
+        private func startTracking(_ field: NSTextField, in window: NSWindow) {
             let center = NotificationCenter.default
-            windowObservers = [
-                center.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) {
-                    [weak self] _ in MainActor.assumeIsolated { self?.closeDropdown() }
-                },
-                center.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) {
-                    [weak self] _ in MainActor.assumeIsolated { self?.renderDropdown() }
-                },
-            ]
+            let reposition: @Sendable (Notification) -> Void = { [weak self] _ in
+                MainActor.assumeIsolated { self?.renderDropdown() }
+            }
+            var views: [NSView] = []
+            var view: NSView? = field
+            while let current = view {
+                views.append(current)
+                view = current.superview
+            }
+            framePosters = views.map { ($0, $0.postsFrameChangedNotifications) }
+            observers = views.map { view in
+                view.postsFrameChangedNotifications = true
+                return center.addObserver(
+                    forName: NSView.frameDidChangeNotification, object: view, queue: .main, using: reposition)
+            }
+            observers.append(center.addObserver(
+                forName: NSWindow.didResizeNotification, object: window, queue: .main, using: reposition))
+            observers.append(center.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in MainActor.assumeIsolated { self?.closeDropdown() } })
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] event in
+                MainActor.assumeIsolated { self?.mouseDown(event) }
+                return event
+            }
         }
 
-        private func removeWindowObservers() {
-            for observer in windowObservers { NotificationCenter.default.removeObserver(observer) }
-            windowObservers.removeAll()
+        private func stopTracking() {
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            observers.removeAll()
+            for (view, posted) in framePosters { view.postsFrameChangedNotifications = posted }
+            framePosters.removeAll()
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+            mouseMonitor = nil
+        }
+
+        /// A click outside the field and the dropdown (Back, a sidebar tab, the page) closes it.
+        private func mouseDown(_ event: NSEvent) {
+            guard let field, suggestions != nil, !(panel?.owns(event.window) ?? false) else { return }
+            if event.window === field.window,
+               field.bounds.contains(field.convert(event.locationInWindow, from: nil)) {
+                return
+            }
+            closeDropdown()
         }
     }
 }
@@ -390,6 +556,11 @@ private final class SuggestionPanel {
         window.orderFront(nil)
     }
 
+    var frame: NSRect { window.frame }
+
+    /// Whether `window` is the dropdown's own panel.
+    func owns(_ window: NSWindow?) -> Bool { window === self.window }
+
     func dismiss() {
         parent?.removeChildWindow(window)
         parent = nil
@@ -444,10 +615,27 @@ private struct PCodeBrowserSuggestionList: View {
                 .foregroundStyle(selected ? Color.white : Color.secondary)
                 .frame(width: 14)
             VStack(alignment: .leading, spacing: 1) {
-                Text(row.title)
-                    .font(.system(size: 11.5))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if let host = row.host {
+                    // The host first and never squeezed out; the page's own title after it.
+                    HStack(spacing: 5) {
+                        Text(host)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        if let title = row.pageTitle {
+                            Text(title)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(selected ? Color.white.opacity(0.85) : Color.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                } else {
+                    Text(row.title)
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 if let subtitle = row.subtitle {
                     Text(subtitle)
                         .font(.system(size: 10))

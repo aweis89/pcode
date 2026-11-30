@@ -296,6 +296,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         tab.agentNavigationGate = { [weak self] url in
             self?.agentNavigationCheck(for: url, tabID: tabID)
         }
+        tab.isInAgentScope = { [weak self] in
+            (self?.agentScopes[tabID]?.depth ?? 0) > 0
+        }
         tab.onDocumentCommitted = { [weak self] in
             guard let self else { return }
             // A new document: any picker or fill status for that tab belongs to the old page.

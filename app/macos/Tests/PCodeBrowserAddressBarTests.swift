@@ -38,23 +38,49 @@ struct PCodeBrowserAddressBarTests {
     }
 
     @Test @MainActor
-    func agentNavigateUsesNormalizeURLAndIsRecorded() async throws {
-        let server = try await LocalHTTPServer(pages: ["/agent": "<title>Agent page</title>"])
+    func agentNavigationsAreNotRecordedButTheUsersAre() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/agent": "<title>Agent page</title>",
+            "/user": "<title>User page</title><a id=\"go\" href=\"/clicked\">Next</a>",
+            "/clicked": "<title>Clicked</title><a id=\"back\" href=\"/later\">Later</a>",
+            "/later": "<title>Later</title>",
+        ])
         defer { server.stop() }
         let (store, settings, _) = PCodeBrowserProfileTrustTests.makeStore()
         settings.setSearchEngine(PCodeBrowserSearchEngine(
             preset: .custom, customTemplate: "http://127.0.0.1:\(server.port)/search?q=%s"))
         let tab = store.activeTab
         tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let base = "http://localhost:\(server.port)"
+        let urls = { store.history.entries(profileID: tab.historyProfileID).map(\.url) }
 
+        // The agent's navigate uses normalizeURL and stays out of history.
         let result = await store.performRPCAction("navigate", params: ["url": "localhost:\(server.port)/agent"])
         #expect(result["ok"] as? Bool == true)
-        #expect(tab.currentURLString == "http://localhost:\(server.port)/agent")
-        // Agent visits are history too.
+        #expect(tab.currentURLString == "\(base)/agent")
         try await waitForTitle(tab, "Agent page")
-        let entry = try #require(store.history.entries(profileID: tab.historyProfileID).first)
-        #expect(entry.url == "http://localhost:\(server.port)/agent")
-        #expect(entry.title == "Agent page")
+        try await settle()
+        #expect(urls().isEmpty)
+
+        // The user's own load is recorded.
+        tab.loadAddressBar("\(base)/user")
+        try await waitForTitle(tab, "User page")
+        try await settle()
+        #expect(urls() == ["\(base)/user"])
+
+        // A page the agent's click led to isn't.
+        let ref = await PCodeBrowserProfileTrustTests.firstRef(store)
+        let click = await store.performRPCAction("click", params: ["ref": ref])
+        #expect(click["ok"] as? Bool == true)
+        try await waitForTitle(tab, "Clicked")
+        try await settle()
+        #expect(urls() == ["\(base)/user"])
+
+        // Once the agent is done, a link the user follows is recorded again.
+        _ = try await tab.webView.evaluateJavaScript("document.getElementById('back').click()")
+        try await waitForTitle(tab, "Later")
+        try await settle()
+        #expect(urls() == ["\(base)/later", "\(base)/user"])
     }
 
     // MARK: - History recording
@@ -78,6 +104,9 @@ struct PCodeBrowserAddressBarTests {
         try await waitForTitle(tab, "Page B")
         tab.loadAddressBar("\(base)/a")
         try await waitForTitle(tab, "Page A")
+        // An in-page link isn't a new document (and the fragment isn't part of the key).
+        _ = try await tab.webView.evaluateJavaScript("document.querySelector('a').click()")
+        try await waitUntil { tab.webView.url?.fragment == "below" }
         try await settle()
 
         let entries = store.history.entries(profileID: profile)
@@ -148,6 +177,242 @@ struct PCodeBrowserAddressBarTests {
         #expect(store.activeTab.addressSuggestions(for: "dash").rows.count == 1)
     }
 
+    @Test
+    func sensitiveQueryParametersAreNotStored() throws {
+        func key(_ string: String) -> String? { PCodeBrowserHistory.key(for: URL(string: string)!) }
+        #expect(key("https://app.example.com/cb?code=abc&state=xyz") == "https://app.example.com/cb")
+        #expect(key("https://a.com/p?q=swift&Token=1&page=2&ACCESS_TOKEN=2&csrf_token=3")
+            == "https://a.com/p?q=swift&page=2")
+        #expect(key("https://a.com/r?id_token=1&refresh_token=2&auth=3&key=4&sig=5&signature=6") == "https://a.com/r")
+        #expect(key("https://a.com/r?password=1&reset=2&reset_token=3&otp=4&session=5&magic=6&magic_link=7")
+            == "https://a.com/r")
+        // Other parameters (and their encoding) survive; names merely containing a secret word do.
+        #expect(key("https://a.com/s?q=a%20b&keyword=x&codec=h264") == "https://a.com/s?q=a%20b&keyword=x&codec=h264")
+        #expect(key("https://user:pw@a.com/x?state=1#frag") == "https://a.com/x")
+        #expect(key("https://a.com/x?&q=1&&code=2") == "https://a.com/x?&q=1&")
+        #expect(key("https://a.com/x?Code&q") == "https://a.com/x?q")
+        #expect(key("https://a.com/x?%74oken=1&q=2") == "https://a.com/x?q=2")
+
+        // Built the way WebKit hands them over, with characters it leaves unescaped.
+        let raw = try #require(URL(dataRepresentation: Data("https://a.com/?q=a|b{c}%zz&code=x".utf8), relativeTo: nil))
+        let stripped = PCodeBrowserHistory.key(for: raw)
+        #expect(stripped == nil || !(stripped ?? "").contains("code="))
+    }
+
+    @Test @MainActor
+    func storedEntriesMoveToTheirStrippedKeyOnLoad() throws {
+        struct Entry: Codable { var url: String; var title: String; var lastVisit: Date; var visitCount: Int }
+        struct File: Codable { var version = 1; var entries: [Entry] }
+        let history = PCodeBrowserProfileTrustTests.makeHistory()
+        let profile = UUID()
+        let old = Date(timeIntervalSinceReferenceDate: 1_000)
+        let new = Date(timeIntervalSinceReferenceDate: 2_000)
+        let file = File(entries: [
+            Entry(url: "https://a.com/cb?code=secret&next=1", title: "", lastVisit: new, visitCount: 2),
+            Entry(url: "https://a.com/cb?next=1", title: "Callback", lastVisit: old, visitCount: 3),
+            Entry(url: "ftp://a.com/", title: "Gone", lastVisit: old, visitCount: 1),
+        ])
+        try FileManager.default.createDirectory(at: history.directory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(file).write(to: history.fileURL(for: profile))
+
+        let entries = history.entries(profileID: profile)
+        #expect(entries.map(\.url) == ["https://a.com/cb?next=1"])
+        #expect(entries.first?.visitCount == 5)
+        #expect(entries.first?.lastVisit == new)
+        #expect(entries.first?.title == "Callback")
+        // And the file is rewritten without the secret.
+        history.flush(synchronously: true)
+        let saved = try String(contentsOf: history.fileURL(for: profile), encoding: .utf8)
+        #expect(!saved.contains("secret"))
+    }
+
+    // MARK: - Address field
+
+    /// The field in an off-screen window, with the tab's web view beside it (Esc and Return
+    /// hand focus to the page).
+    @MainActor
+    private func makeField(
+        _ tab: PCodeBrowserTab
+    ) -> (NSWindow, NSView, PCodeBrowserAddressField.AddressTextField, PCodeBrowserAddressField.Coordinator) {
+        let window = NSWindow(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 800, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let container = NSView(frame: NSRect(x: 0, y: 560, width: 400, height: 30))
+        let field = PCodeBrowserAddressField.AddressTextField(frame: NSRect(x: 40, y: 4, width: 300, height: 22))
+        container.addSubview(field)
+        window.contentView?.addSubview(container)
+        tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 550)
+        window.contentView?.addSubview(tab.webView)
+        let coordinator = PCodeBrowserAddressField.Coordinator()
+        coordinator.attach(field, tab: tab)
+        return (window, container, field, coordinator)
+    }
+
+    @MainActor
+    private func type(_ text: String, into field: NSTextField) throws {
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+    }
+
+    @MainActor
+    private func press(_ selector: Selector, _ field: NSTextField, _ coordinator: PCodeBrowserAddressField.Coordinator) throws {
+        let editor = try #require(field.currentEditor() as? NSTextView)
+        #expect(coordinator.control(field, textView: editor, doCommandBy: selector))
+    }
+
+    @Test @MainActor
+    func switchingTabsWhileEditingDropsTheEditAndShowsTheNewTab() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        let first = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(first, "<title>One</title>", base: "http://localhost/one")
+        let second = store.newTab()
+        try await PCodeBrowserProfileTrustTests.loadAsUser(second, "<title>Two</title>", base: "http://localhost/two")
+        try await settle()
+        let (window, _, field, coordinator) = makeField(first)
+        defer { coordinator.detach(); window.close() }
+        coordinator.show(first)
+        #expect(field.stringValue == "http://localhost/one")
+
+        #expect(window.makeFirstResponder(field))
+        try type("typed for one", into: field)
+        #expect(first.addressBarText == "typed for one")
+        #expect(coordinator.isDropdownOpen)
+
+        // The agent (or the user) switches tabs mid-edit.
+        store.selectTab(second.id)
+        coordinator.show(store.activeTab)
+        #expect(coordinator.tab === second)
+        #expect(field.currentEditor() == nil)
+        // Keys don't vanish into the detached field editor.
+        #expect(!(window.firstResponder is NSText))
+        #expect(field.cell?.isScrollable == false)
+        #expect(field.lineBreakMode == .byTruncatingTail)
+        #expect(!coordinator.isDropdownOpen)
+        #expect(field.stringValue == "http://localhost/two")
+        #expect(second.addressBarText == "http://localhost/two")
+        try await settle()
+        // The abandoned text is gone from the old tab too.
+        #expect(first.addressBarText == "http://localhost/one")
+
+        // Navigation updates for the shown tab land while the field is idle.
+        second.addressBarText = "http://localhost/elsewhere"
+        coordinator.show(second)
+        #expect(field.stringValue == "http://localhost/elsewhere")
+
+        // Switching straight back, before the old tab's text is reverted, shows its URL.
+        #expect(window.makeFirstResponder(field))
+        try type("typed for two", into: field)
+        coordinator.show(first)
+        coordinator.show(second)
+        #expect(field.stringValue == "http://localhost/two")
+        coordinator.show(first)
+        #expect(field.stringValue == "http://localhost/one")
+        try await settle()
+        #expect(second.addressBarText == second.currentURLString)
+
+        // Switching tabs while idle leaves each tab's text alone (a load in flight shows
+        // where it's going).
+        second.addressBarText = "http://localhost/loading"
+        coordinator.show(second)
+        coordinator.show(first)
+        try await settle()
+        #expect(second.addressBarText == "http://localhost/loading")
+    }
+
+    @Test @MainActor
+    func clickingTheIdleFieldFocusesItWithEverythingSelected() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<title>One</title>", base: "http://localhost/one")
+        try await settle()
+        let (window, _, field, coordinator) = makeField(tab)
+        defer { coordinator.detach(); window.close() }
+        coordinator.show(tab)
+        let point = field.convert(NSPoint(x: 20, y: field.bounds.midY), to: nil)
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        field.mouseDown(with: click)
+        let editor = try #require(field.currentEditor())
+        #expect(editor.selectedRange == NSRange(location: 0, length: (field.stringValue as NSString).length))
+        #expect(field.cell?.isScrollable == true)
+
+        // A real click: the window focuses the field, then delivers mouseDown in the same pass.
+        window.makeFirstResponder(nil)
+        try await settle()
+        #expect(field.currentEditor() == nil)
+        #expect(window.makeFirstResponder(field))
+        (field.currentEditor() as? NSTextView)?.setSelectedRange(NSRange(location: 3, length: 0))
+        field.mouseDown(with: click)
+        let again = try #require(field.currentEditor())
+        #expect(again.selectedRange == NSRange(location: 0, length: (field.stringValue as NSString).length))
+    }
+
+    @Test @MainActor
+    func escapeClosesTheDropdownThenRevertsAndReturnSubmitsTheTypedText() async throws {
+        let server = try await LocalHTTPServer(pages: ["/next": "<title>Next</title>"])
+        defer { server.stop() }
+        let store = PCodeBrowserTabTests.makeStore()
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<title>Home</title>", base: "http://localhost/home")
+        try await settle()
+        let (window, _, field, coordinator) = makeField(tab)
+        defer { coordinator.detach(); window.close() }
+
+        // Esc once closes the dropdown and keeps the text; again reverts and leaves the field.
+        #expect(window.makeFirstResponder(field))
+        try type("zzz", into: field)
+        #expect(coordinator.isDropdownOpen)
+        try press(#selector(NSResponder.cancelOperation(_:)), field, coordinator)
+        #expect(!coordinator.isDropdownOpen)
+        #expect(field.currentEditor() != nil)
+        #expect(field.stringValue == "zzz")
+        // ↓ brings it back.
+        try press(#selector(NSResponder.moveDown(_:)), field, coordinator)
+        #expect(coordinator.isDropdownOpen)
+        try press(#selector(NSResponder.cancelOperation(_:)), field, coordinator)
+        try press(#selector(NSResponder.cancelOperation(_:)), field, coordinator)
+        #expect(field.currentEditor() == nil)
+        #expect(field.stringValue == "http://localhost/home")
+        #expect(tab.addressBarText == "http://localhost/home")
+        // Idle again: truncates instead of scrolling.
+        #expect(field.cell?.isScrollable == false)
+        #expect(field.lineBreakMode == .byTruncatingTail)
+
+        // Return with no row selected loads the typed text.
+        #expect(window.makeFirstResponder(field))
+        try type("localhost:\(server.port)/next", into: field)
+        #expect(coordinator.isDropdownOpen)
+        try press(#selector(NSResponder.insertNewline(_:)), field, coordinator)
+        #expect(!coordinator.isDropdownOpen)
+        #expect(field.currentEditor() == nil)
+        try await waitForTitle(tab, "Next")
+        #expect(tab.currentURLString == "http://localhost:\(server.port)/next")
+    }
+
+    @Test @MainActor
+    func dropdownFollowsTheFieldWhenAnAncestorMoves() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        let tab = store.activeTab
+        let (window, container, field, coordinator) = makeField(tab)
+        defer { coordinator.detach(); window.close() }
+        #expect(window.makeFirstResponder(field))
+        try type("abc", into: field)
+        let before = try #require(coordinator.dropdownFrame)
+
+        // The inspector divider moves the toolbar without resizing the window.
+        container.setFrameOrigin(NSPoint(x: container.frame.minX + 120, y: container.frame.minY - 40))
+        try await settle()
+        let after = try #require(coordinator.dropdownFrame)
+        #expect(after.minX == before.minX + 120)
+        #expect(after.minY == before.minY - 40)
+
+        // Leaving the window closes it.
+        container.removeFromSuperview()
+        #expect(!coordinator.isDropdownOpen)
+    }
+
     // MARK: - Dropdown model
 
     private static func entry(_ url: String, _ title: String = "") -> PCodeBrowserHistoryEntry {
@@ -177,6 +442,11 @@ struct PCodeBrowserAddressBarTests {
         #expect(last.subtitle == nil)
         #expect(search.rows[0].title == "Site 0")
         #expect(search.rows[0].subtitle == "site0.com/")
+        // The host is its own element, ahead of whatever the page calls itself.
+        #expect(search.rows[0].host == "site0.com")
+        #expect(search.rows[0].pageTitle == "Site 0")
+        #expect(last.host == nil)
+        #expect(PCodeBrowserAddressSuggestions.Row.history(Self.entry("https://www.x.org/a")).pageTitle == nil)
 
         let open = PCodeBrowserAddressSuggestions(
             query: "localhost:3000", history: [], engine: PCodeBrowserSearchEngine())

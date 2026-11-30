@@ -49,6 +49,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// task that resolves to whether the user allowed it. Evaluated synchronously when
     /// WebKit asks, so "is an agent action running" is answered at that moment.
     var agentNavigationGate: ((URL) -> Task<Bool, Never>?)?
+    /// Set by the store: whether an agent action's scope is open on this tab. The scope
+    /// outlasts the action itself until the page it set off settles.
+    var isInAgentScope: () -> Bool = { false }
     /// Trusted-sites prompts still waiting for the user on this tab.
     private(set) var pendingNavigationChecks = 0
 
@@ -87,6 +90,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var titleObservation: NSKeyValueObservation?
     /// The last committed http(s) page recorded in `history`, for titles that arrive later.
     private var recordedURL: URL?
+    /// Whether the latest main-frame navigation WebKit asked about was decided while the
+    /// agent was acting here. Its commit can land after the action returns, so it's judged
+    /// at decision time; history only keeps pages the user went to.
+    private var mainFrameNavigationByAgent = false
+
+    /// Whether the agent is acting on this tab right now.
+    private var agentIsActing: Bool { activeAgentActions > 0 || isInAgentScope() }
 
     init(
         dataStore: WKWebsiteDataStore = .default(),
@@ -871,10 +881,12 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
-    /// Records a committed main-frame document in history. Its title usually arrives later
+    /// Records a committed main-frame document in history, unless the agent navigated there.
+    /// `url` is the web view's URL when WebKit reported the commit (read then, so a later
+    /// navigation can't swap in another page). Its title usually arrives later
     /// (`titleDidChange`), so a revisit keeps the stored title until then.
-    private func recordCommittedPage() {
-        guard let url = _webView?.url, PCodeBrowserHistory.key(for: url) != nil else {
+    private func recordCommittedPage(_ url: URL?, byAgent: Bool) {
+        guard !byAgent, let url, PCodeBrowserHistory.key(for: url) != nil else {
             recordedURL = nil
             return
         }
@@ -1006,6 +1018,9 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
         MainActor.assumeIsolated {
+            if navigationAction.targetFrame?.isMainFrame ?? true {
+                self.mainFrameNavigationByAgent = self.agentIsActing
+            }
             self.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
         }
     }
@@ -1047,14 +1062,16 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        // Synchronously, before the new document's subframes can register: every registered
-        // frame belonged to the old page.
-        MainActor.assumeIsolated {
+        // Synchronously, before the new document's subframes can register (every registered
+        // frame belonged to the old page), and before another navigation can commit (so the
+        // URL and agent flag recorded in history are this navigation's).
+        let (url, byAgent) = MainActor.assumeIsolated {
             self.clearFrameRegistry()
+            return (webView.url, self.mainFrameNavigationByAgent || self.agentIsActing)
         }
         Task { @MainActor in
             self.syncNavigationState()
-            self.recordCommittedPage()
+            self.recordCommittedPage(url, byAgent: byAgent)
             // A new document: any picker or fill status belongs to the old page.
             self.pageHasLoginForm = false
             self.onDocumentCommitted?()

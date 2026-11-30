@@ -72,15 +72,38 @@ final class PCodeBrowserHistory {
         if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
     }
 
-    /// The key a URL is stored under (no fragment, no `user:password@`), or
-    /// nil for non-http(s) URLs.
-    static func key(for url: URL) -> String? {
+    /// The key a URL is stored under (no fragment, no `user:password@`, no
+    /// credential-like query parameters), or nil for non-http(s) URLs.
+    nonisolated static func key(for url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         components.fragment = nil
         components.user = nil
         components.password = nil
-        return components.string
+        guard let query = components.percentEncodedQuery else { return components.string }
+        // Filtered as text: the percent-encoded setters trap on characters WebKit leaves
+        // unescaped in queries (`|`, `{`, a bare `%`).
+        let pairs = query.split(separator: "&", omittingEmptySubsequences: false)
+        let kept = pairs.filter { pair in
+            !isSensitiveQueryName(String(pair.prefix { $0 != "=" }))
+        }
+        components.percentEncodedQuery = nil
+        guard let base = components.string else { return nil }
+        return kept.isEmpty ? base : base + "?" + kept.joined(separator: "&")
+    }
+
+    /// Query parameter names that carry one-time codes, tokens or secrets (OAuth callbacks,
+    /// magic links, signed URLs, password resets), matched case-insensitively.
+    private nonisolated static let sensitiveQueryNames: Set<String> = [
+        "code", "state", "token", "access_token", "id_token", "refresh_token", "auth", "key",
+        "sig", "signature", "password", "reset", "reset_token", "otp", "session", "magic",
+        "magic_link",
+    ]
+
+    /// Whether history drops query parameter `name`: a known secret, or any `…_token`.
+    nonisolated static func isSensitiveQueryName(_ name: String) -> Bool {
+        let name = (name.removingPercentEncoding ?? name).lowercased()
+        return sensitiveQueryNames.contains(name) || name.hasSuffix("_token")
     }
 
     /// Records a visit: bumps the count and last-visit time of an existing
@@ -200,11 +223,33 @@ final class PCodeBrowserHistory {
     private func load(_ profileID: UUID) -> [String: PCodeBrowserHistoryEntry] {
         if let loaded = profiles[profileID] { return loaded }
         var entries: [String: PCodeBrowserHistoryEntry] = [:]
+        var rekeyed = false
         if let data = try? Data(contentsOf: fileURL(for: profileID)),
            let file = try? JSONDecoder().decode(File.self, from: data) {
-            for entry in file.entries { entries[entry.url] = entry }
+            for var entry in file.entries {
+                // Entries saved under an older key (with a token in the query, say) move
+                // to today's key, merging with any entry already there.
+                guard let key = URL(string: entry.url).flatMap(Self.key(for:)) else {
+                    rekeyed = true
+                    continue
+                }
+                if key != entry.url {
+                    rekeyed = true
+                    entry.url = key
+                }
+                if let existing = entries[key] {
+                    let entryIsNewer = entry.lastVisit > existing.lastVisit
+                    var merged = entryIsNewer ? entry : existing
+                    let other = entryIsNewer ? existing : entry
+                    merged.visitCount = existing.visitCount + entry.visitCount
+                    if merged.title.isEmpty { merged.title = other.title }
+                    entry = merged
+                }
+                entries[key] = entry
+            }
         }
         profiles[profileID] = entries
+        if rekeyed { store(entries, for: profileID) }
         return entries
     }
 
