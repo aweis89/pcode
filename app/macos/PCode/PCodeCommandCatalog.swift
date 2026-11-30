@@ -300,7 +300,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         PCodeCommand("/copy", "Choose a response to copy, or a quote or code block from it", group: "Inspect", handling: .native),
         PCodeCommand("/tree", "Browse the conversation tree and fork from any point", group: "Inspect", handling: .native),
         PCodeCommand(
-            "/switch", "Switch to another session's pane: pick one, or give a running session's ID",
+            "/switch", "Switch to another session's pane: pick one, or give a session's ID",
             aliases: ["/resume", "/attach"], freeArguments: true, group: "Session", handling: .native),
         PCodeCommand("/restart", "Restart this session's host on the pcode installed now, continuing a running turn", group: "Session", handling: .native),
         PCodeCommand(

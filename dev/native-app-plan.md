@@ -440,8 +440,8 @@ the router and with `TERMINAL_COMMANDS`.
 | `/paste-image` (hidden: ⌘V does it) | Composer image paste | `session.pasteImage(from:)` |
 | `/tree` | Conversation tree popup | `PCodeConversationTreePopup` |
 | `/agents` | Inspector Activity tab, agents filter | `pane.inspectorState` |
-| `/switch` (aliases `/resume`, `/attach`) | Picker of the sidebar's sessions, current and running ones marked; Enter switches to its pane | `workspace.history`, `workspace.open(_:)` |
-| `/switch ID` | Switches to that session: a running one by host or session id, a saved one by session id; exact, else a prefix of exactly one, as `find_host` | `attachTarget`, `workspace.allHistory`, `workspace.open(_:)` |
+| `/switch` (aliases `/resume`, `/attach`) | Picker of the sidebar's sessions, current and background-hosted ones marked; Enter switches to its pane | `workspace.history`, `workspace.open(_:)` |
+| `/switch ID` | Switches to that session: a background-hosted one by host or session id, any other by session id; exact, else a prefix of exactly one, as `find_host` | `attachTarget`, `workspace.allHistory`, `workspace.open(_:)` |
 | `/switch -` | Not supported, toast: use the sidebar | |
 | `/fork` | Not supported, toast: needs the terminal's fork-into-worktree flow | |
 | `/new PROMPT` | New pane in this folder; the prompt waits in its outbox | `workspace.newSession(directory:)`, `composer.submit` |

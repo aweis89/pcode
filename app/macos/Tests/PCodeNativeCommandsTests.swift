@@ -191,7 +191,8 @@ struct PCodeNativeCommandsTests {
         #expect(PCodeNativeCommands.attachTarget("zz", among: hosts) == .none)
         // A saved session has no host id, and an empty one never matches.
         let saved = hosts + [(host: "", session: "s-three")]
-        #expect(PCodeNativeCommands.attachTarget("s-t", among: saved) == .found(2))
+        #expect(PCodeNativeCommands.attachTarget("s-th", among: saved) == .found(2))
+        #expect(PCodeNativeCommands.attachTarget("s-t", among: saved) == .ambiguous)
     }
 
     @Test func readAsidesOpensTheDrawer() {

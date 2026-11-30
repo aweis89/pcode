@@ -150,12 +150,12 @@ extension PCodeNativeCommands {
     }
 
     /// The bare `/switch` picker: the sidebar's sessions, newest first as `history`
-    /// keeps them, with this pane's and running ones marked.
+    /// keeps them, with this pane's and background-hosted ones marked.
     static func sessionList(_ sessions: [PCodeSessionInfo], current: String, running: Set<String>) -> [String: Any] {
         let items = sessions.map { info in
             pickItem(
                 id: info.id, label: info.label, detail: info.directoryName,
-                marker: info.id == current ? "current" : running.contains(info.id) ? "running" : "",
+                marker: info.id == current ? "current" : running.contains(info.id) ? "background" : "",
                 search: [info.label, info.directoryName, info.id])
         }
         return pickList(title: "Sessions", empty: "No matching sessions.", items: items, enterLabel: "Switch")
