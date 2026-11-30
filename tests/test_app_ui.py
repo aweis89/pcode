@@ -69,6 +69,12 @@ class FakeApp:
                 return {"ok": True, "access": "view"}
 
     def close(self):
+        # Linux keeps a listener that a thread is blocked in accept on alive
+        # through close(); shutdown wakes that accept first.
+        try:
+            self.server.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # macOS: a listener isn't connected.
         self.server.close()
 
 
