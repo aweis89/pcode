@@ -217,6 +217,7 @@ FRONTEND_COMMANDS = frozenset(
         "/redraw",
         "/config",
         "/sandbox",
+        "/trust",
         "/bind",
         "/unbind",
         # Only fills the draft; pasting while the agent starts must work too.
@@ -840,6 +841,14 @@ class SessionController:
                 group="Session",
             ),
             Command(
+                "/trust",
+                "Folder trust: yes / no (bare shows trust status, scope, and discovered assets)",
+                self.manage_trust,
+                ("yes", "no"),
+                free_arguments=True,
+                group="Session",
+            ),
+            Command(
                 "/extensions",
                 "Extensions: list / on NAME / off NAME",
                 self.manage_extensions,
@@ -1017,6 +1026,8 @@ class SessionController:
             "thinking_mode": self.activity.thinking_mode,
             # Per-session filesystem/credential sandbox state for Pcode.app's toolbar pill.
             "sandbox": self._sandbox_state(),
+            # Folder trust state for the footer indicator and hosted terminals.
+            "trust": self._trust_state(),
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
             # Not while starting: the first scan imports provider SDKs.
             "models": [] if self.startup_pending else list(self.model_suggestions()),
@@ -1031,6 +1042,97 @@ class SessionController:
         from pcode import sandbox
 
         return sandbox.status_dict(self.workspace)
+
+    def _trust_state(self) -> dict:
+        from pcode.trust import trust_status
+
+        status = trust_status(self.workspace)
+        return {
+            "trusted": status.trusted,
+            "scope": str(status.scope.path),
+            "decision": status.decision,
+            "session_only": status.session_only,
+        }
+
+    def manage_trust(self, argument: str) -> None:
+        """`/trust` shows status, scope, and assets; `yes`/`no` sets folder trust."""
+        from pcode.trust import discover_assets, set_trust, trust_status
+
+        parts = argument.strip().lower().split()
+        if not parts:
+            status = trust_status(self.workspace)
+            assets = discover_assets(self.workspace)
+            state = "trusted" if status.trusted else "untrusted"
+            if status.session_only:
+                detail = "session-only"
+            elif status.decision is not None:
+                if status.matched_path is not None and status.matched_path != status.scope.path:
+                    detail = f"inherited from {status.matched_path}"
+                else:
+                    detail = "saved"
+            else:
+                detail = (
+                    "default; folder_trust=on" if status.enforced else "default; folder_trust=off"
+                )
+            scope_kind = "git repository" if status.scope.is_git_repo else "folder"
+            persist_note = "" if status.scope.persistable else ", session-only"
+            lines = [
+                f"Trust: {state} ({detail})",
+                f"Scope: {status.scope.path} ({scope_kind}{persist_note})",
+                f"Authority: {status.authority}",
+            ]
+            if assets.instruction_files:
+                lines.append(f"Instructions: {', '.join(assets.instruction_files)}")
+            if assets.skill_folders:
+                lines.append(f"Skills: {', '.join(assets.skill_folders)}")
+            if assets.extensions:
+                lines.append(f"Extensions: {', '.join(assets.extensions)}")
+            if assets.empty:
+                lines.append("Assets: none discovered")
+            lines.append("Change trust: /trust yes | /trust no")
+            self.view.note("\n".join(lines))
+            return
+        if parts not in (["yes"], ["no"]):
+            raise ValueError("Usage: /trust [yes | no]")
+        trusted = parts == ["yes"]
+        status = set_trust(self.workspace, trusted)
+        self.register_skills()
+        self.view.commands_changed()
+        self.view.session_changed()
+        verdict = "Trusted" if status.trusted else "Untrusted"
+        persistence = (
+            "for this session only (not persisted)" if not status.scope.persistable else "and saved"
+        )
+        lines = [f"{verdict} {status.scope.path} ({persistence}; authority={status.authority})."]
+        if self.model and hasattr(self.runtime, "replace_agent"):
+            if self.activity.busy or self.activity.queued_prompts:
+                self.reload_pending = True
+                lines.append("Takes effect on the next turn after the current work finishes.")
+            elif self.interactive:
+                self.reload_requested = True
+                lines.append("Agent will rebuild before the next turn.")
+            else:
+                self._rebuild_agent_sync()
+                lines.append("Agent rebuilt; the next request rebuilds the prompt cache.")
+        self.view.note("\n".join(lines))
+
+    def _rebuild_agent_sync(self) -> None:
+        """Rebuild the live agent synchronously for non-interactive callers (e.g. tests)."""
+        from pcode.agent import create_agent
+
+        loaded = self._load_extensions()
+        agent = create_agent(
+            self.model,
+            self.workspace,
+            loaded.capabilities,
+            loaded.subagents,
+            self.advisor,
+        )
+        apply_effort(agent, self.model, effort_for(self.model))
+        apply_thinking(agent, self.model, self.activity.thinking_mode)
+        self.extensions = loaded
+        self.runtime.replace_agent(agent)
+        self.register_extension_commands()
 
     def set_sandbox(self, enabled: bool) -> None:
         """Toggle the sandbox for this session without changing the saved default."""
@@ -2845,7 +2947,9 @@ class SessionController:
         """Expose discovered SKILL.md assets as commands, skipping any collision."""
         from pcode.skills import discover_skills, skill_commands
 
-        self.skill_command_names: list[str] = []
+        for name in self.skill_command_names:
+            self.registry.unregister(name)
+        self.skill_command_names = []
         for command in skill_commands(discover_skills(self.workspace), self.run_skill):
             names = (command.name, *command.aliases)
             # Bare names can collide with a built-in command; built-ins win, and
@@ -3424,6 +3528,8 @@ class SessionController:
         saved = self.runtime.session
         # What the session is called leads: it is what tells sessions apart,
         # and below the overhead rows it falls off a short terminal.
+        from pcode.trust import is_folder_trusted
+
         rows = [
             *([("Name", saved.info.name)] if saved and saved.info.name else []),
             *([("Title", saved.info.title)] if saved and saved.info.title else []),
@@ -3431,6 +3537,11 @@ class SessionController:
             ("Effort", self.current_effort()),
             *([("Advisor", self.advisor.name)] if self.advisor.name else []),
             ("Workspace", str(self.workspace)),
+            *(
+                [("Trust", "untrusted (authority=none · /trust yes)")]
+                if not is_folder_trusted(self.workspace)
+                else []
+            ),
             ("Turns", str(self.runtime.turns)),
             ("Tokens in/out", f"{self.runtime.input_tokens}/{self.runtime.output_tokens}"),
             # A cache read costs a fraction of an uncached token and a write costs

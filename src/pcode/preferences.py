@@ -361,6 +361,13 @@ SETTINGS = {
         path_list=True,
         description="Checkouts whose .pcode/extensions load without asking (launch prompt appends)",
     ),
+    "folder_trust": Setting(
+        "on",
+        ("on", "off"),
+        description=(
+            "Treat undecided folders as untrusted (authority='none') until trusted with /trust yes"
+        ),
+    ),
     "extension_dirs": Setting(
         "",
         path_list=True,
@@ -948,6 +955,7 @@ USER_ONLY = frozenset(
     {
         "project_extensions",
         "trusted_projects",
+        "folder_trust",
         "extension_dirs",
         "extensions_off",
         "extensions_on",

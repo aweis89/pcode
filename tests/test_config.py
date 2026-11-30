@@ -35,6 +35,7 @@ def test_defaults_and_path_do_not_create_files():
         "skill_dirs": "~/.agents/skills:.agents/skills",
         "project_extensions": "off",
         "trusted_projects": "",
+        "folder_trust": "off",  # conftest's test default; the shipped one is "on".
         "extension_dirs": "",
         "extensions_off": "",
         "extensions_on": "",

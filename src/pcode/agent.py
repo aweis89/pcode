@@ -19,6 +19,7 @@ from pydantic_ai.capabilities import (
     LocalWorkspace,
 )
 from pydantic_ai.exceptions import ModelRetry, ToolFailed, UnexpectedModelBehavior
+from pydantic_ai.messages import Authority
 from pydantic_ai.models import Model
 from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.toolsets import CombinedToolset
@@ -52,6 +53,7 @@ from pcode.stream_timeout import FirstEventTimeout
 from pcode.strict_tools import create_strict_tools, provider_strict_off
 from pcode.tool_args import StringifiedArgs
 from pcode.tool_output_limits import create_tool_output_limits
+from pcode.trust import workspace_authority
 from pcode.worker_channel import ChildChannel
 from pcode.workspace import WorkspaceGuard
 
@@ -211,7 +213,9 @@ FILE_TOOLS = ("read_file", "write_file", "edit_file", "list_files", "grep")
 MAX_READ_CHARS = 50_000
 
 
-def coding_capabilities(workspace: Path, output_limits) -> list:
+def coding_capabilities(
+    workspace: Path, output_limits, *, authority: Authority | None = None
+) -> list:
     """The coding agent proper: guidance, file and shell tools, repository context.
 
     Built here rather than taken from Harness's `Coder`, which pcode used to
@@ -236,7 +240,7 @@ def coding_capabilities(workspace: Path, output_limits) -> list:
             id="file_tools",
         ),
         _job_shell(workspace),
-        create_repo_context(workspace),
+        create_repo_context(workspace, authority=authority),
         output_limits,
         # Fix up malformed tool arguments before they fail validation.
         RepairToolArguments(),
@@ -347,6 +351,7 @@ def _delegation(
     depth: int = 0,
     models: dict | None = None,
     suggested_models: Sequence[str] | None = None,
+    authority: Authority | None = None,
 ) -> WorkspaceSubAgents:
     """The `delegate_task` tool: the worker beside extension sub-agents."""
 
@@ -374,6 +379,7 @@ def _delegation(
                     extensions=child_extensions if can_delegate else (),
                     delegation=can_delegate,
                     delegation_depth=child_depth,
+                    authority=authority,
                 )
                 child_coder.capabilities.append(JobNotices(jobs))
                 yield _create_worker(
@@ -425,6 +431,7 @@ def create_coder(
     *,
     delegation: bool = True,
     delegation_depth: int = 0,
+    authority: Authority | None = None,
 ) -> CombinedCapability:
     """Compose pcode's coding agent: tools, guidance, planning and delegation.
 
@@ -432,18 +439,21 @@ def create_coder(
     beside the worker under the one `delegate_task` tool.
     """
     workspace = workspace.resolve()
+    resolved_authority = workspace_authority(workspace) if authority is None else authority
     _ensure_bundled_rg()
     output_limits = create_tool_output_limits()
     # Caching is `ProviderCacheSettings`' per-provider choice; delegation is
     # pcode's own `WorkspaceSubAgents`, added below.
-    capabilities = coding_capabilities(workspace, output_limits)
+    capabilities = coding_capabilities(workspace, output_limits, authority=resolved_authority)
     capabilities = [
         # Ahead of the other capabilities in the list, so a tool call in a
         # deleted workspace stops before anything tries to read or write in it.
         WorkspaceGuard(workspace),
         # Harness capabilities read and write through `ctx.workspace`. Commands
         # bypass it (see `JobShell`), so it needs none of the host's environment.
-        LocalWorkspace(workspace),
+        # Untrusted folders run at `authority='none'` so repo instructions and
+        # skills are demoted rather than treated as operator instructions.
+        LocalWorkspace(workspace, authority=resolved_authority),
         *capabilities,
         # Isolated workers build their own coder, so each CLI runs in its checkout.
         ClaudeWorkspace(workspace),
@@ -492,6 +502,7 @@ def create_coder(
                 depth=level,
                 models=models,
                 suggested_models=suggested_models,
+                authority=resolved_authority,
             ),
             BackgroundDelegation(),
         ]
@@ -514,6 +525,7 @@ def create_coder(
             depth=delegation_depth,
             models=models,
             suggested_models=suggested_models,
+            authority=resolved_authority,
         )
     )
     # Steering mid-delegation reaches the parent; the child keeps working.

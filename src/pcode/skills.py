@@ -91,16 +91,32 @@ def _reference(path: Path, workspace: Path) -> str:
     return path.as_posix()
 
 
-def discover_skills(workspace: Path) -> list[Skill]:
+def discover_skills(workspace: Path, *, trusted: bool | None = None) -> list[Skill]:
     """Locate skills, keeping the first of any duplicated name.
 
     Workspace asset roots come first, so a project skill shadows a user-level one
-    of the same name.
+    of the same name. In an untrusted folder, workspace-local skill roots are
+    skipped so unreviewed repository skills do not register as slash commands
+    or shadow user-level skills.
     """
     workspace = workspace.resolve()
-    roots = [workspace / root / "skills" for root in ASSET_ROOTS]
+    if trusted is None:
+        from pcode.trust import is_folder_trusted
+
+        trusted = is_folder_trusted(workspace)
+    roots = [workspace / root / "skills" for root in ASSET_ROOTS] if trusted else []
+    configured = skill_dirs(workspace)
+    if not trusted:
+        external = []
+        for directory in configured:
+            try:
+                if not directory.resolve().is_relative_to(workspace):
+                    external.append(directory)
+            except OSError:
+                continue
+        configured = external
     skills: dict[str, Skill] = {}
-    for directory in roots + skill_dirs(workspace):
+    for directory in roots + configured:
         for path in sorted(directory.glob("**/SKILL.md")):
             if not path.is_file():
                 continue
