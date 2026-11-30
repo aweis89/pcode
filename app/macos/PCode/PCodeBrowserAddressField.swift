@@ -177,22 +177,35 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
         }
 
+        /// Set while focus has just arrived: a click's `NSWindow.sendEvent` focuses the field
+        /// before calling `mouseDown`, in the same pass. Cleared on the next turn of the run
+        /// loop, so a later click (after a keyboard focus) places the caret as usual.
+        private var justFocused = false
+
         override func becomeFirstResponder() -> Bool {
             // Before the field editor is set up, which reads it: the caret can scroll a long
             // URL while editing, where idle it ends in "…".
             cell?.isScrollable = true
-            return super.becomeFirstResponder()
+            let became = super.becomeFirstResponder()
+            if became {
+                justFocused = true
+                DispatchQueue.main.async { [weak self] in self?.justFocused = false }
+            }
+            return became
         }
 
         override func mouseDown(with event: NSEvent) {
-            // The first click focuses and selects everything, like a browser's address bar.
-            // Taking focus directly (not through `super`, which would place a caret and track
-            // the mouse only for the selection to be replaced).
-            guard currentEditor() == nil, let window else {
+            // The click that focuses the field selects everything, like a browser's address
+            // bar, without `super` placing a caret (and tracking the mouse) only for the
+            // selection to be replaced.
+            if currentEditor() == nil, let window {
+                _ = window.makeFirstResponder(self)
+            } else if !justFocused {
                 super.mouseDown(with: event)
                 return
             }
-            if window.makeFirstResponder(self) { currentEditor()?.selectAll(nil) }
+            justFocused = false
+            currentEditor()?.selectAll(nil)
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {

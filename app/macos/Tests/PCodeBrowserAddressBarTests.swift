@@ -335,6 +335,16 @@ struct PCodeBrowserAddressBarTests {
         let editor = try #require(field.currentEditor())
         #expect(editor.selectedRange == NSRange(location: 0, length: (field.stringValue as NSString).length))
         #expect(field.cell?.isScrollable == true)
+
+        // A real click: the window focuses the field, then delivers mouseDown in the same pass.
+        window.makeFirstResponder(nil)
+        try await settle()
+        #expect(field.currentEditor() == nil)
+        #expect(window.makeFirstResponder(field))
+        (field.currentEditor() as? NSTextView)?.setSelectedRange(NSRange(location: 3, length: 0))
+        field.mouseDown(with: click)
+        let again = try #require(field.currentEditor())
+        #expect(again.selectedRange == NSRange(location: 0, length: (field.stringValue as NSString).length))
     }
 
     @Test @MainActor
