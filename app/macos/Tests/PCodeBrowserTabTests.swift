@@ -116,6 +116,35 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
+    func agentResultsNameTheirTabAndAClosedTabSaysSo() async throws {
+        let store = Self.makeStore()
+        let docs = store.activeTab
+        try await load(docs, "<h1>Docs page</h1>")
+
+        // Every page action names the tab it ran on, so the agent can stay there.
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        #expect(snapshot["tab_id"] as? String == docs.id.uuidString)
+        let logs = await store.performRPCAction("console_logs", params: ["tab_id": docs.id.uuidString])
+        #expect(logs["tab_id"] as? String == docs.id.uuidString)
+        let failedClick = await store.performRPCAction("click", params: ["ref": "@e999"])
+        #expect(failedClick["tab_id"] as? String == docs.id.uuidString)
+        let blank = await store.performRPCAction("new_tab", params: [:])
+        #expect(blank["tab_id"] as? String == store.activeTab.id.uuidString)
+        let switched = await store.performRPCAction("switch_tab", params: ["tab_id": docs.id.uuidString])
+        #expect(switched["tab_id"] as? String == docs.id.uuidString)
+
+        // The agent's tab closes (say, the user closed it): its next action says so.
+        store.closeTab(docs.id)
+        let after = await store.performRPCAction("click", params: ["tab_id": docs.id.uuidString, "ref": "@e1"])
+        #expect(after["ok"] as? Bool == false)
+        #expect(after["tab_closed"] as? Bool == true)
+        #expect(after["error"] as? String == "Browser tab \(docs.id.uuidString) was closed.")
+        // An id that never was a tab here is a plain miss.
+        let unknown = await store.performRPCAction("click", params: ["tab_id": UUID().uuidString, "ref": "@e1"])
+        #expect(unknown["tab_closed"] == nil)
+    }
+
+    @Test @MainActor
     func pauseGateHoldsTabActionsPaneWide() async {
         let store = Self.makeStore()
         store.takeControl()

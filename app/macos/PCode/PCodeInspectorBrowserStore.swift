@@ -75,6 +75,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     private var profileDeletionSubscription: AnyCancellable?
     /// The profile being deleted while its tabs close, so a replacement blank tab avoids it.
     private var deletingProfileID: UUID?
+    /// Tabs closed in this pane, so an agent still pinned to one is told it closed rather than
+    /// that it never existed.
+    private var closedTabIDs: Set<UUID> = []
 
     /// The pane's project; picks the default profile for new tabs.
     let projectPath: String?
@@ -177,6 +180,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             waiter.resume(returning: false)
         }
         for tab in tabs {
+            closedTabIDs.insert(tab.id)
             tab.teardown()
         }
         agentScopes.removeAll()
@@ -269,6 +273,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         agentScopes[id] = nil
         agentPageApproved[id] = nil
+        closedTabIDs.insert(id)
         closing.teardown()
     }
 
@@ -428,7 +433,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             }
             let tab = newTab()
             guard let url else {
-                return ["ok": true, "tab": describe(tab)]
+                return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
             }
             var result = await runAgentAction("navigate", on: tab, params: ["url": url.absoluteString])
             result["tab_id"] = tab.id.uuidString
@@ -436,14 +441,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
         case "switch_tab", "close_tab":
             guard let tab = resolveTab(params, required: true) else {
-                return ["ok": false, "error": Self.missingTabError(params)]
+                return missingTabResult(params)
             }
             if let blocked = agentBlockedError(for: tab) {
                 return ["ok": false, "error": blocked]
             }
             if action == "switch_tab" {
                 selectTab(tab.id)
-                return ["ok": true, "tab": describe(tab)]
+                return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
             }
             closeTab(tab.id)
             return ["ok": true, "closed": tab.id.uuidString, "active_tab": describe(activeTab)]
@@ -453,7 +458,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
 
         guard let tab = resolveTab(params) else {
-            return ["ok": false, "error": Self.missingTabError(params)]
+            return missingTabResult(params)
         }
         // Checked now, not when the tab opened, so turning agent control off in Settings
         // applies to the very next action.
@@ -465,20 +470,24 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             ]
         }
 
+        // Every result names its tab, so the agent keeps acting there (see `pane_browser_capability`).
+        var result: [String: Any]
         if action == "request_human" {
             let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return await requestHumanHandoff(
+            result = await requestHumanHandoff(
                 reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.",
                 tab: tab
             )
+        } else {
+            // Only the shown tab's WebView is in the window; a background one can't be captured.
+            if action == "screenshot" && tab.id != activeTabID {
+                selectTab(tab.id)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            result = await runAgentAction(action, on: tab, params: params)
         }
-
-        // Only the shown tab's WebView is in the window; a background one can't be captured.
-        if action == "screenshot" && tab.id != activeTabID {
-            selectTab(tab.id)
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-        return await runAgentAction(action, on: tab, params: params)
+        result["tab_id"] = tab.id.uuidString
+        return result
     }
 
     /// The tab named by `params["tab_id"]`; without one, the active tab unless `required`.
@@ -496,11 +505,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return profile.allowAgent ? nil : "This tab's profile (\(profile.name)) doesn't allow agent control."
     }
 
-    private static func missingTabError(_ params: [String: Any]) -> String {
-        if let raw = (params["tab_id"] as? String)?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
-            return "No browser tab with id \(raw). Call `tabs` to list open tabs."
+    /// The error for a `tab_id` that names no open tab. A tab closed in this pane says so (with
+    /// `tab_closed`), so an agent pinned to it knows to pick another.
+    private func missingTabResult(_ params: [String: Any]) -> [String: Any] {
+        guard let raw = (params["tab_id"] as? String)?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return ["ok": false, "error": "Missing tab_id."]
         }
-        return "Missing tab_id."
+        if let id = UUID(uuidString: raw), closedTabIDs.contains(id) {
+            return ["ok": false, "error": "Browser tab \(raw) was closed.", "tab_closed": true]
+        }
+        return ["ok": false, "error": "No browser tab with id \(raw). Call `tabs` to list open tabs."]
     }
 
     private func runAgentAction(_ action: String, on tab: PCodeBrowserTab, params: [String: Any]) async -> [String: Any] {
