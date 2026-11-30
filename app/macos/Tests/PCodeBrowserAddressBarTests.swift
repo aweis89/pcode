@@ -180,7 +180,9 @@ struct PCodeBrowserAddressBarTests {
     @Test
     func sensitiveQueryParametersAreNotStored() throws {
         func key(_ string: String) -> String? { PCodeBrowserHistory.key(for: URL(string: string)!) }
-        #expect(key("https://app.example.com/cb?code=abc&state=xyz") == "https://app.example.com/cb")
+        #expect(key("https://app.example.com/cb?code=abc&state=xyz") == "https://app.example.com/cb?state=xyz")
+        // `state` is an ordinary filter on most sites (GitHub's ?state=closed); only the code is secret.
+        #expect(key("https://github.com/o/r/issues?state=closed") == "https://github.com/o/r/issues?state=closed")
         #expect(key("https://a.com/p?q=swift&Token=1&page=2&ACCESS_TOKEN=2&csrf_token=3")
             == "https://a.com/p?q=swift&page=2")
         #expect(key("https://a.com/r?id_token=1&refresh_token=2&auth=3&key=4&sig=5&signature=6") == "https://a.com/r")
@@ -188,7 +190,7 @@ struct PCodeBrowserAddressBarTests {
             == "https://a.com/r")
         // Other parameters (and their encoding) survive; names merely containing a secret word do.
         #expect(key("https://a.com/s?q=a%20b&keyword=x&codec=h264") == "https://a.com/s?q=a%20b&keyword=x&codec=h264")
-        #expect(key("https://user:pw@a.com/x?state=1#frag") == "https://a.com/x")
+        #expect(key("https://user:pw@a.com/x?token=1#frag") == "https://a.com/x")
         #expect(key("https://a.com/x?&q=1&&code=2") == "https://a.com/x?&q=1&")
         #expect(key("https://a.com/x?Code&q") == "https://a.com/x?q")
         #expect(key("https://a.com/x?%74oken=1&q=2") == "https://a.com/x?q=2")

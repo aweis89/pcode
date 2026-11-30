@@ -95,7 +95,7 @@ final class PCodeBrowserHistory {
     /// Query parameter names that carry one-time codes, tokens or secrets (OAuth callbacks,
     /// magic links, signed URLs, password resets), matched case-insensitively.
     private nonisolated static let sensitiveQueryNames: Set<String> = [
-        "code", "state", "token", "access_token", "id_token", "refresh_token", "auth", "key",
+        "code", "token", "access_token", "id_token", "refresh_token", "auth", "key",
         "sig", "signature", "password", "reset", "reset_token", "otp", "session", "magic",
         "magic_link",
     ]
