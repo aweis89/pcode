@@ -9,6 +9,7 @@
 | `session_history` | On | `search_sessions` and `read_session` for [recalling earlier sessions](sessions.md#recalling-earlier-sessions) | `/extensions off session_history` |
 | `conductor` | On | `list_hosts`, `inspect_host`, `ask_host`, `send_to_host`, `wait_for_hosts`, `stop_host` for [orchestrating other sessions](sessions.md#conductor-orchestrating-other-sessions) | `/extensions off conductor` |
 | `browser` | On (idle until launched) | `/browser launch\|attach\|off\|status` Playwright browser tools | `/browser launch` / `/browser off` (or `/extensions off browser`) |
+| `app_ui` | On (idle until Pcode.app turns it on) | `pcode_app_snapshot` and `pcode_app_command` to [see and drive Pcode.app](#seeing-pcodeapp) | Pcode Settings > Model Access (or `/extensions off app_ui`) |
 | `plan_mode` | On | `/plan` plan-first workflow before implementing | `/extensions off plan_mode` |
 | `reflect` | On | `/reflect` turn session failures into harness improvements | `/extensions off reflect` |
 | `sandbox` | Opt-in | Write policy and OS-level shell sandbox (`/allow-writes`) | `/extensions on sandbox` |
@@ -495,6 +496,23 @@ Changes apply on `/reload` or the next launch. This is all one bundled
 extension, `web_research`; copy `src/pcode/extensions/web_research.py` to
 `~/.config/pcode/extensions/web_research.py` to change backends, limits, or
 instructions, or leave its `setup` empty to remove the tools.
+
+## Seeing Pcode.app
+
+Pcode Settings > Model Access lets models in your pcode sessions look at the
+app itself. The app renders its own windows, so this needs no macOS Screen
+Recording or Accessibility permission, and the model sees Pcode's windows and
+nothing else on your screen.
+
+| Mode | The model can |
+| --- | --- |
+| Off (default) | Nothing; the tools are not offered |
+| View Only | `pcode_app_snapshot()` for a PNG of a window plus its layout, and `pcode_app_command()` to read terminal text, view trees and hit-tests |
+| Full Control | Also type, click, drag, scroll and choose menu items in the app, for debugging Pcode's own UI |
+
+The setting applies at once and is remembered across restarts. The tools come
+from the bundled `app_ui` extension and are only listed while the app has its
+socket open, so they cost nothing otherwise.
 
 ## Browser (per conversation)
 

@@ -53,6 +53,8 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     func showWorkspace(_ ghostty: Ghostty.App) {
+        // At launch (and harmlessly on reopen): reopen the socket the user left on.
+        MainActor.assumeIsolated { PCodeModelAccess.shared.apply() }
         PCodeWorkspaceController.show(ghostty)
     }
 

@@ -26,12 +26,18 @@ import time
 from pathlib import Path
 
 DEFAULT_SOCKET = Path.home() / ".local/state/pcode/ghostty-debug.sock"
+# The user's own Pcode.app, while Settings > Model Access is on.
+LIVE_SOCKET = (
+    Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "pcode/app-debug.sock"
+)
 # A tuple, not `except A, B:`, so the script runs on any python3 (PEP 758 is 3.14+).
 CALL_ERRORS = (OSError, ValueError)
 NOT_LISTENING = (FileNotFoundError, ConnectionRefusedError)
 
 
 def socket_path(args: argparse.Namespace) -> str:
+    if args.live:
+        return str(LIVE_SOCKET)
     return args.socket or os.environ.get("GHOSTTY_DEBUG_SOCKET") or str(DEFAULT_SOCKET)
 
 
@@ -108,6 +114,9 @@ def print_tree(node: dict, depth: int = 0, max_depth: int = 99) -> None:
 
 def launch(args: argparse.Namespace) -> int:
     """Start a build with the socket on, replacing any instance already on it."""
+    if args.live:
+        print("launch replaces the app on its socket; never --live", file=sys.stderr)
+        return 2
     path = socket_path(args)
     try:
         old = call(path, {"cmd": "ping"}, timeout=2)
@@ -153,6 +162,11 @@ def main() -> int:
     )
     parser.add_argument(
         "--socket", help=f"socket path (default $GHOSTTY_DEBUG_SOCKET or {DEFAULT_SOCKET})"
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help=f"the user's running Pcode.app ({LIVE_SOCKET}; Settings > Model Access)",
     )
     parser.add_argument("--json", action="store_true", help="print the raw JSON reply")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -302,10 +316,10 @@ def main() -> int:
     try:
         reply = call(socket_path(args), request, timeout=timeout)
     except NOT_LISTENING:
-        print(
-            f"nothing listening on {socket_path(args)}; start the app with `launch`",
-            file=sys.stderr,
+        hint = (
+            "turn on Pcode Settings > Model Access" if args.live else "start the app with `launch`"
         )
+        print(f"nothing listening on {socket_path(args)}; {hint}", file=sys.stderr)
         return 2
     ok = bool(reply.get("ok"))
     if args.json or args.cmd == "raw":
