@@ -3846,8 +3846,8 @@ final class PCodeWorkspace: ObservableObject {
     /// scoped to the selected session's project. Again while open, it just refocuses the field.
     @MainActor
     func beginSessionSearch() {
+        guard !sessionSearchActive else { return sessionSearch.focus() }
         sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
-        guard !sessionSearchActive else { return }
         sessionSearchActive = true
         if sidebarAutoHide {
             cancelSidebarHide()
@@ -4719,6 +4719,10 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("j", modifiers: .command)
                 Button("") { workspace.openDirectoryPicker() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                // Also File > Find Session…, whose key equivalent alone misses ⌘⇧O
+                // once the composer has the keyboard.
+                Button("") { workspace.beginSessionSearch() }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("") { workspace.toggleSidebarAutoHide() }
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Button("") { workspace.toggleInspector() }

@@ -194,7 +194,12 @@ final class PCodeSessionSearchModel: ObservableObject {
 
     func begin(projectPath: String?) {
         self.projectPath = projectPath
-        if projectPath == nil { scope = .all }
+        // Each search starts in the selected session's project, if there is one.
+        scope = projectPath == nil ? .all : .project
+        focusRequest += 1
+    }
+
+    func focus() {
         focusRequest += 1
     }
 
