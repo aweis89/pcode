@@ -898,7 +898,10 @@ PANE_BROWSER_INSTRUCTIONS = (
     "When an action lands on a new sign-in page, the pane pauses on its own and "
     "hands the page to the user, who signs in (often with their password manager) "
     "and resumes you. Fields they filled stay `[REDACTED]`; that is expected, so "
-    "don't try to read or re-enter them."
+    "don't try to read or re-enter them.\n"
+    "The pane has tabs. Every tool acts on the active tab. `browser_tabs` lists them; "
+    "`browser_new_tab`, `browser_switch_tab`, and `browser_close_tab` manage them. Open a "
+    "new tab rather than navigating away from a page the user is working in."
 )
 
 
@@ -915,6 +918,14 @@ def _auth_wall_note(result: dict[str, Any]) -> str:
         f"Current page: {url} — {title}. Take a fresh `browser_snapshot` before acting"
         " (check whether sign-in actually succeeded)."
     )
+
+
+def _format_tab(tab: dict[str, Any]) -> str:
+    """One line per side-pane tab: id, active marker, title, URL."""
+    marker = " (active)" if tab.get("active") else ""
+    title = tab.get("title") or "(untitled)"
+    url = tab.get("url") or "about:blank"
+    return f"{tab.get('id', '?')}{marker}: {title} — {url}"
 
 
 def _pane_error(result: dict[str, Any]) -> str:
@@ -1075,6 +1086,55 @@ def pane_browser_capability(pcode: Any):
         status = result.get("status") or "resumed"
         return f"Human handoff {status}. Current page: {url} — {title}"
 
+    async def browser_tabs() -> str:
+        """List the side-pane browser's tabs with their ids, titles, and URLs."""
+        result = await _call("tabs")
+        if not result.get("ok"):
+            return _format_error(result)
+        tabs = [t for t in result.get("tabs") or [] if isinstance(t, dict)]
+        if not tabs:
+            return "No tabs open."
+        return "\n".join(_format_tab(t) for t in tabs)
+
+    async def browser_new_tab(url: str = "") -> str:
+        """Open a new tab in the side-pane browser and make it active.
+
+        Args:
+            url: Optional URL to load in the new tab (waits for it to load).
+        """
+        result = await _call("new_tab", {"url": url} if url else {})
+        if not result.get("ok"):
+            return _format_error(result)
+        if not url:
+            tab = result.get("tab") or {}
+            return f"Opened a blank tab ({tab.get('id', '?')}); it is now active."
+        tab_id = result.get("tab_id") or "?"
+        title = result.get("title") or "(untitled)"
+        final_url = result.get("url") or url
+        return _pane_result(result, f"Opened tab {tab_id}: {final_url} — {title}")
+
+    async def browser_switch_tab(tab_id: str) -> str:
+        """Make another tab active; later browser tools act on it.
+
+        Args:
+            tab_id: Tab id from `browser_tabs`.
+        """
+        result = await _call("switch_tab", {"tab_id": tab_id})
+        if not result.get("ok"):
+            return _format_error(result)
+        return f"Switched to {_format_tab(result.get('tab') or {})}"
+
+    async def browser_close_tab(tab_id: str) -> str:
+        """Close a tab. Closing the last tab leaves a blank one.
+
+        Args:
+            tab_id: Tab id from `browser_tabs`.
+        """
+        result = await _call("close_tab", {"tab_id": tab_id})
+        if not result.get("ok"):
+            return _format_error(result)
+        return f"Closed tab {tab_id}. Active tab: {_format_tab(result.get('active_tab') or {})}"
+
     return Capability(
         id="browser",
         tools=[
@@ -1086,6 +1146,10 @@ def pane_browser_capability(pcode: Any):
             browser_scroll,
             browser_console_logs,
             browser_request_human,
+            browser_tabs,
+            browser_new_tab,
+            browser_switch_tab,
+            browser_close_tab,
         ],
         instructions=PANE_BROWSER_INSTRUCTIONS,
     )

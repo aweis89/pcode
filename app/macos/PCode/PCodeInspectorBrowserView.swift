@@ -2,9 +2,29 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Side-pane embedded browser tab for the Session Inspector.
+/// Side-pane embedded browser for the Session Inspector: a vertical tab sidebar plus the
+/// active tab's toolbar, banner, and page.
 struct PCodeInspectorBrowserView: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
+    @AppStorage("PCodeBrowserTabSidebarCollapsed") private var sidebarCollapsed = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if !sidebarCollapsed {
+                PCodeBrowserTabSidebar(store: store)
+                Divider()
+            }
+            PCodeBrowserPageView(store: store, tab: store.activeTab, sidebarCollapsed: $sidebarCollapsed)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Toolbar, handoff banner, page, and console footer for the active tab.
+private struct PCodeBrowserPageView: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var tab: PCodeBrowserTab
+    @Binding var sidebarCollapsed: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,10 +38,10 @@ struct PCodeInspectorBrowserView: View {
             }
 
             ZStack {
-                PCodeBrowserWebViewContainer(webView: store.webView)
+                PCodeBrowserWebViewContainer(webView: tab.webView)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if store.currentURLString.isEmpty && !store.isLoading {
+                if tab.currentURLString.isEmpty && !tab.isLoading {
                     emptyStateOverlay
                 }
             }
@@ -31,7 +51,7 @@ struct PCodeInspectorBrowserView: View {
                     .allowsHitTesting(false)
             )
 
-            if store.errorCount > 0 {
+            if tab.errorCount > 0 {
                 Divider()
                 consoleFooter
             }
@@ -55,34 +75,44 @@ struct PCodeInspectorBrowserView: View {
 
     private var toolbar: some View {
         HStack(spacing: 6) {
-            Button(action: store.goBack) {
+            Button {
+                sidebarCollapsed.toggle()
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .help(sidebarCollapsed ? "Show tabs" : "Hide tabs")
+
+            Button(action: tab.goBack) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
-            .disabled(!store.canGoBack)
+            .disabled(!tab.canGoBack)
             .help("Back")
 
-            Button(action: store.goForward) {
+            Button(action: tab.goForward) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
-            .disabled(!store.canGoForward)
+            .disabled(!tab.canGoForward)
             .help("Forward")
 
-            Button(action: store.reloadOrStop) {
-                Image(systemName: store.isLoading ? "xmark" : "arrow.clockwise")
+            Button(action: tab.reloadOrStop) {
+                Image(systemName: tab.isLoading ? "xmark" : "arrow.clockwise")
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
-            .help(store.isLoading ? "Stop loading" : "Reload")
+            .help(tab.isLoading ? "Stop loading" : "Reload")
 
             ZStack(alignment: .leading) {
-                if store.addressBarText.isEmpty {
+                if tab.addressBarText.isEmpty {
                     Text("Enter URL (e.g. localhost:3000)")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -90,12 +120,12 @@ struct PCodeInspectorBrowserView: View {
                         .truncationMode(.tail)
                         .allowsHitTesting(false)
                 }
-                TextField("", text: $store.addressBarText)
+                TextField("", text: $tab.addressBarText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
                     .lineLimit(1)
                     .onSubmit {
-                        store.loadAddressBar()
+                        tab.loadAddressBar()
                     }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -164,7 +194,7 @@ struct PCodeInspectorBrowserView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if store.pageHasLoginForm && !store.credentialProviders.isEmpty {
+            if tab.pageHasLoginForm && !store.credentialProviders.isEmpty {
                 Button {
                     store.beginFill()
                 } label: {
@@ -291,12 +321,12 @@ struct PCodeInspectorBrowserView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.red)
-            Text("\(store.errorCount) console / network \(store.errorCount == 1 ? "error" : "errors")")
+            Text("\(tab.errorCount) console / network \(tab.errorCount == 1 ? "error" : "errors")")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
             Button("Clear") {
-                store.clearConsole()
+                tab.clearConsole()
             }
             .buttonStyle(.plain)
             .font(.system(size: 11, weight: .medium))
@@ -307,7 +337,112 @@ struct PCodeInspectorBrowserView: View {
     }
 }
 
-/// Hosts the pane's persistent `WKWebView` without recreating it on SwiftUI view updates.
+/// Vertical tab list: title + host per row, close on hover, "+" for a new tab, and a dot on
+/// the tab the agent is driving. Tabs are mouse-driven; no ⌘T / ⌘W (those are the terminal's).
+private struct PCodeBrowserTabSidebar: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView(.vertical) {
+                LazyVStack(spacing: 2) {
+                    ForEach(store.tabs) { tab in
+                        PCodeBrowserTabRow(
+                            tab: tab,
+                            isActive: tab.id == store.activeTabID,
+                            select: { store.selectTab(tab.id) },
+                            close: { store.closeTab(tab.id) }
+                        )
+                    }
+                }
+                .padding(6)
+            }
+
+            Divider()
+
+            Button {
+                store.newTab()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("New Tab")
+                        .font(.system(size: 11))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Open a new browser tab")
+        }
+        .frame(width: 150)
+        .background(Color.primary.opacity(0.025))
+    }
+}
+
+private struct PCodeBrowserTabRow: View {
+    @ObservedObject var tab: PCodeBrowserTab
+    let isActive: Bool
+    let select: () -> Void
+    let close: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(tab.displayTitle)
+                    .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if !tab.displayHost.isEmpty {
+                    Text(tab.displayHost)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isHovered {
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Close tab")
+            } else if tab.isAgentDriving {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
+                    .frame(width: 14, height: 14)
+                    .help("The agent is using this tab")
+            } else if tab.isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 14, height: 14)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isActive ? Color.primary.opacity(0.10) : (isHovered ? Color.primary.opacity(0.05) : .clear))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .onHover { isHovered = $0 }
+        .help(tab.currentURLString.isEmpty ? tab.displayTitle : tab.currentURLString)
+    }
+}
+
+/// Hosts the active tab's persistent `WKWebView` without recreating it on SwiftUI view updates.
 private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
     let webView: WKWebView
 
@@ -324,6 +459,10 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
     }
 
     private func attach(_ webView: WKWebView, to container: NSView) {
+        // Switching tabs swaps which WebView the container shows; the old one stays alive on its tab.
+        for subview in container.subviews where subview !== webView {
+            subview.removeFromSuperview()
+        }
         webView.removeFromSuperview()
         webView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(webView)

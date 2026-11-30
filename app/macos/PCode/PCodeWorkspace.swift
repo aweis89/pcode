@@ -1073,7 +1073,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             let inspectorState = self.inspectorState
             composer.onBrowserAction = { action, params, completion in
                 Task { @MainActor in
-                    if action == "open" || action == "navigate" || action == "request_human" || action == "screenshot" {
+                    if ["open", "navigate", "request_human", "screenshot", "new_tab", "switch_tab"].contains(action) {
                         inspectorState.openBrowser()
                     }
                     let result = await browserStore.performRPCAction(action, params: params)

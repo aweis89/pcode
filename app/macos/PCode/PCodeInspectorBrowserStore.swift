@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import WebKit
 
@@ -10,111 +11,70 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
     let message: String
 }
 
-/// Per-pane embedded `WKWebView` controller and agent RPC bridge for the Inspector Browser tab.
+/// Per-pane controller and agent RPC bridge for the Inspector Browser tab.
 ///
+/// Owns the pane's browser tabs (each a `PCodeBrowserTab` with its own `WKWebView`), which one
+/// is active, the pane-wide pause / human-handoff gate, and the credential picker state.
 /// Kept alive on `PCodeSessionPane` so switching between inspector tabs (`Changes`, `Files`,
-/// `Browser`, ...) never reloads the page or drops in-flight OAuth/login state.
+/// `Browser`, ...) never reloads pages or drops in-flight OAuth/login state.
 @MainActor
 final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     static let agentWorld = WKContentWorld.world(name: "pcode.agent.browser")
-    private static let consoleHandlerName = "pcodeConsole"
-    private static let maxConsoleEntries = 200
-    private static let navigationTimeoutSeconds: Double = 25
 
-    @Published var currentURLString: String = ""
-    @Published var addressBarText: String = ""
-    @Published var pageTitle: String = ""
-    @Published var isLoading: Bool = false
-    @Published var canGoBack: Bool = false
-    @Published var canGoForward: Bool = false
+    typealias LoginFormShape = PCodeBrowserTab.LoginFormShape
+    typealias BrowserError = PCodeBrowserTab.BrowserError
+
+    /// Never empty: closing the last tab replaces it with a blank one.
+    @Published private(set) var tabs: [PCodeBrowserTab] = []
+    @Published private(set) var activeTabID: UUID
+
     @Published var isAgentDriving: Bool = false
     @Published var isWaitingForHuman: Bool = false
     @Published var isPausedByUser: Bool = false
     @Published var humanHandoffReason: String?
-    @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
 
     // Password-manager fill state. Only item titles and usernames are published; secrets stay in
     // local variables on their way into the page.
     @Published var credentialChoices: [PCodeCredentialItem] = []
     @Published private(set) var isFetchingCredentials = false
     @Published private(set) var fillStatus: String?
-    @Published private(set) var pageHasLoginForm = false
 
     /// Installed password-manager CLIs. Resolved once, on first use.
     private(set) lazy var credentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
-    private var pendingFill: (url: URL, origin: String)?
+    private var pendingFill: (tabID: UUID, url: URL, origin: String)?
     private var lastFilledItemByHost: [String: PCodeCredentialItem] = [:]
-    /// Pages (origin + path) already handed to the user for sign-in, so the agent isn't paused twice.
-    private var authWallHandledPages: Set<String> = []
 
-    var errorCount: Int {
-        consoleEntries.reduce(0) { count, entry in
-            count + ((entry.level == "error" || entry.level == "network") ? 1 : 0)
-        }
-    }
-
-    private var _webView: WKWebView?
-    private var messageProxy: ScriptMessageProxy?
-    private var popupWindows: [NSWindow] = []
-    private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
-    private var activeNavigation: WKNavigation?
-    private var navigationContinuation: CheckedContinuation<Result<Void, Error>, Never>?
-    private var navigationTimeoutTask: Task<Void, Never>?
     private var humanContinuation: CheckedContinuation<String, Never>?
     private var pauseWaiters: [CheckedContinuation<Bool, Never>] = []
     private var activeAgentActions = 0
-    private var screenshotMaskDepth = 0
+    /// Re-publishes each tab's changes so views observing the store see the active page update.
+    private var tabSubscriptions: [UUID: AnyCancellable] = [:]
 
-    /// Lazily constructed so sessions that never open the Browser tab pay zero WebKit startup cost.
-    var webView: WKWebView {
-        if let existing = _webView {
-            return existing
-        }
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .default()
-        config.preferences.javaScriptCanOpenWindowsAutomatically = true
-
-        let controller = WKUserContentController()
-        let proxy = ScriptMessageProxy { [weak self] body in
-            Task { @MainActor [weak self] in
-                self?.handleConsoleMessage(body)
-            }
-        }
-        self.messageProxy = proxy
-        controller.add(proxy, name: Self.consoleHandlerName)
-
-        // Page-world hook: captures console output, uncaught errors, and failed fetch/XHR status
-        // codes while stripping query strings, OAuth fragments, userinfo, and Bearer tokens.
-        let consoleScript = WKUserScript(
-            source: Self.consoleHookJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
-            in: .page
-        )
-        controller.addUserScript(consoleScript)
-
-        // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
-        let bridgeScript = WKUserScript(
-            source: Self.agentBridgeJS,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
-            in: Self.agentWorld
-        )
-        controller.addUserScript(bridgeScript)
-
-        config.userContentController = controller
-
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = self
-        view.uiDelegate = self
-        view.allowsBackForwardNavigationGestures = true
-        self._webView = view
-        return view
+    override init() {
+        let first = PCodeBrowserTab()
+        activeTabID = first.id
+        super.init()
+        adopt(first)
+        tabs = [first]
     }
 
-    /// Tear down pending continuations, popups, and WebKit handlers when the owning pane closes.
+    var activeTab: PCodeBrowserTab {
+        tabs.first { $0.id == activeTabID } ?? tabs[0]
+    }
+
+    func tab(withID id: UUID) -> PCodeBrowserTab? {
+        tabs.first { $0.id == id }
+    }
+
+    // Active-tab conveniences for callers that predate tabs.
+    var webView: WKWebView { activeTab.webView }
+    var currentURLString: String { activeTab.currentURLString }
+    var pageTitle: String { activeTab.pageTitle }
+    var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
+    var errorCount: Int { activeTab.errorCount }
+
+    /// Tear down every tab and resolve pending continuations when the owning pane closes.
     func teardown() {
-        resolveNavigation(.failure(BrowserError.cancelled))
         if let cont = humanContinuation {
             humanContinuation = nil
             cont.resume(returning: "cancelled")
@@ -124,62 +84,104 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         for waiter in waiters {
             waiter.resume(returning: false)
         }
-        for (_, observer) in popupCloseObservers {
-            NotificationCenter.default.removeObserver(observer)
+        for tab in tabs {
+            tab.teardown()
         }
-        popupCloseObservers.removeAll()
-        for window in popupWindows {
-            window.close()
-        }
-        popupWindows.removeAll()
-        if let view = _webView {
-            view.stopLoading()
-            view.navigationDelegate = nil
-            view.uiDelegate = nil
-            view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
-            _webView = nil
-        }
-        messageProxy = nil
+        tabSubscriptions.removeAll()
+        // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
+        let blank = PCodeBrowserTab()
+        adopt(blank)
+        tabs = [blank]
+        activeTabID = blank.id
         activeAgentActions = 0
-        screenshotMaskDepth = 0
         credentialChoices = []
         fillStatus = nil
         pendingFill = nil
         lastFilledItemByHost.removeAll()
-        authWallHandledPages.removeAll()
         isWaitingForHuman = false
         isPausedByUser = false
         isAgentDriving = false
         humanHandoffReason = nil
     }
 
-    // MARK: - User Chrome Controls
+    // MARK: - Tabs
 
-    func loadAddressBar() {
-        guard let url = Self.normalizeURL(addressBarText) else { return }
-        _ = webView.load(URLRequest(url: url))
+    /// Opens a new tab and makes it active. `dataStore` / `profileID` select the browser profile.
+    @discardableResult
+    func newTab(
+        url: URL? = nil,
+        dataStore: WKWebsiteDataStore = .default(),
+        profileID: UUID? = nil
+    ) -> PCodeBrowserTab {
+        let tab = PCodeBrowserTab(dataStore: dataStore, profileID: profileID)
+        adopt(tab)
+        tabs.append(tab)
+        selectTab(tab.id)
+        if let url {
+            _ = tab.webView.load(URLRequest(url: url))
+        }
+        return tab
     }
 
-    func goBack() {
-        webView.goBack()
+    func selectTab(_ id: UUID) {
+        guard id != activeTabID, tab(withID: id) != nil else { return }
+        activeTabID = id
+        // The picker and fill status belong to the page the user was looking at.
+        clearFillState()
     }
 
-    func goForward() {
-        webView.goForward()
-    }
-
-    func reloadOrStop() {
-        if isLoading {
-            webView.stopLoading()
-            resolveNavigation(.failure(BrowserError.cancelled))
+    /// Closes a tab. The last tab is never closed; it is replaced with a blank one instead.
+    func closeTab(_ id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let closing = tabs[index]
+        if tabs.count == 1 {
+            let blank = PCodeBrowserTab(dataStore: closing.dataStore, profileID: closing.profileID)
+            adopt(blank)
+            tabs = [blank]
+            activeTabID = blank.id
         } else {
-            webView.reload()
+            tabs.remove(at: index)
+            if activeTabID == id {
+                activeTabID = tabs[min(index, tabs.count - 1)].id
+            }
+        }
+        tabSubscriptions[id] = nil
+        if pendingFill?.tabID == id {
+            clearFillState()
+        }
+        closing.teardown()
+    }
+
+    private func adopt(_ tab: PCodeBrowserTab) {
+        let tabID = tab.id
+        tab.detectsLoginForms = { [weak self] in
+            !(self?.credentialProviders.isEmpty ?? true)
+        }
+        tab.onDocumentCommitted = { [weak self] in
+            guard let self else { return }
+            // A new document: any picker or fill status for that tab belongs to the old page.
+            if (self.pendingFill?.tabID ?? self.activeTabID) == tabID {
+                self.credentialChoices = []
+                self.fillStatus = nil
+                self.pendingFill = nil
+            }
+        }
+        tabSubscriptions[tabID] = tab.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
         }
     }
 
-    func clearConsole() {
-        consoleEntries.removeAll()
+    func describe(_ tab: PCodeBrowserTab) -> [String: Any] {
+        [
+            "id": tab.id.uuidString,
+            "title": tab.pageTitle,
+            "url": tab.currentURLString,
+            "profile": tab.profileID?.uuidString ?? NSNull(),
+            "active": tab.id == activeTabID,
+        ]
     }
+
+    // MARK: - User Chrome Controls
 
     func takeControl() {
         isPausedByUser = true
@@ -224,11 +226,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     func performRPCAction(_ action: String, params: [String: Any]) async -> [String: Any] {
         if action == "open" {
-            _ = webView
+            let tab = activeTab
+            _ = tab.webView
             return [
                 "ok": true,
-                "url": currentURLString,
-                "title": pageTitle,
+                "url": tab.currentURLString,
+                "title": tab.pageTitle,
+                "tab_id": tab.id.uuidString,
             ]
         }
 
@@ -247,16 +251,84 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             }
         }
 
-        if action == "request_human" {
-            let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return await requestHumanHandoff(reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.")
+        switch action {
+        case "tabs":
+            return ["ok": true, "tabs": tabs.map(describe)]
+
+        case "new_tab":
+            var url: URL?
+            if let raw = (params["url"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                guard let parsed = Self.normalizeURL(raw) else {
+                    return ["ok": false, "error": "Invalid URL."]
+                }
+                url = parsed
+            }
+            let tab = newTab()
+            guard let url else {
+                return ["ok": true, "tab": describe(tab)]
+            }
+            var result = await runAgentAction("navigate", on: tab, params: ["url": url.absoluteString])
+            result["tab_id"] = tab.id.uuidString
+            return result
+
+        case "switch_tab", "close_tab":
+            guard let tab = resolveTab(params, required: true) else {
+                return ["ok": false, "error": Self.missingTabError(params)]
+            }
+            if action == "switch_tab" {
+                selectTab(tab.id)
+                return ["ok": true, "tab": describe(tab)]
+            }
+            closeTab(tab.id)
+            return ["ok": true, "closed": tab.id.uuidString, "active_tab": describe(activeTab)]
+
+        default:
+            break
         }
 
-        let result = await runAgentAction(action, params: params)
+        guard let tab = resolveTab(params) else {
+            return ["ok": false, "error": Self.missingTabError(params)]
+        }
+
+        if action == "request_human" {
+            let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return await requestHumanHandoff(
+                reason: reason?.isEmpty == false ? reason! : "Manual action needed in the browser.",
+                tab: tab
+            )
+        }
+
+        return await runAgentAction(action, on: tab, params: params)
+    }
+
+    /// The tab named by `params["tab_id"]`; without one, the active tab unless `required`.
+    private func resolveTab(_ params: [String: Any], required: Bool = false) -> PCodeBrowserTab? {
+        guard let raw = (params["tab_id"] as? String)?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return required ? nil : activeTab
+        }
+        guard let id = UUID(uuidString: raw) else { return nil }
+        return tab(withID: id)
+    }
+
+    private static func missingTabError(_ params: [String: Any]) -> String {
+        if let raw = (params["tab_id"] as? String)?.trimmingCharacters(in: .whitespaces), !raw.isEmpty {
+            return "No browser tab with id \(raw). Call `tabs` to list open tabs."
+        }
+        return "Missing tab_id."
+    }
+
+    private func runAgentAction(_ action: String, on tab: PCodeBrowserTab, params: [String: Any]) async -> [String: Any] {
+        activeAgentActions += 1
+        isAgentDriving = true
+        defer {
+            activeAgentActions = max(0, activeAgentActions - 1)
+            isAgentDriving = activeAgentActions > 0
+        }
+        let result = await tab.performAgentAction(action, params: params)
         guard Self.triggersAuthWallCheck(action: action, params: params, result: result) else {
             return result
         }
-        return await pauseForAuthWallIfNeeded(after: action, result: result)
+        return await pauseForAuthWallIfNeeded(after: action, on: tab, result: result)
     }
 
     /// Agent actions after which a newly shown sign-in form pauses the agent for the user.
@@ -269,182 +341,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
     }
 
-    private func runAgentAction(_ action: String, params: [String: Any]) async -> [String: Any] {
-        activeAgentActions += 1
-        isAgentDriving = true
-        defer {
-            activeAgentActions = max(0, activeAgentActions - 1)
-            isAgentDriving = activeAgentActions > 0
-        }
-
-        switch action {
-        case "navigate":
-            guard let raw = params["url"] as? String, let url = Self.normalizeURL(raw) else {
-                return ["ok": false, "error": "Invalid URL."]
-            }
-            return await navigate(to: url)
-
-        case "snapshot":
-            return await takeDOMSnapshot()
-
-        case "screenshot":
-            return await takeScreenshot()
-
-        case "click":
-            guard let ref = params["ref"] as? String, !ref.isEmpty else {
-                return ["ok": false, "error": "Missing element ref."]
-            }
-            return await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.click(ref) : {ok: false, error: 'Browser bridge not ready.'}",
-                arguments: ["ref": ref]
-            )
-
-        case "type":
-            guard let ref = params["ref"] as? String, !ref.isEmpty else {
-                return ["ok": false, "error": "Missing element ref."]
-            }
-            let text = (params["text"] as? String) ?? ""
-            let submit = (params["submit"] as? Bool) ?? false
-            return await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.type(ref, text, submit) : {ok: false, error: 'Browser bridge not ready.'}",
-                arguments: ["ref": ref, "text": text, "submit": submit]
-            )
-
-        case "scroll":
-            let direction = (params["direction"] as? String) ?? "down"
-            let amount = (params["amount"] as? Int) ?? 500
-            return await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.scroll(direction, amount) : {ok: false, error: 'Browser bridge not ready.'}",
-                arguments: ["direction": direction, "amount": amount]
-            )
-
-        case "console_logs":
-            let clear = (params["clear"] as? Bool) ?? false
-            let payload: [[String: Any]] = consoleEntries.map { entry in
-                ["level": entry.level, "message": entry.message]
-            }
-            if clear {
-                consoleEntries.removeAll()
-            }
-            return ["ok": true, "entries": payload]
-
-        default:
-            return ["ok": false, "error": "Unknown browser action: \(action)"]
-        }
-    }
-
-    // MARK: - Actions
-
-    private func navigate(to url: URL) async -> [String: Any] {
-        let view = webView
-        resolveNavigation(.failure(BrowserError.superseded))
-
-        let outcome: Result<Void, Error> = await withCheckedContinuation { cont in
-            self.navigationContinuation = cont
-            let nav = view.load(URLRequest(url: url))
-            self.activeNavigation = nav
-            self.navigationTimeoutTask?.cancel()
-            self.navigationTimeoutTask = Task { @MainActor [weak self] in
-                do {
-                    try await Task.sleep(nanoseconds: UInt64(Self.navigationTimeoutSeconds * 1_000_000_000))
-                } catch {
-                    return
-                }
-                guard let self, self.activeNavigation === nav else { return }
-                self.resolveNavigation(.failure(BrowserError.timeout))
-            }
-        }
-
-        syncNavigationState(from: view)
-        switch outcome {
-        case .success:
-            let authCheck = await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.hasPasswordField() : {ok: true, has_password_field: false}",
-                arguments: [:]
-            )
-            return [
-                "ok": true,
-                "url": currentURLString,
-                "title": pageTitle,
-                "has_password_field": (authCheck["has_password_field"] as? Bool) ?? false,
-            ]
-        case .failure(let error):
-            return ["ok": false, "error": error.localizedDescription]
-        }
-    }
-
-    private func takeDOMSnapshot() async -> [String: Any] {
-        var result = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.snapshot() : {ok: false, error: 'Browser bridge not ready.'}",
-            arguments: [:]
-        )
-        if result["url"] == nil {
-            result["url"] = currentURLString
-        }
-        if result["title"] == nil {
-            result["title"] = pageTitle
-        }
-        return result
-    }
-
-    private func takeScreenshot() async -> [String: Any] {
-        let view = webView
-        // If the Browser tab was just opened by this RPC call, give SwiftUI a brief moment to lay out.
-        for _ in 0..<6 where view.bounds.width <= 0 || view.bounds.height <= 0 {
-            try? await Task.sleep(nanoseconds: 50_000_000)
-        }
-        guard view.bounds.width > 0, view.bounds.height > 0 else {
-            return ["ok": false, "error": "Browser view is not laid out yet."]
-        }
-
-        // Fail closed: never capture an unmasked screenshot if the masking bridge cannot run.
-        let maskResult = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(true) : {ok: false, error: 'Browser bridge not ready.'}",
-            arguments: [:]
-        )
-        guard (maskResult["ok"] as? Bool) == true else {
-            return [
-                "ok": false,
-                "error": (maskResult["error"] as? String) ?? "Could not mask sensitive fields before screenshot.",
-            ]
-        }
-        screenshotMaskDepth += 1
-
-        let config = WKSnapshotConfiguration()
-        config.afterScreenUpdates = true
-
-        let output: [String: Any]
-        do {
-            let image = try await view.takeSnapshot(configuration: config)
-            if let tiff = image.tiffRepresentation,
-               let bitmap = NSBitmapImageRep(data: tiff),
-               let png = bitmap.representation(using: .png, properties: [:])
-            {
-                output = [
-                    "ok": true,
-                    "url": currentURLString,
-                    "title": pageTitle,
-                    "png_base64": png.base64EncodedString(),
-                ]
-            } else {
-                output = ["ok": false, "error": "Could not encode screenshot PNG."]
-            }
-        } catch {
-            output = ["ok": false, "error": "Screenshot failed: \(error.localizedDescription)"]
-        }
-
-        screenshotMaskDepth = max(0, screenshotMaskDepth - 1)
-        if screenshotMaskDepth == 0 {
-            _ = await evalBridge(
-                "window.__pcodeBrowser ? window.__pcodeBrowser.setSensitiveMask(false) : {ok: true}",
-                arguments: [:]
-            )
-        }
-        return output
-    }
-
-    private func requestHumanHandoff(reason: String) async -> [String: Any] {
-        _ = webView
+    private func requestHumanHandoff(reason: String, tab: PCodeBrowserTab) async -> [String: Any] {
+        _ = tab.webView
         if let existing = humanContinuation {
             humanContinuation = nil
             existing.resume(returning: "superseded")
@@ -455,54 +353,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let status = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             self.humanContinuation = cont
         }
-        syncNavigationState(from: webView)
+        tab.syncNavigationState()
         return [
             "ok": status == "resumed",
             "status": status,
-            "url": currentURLString,
-            "title": pageTitle,
+            "url": tab.currentURLString,
+            "title": tab.pageTitle,
             "error": status == "resumed" ? NSNull() : "Human handoff \(status).",
         ]
     }
 
     // MARK: - Auth Wall
-
-    /// Which sign-in fields the page currently shows. Booleans only; never field values.
-    struct LoginFormShape: Equatable {
-        /// `location.origin` / `location.href` as the loaded document reports them. Unlike
-        /// `webView.url`, these don't jump ahead to a navigation that has only started.
-        var origin: String = ""
-        var href: String = ""
-        var username = false
-        var password = false
-        var otp = false
-
-        var isAuthWall: Bool { password || otp }
-        var hasFillableFields: Bool { username || password || otp }
-
-        /// The document's own URL, when it is a real http(s) page.
-        var pageURL: URL? {
-            guard origin != "null", !origin.isEmpty, let url = URL(string: href),
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? "")
-            else { return nil }
-            return url
-        }
-    }
-
-    private func describeLoginForm() async -> LoginFormShape {
-        let raw = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.describeLoginForm() : {ok: false}",
-            arguments: [:]
-        )
-        guard (raw["ok"] as? Bool) == true else { return LoginFormShape() }
-        return LoginFormShape(
-            origin: (raw["origin"] as? String) ?? "",
-            href: (raw["href"] as? String) ?? "",
-            username: (raw["username"] as? Bool) ?? false,
-            password: (raw["password"] as? Bool) ?? false,
-            otp: (raw["otp"] as? Bool) ?? false
-        )
-    }
 
     /// Origin + path, so `/login?next=a` and `/login?next=b` count as the same sign-in page.
     static func authWallKey(for url: URL) -> String {
@@ -514,24 +375,22 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return components?.string ?? url.absoluteString
     }
 
-    /// Wait for a click-triggered navigation or SPA render to settle before looking for a form.
-    private func waitForPageToSettle() async {
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        for _ in 0..<50 where webView.isLoading {
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
-    }
-
     /// Hands the browser to the user when the agent lands on a sign-in page it hasn't seen yet.
-    private func pauseForAuthWallIfNeeded(after action: String, result: [String: Any]) async -> [String: Any] {
+    private func pauseForAuthWallIfNeeded(
+        after action: String,
+        on tab: PCodeBrowserTab,
+        result: [String: Any]
+    ) async -> [String: Any] {
         if action != "navigate" {
-            await waitForPageToSettle()
+            await tab.waitForPageToSettle()
         }
-        let form = await describeLoginForm()
+        let form = await tab.describeLoginForm()
         guard form.isAuthWall, let url = form.pageURL else { return result }
         let key = Self.authWallKey(for: url)
-        guard !authWallHandledPages.contains(key) else { return result }
-        pageHasLoginForm = true
+        guard !tab.authWallHandledPages.contains(key) else { return result }
+        tab.pageHasLoginForm = true
+        // The user has to see the page they are asked to sign in on.
+        selectTab(tab.id)
 
         let host = url.host ?? "this page"
         let status: String
@@ -545,20 +404,21 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         } else {
             let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
             let handoff = await requestHumanHandoff(
-                reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent."
+                reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent.",
+                tab: tab
             )
             status = (handoff["status"] as? String) ?? "cancelled"
         }
         // Only a completed handoff counts; after a cancel the agent is paused again next time.
         if status == "resumed" {
-            authWallHandledPages.insert(key)
+            tab.authWallHandledPages.insert(key)
         }
-        syncNavigationState(from: webView)
+        tab.syncNavigationState()
         var merged = result
         merged["auth_wall"] = ["status": status, "host": host]
-        merged["url"] = currentURLString
-        merged["title"] = pageTitle
-        merged["has_password_field"] = await describeLoginForm().isAuthWall
+        merged["url"] = tab.currentURLString
+        merged["title"] = tab.pageTitle
+        merged["has_password_field"] = await tab.describeLoginForm().isAuthWall
         if status != "resumed" {
             merged["ok"] = false
             merged["error"] = "The user did not complete sign-in on \(host) (handoff \(status))."
@@ -571,7 +431,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Toolbar / banner "Fill" button. Pauses the agent, then lists matching logins.
     /// Fill only makes sense on a loaded http(s) page; the toolbar button is disabled otherwise.
     var canFill: Bool {
-        let lower = currentURLString.lowercased()
+        let lower = activeTab.currentURLString.lowercased()
         return !isFetchingCredentials && (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
     }
 
@@ -584,18 +444,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         credentialChoices = []
         isFetchingCredentials = true
         fillStatus = "Looking up logins…"
+        let tab = activeTab
         Task { @MainActor [weak self] in
-            await self?.lookUpCredentials()
+            await self?.lookUpCredentials(in: tab)
             self?.isFetchingCredentials = false
         }
     }
 
     func chooseCredential(_ item: PCodeCredentialItem) {
         credentialChoices = []
-        guard let pending = pendingFill, !isFetchingCredentials else { return }
+        guard let pending = pendingFill, !isFetchingCredentials, let tab = tab(withID: pending.tabID) else { return }
         isFetchingCredentials = true
         Task { @MainActor [weak self] in
-            await self?.fill(item, pending: pending)
+            await self?.fill(item, pending: (url: pending.url, origin: pending.origin), in: tab)
             self?.isFetchingCredentials = false
         }
     }
@@ -613,10 +474,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         pendingFill = nil
     }
 
-    private func lookUpCredentials() async {
+    private func lookUpCredentials(in tab: PCodeBrowserTab) async {
         // Match against the document actually loaded, never `webView.url`: a page can start a
         // navigation to another site and cancel it, leaving `webView.url` pointing elsewhere.
-        let form = await describeLoginForm()
+        let form = await tab.describeLoginForm()
         guard let pageURL = form.pageURL else {
             fillStatus = "Open a sign-in page first."
             return
@@ -625,14 +486,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             fillStatus = "No sign-in fields found on this page."
             return
         }
-        pageHasLoginForm = true
+        tab.pageHasLoginForm = true
         let pending = (url: pageURL, origin: form.origin)
-        pendingFill = pending
+        pendingFill = (tabID: tab.id, url: pageURL, origin: form.origin)
         let host = pageURL.host?.lowercased() ?? ""
 
         // OTP step of a login we just filled: reuse that item instead of asking again.
         if form.otp && !form.password, let remembered = lastFilledItemByHost[host] {
-            await fill(remembered, pending: pending)
+            await fill(remembered, pending: pending, in: tab)
             return
         }
 
@@ -649,7 +510,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         case 0:
             fillStatus = errors.first ?? "No saved logins match \(host)."
         case 1:
-            await fill(items[0], pending: pending)
+            await fill(items[0], pending: pending, in: tab)
         default:
             credentialChoices = items
             fillStatus = "Choose a login for \(host)."
@@ -696,10 +557,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         fillStatus = "Bitwarden Touch ID unlock removed. Next fill asks for the master password."
     }
 
-    private func fill(_ item: PCodeCredentialItem, pending: (url: URL, origin: String)) async {
+    private func fill(_ item: PCodeCredentialItem, pending: (url: URL, origin: String), in tab: PCodeBrowserTab) async {
         // The page may have redirected since the user clicked Fill; re-check against the
         // document that is loaded now (see lookUpCredentials for why not `webView.url`).
-        let form = await describeLoginForm()
+        let form = await tab.describeLoginForm()
         guard let current = form.pageURL,
               form.origin == pending.origin,
               PCodeCredentialMatcher.matchesAny(item.urls, pageURL: current)
@@ -716,15 +577,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return
         }
         // The bridge refuses unless `location.origin` still equals the origin the user filled for.
-        let result = await evalBridge(
-            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp) : {ok: false, error: 'Browser bridge not ready.'}",
-            arguments: [
-                "origin": pending.origin,
-                "username": secret.username,
-                "password": secret.password,
-                "totp": secret.totp,
-            ]
-        )
+        let result = await tab.injectCredentials(origin: pending.origin, secret: secret)
         guard (result["ok"] as? Bool) == true else {
             fillStatus = (result["error"] as? String) ?? "Could not fill this form."
             return
@@ -735,66 +588,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         fillStatus = "Filled \(what) from \(item.provider.displayName). Submit the form, then click Resume Agent."
     }
 
-    private func refreshLoginFormState() async {
-        pageHasLoginForm = await describeLoginForm().hasFillableFields
-    }
-
-    private func evalBridge(_ body: String, arguments: [String: Any]) async -> [String: Any] {
-        let view = webView
-        do {
-            let raw = try await view.callAsyncJavaScript(
-                "return (\(body));",
-                arguments: arguments,
-                in: nil,
-                contentWorld: Self.agentWorld
-            )
-            if let dict = raw as? [String: Any] {
-                return dict
-            }
-            return ["ok": true, "value": raw ?? NSNull()]
-        } catch {
-            return ["ok": false, "error": "Browser script error: \(error.localizedDescription)"]
-        }
-    }
-
     // MARK: - Helpers
-
-    private func handleConsoleMessage(_ body: Any) {
-        guard let dict = body as? [String: Any],
-              let message = dict["message"] as? String
-        else { return }
-        let level = (dict["level"] as? String) ?? "log"
-        let trimmed = message.count > 1_000 ? String(message.prefix(1_000)) + "…" : message
-        consoleEntries.append(PCodeBrowserConsoleEntry(timestamp: Date(), level: level, message: trimmed))
-        if consoleEntries.count > Self.maxConsoleEntries {
-            consoleEntries.removeFirst(consoleEntries.count - Self.maxConsoleEntries)
-        }
-    }
-
-    private func syncNavigationState(from webView: WKWebView) {
-        let url = webView.url?.absoluteString ?? ""
-        if currentURLString != url {
-            currentURLString = url
-            addressBarText = url
-        }
-        pageTitle = webView.title ?? ""
-        isLoading = webView.isLoading
-        canGoBack = webView.canGoBack
-        canGoForward = webView.canGoForward
-    }
-
-    private func resolveNavigation(_ result: Result<Void, Error>, matching navigation: WKNavigation? = nil) {
-        if let navigation, let active = activeNavigation, navigation !== active {
-            return
-        }
-        activeNavigation = nil
-        navigationTimeoutTask?.cancel()
-        navigationTimeoutTask = nil
-        if let cont = navigationContinuation {
-            navigationContinuation = nil
-            cont.resume(returning: result)
-        }
-    }
 
     /// Normalize user- or agent-supplied URLs:
     /// - `localhost:3000` / `127.0.0.1:8080` -> `http://...`
@@ -814,172 +608,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             || lower.hasPrefix("[::1]")
         let scheme = isLocal ? "http://" : "https://"
         return URL(string: scheme + trimmed)
-    }
-
-    enum BrowserError: LocalizedError {
-        case timeout
-        case cancelled
-        case superseded
-        case contentProcessTerminated
-
-        var errorDescription: String? {
-            switch self {
-            case .timeout: return "Page load timed out."
-            case .cancelled: return "Navigation cancelled."
-            case .superseded: return "Navigation superseded by a newer request."
-            case .contentProcessTerminated: return "Browser WebContent process terminated."
-            }
-        }
-    }
-
-    /// Breaks the retain cycle between `WKUserContentController` and `PCodeInspectorBrowserStore`.
-    private final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
-        private let onMessage: (Any) -> Void
-
-        init(onMessage: @escaping (Any) -> Void) {
-            self.onMessage = onMessage
-        }
-
-        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            onMessage(message.body)
-        }
-    }
-}
-
-// MARK: - WKNavigationDelegate
-
-extension PCodeInspectorBrowserStore: WKNavigationDelegate {
-    nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        Task { @MainActor in
-            self.syncNavigationState(from: webView)
-        }
-    }
-
-    nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        Task { @MainActor in
-            self.syncNavigationState(from: webView)
-            // A new document: any picker or fill status belongs to the old page.
-            self.credentialChoices = []
-            self.fillStatus = nil
-            self.pendingFill = nil
-            self.pageHasLoginForm = false
-        }
-    }
-
-    nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        Task { @MainActor in
-            self.syncNavigationState(from: webView)
-            self.resolveNavigation(.success(()), matching: navigation)
-            if !self.credentialProviders.isEmpty {
-                await self.refreshLoginFormState()
-            }
-        }
-    }
-
-    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        Task { @MainActor in
-            self.syncNavigationState(from: webView)
-            let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-                return
-            }
-            self.resolveNavigation(.failure(error), matching: navigation)
-        }
-    }
-
-    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        Task { @MainActor in
-            self.syncNavigationState(from: webView)
-            let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-                return
-            }
-            self.resolveNavigation(.failure(error), matching: navigation)
-        }
-    }
-
-    nonisolated func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        Task { @MainActor in
-            self.resolveNavigation(.failure(BrowserError.contentProcessTerminated))
-        }
-    }
-}
-
-// MARK: - WKUIDelegate (OAuth / target="_blank" popups)
-
-extension PCodeInspectorBrowserStore: WKUIDelegate {
-    nonisolated func webView(
-        _ webView: WKWebView,
-        createWebViewWith configuration: WKWebViewConfiguration,
-        for navigationAction: WKNavigationAction,
-        windowFeatures: WKWindowFeatures
-    ) -> WKWebView? {
-        MainActor.assumeIsolated {
-            // Simple <a target="_blank" href="https://..."> link clicks without window features
-            // stay in-pane; script-opened popups (OAuth / window.open) get a child window sharing
-            // the same WKWebViewConfiguration and WKWebsiteDataStore.
-            if navigationAction.navigationType == .linkActivated,
-               navigationAction.targetFrame == nil,
-               windowFeatures.width == nil,
-               windowFeatures.height == nil,
-               let url = navigationAction.request.url,
-               let scheme = url.scheme?.lowercased(),
-               (scheme == "http" || scheme == "https")
-            {
-                webView.load(URLRequest(url: url))
-                return nil
-            }
-            let width = windowFeatures.width?.doubleValue ?? 540
-            let height = windowFeatures.height?.doubleValue ?? 680
-            let popupWebView = WKWebView(
-                frame: NSRect(x: 0, y: 0, width: width, height: height),
-                configuration: configuration
-            )
-            popupWebView.uiDelegate = self
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: width, height: height),
-                styleMask: [.titled, .closable, .resizable],
-                backing: .buffered,
-                defer: false
-            )
-            window.title = "Browser Popup"
-            window.contentView = popupWebView
-            window.isReleasedWhenClosed = false
-            window.center()
-            window.makeKeyAndOrderFront(nil)
-            self.popupWindows.append(window)
-
-            let key = ObjectIdentifier(window)
-            let observer = NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification,
-                object: window,
-                queue: .main
-            ) { [weak self, weak window] _ in
-                Task { @MainActor [weak self, weak window] in
-                    guard let self, let window else { return }
-                    self.removePopupWindow(window)
-                }
-            }
-            self.popupCloseObservers[key] = observer
-            return popupWebView
-        }
-    }
-
-    nonisolated func webViewDidClose(_ webView: WKWebView) {
-        Task { @MainActor in
-            if let window = self.popupWindows.first(where: { $0.contentView === webView }) {
-                self.removePopupWindow(window)
-                window.close()
-            }
-        }
-    }
-
-    private func removePopupWindow(_ window: NSWindow) {
-        let key = ObjectIdentifier(window)
-        if let observer = popupCloseObservers.removeValue(forKey: key) {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        popupWindows.removeAll(where: { $0 === window })
     }
 }
 

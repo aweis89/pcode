@@ -69,6 +69,10 @@ def test_browser_pane_command_enables_pane_tools_without_playwright(tmp_path, fr
         "browser_scroll",
         "browser_console_logs",
         "browser_request_human",
+        "browser_tabs",
+        "browser_new_tab",
+        "browser_switch_tab",
+        "browser_close_tab",
     }
     assert set(toolset.tools) == expected
     assert len(loaded.subagents) == 1
@@ -165,6 +169,74 @@ def test_pane_browser_tools_dispatch_and_handle_screenshot(tmp_path):
         assert "[ERROR] TypeError: oops" in logs
 
     asyncio.run(scenario())
+
+
+def test_pane_browser_tab_tools_dispatch_and_format():
+    a, b = "AAAA-1111", "BBBB-2222"
+    fake_action = AsyncMock(
+        side_effect=[
+            {
+                "ok": True,
+                "tabs": [
+                    {"id": a, "title": "Docs", "url": "https://example.com/", "active": False},
+                    {"id": b, "title": "", "url": "", "active": True},
+                ],
+            },
+            {"ok": True, "tab": {"id": "CCCC", "title": "", "url": "", "active": True}},
+            {
+                "ok": True,
+                "tab_id": "DDDD",
+                "url": "http://localhost:3000/",
+                "title": "App",
+                "auth_wall": {"status": "resumed", "host": "localhost"},
+            },
+            {
+                "ok": True,
+                "tab": {"id": a, "title": "Docs", "url": "https://example.com/", "active": True},
+            },
+            {"ok": False, "error": "No browser tab with id nope. Call `tabs` to list open tabs."},
+            {
+                "ok": True,
+                "closed": a,
+                "active_tab": {"id": b, "title": "", "url": "", "active": True},
+            },
+        ]
+    )
+    ui = ExtensionUI(browser_action=fake_action)
+    tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
+
+    async def scenario():
+        listing = await tools["browser_tabs"].function()
+        assert listing.splitlines() == [
+            f"{a}: Docs — https://example.com/",
+            f"{b} (active): (untitled) — about:blank",
+        ]
+
+        blank = await tools["browser_new_tab"].function()
+        assert "CCCC" in blank and "blank" in blank
+
+        opened = await tools["browser_new_tab"].function("localhost:3000")
+        assert opened.startswith("Opened tab DDDD: http://localhost:3000/ — App")
+        assert "has resumed you" in opened
+
+        switched = await tools["browser_switch_tab"].function(a)
+        assert switched == f"Switched to {a} (active): Docs — https://example.com/"
+
+        missing = await tools["browser_switch_tab"].function("nope")
+        assert missing.startswith("Error: No browser tab with id nope")
+
+        closed = await tools["browser_close_tab"].function(a)
+        assert closed.startswith(f"Closed tab {a}. Active tab: {b} (active)")
+
+    asyncio.run(scenario())
+    assert [c.args for c in fake_action.await_args_list] == [
+        ("tabs", {}),
+        ("new_tab", {}),
+        ("new_tab", {"url": "localhost:3000"}),
+        ("switch_tab", {"tab_id": a}),
+        ("switch_tab", {"tab_id": "nope"}),
+        ("close_tab", {"tab_id": a}),
+    ]
 
 
 def test_pane_browser_tools_report_auth_wall_pauses():
