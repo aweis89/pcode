@@ -70,7 +70,7 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
         "plan_mode (bundled): 1 tool, 2 hooks, /plan",
         "ponytail (bundled): off by default (/extensions on ponytail)",
         "reflect (bundled): /reflect",
-        "sandbox (bundled): 2 hooks, /allow-writes",
+        "sandbox (bundled): 1 tool, 2 hooks, /allow-writes",
         "session_history (bundled): 2 tools",
         "web_research (bundled): 2 tools",
         "workflows (bundled): off by default (/extensions on workflows)",

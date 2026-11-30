@@ -220,8 +220,13 @@ struct PCodeCommandCatalog: Equatable, Sendable {
             : ""
         guard let command = find(name) else { return [] }
         // Commands whose arguments pcode completes with its own code are skipped
-        // here, but `/btw`'s model words were handled above.
-        if command.completer != nil { return [] }
+        // here, except `/btw`'s model words (handled above) and leading flags on
+        // path-completing commands like `/allow-writes --project`.
+        if let completer = command.completer {
+            guard completer == "path_completions", !prefix.contains(where: \.isWhitespace) else {
+                return []
+            }
+        }
         let arguments = snapshot.arguments[command.name] ?? command.arguments
         let length = (prefix as NSString).length
         return arguments.filter { $0.hasPrefix(prefix) }.map {

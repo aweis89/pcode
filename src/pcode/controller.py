@@ -518,6 +518,14 @@ class SessionView(Protocol):
     async def choose_model(self, values, providers, current: str | None) -> str | None: ...
     async def read_asides(self): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        detail: str = "",
+        allow_label: str = "Allow",
+        deny_label: str = "Deny",
+    ) -> bool: ...
 
     # Side-pane WKWebView browser actions handled by Pcode.app.
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None: ...
@@ -1082,7 +1090,7 @@ class SessionController:
                 lines.extend(f"  {root}" for root in info["writable"])
             lines.append("Toggle this session: /sandbox on | /sandbox off")
             lines.append("Change default: /sandbox default on | /sandbox default off")
-            lines.append("Grant extra paths: /allow-writes [--global] PATH")
+            lines.append("Grant extra paths: /allow-writes [--project | --global] PATH")
             self.view.note("\n".join(lines))
             return
         if parts == ["on"]:
@@ -3217,6 +3225,7 @@ class SessionController:
                 self._extension_notice,
                 self.request_extension_reload,
                 browser_action=getattr(self.view, "browser_action", None),
+                confirm=getattr(self.view, "confirm", None),
             ),
             session_dir=self.session_dir,
         )

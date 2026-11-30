@@ -315,6 +315,8 @@ struct PCodeSandboxState: Equatable {
     var shellSandbox: Bool = true
     var writable: [String] = []
     var sessionGrants: [String] = []
+    var projectGrants: [String] = []
+    var globalGrants: [String] = []
     var configPath: String = ""
     var configError: String = ""
 
@@ -328,6 +330,8 @@ struct PCodeSandboxState: Equatable {
             shellSandbox: (dict["shell_sandbox"] as? Bool) ?? true,
             writable: (dict["writable"] as? [String]) ?? [],
             sessionGrants: (dict["session_grants"] as? [String]) ?? [],
+            projectGrants: (dict["project_grants"] as? [String]) ?? [],
+            globalGrants: (dict["global_grants"] as? [String]) ?? [],
             configPath: (dict["config_path"] as? String) ?? "",
             configError: (dict["config_error"] as? String) ?? "")
     }

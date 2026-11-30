@@ -17,6 +17,7 @@ list of credential files.
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -99,6 +100,25 @@ def _cached_base_roots(workspace: Path, locked: bool) -> list[Path]:
     return cached
 
 
+def project_key(workspace: Path) -> str:
+    """Stable key for per-project sandbox grants (shared across all worktrees of a repo)."""
+    from pcode.worktree import repo_scope
+
+    return str(real(repo_scope(workspace)))
+
+
+def project_grants(workspace: Path, config: dict | None = None) -> list[Path]:
+    """Persistent write grants saved for `workspace`'s project in user `sandbox.json`."""
+    data = load_config() if config is None else config
+    projects = data.get("projects") or {}
+    key = project_key(workspace)
+    matched: list[Path] = []
+    for raw_key, entries in projects.items():
+        if str(real(raw_key)) == key:
+            matched.extend(real(entry) for entry in (entries or []))
+    return _unique(matched)
+
+
 def status_dict(workspace: Path) -> dict:
     """Serializable snapshot of the session's sandbox state for hosts and UI."""
     locked = is_locked()
@@ -108,11 +128,18 @@ def status_dict(workspace: Path) -> dict:
     config_error = ""
     shell_sandbox = True
     writable: list[str] = []
+    global_list: list[str] = []
+    project_list: list[str] = []
     try:
         config = load_config()
         shell_sandbox = True if locked else (config.get("shell_sandbox", True) is not False)
+        global_list = [str(real(entry)) for entry in (config.get("write") or [])]
+        p_grants = project_grants(workspace, config=config)
+        project_list = [str(path) for path in p_grants]
         current = Policy.build(
-            _cached_base_roots(workspace, locked), config=config, grants=SESSION_GRANTS
+            _cached_base_roots(workspace, locked),
+            config=config,
+            grants=[*p_grants, *SESSION_GRANTS],
         )
         writable = [str(root) for root in current.write]
     except (ValueError, subprocess.SubprocessError, OSError) as error:
@@ -125,6 +152,8 @@ def status_dict(workspace: Path) -> dict:
         "shell_sandbox": shell_sandbox,
         "writable": writable,
         "session_grants": [str(path) for path in SESSION_GRANTS],
+        "project_grants": project_list,
+        "global_grants": global_list,
         "config_path": str(config_path()),
         "config_error": config_error,
     }
@@ -179,27 +208,73 @@ def load_config() -> dict:
     for field_name in ("write", "deny_read"):
         value = data.get(field_name)
         if value is not None and (
-            not isinstance(value, list) or not all(isinstance(entry, str) for entry in value)
+            not isinstance(value, list)
+            or not all(isinstance(entry, str) and entry.strip() for entry in value)
         ):
-            raise ValueError(f"{path}: '{field_name}' must be a list of strings")
+            raise ValueError(f"{path}: '{field_name}' must be a list of non-empty strings")
     shell_sandbox = data.get("shell_sandbox")
     if shell_sandbox is not None and not isinstance(shell_sandbox, bool):
         raise ValueError(f"{path}: 'shell_sandbox' must be a boolean")
+    projects = data.get("projects")
+    if projects is not None:
+        if not isinstance(projects, dict) or not all(
+            isinstance(key, str)
+            and key.strip()
+            and isinstance(entries, list)
+            and all(isinstance(entry, str) and entry.strip() for entry in entries)
+            for key, entries in projects.items()
+        ):
+            raise ValueError(
+                f"{path}: 'projects' must be a mapping of project paths to lists of paths"
+            )
     return data
+
+
+def _update_config(mutate) -> None:
+    from filelock import FileLock
+
+    target = config_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(target) + ".lock", timeout=5):
+        data = load_config()
+        mutate(data)
+        fd, temp_name = tempfile.mkstemp(dir=target.parent, prefix=".sandbox.", suffix=".tmp")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2) + "\n")
+            os.replace(temp_name, target)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(temp_name)
+            raise
 
 
 def add_global_grant(path: Path) -> None:
     """Append `path` to `sandbox.json`'s write list, for every future session."""
-    data = load_config()
-    write = [str(entry) for entry in data.get("write", [])]
-    if str(path) not in write:
-        write.append(str(path))
-    data["write"] = write
-    target = config_path()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    pending = target.with_suffix(".tmp")
-    pending.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    pending.replace(target)
+
+    def _add(data: dict) -> None:
+        write = [str(entry) for entry in (data.get("write") or [])]
+        if str(path) not in write:
+            write.append(str(path))
+        data["write"] = write
+
+    _update_config(_add)
+
+
+def add_project_grant(workspace: Path, path: Path) -> None:
+    """Append `path` to `sandbox.json`'s per-project write list for `workspace`'s repo."""
+    key = project_key(workspace)
+
+    def _add(data: dict) -> None:
+        projects = {k: list(v) for k, v in (data.get("projects") or {}).items()}
+        entries = [str(entry) for entry in projects.get(key, [])]
+        if str(path) not in entries:
+            entries.append(str(path))
+        projects[key] = entries
+        data["projects"] = projects
+
+    _update_config(_add)
 
 
 def real(path: str | Path, base: Path | None = None) -> Path:
@@ -399,7 +474,9 @@ class Policy:
             sockets = [real(path) for path in (*profile.deny_read, hosts)]
             protected += profile_protected(base)
         return cls(
-            write=_unique([*base, *(real(entry) for entry in config.get("write", [])), *grants]),
+            write=_unique(
+                [*base, *(real(entry) for entry in (config.get("write") or [])), *grants]
+            ),
             protected=_unique(protected),
             deny_read=[_expand_pattern(str(entry)) for entry in deny],
             deny_services=services,
