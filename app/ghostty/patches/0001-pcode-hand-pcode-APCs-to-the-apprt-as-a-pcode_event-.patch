@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aaron Weisberg <aaronweisberg@gmail.com>
 Date: Mon, 30 Nov 2026 15:04:19 -0700
-Subject: [PATCH 1/6] pcode: hand pcode; APCs to the apprt as a pcode_event
+Subject: [PATCH 1/5] pcode: hand pcode; APCs to the apprt as a pcode_event
  action
 
 The macOS app's pcode features (drawer, popups, pick lists, toasts) are

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aaron Weisberg <aaronweisberg@gmail.com>
 Date: Mon, 30 Nov 2026 15:04:29 -0700
-Subject: [PATCH 2/6] pcode: let PCODE_HUSH_LOGIN quiet the login banner per
+Subject: [PATCH 2/5] pcode: let PCODE_HUSH_LOGIN quiet the login banner per
  surface
 
 pcode opens panes whose shells shouldn't print the macOS login banner
