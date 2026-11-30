@@ -51,6 +51,9 @@ LABELS = {
     "stop_command": "Stop command",
     "write_plan": "Write plan",
     "search_tools": "Find tools",
+    "load_capability": "Load capability",
+    "search_pcode_docs": "Search pcode docs",
+    "read_pcode_docs": "Read pcode docs",
     "search_sessions": "Search sessions",
     "read_session": "Read session",
     "inventory_agent_context": "Context",
@@ -434,6 +437,15 @@ def target(name: str, args: dict, source: str = "") -> str:
         if not isinstance(queries, list):
             return "queries unavailable"
         return ", ".join(argument(item) for item in queries if isinstance(item, str))
+    if name == "load_capability":
+        capability_id = args.get("id")
+        return argument(capability_id) if isinstance(capability_id, str) else "capability"
+    if name == "search_pcode_docs":
+        query = args.get("query")
+        return argument(query) if isinstance(query, str) else "query unavailable"
+    if name == "read_pcode_docs":
+        path = args.get("path")
+        return argument(path) if isinstance(path, str) and path.strip() else "catalog"
     if name in {"get_page", "web_fetch", "web_search"}:
         # `web_fetch` is the native fetch; the local tools keep Exa's names.
         key = "query" if name == "web_search" else "url"

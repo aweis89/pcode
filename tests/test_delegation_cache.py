@@ -131,7 +131,8 @@ def test_delegated_anthropic_requests_carry_cache_control(tmp_path):
     assert bodies, "the sub-agent never reached the mocked provider"
     for body in bodies:
         assert body["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
-        assert body["tools"][-1]["cache_control"]
+        cacheable_tools = [tool for tool in body["tools"] if not tool.get("defer_loading")]
+        assert cacheable_tools[-1]["cache_control"]
         assert_instructions_breakpoint(body["system"])
 
 

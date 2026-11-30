@@ -29,12 +29,15 @@ ANTHROPIC_CACHE_SETTINGS = {
 
 def model_settings(model: str) -> dict | None:
     """Default settings for a model name, as `Agent(model_settings=...)` wants them."""
-    if model.startswith("openai-codex:"):
+    from pcode.accounts import strip_profile
+
+    canonical = strip_profile(model)
+    if canonical.startswith("openai-codex:"):
         # Codex does not emit visible reasoning unless summaries are requested.
         # Always receive them so Ctrl+T can reveal the preview mid-turn; the
         # display preference remains local and never changes reasoning effort.
         return {"openai_reasoning_summary": "detailed"}
-    if model.startswith("anthropic:"):
+    if canonical.startswith("anthropic:"):
         return dict(ANTHROPIC_CACHE_SETTINGS)
     return None
 
