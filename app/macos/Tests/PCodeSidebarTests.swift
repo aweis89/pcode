@@ -526,12 +526,13 @@ struct PCodeSidebarTests {
         #expect(PCodeSidebarLayout.clampedFolderHeight(.nan) == PCodeSidebarLayout.minFolderHeight)
     }
 
-    @Test func sessionSubtitleCombinesWorktreeAndRelativeTime() {
+    @Test func sessionSubtitleOmitsWorktreeAndCombinesFolderAndRelativeTime() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let fourHoursAgo = now.addingTimeInterval(-4 * 3600)
         #expect(PCodeWorkspace.sessionSubtitle(worktreeName: nil, updatedDate: fourHoursAgo, now: now) == "4h")
-        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: "fix-ui", updatedDate: fourHoursAgo, now: now) == "fix-ui · 4h")
-        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: "fix-ui", updatedDate: nil, now: now) == "fix-ui")
+        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: "pcode-83bba31a", updatedDate: fourHoursAgo, now: now) == "4h")
+        #expect(PCodeWorkspace.sessionSubtitle(folderName: "pcode", worktreeName: "fix-ui", updatedDate: fourHoursAgo, now: now) == "pcode · 4h")
+        #expect(PCodeWorkspace.sessionSubtitle(worktreeName: "fix-ui", updatedDate: nil, now: now) == nil)
         #expect(PCodeWorkspace.sessionSubtitle(worktreeName: nil, updatedDate: nil, now: now) == nil)
     }
 

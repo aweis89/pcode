@@ -4,9 +4,18 @@ import WebKit
 
 /// Side-pane embedded browser for the Session Inspector: a vertical tab sidebar plus the
 /// active tab's toolbar, banner, and page.
-struct PCodeInspectorBrowserView: View {
+struct PCodeInspectorBrowserView<TrailingControls: View>: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @AppStorage("PCodeBrowserTabSidebarCollapsed") private var sidebarCollapsed = false
+    let trailingControls: () -> TrailingControls
+
+    init(
+        store: PCodeInspectorBrowserStore,
+        @ViewBuilder trailingControls: @escaping () -> TrailingControls
+    ) {
+        self.store = store
+        self.trailingControls = trailingControls
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -14,17 +23,29 @@ struct PCodeInspectorBrowserView: View {
                 PCodeBrowserTabSidebar(store: store, settings: store.settings)
                 Divider()
             }
-            PCodeBrowserPageView(store: store, tab: store.activeTab, sidebarCollapsed: $sidebarCollapsed)
+            PCodeBrowserPageView(
+                store: store,
+                tab: store.activeTab,
+                sidebarCollapsed: $sidebarCollapsed,
+                trailingControls: trailingControls
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
+extension PCodeInspectorBrowserView where TrailingControls == EmptyView {
+    init(store: PCodeInspectorBrowserStore) {
+        self.init(store: store, trailingControls: { EmptyView() })
+    }
+}
+
 /// Toolbar, handoff banner, page, and console footer for the active tab.
-private struct PCodeBrowserPageView: View {
+private struct PCodeBrowserPageView<TrailingControls: View>: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
     @Binding var sidebarCollapsed: Bool
+    let trailingControls: () -> TrailingControls
 
     var body: some View {
         VStack(spacing: 0) {
@@ -122,6 +143,8 @@ private struct PCodeBrowserPageView: View {
                         .fill(Color.primary.opacity(0.06))
                 )
                 .layoutPriority(1)
+
+            trailingControls()
 
             if !store.credentialProviders.isEmpty {
                 fillButton
