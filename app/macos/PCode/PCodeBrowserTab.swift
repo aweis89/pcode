@@ -21,6 +21,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Opaque browser profile this tab belongs to; `nil` means the built-in default. Fixed at creation.
     let profileID: UUID?
     let dataStore: WKWebsiteDataStore
+    /// Where committed page visits are recorded (and address-bar suggestions come from).
+    let history: PCodeBrowserHistory
+    /// Supplies the address bar's search engine.
+    let settings: PCodeBrowserSettingsStore
 
     @Published var currentURLString: String = ""
     @Published var addressBarText: String = ""
@@ -80,12 +84,25 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var navigationTimeoutTask: Task<Void, Never>?
     private var activeAgentActions = 0
     private var screenshotMaskDepth = 0
+    private var titleObservation: NSKeyValueObservation?
+    /// The last committed http(s) page recorded in `history`, for titles that arrive later.
+    private var recordedURL: URL?
 
-    init(dataStore: WKWebsiteDataStore = .default(), profileID: UUID? = nil) {
+    init(
+        dataStore: WKWebsiteDataStore = .default(),
+        profileID: UUID? = nil,
+        history: PCodeBrowserHistory? = nil,
+        settings: PCodeBrowserSettingsStore? = nil
+    ) {
         self.dataStore = dataStore
         self.profileID = profileID
+        self.history = history ?? .shared
+        self.settings = settings ?? .shared
         super.init()
     }
+
+    /// The profile history is kept under (`nil` is the built-in default).
+    var historyProfileID: UUID { profileID ?? PCodeBrowserProfile.defaultID }
 
     /// Lazily constructed so sessions that never open the Browser tab pay zero WebKit startup cost.
     var webView: WKWebView {
@@ -142,6 +159,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
+        titleObservation = view.observe(\.title, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in self?.titleDidChange() }
+        }
         self._webView = view
         return view
     }
@@ -158,6 +178,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         popupWindows.removeAll()
         popupGates.removeAll()
+        titleObservation?.invalidate()
+        titleObservation = nil
         if let view = _webView {
             view.stopLoading()
             view.navigationDelegate = nil
@@ -182,9 +204,30 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     // MARK: - User Chrome Controls
 
-    func loadAddressBar() {
-        guard let url = PCodeInspectorBrowserStore.normalizeURL(addressBarText) else { return }
+    /// Loads typed address-bar text (`addressBarText` unless given): a URL, or a search with
+    /// the configured engine. Returns what it loaded, nil for blank input.
+    @discardableResult
+    func loadAddressBar(_ text: String? = nil) -> URL? {
+        guard let url = settings.destination(for: text ?? addressBarText) else { return nil }
+        open(url)
+        return url
+    }
+
+    /// Loads a URL the user picked (an address-bar suggestion).
+    func open(_ url: URL) {
+        addressBarText = url.absoluteString
         _ = webView.load(URLRequest(url: url))
+    }
+
+    /// The address bar's dropdown for typed `text`: history matches in this tab's profile,
+    /// then a search (or open) row.
+    func addressSuggestions(for text: String) -> PCodeBrowserAddressSuggestions {
+        PCodeBrowserAddressSuggestions(
+            query: text,
+            history: history.suggestions(
+                for: text, profileID: historyProfileID, limit: PCodeBrowserAddressSuggestions.historyLimit),
+            engine: settings.searchEngine
+        )
     }
 
     func goBack() {
@@ -699,6 +742,35 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// Records a committed main-frame document in history. Its title usually arrives later
+    /// (`titleDidChange`), so a revisit keeps the stored title until then.
+    private func recordCommittedPage() {
+        guard let url = _webView?.url, PCodeBrowserHistory.key(for: url) != nil else {
+            recordedURL = nil
+            return
+        }
+        recordedURL = url
+        history.record(url: url, title: nil, profileID: historyProfileID)
+        // The new document's title may already be in (its KVO hop can beat this one).
+        updateRecordedTitle()
+    }
+
+    private func titleDidChange() {
+        guard let webView = _webView else { return }
+        pageTitle = webView.title ?? ""
+        updateRecordedTitle()
+    }
+
+    /// Copies the page's current title onto its history entry. Delegate and KVO hops can
+    /// arrive out of order, so it only applies while the web view still shows the recorded
+    /// page: the next page's title never lands on the previous entry.
+    private func updateRecordedTitle() {
+        guard let url = recordedURL, let webView = _webView, let current = webView.url,
+              PCodeBrowserHistory.key(for: current) == PCodeBrowserHistory.key(for: url),
+              let title = webView.title, !title.isEmpty else { return }
+        history.updateTitle(title, for: url, profileID: historyProfileID)
+    }
+
     func syncNavigationState() {
         guard let webView = _webView else { return }
         let url = webView.url?.absoluteString ?? ""
@@ -848,6 +920,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         Task { @MainActor in
             self.syncNavigationState()
+            self.recordCommittedPage()
             // A new document: any picker or fill status belongs to the old page.
             self.pageHasLoginForm = false
             self.onDocumentCommitted?()
@@ -857,6 +930,8 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
             self.syncNavigationState()
+            // The title may match the previous page's, in which case it never changed.
+            self.updateRecordedTitle()
             self.resolveNavigation(.success(()), matching: navigation)
             if self.detectsLoginForms() {
                 await self.refreshLoginFormState()
