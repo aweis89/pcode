@@ -110,12 +110,11 @@ launch. `--json` prints the raw reply.
   workspace (`pgrep -f 'pcode.host .*--workspace /private/tmp/<yours>'`).
 - **Keys assume a US layout.** Key codes are US ANSI; characters without a key
   are inserted as text.
-- **The Ghostty build has its own traps.** A release tag on `HEAD` fails the
-  build ("tagged releases must be in vX.Y.Z format"), so commit first. A
-  one-off `xcodebuild -create-xcframework` failure (exit 70) passes on rerun.
-  Compile errors are hidden behind zig's "exit 65". To see them, run
-  `xcodebuild -target Ghostty -configuration ReleaseLocal -arch arm64 build SYMROOT=/tmp/x | grep error:`
-  in `macos/`.
+- **The Ghostty build has its own traps.** A one-off
+  `xcodebuild -create-xcframework` failure (exit 70) passes on rerun. Compile
+  errors are hidden behind zig's "exit 65"; see
+  [dev/dependencies.md](../../../dev/dependencies.md) for rerunning the failed
+  command to see them.
 - **The workspace window ignores `--command`.** With workspace mode on (the
   default), the window starts each pane's host by running `$PCODE_COMMAND`,
   and `launch` passes your environment on. Run from inside a pcode session,

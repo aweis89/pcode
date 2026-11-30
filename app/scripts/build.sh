@@ -89,7 +89,7 @@ else
     git -C "$src" clean -fdq
     for patch in app/ghostty/patches/*.patch; do
         if ! git -C "$src" apply --index "$repo/$patch"; then
-            echo "error: $patch does not apply to $lock; see dev/ghostty-app-plan.md (Upstream and patches)" >&2
+            echo "error: $patch does not apply to $lock; see dev/ghostty-app-plan.md (Building Ghostty from source)" >&2
             exit 1
         fi
     done

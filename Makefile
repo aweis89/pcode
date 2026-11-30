@@ -115,11 +115,13 @@ app-patches-checkout: ## Clone upstream at the lock into GHOSTTY_PATCHES with ap
 	git -C "$$dir" config user.email "$$(git config user.email)" && \
 	git -C "$$dir" am --quiet "$(CURDIR)"/app/ghostty/patches/*.patch && \
 	printf '%s\n' /macos/Sources/Features/PCode/ /macos/Tests/Features/PCode/ /macos/PCodeDeps/ >> "$$dir/.git/info/exclude" && \
+	git -C "$$dir" update-index --skip-worktree macos/Ghostty.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved && \
 	echo "$$dir: branch pcode, $$(ls app/ghostty/patches | wc -l | tr -d ' ') patches on $$lock"
 
 app-patches-export: ## Rewrite app/ghostty/patches from GHOSTTY_PATCHES's commits since the lock
 	@dir=$(GHOSTTY_PATCHES); lock=$$(tr -d '[:space:]' < app/ghostty.lock); \
 	git -C "$$dir" merge-base --is-ancestor "$$lock" HEAD || { echo "$$dir is not on app/ghostty.lock ($$lock); rebase it or run make app-lock" >&2; exit 1; }; \
+	git -C "$$dir" diff --quiet HEAD || { echo "$$dir has uncommitted changes: commit them first" >&2; exit 1; }; \
 	rm -f app/ghostty/patches/*.patch; \
 	git -C "$$dir" format-patch --quiet --zero-commit --no-signature -o "$(CURDIR)/app/ghostty/patches" "$$lock..HEAD" && \
 	grep -h '^From: ' app/ghostty/patches/*.patch | sort -u && \

@@ -39,7 +39,7 @@ says what goes where). The fork it used to build, `aweis89/ghostty-smooth`
 
 - **What's a patch.** Only what can't live in `app/macos`: the `pcode;` APC
   handed to the app as `GHOSTTY_ACTION_PCODE_EVENT`, `PCODE_HUSH_LOGIN`, the
-  shared SYMROOT Swift packages need, a key-table fix, the app's package
+  shared SYMROOT Swift packages need, the app's package
   dependency and macOS 15 target, and upstream Swift call sites into
   `PCodeHooks` (`app/macos/PCode/Ghostty/`). New app behavior goes behind a
   hook there, so the Swift patch stays one-line call sites.
@@ -48,7 +48,8 @@ says what goes where). The fork it used to build, `aweis89/ghostty-smooth`
   `pcode`. Commit (or `git rebase -i`) there, try it with
   `GHOSTTY_SRC=<that dir> make app-build`, then `make app-patches-export` and
   commit `app/ghostty/patches`. A `GHOSTTY_SRC` build copies pcode's
-  `Package.resolved` over the checkout's; keep that file out of patch commits.
+  `Package.resolved` over the checkout's, which `app-patches-checkout` marks
+  skip-worktree so it stays out of patch commits.
   Patches carry their author's email in `From:`: the checkout takes pcode's
   `user.email`, but a `GIT_AUTHOR_EMAIL` from a parent `.envrc` still wins
   there, so check the addresses export prints.
