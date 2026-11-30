@@ -95,6 +95,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private var agentScopes: [UUID: AgentScope] = [:]
+    /// Per tab, the untrusted site the user last let the agent act on. A page that wanders to
+    /// another host after an agent action ends (a timer redirect, say) prompts again.
+    private var agentPageApproved: [UUID: String] = [:]
     /// Prompts run one at a time; a prompt for a host already being asked about shares the answer.
     private var lastTrustPrompt: Task<TrustChoice, Never>?
     private var trustPromptsByHost: [String: Task<TrustChoice, Never>] = [:]
@@ -161,6 +164,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             tab.teardown()
         }
         agentScopes.removeAll()
+        agentPageApproved.removeAll()
         // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
         let blank = makeTab(profileID: nil)
         adopt(blank)
@@ -247,6 +251,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             invalidateFill()
         }
         agentScopes[id] = nil
+        agentPageApproved[id] = nil
         closing.teardown()
     }
 
@@ -287,6 +292,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     func describe(_ tab: PCodeBrowserTab) -> [String: Any] {
         let profile = profile(for: tab)
+        guard profile.allowAgent else {
+            // Listed so the agent can tell the user, but what the user has open stays private.
+            return [
+                "id": tab.id.uuidString,
+                "profile": profile.name,
+                "profile_id": profile.id.uuidString,
+                "agent_allowed": false,
+                "active": tab.id == activeTabID,
+            ]
+        }
         return [
             "id": tab.id.uuidString,
             "title": tab.pageTitle,
@@ -478,6 +493,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         // While the scope is open, main-frame navigations on this tab (the agent's navigate,
         // or a link, form or redirect its click set off) go through the trusted-sites gate.
         beginAgentScope(tab.id)
+        if action != "navigate", let blocked = await checkCurrentPageTrust(tab) {
+            _ = endAgentScope(tab.id)
+            return ["ok": false, "error": Self.blockedNavigationMessage(blocked), "blocked_host": blocked]
+        }
         var result: [String: Any]
         if action == "navigate" {
             result = await agentNavigate(tab, params: params)
@@ -503,6 +522,18 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             return result
         }
         return await pauseForAuthWallIfNeeded(after: action, on: tab, result: result)
+    }
+
+    /// Applies the trusted-sites rules to the page the tab shows now, before the agent reads or
+    /// acts on it. Returns the blocked host, or nil to go ahead.
+    private func checkCurrentPageTrust(_ tab: PCodeBrowserTab) async -> String? {
+        guard let url = URL(string: tab.currentURLString), url.scheme != nil else { return nil }
+        let key = Self.trustKey(for: url)
+        if agentPageApproved[tab.id] == key { return nil }
+        guard let check = agentNavigationCheck(for: url, tabID: tab.id) else { return nil }
+        guard await check.value else { return key }
+        agentPageApproved[tab.id] = key
+        return nil
     }
 
     /// An agent `navigate`: asks about an untrusted site before loading anything, then loads.

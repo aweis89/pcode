@@ -140,6 +140,9 @@ struct PCodeBrowserProfileTrustTests {
         #expect(tabs[1]["profile"] as? String == "Bank")
         #expect(tabs[1]["agent_allowed"] as? Bool == false)
         #expect(tabs[1]["profile_id"] as? String == bank.id.uuidString)
+        // What the user has open in a profile the agent may not use stays private.
+        #expect(tabs[1]["url"] == nil && tabs[1]["title"] == nil)
+        #expect(tabs[0]["url"] != nil)
     }
 
     @Test @MainActor
@@ -337,6 +340,28 @@ struct PCodeBrowserProfileTrustTests {
         let opened = await store.performRPCAction("open", params: [:])
         #expect(opened["agent_allowed"] as? Bool == false)
         #expect(opened["url"] == nil && opened["title"] == nil)
+    }
+
+    @Test @MainActor
+    func agentActionsOnAnUntrustedPageAskOncePerHost() async throws {
+        let (store, _, prompt) = Self.makeStore()
+        prompt.answer = .allowOnce
+        // A page on an untrusted host (the user went there, or it wandered after an agent action).
+        try await Self.loadAsUser(store.activeTab, "<p>Hello</p>", base: "https://drift.invalid/")
+        let first = await store.performRPCAction("snapshot", params: [:])
+        #expect(prompt.hosts == ["drift.invalid"])
+        #expect(first["ok"] as? Bool == true)
+        _ = await store.performRPCAction("snapshot", params: [:])
+        #expect(prompt.hosts == ["drift.invalid"])
+
+        // The page moves to another untrusted host: ask again, and a block withholds the page.
+        prompt.answer = .block
+        try await Self.loadAsUser(store.activeTab, "<p>Secret</p>", base: "https://other.invalid/")
+        let blocked = await store.performRPCAction("snapshot", params: [:])
+        #expect(prompt.hosts == ["drift.invalid", "other.invalid"])
+        #expect(blocked["ok"] as? Bool == false)
+        #expect(blocked["error"] as? String == "The user blocked navigation to other.invalid.")
+        #expect(blocked["text"] == nil)
     }
 
     @Test @MainActor

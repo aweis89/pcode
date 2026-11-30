@@ -302,7 +302,7 @@ def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
         listing = await tools["browser_tabs"].function()
         assert listing.splitlines() == [
             "A: Docs — https://example.com/",
-            "B (active): Bank — https://bank.example/ [profile: Banking; agent control off]",
+            "B (active): (hidden) [profile: Banking; agent control off]",
             "C: (untitled) — about:blank [profile: Work]",
         ]
 

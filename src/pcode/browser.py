@@ -927,13 +927,15 @@ def _auth_wall_note(result: dict[str, Any]) -> str:
 def _format_tab(tab: dict[str, Any]) -> str:
     """One line per side-pane tab: id, active marker, title, URL, and its profile."""
     marker = " (active)" if tab.get("active") else ""
+    profile = tab.get("profile")
+    if tab.get("agent_allowed") is False:
+        # The app withholds the page of a tab the agent may not use.
+        tab_id = tab.get("id", "?")
+        return f"{tab_id}{marker}: (hidden) [profile: {profile or '?'}; agent control off]"
     title = tab.get("title") or "(untitled)"
     url = tab.get("url") or "about:blank"
     line = f"{tab.get('id', '?')}{marker}: {title} — {url}"
-    profile = tab.get("profile")
-    if tab.get("agent_allowed") is False:
-        line += f" [profile: {profile or '?'}; agent control off]"
-    elif profile and profile != "Default":
+    if profile and profile != "Default":
         line += f" [profile: {profile}]"
     return line
 
