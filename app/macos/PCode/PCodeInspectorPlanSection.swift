@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The session's plan, pinned at the top of the Activity tab: a one-line header (progress
-/// bar, `3/6`, the step in flight) over the full checklist. It is the only place the whole
-/// list is shown; the composer's strip keeps just the one line and opens this.
+/// The session's plan, pinned at the top of the Activity tab: a clean header (`Plan`,
+/// `3/6`, and a progress bar) over the full checklist. It is the only place the whole
+/// list is shown; the composer's strip keeps a compact progress pill and opens this.
 ///
 /// The list is capped (`PCodePlanProgress.listHeight`) and scrolls inside, with the step
 /// in flight kept in view, so a long plan never pushes the agents and commands away.
@@ -42,7 +42,6 @@ struct PCodeInspectorPlanSection: View {
     // MARK: - Header
 
     private func header(_ items: [PCodePlanItem]) -> some View {
-        let headline = PCodePlanProgress.headline(items)
         let complete = PCodePlanProgress.isComplete(items)
         return Button {
             withAnimation(.easeOut(duration: 0.14)) { state.isPlanExpanded.toggle() }
@@ -57,16 +56,6 @@ struct PCodeInspectorPlanSection: View {
                 Text("Plan")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
-
-                // Collapsed, the header carries the one thing worth knowing: the step in flight.
-                if !state.isPlanExpanded, let headline {
-                    Text(headline)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .transition(.opacity)
-                }
 
                 Spacer(minLength: 6)
 
@@ -88,6 +77,7 @@ struct PCodeInspectorPlanSection: View {
         }
         .buttonStyle(.plain)
         .onHover { headerHovered = $0 }
+        .help(!state.isPlanExpanded ? (PCodePlanProgress.headline(items) ?? "") : "")
         .accessibilityLabel(PCodeTaskStripSummary.accessibilityLabel(items))
         .accessibilityValue(state.isPlanExpanded ? "expanded" : "collapsed")
         .accessibilityHint(state.isPlanExpanded ? "Hides the steps" : "Shows the steps")

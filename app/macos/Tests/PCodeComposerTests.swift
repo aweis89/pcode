@@ -597,6 +597,9 @@ struct PCodeComposerTests {
 
         #expect(PCodeTaskStripSummary.accessibilityLabel(running) == "Plan, 1 of 3 steps completed, Doing b")
         #expect(PCodeTaskStripSummary.accessibilityLabel(waiting) == "Plan, 1 of 2 steps completed")
+        #expect(PCodeTaskStripSummary.tooltip(running) == "1/3 · Doing b — Show plan (⇧⌘K)")
+        #expect(PCodeTaskStripSummary.tooltip(waiting) == "Plan 1/2 — Show plan (⇧⌘K)")
+        #expect(PCodeTaskStripSummary.tooltip(done) == "2/3 · Plan complete — Show plan (⇧⌘K)")
     }
 
     @Test func planKeepsTheCurrentStepInView() {

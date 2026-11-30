@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The model's plan, in two places that share this file's logic:
-/// - the native composer's status strip shows one calm line (`2/7 · Adding the migration`
-///   and a small progress bar), there whether or not the Session Inspector is open;
+/// - the native composer's status strip shows a compact progress pill (mini bar + `2/7`,
+///   or a green checkmark + `7/7` when complete), there whether or not the Session
+///   Inspector is open;
 /// - the Session Inspector's Activity tab shows the whole checklist, pinned above the
 ///   agents and commands (`PCodeInspectorPlanSection`). Clicking the strip opens it.
 /// Fed by the host's `plan_changed` (`PCodeHostClientState.plan`); both hide with no plan.
@@ -85,7 +86,7 @@ enum PCodePlanProgress {
         return !counted.isEmpty && counted.allSatisfy { $0.status == "completed" }
     }
 
-    /// The one line the strip and a collapsed section show beside the count: the step in
+    /// One-line summary of the plan's state for tooltips and accessibility: the step in
     /// flight, or that the plan is done. Nil between steps, when only the count has news.
     static func headline(_ items: [PCodePlanItem]) -> String? {
         if let current = current(items) { return current }
@@ -154,30 +155,34 @@ enum PCodePlanProgress {
     }
 }
 
-/// The strip's plan summary: one line that opens the plan in the Session Inspector.
+/// The strip's compact plan pill: progress bar (or checkmark when complete) and count,
+/// with the active step in the hover tooltip. Clicking opens the plan in the Session Inspector.
 struct PCodeTaskStripSummary: View {
     let items: [PCodePlanItem]
-    /// Nil in a pane that isn't interactive (a peek): the line is then just a label.
+    /// Nil in a pane that isn't interactive (a peek): the pill is then just a label.
     var onOpen: (() -> Void)?
 
     @State private var hovered = false
 
     var body: some View {
-        let headline = PCodePlanProgress.headline(items)
+        let complete = PCodePlanProgress.isComplete(items)
         Button { onOpen?() } label: {
-            HStack(spacing: 6) {
-                PCodePlanProgressBar(fraction: PCodePlanProgress.fraction(items) ?? 0)
-                    .frame(width: 30, height: 3)
-                Text(PCodePlanProgress.countLabel(items))
-                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                if let headline {
-                    Text(headline)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.8))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+            HStack(spacing: 5) {
+                if complete {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Color.green.opacity(0.9))
+                        .accessibilityHidden(true)
+                } else {
+                    PCodePlanProgressBar(fraction: PCodePlanProgress.fraction(items) ?? 0)
+                        .frame(width: 28, height: 3)
+                        .accessibilityHidden(true)
                 }
+                Text(PCodePlanProgress.countLabel(items))
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 1.5)
@@ -186,9 +191,17 @@ struct PCodeTaskStripSummary: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 && onOpen != nil }
-        .help("Show the plan (⇧⌘K)")
+        .help(Self.tooltip(items))
         .accessibilityLabel(Self.accessibilityLabel(items))
         .accessibilityHint("Opens the plan in the Session Inspector")
+    }
+
+    static func tooltip(_ items: [PCodePlanItem]) -> String {
+        let count = PCodePlanProgress.countLabel(items)
+        if let headline = PCodePlanProgress.headline(items) {
+            return "\(count) · \(headline) — Show plan (⇧⌘K)"
+        }
+        return "Plan \(count) — Show plan (⇧⌘K)"
     }
 
     static func accessibilityLabel(_ items: [PCodePlanItem]) -> String {
