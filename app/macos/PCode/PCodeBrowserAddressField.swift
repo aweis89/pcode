@@ -168,8 +168,8 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         coordinator.detach()
     }
 
-    /// Selects all its text when a click focuses it (a keyboard focus already does), and
-    /// tells the coordinator when it leaves its window.
+    /// Selects all its text when a click focuses it (a keyboard focus already does), scrolls
+    /// only while editing, and tells the coordinator when it leaves its window.
     final class AddressTextField: NSTextField {
         var willLeaveWindow: (() -> Void)?
 
@@ -177,10 +177,22 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
             NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
         }
 
+        override func becomeFirstResponder() -> Bool {
+            // Before the field editor is set up, which reads it: the caret can scroll a long
+            // URL while editing, where idle it ends in "…".
+            cell?.isScrollable = true
+            return super.becomeFirstResponder()
+        }
+
         override func mouseDown(with event: NSEvent) {
-            let wasEditing = currentEditor() != nil
-            super.mouseDown(with: event)
-            if !wasEditing { currentEditor()?.selectAll(nil) }
+            // The first click focuses and selects everything, like a browser's address bar.
+            // Taking focus directly (not through `super`, which would place a caret and track
+            // the mouse only for the selection to be replaced).
+            guard currentEditor() == nil, let window else {
+                super.mouseDown(with: event)
+                return
+            }
+            if window.makeFirstResponder(self) { currentEditor()?.selectAll(nil) }
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -205,17 +217,26 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         /// The open dropdown's frame in screen coordinates.
         var dropdownFrame: NSRect? { isDropdownOpen ? panel?.frame : nil }
 
+        /// A tab whose edit a tab switch abandoned, until its text is reverted.
+        private weak var abandonedTab: PCodeBrowserTab?
+        /// Ancestors made to post frame changes while the dropdown is open, with their
+        /// earlier setting.
+        private var framePosters: [(view: NSView, posted: Bool)] = []
+
         deinit {
             // `dismantleNSView` normally gets here first; if it was skipped, don't leave the
             // child panel attached to the window or the monitor installed.
-            let panel = panel
-            let monitor = mouseMonitor
-            let observers = observers
-            MainActor.assumeIsolated {
-                panel?.dismiss()
-                if let monitor { NSEvent.removeMonitor(monitor) }
-                for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            nonisolated(unsafe) let panel = panel
+            nonisolated(unsafe) let monitor = mouseMonitor
+            nonisolated(unsafe) let observers = observers
+            let cleanUp: @Sendable () -> Void = {
+                MainActor.assumeIsolated {
+                    panel?.dismiss()
+                    if let monitor { NSEvent.removeMonitor(monitor) }
+                    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+                }
             }
+            if Thread.isMainThread { cleanUp() } else { DispatchQueue.main.async(execute: cleanUp) }
         }
 
         func attach(_ field: NSTextField, tab: PCodeBrowserTab) {
@@ -238,40 +259,44 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 let previous = self.tab
                 self.tab = tab
                 closeDropdown()
-                if field.currentEditor() != nil {
+                if let editor = field.currentEditor() {
                     // Drop the edit without the end-editing path writing it anywhere, then
-                    // take focus off the field (abortEditing can leave the window pointing
-                    // at it).
+                    // take focus off the detached field editor, which abortEditing leaves as
+                    // the window's first responder (keys would vanish into it).
                     field.abortEditing()
-                    if let window = field.window,
-                       window.firstResponder === field || field.currentEditor() != nil {
+                    if let window = field.window, window.firstResponder === editor {
                         window.makeFirstResponder(nil)
                     }
                     restoreIdleDrawing()
+                    if let previous { revertAbandonedText(of: previous) }
                 }
-                field.stringValue = tab.addressBarText
-                // The old tab forgets the abandoned text. Deferred: this runs inside a
-                // SwiftUI update, which mustn't publish changes.
-                if let previous {
-                    Task { @MainActor [weak previous] in
-                        guard let previous, !previous.isClosed else { return }
-                        previous.addressBarText = previous.currentURLString
-                    }
-                }
+                field.stringValue = idleText(tab)
                 return
             }
             // Don't overwrite what the user is typing; navigation updates land once they leave.
-            if field.currentEditor() == nil, field.stringValue != tab.addressBarText {
-                field.stringValue = tab.addressBarText
+            if field.currentEditor() == nil, field.stringValue != idleText(tab) {
+                field.stringValue = idleText(tab)
+            }
+        }
+
+        /// What the idle field shows for `tab`: its address-bar text, or its URL while an
+        /// abandoned edit is still waiting to be reverted.
+        private func idleText(_ tab: PCodeBrowserTab) -> String {
+            tab === abandonedTab ? tab.currentURLString : tab.addressBarText
+        }
+
+        /// The tab forgets the text typed into it before a tab switch. Deferred: this runs
+        /// inside a SwiftUI update, which mustn't publish changes.
+        private func revertAbandonedText(of tab: PCodeBrowserTab) {
+            abandonedTab = tab
+            Task { @MainActor [weak self, weak tab] in
+                guard let tab else { return }
+                if !tab.isClosed { tab.addressBarText = tab.currentURLString }
+                if self?.abandonedTab === tab { self?.abandonedTab = nil }
             }
         }
 
         // MARK: Delegate
-
-        func controlTextDidBeginEditing(_ obj: Notification) {
-            // Scroll to follow the caret while editing (idle, the URL truncates instead).
-            field?.cell?.isScrollable = true
-        }
 
         func controlTextDidChange(_ obj: Notification) {
             guard let field, let tab else { return }
@@ -414,6 +439,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 views.append(current)
                 view = current.superview
             }
+            framePosters = views.map { ($0, $0.postsFrameChangedNotifications) }
             observers = views.map { view in
                 view.postsFrameChangedNotifications = true
                 return center.addObserver(
@@ -435,6 +461,8 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         private func stopTracking() {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             observers.removeAll()
+            for (view, posted) in framePosters { view.postsFrameChangedNotifications = posted }
+            framePosters.removeAll()
             if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
             mouseMonitor = nil
         }
