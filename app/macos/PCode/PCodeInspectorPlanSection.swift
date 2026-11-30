@@ -77,7 +77,7 @@ struct PCodeInspectorPlanSection: View {
         }
         .buttonStyle(.plain)
         .onHover { headerHovered = $0 }
-        .help(!state.isPlanExpanded ? (PCodePlanProgress.headline(items) ?? "") : "")
+        .help(state.isPlanExpanded ? "" : (PCodePlanProgress.headline(items) ?? ""))
         .accessibilityLabel(PCodeTaskStripSummary.accessibilityLabel(items))
         .accessibilityValue(state.isPlanExpanded ? "expanded" : "collapsed")
         .accessibilityHint(state.isPlanExpanded ? "Hides the steps" : "Shows the steps")

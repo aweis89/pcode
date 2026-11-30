@@ -39,7 +39,8 @@ enum PCodePlanProgress {
     /// The step in flight, as the terminal names it: its active form, else its content.
     static func current(_ items: [PCodePlanItem]) -> String? {
         guard let step = items.first(where: { $0.status == "in_progress" }) else { return nil }
-        return step.activeForm.isEmpty ? step.content : step.activeForm
+        let text = step.activeForm.isEmpty ? step.content : step.activeForm
+        return text.isEmpty ? nil : text
     }
 
     /// The steps a plan step can be in; an unknown status reads as not started.
