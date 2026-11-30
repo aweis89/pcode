@@ -3743,6 +3743,165 @@ struct PCodeTranscriptTests {
         #expect(tuckLayers().isEmpty)
         window.contentView = nil
     }
+
+    @Test @MainActor func displayLinkPauseCompletesPartiallyRevealedTable() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        doc.paceMode = .rows
+        doc.setPaneActive(true)
+
+        // Fill well past the 500pt viewport so scrolling to .zero pushes the table below the fold.
+        let filler = (0..<25).map { idx in
+            PCodeTranscriptItem(
+                id: "filler-\(idx)",
+                payload: .prose(markdown: "Filler paragraph \(idx) with enough text to occupy space.", referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 16)
+        }
+        doc.setItems(filler, pinToBottom: true)
+
+        let tableMarkdown = """
+        | Item | Status |
+        |---|---|
+        | 1. Reading column | Done |
+        | 2. Nested code | Done |
+        | 3. Vertical rhythm | Done |
+        | 4. Heading line height | Done |
+        | 5. H5/H6 size | Done |
+        | 6. Line break | Done |
+        | 7. Inline code pill | Done |
+        | 8. Syntax palette | Done |
+        | 9. Lists and links | Done |
+
+        After table.
+        """
+        doc.beginStreamingMessage(id: "msg-table")
+        doc.appendStreamingDelta(tableMarkdown, reveal: true)
+        doc.finishStreamingMessage(reveal: true)
+
+        guard let tableItem = doc.items.first(where: { $0.kind == .table }) else {
+            Issue.record("expected table item")
+            window.contentView = nil
+            return
+        }
+
+        // Advance just enough for the table curtain to start revealing (~10% = header only).
+        for _ in 0..<4 {
+            doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
+        }
+        let tableView = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
+        #expect(tableView != nil)
+        #expect(tableView?.layer?.mask != nil)
+        #expect(doc.pendingRevealCount > 0)
+
+        // Now scroll up so the table is below visMaxY - 2, causing the display link to pause.
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
+
+        // The partially-revealed table must be completed immediately (no stranded curtain mask).
+        #expect(!doc.isDisplayLinkRunningForTesting)
+        #expect(tableView?.layer?.mask == nil)
+        // Re-mounting the table at the bottom should also have no mask.
+        doc.scrollToBottomAndPin()
+        let remountedTable = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
+        #expect(remountedTable != nil)
+        #expect(remountedTable?.layer?.mask == nil)
+        _ = tableItem
+        window.contentView = nil
+    }
+
+    @Test @MainActor func mountingVisibleQueuedRevealRestartsPausedDisplayLink() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 320)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        doc.paceMode = .rows
+        doc.setPaneActive(true)
+
+        let filler = (0..<12).map { idx in
+            PCodeTranscriptItem(
+                id: "pad-\(idx)",
+                payload: .prose(markdown: "Padding line \(idx) to push queued table offscreen.", referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 16)
+        }
+        doc.setItems(filler, pinToBottom: true)
+
+        // Scroll to the top so a newly appended table starts completely offscreen below the fold.
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        let tableMD = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n"
+        doc.beginStreamingMessage(id: "msg-offscreen")
+        doc.appendStreamingDelta(tableMD, reveal: true)
+        doc.finishStreamingMessage(reveal: true)
+
+        // One tick sees the queued table is offscreen at progress 0 and pauses the display link.
+        doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+        #expect(doc.pendingRevealCount > 0)
+
+        // Growing the window height brings the queued table into visibleRect without a user scroll.
+        window.setContentSize(CGSize(width: 760, height: 1400))
+        scrollView.layoutSubtreeIfNeeded()
+        doc.prepareContent(in: doc.visibleRect)
+
+        // Mounting the now-visible queued reveal must wake the paused display link.
+        #expect(doc.isDisplayLinkRunningForTesting)
+        window.contentView = nil
+    }
+
+    @Test @MainActor func detachingFromWindowCompletesInFlightReveals() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        doc.paceMode = .rows
+        doc.setPaneActive(true)
+
+        let tableMD = "| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n\n"
+        doc.beginStreamingMessage(id: "msg-detach")
+        doc.appendStreamingDelta(tableMD, reveal: true)
+        doc.finishStreamingMessage(reveal: true)
+        doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
+
+        let tableView = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
+        #expect(tableView?.layer?.mask != nil)
+        #expect(doc.pendingRevealCount > 0)
+
+        // Detaching from the window must clear in-flight masks and stop the display link.
+        window.contentView = nil
+        #expect(doc.pendingRevealCount == 0)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+        #expect(tableView?.layer?.mask == nil)
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers

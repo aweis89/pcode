@@ -840,6 +840,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             clearActiveFoldGhostLayers()
+            completeAllReveals()
             stopDisplayLink()
             stopLiveRunningTimer()
             cancelResumingDwellTimer()
@@ -2811,6 +2812,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // While pinned, how far rows wholly above the viewport moved what is on screen
         // (estimates corrected as rows scroll into the overscan band, mostly).
         var pinnedShiftAbove: CGFloat = 0
+        var mountedVisibleReveal = false
 
         for idx in range {
             let item = items[idx]
@@ -2903,6 +2905,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
             // Apply active reveal state (or clear if fully revealed).
             if let revealState = revealQueue.state(for: item.id) {
+                if entry.yOffset < visibleRect.maxY - 2 {
+                    mountedVisibleReveal = true
+                }
                 switch revealState.style {
                 case .inkSweep:
                     rowView.primaryTextView?.inkSweepFrontier = revealState.frontier
@@ -2933,6 +2938,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             if pass < 4, layoutEngine.visibleRange(in: visibleRect) != range {
                 mountViews(in: visibleRect, pass: pass + 1)
             }
+        }
+        // If a queued reveal entered the viewport via resize, inset change, or height shrink
+        // while the display link was paused, wake it so the mask doesn't stay frozen on screen.
+        if mountedVisibleReveal, displayLink == nil, window != nil, isPaneActive {
+            ensureDisplayLinkRunning()
         }
     }
 
@@ -3472,6 +3482,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         lastDisplayLinkTargetTimestamp = nil
     }
 
+    var isDisplayLinkRunningForTesting: Bool { displayLink != nil }
+
+    func stepDisplayLinkForTesting(dt: TimeInterval) {
+        stepDisplayLink(dt: dt)
+    }
+
     fileprivate func handleDisplayLinkTick(_ sender: CADisplayLink) {
         let targetNow = sender.targetTimestamp
         let dt: TimeInterval
@@ -3481,7 +3497,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             dt = 1.0 / 120.0
         }
         lastDisplayLinkTargetTimestamp = targetNow
+        stepDisplayLink(dt: dt)
+    }
 
+    private func stepDisplayLink(dt: TimeInterval) {
         // 1. Step the 120Hz backlog-paced conveyor smooth-scroll glide while pinned.
         if smoothGlide.isActive {
             if stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView {
@@ -3519,10 +3538,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
         // 2. Step the visibility-gated visual reveal queue (ink-sweep / curtain).
         var revealMadeProgress = false
+        let visMinY = visibleRect.minY
+        let visMaxY = visibleRect.maxY
         if !revealQueue.isEmpty {
-            let visMinY = visibleRect.minY
-            let visMaxY = visibleRect.maxY
-
             // Fast-forward items that are already completely above the viewport (e.g. after Jump to bottom).
             let skippedAbove = revealQueue.completeEntries { [weak self] itemID in
                 guard let self,
@@ -3563,6 +3581,49 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // Pause the display link when idle OR when scrolled up with only offscreen reveals queued
         // (avoids spinning at 120Hz while scrolled up; resumes on scroll/Jump to bottom).
         if !smoothGlide.isActive && (revealQueue.isEmpty || !revealMadeProgress) {
+            if !revealQueue.isEmpty {
+                // Never leave an already-visible or partially-revealed row stranded with a mask
+                // when the display link pauses.
+                var stalledDetails: [String] = []
+                let completed = revealQueue.completeEntriesMatching { [weak self] entry in
+                    guard let self else { return true }
+                    let isPartial = entry.progress > 0
+                    let yOffset: CGFloat?
+                    let kindName: String
+                    if let idx = self.itemIndexByID[entry.itemID],
+                       self.layoutEngine.entries.indices.contains(idx)
+                    {
+                        yOffset = self.layoutEngine.entries[idx].yOffset
+                        kindName = "\(self.items[idx].kind)"
+                    } else {
+                        yOffset = nil
+                        kindName = "missing"
+                    }
+                    let isVisible = yOffset.map { $0 < visMaxY - 2 } ?? true
+                    if isPartial || isVisible {
+                        let yDesc = yOffset.map { String(format: "%.1f", $0) } ?? "nil"
+                        stalledDetails.append(
+                            "\(entry.itemID)(\(kindName), \(entry.style), "
+                            + "\(String(format: "%.1f/%.1f", entry.progress, entry.targetExtent)), y=\(yDesc))")
+                        return true
+                    }
+                    return false
+                }
+                for update in completed {
+                    guard let rowView = mountedViews[update.itemID] else { continue }
+                    rowView.primaryTextView?.inkSweepFrontier = nil
+                    rowView.setCurtainRevealProgress(nil)
+                }
+                if !stalledDetails.isEmpty {
+                    NSLog(
+                        "PCodeTranscript: reveal stalled on display-link pause "
+                        + "(visMaxY=%.1f, sticky=%@, remaining=%d); force-completed: %@",
+                        visMaxY,
+                        "\(stickyBottom.mode)",
+                        revealQueue.entries.count,
+                        stalledDetails.joined(separator: ", "))
+                }
+            }
             stopDisplayLink()
         }
     }
