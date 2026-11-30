@@ -485,6 +485,8 @@ def test_process_runs_pcode_prompt_and_tools_only(world):
     assert not world.clients[0].prompt_file.exists()
     assert options.model == MODEL and options.include_partial_messages
     assert options.extra_args == {"thinking-display": "summarized"}
+    # A tool result carrying a screenshot is a single stdout line over 1 MiB.
+    assert options.max_buffer_size >= 32 * 1024 * 1024
     # pcode's Anthropic credentials and endpoint never reach the CLI.
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"):
         assert options.env[name] == ""

@@ -49,6 +49,11 @@ WEB_TOOLS_TIMEOUT_SECONDS = 300.0
 # Statuses for the CLI's error kinds when it reports no HTTP status itself.
 # `server_error` has none on purpose: without a status it is a connection failure
 # (`ClaudeConnectionError`), while a real 5xx or 529 always carries its status.
+# The CLI writes each message to stdout as one JSON line, echoing every tool
+# result whole. A screenshot from `read_file` arrives as base64 and passes the
+# SDK's 1 MiB default on its own, which stops the reader mid-turn. The API
+# takes requests up to 32 MB, so no one message can need more than this.
+MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 ERROR_STATUS = {
     "authentication_failed": 401,
     "rate_limit": 429,
@@ -110,6 +115,7 @@ class SessionConfig:
             fork_session=resume is not None,
             resume_session_at=resume.uuid if resume else None,
             stderr=stderr,
+            max_buffer_size=MAX_MESSAGE_BYTES,
         )
 
 
