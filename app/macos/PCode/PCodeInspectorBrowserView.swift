@@ -154,6 +154,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 .layoutPriority(1)
 
             Button {
+                // The toolbar opens the full console; the error footer opens it filtered.
+                if !consoleOpen { consoleErrorsOnly = false }
                 consoleOpen.toggle()
             } label: {
                 Image(systemName: "terminal")
@@ -411,9 +413,11 @@ private struct PCodeBrowserConsoleDrawer: View {
     @ObservedObject var tab: PCodeBrowserTab
     @Binding var errorsOnly: Bool
     let close: () -> Void
+    @State private var isHovering = false
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "HH:mm:ss"
         return formatter
     }()
@@ -423,28 +427,30 @@ private struct PCodeBrowserConsoleDrawer: View {
     }
 
     var body: some View {
+        let shown = entries
         VStack(spacing: 0) {
-            header
+            header(shown)
             Divider()
-            if entries.isEmpty {
+            if shown.isEmpty {
                 Text(errorsOnly ? "No errors" : "No console messages")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                list
+                list(shown)
             }
         }
         .frame(height: 180)
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
+    private func header(_ shown: [PCodeBrowserConsoleEntry]) -> some View {
+        let errorCount = tab.errorCount
+        return HStack(spacing: 8) {
             Text("Console")
                 .font(.system(size: 11, weight: .semibold))
             Picker("", selection: $errorsOnly) {
                 Text("All").tag(false)
-                Text(tab.errorCount > 0 ? "Errors (\(tab.errorCount))" : "Errors").tag(true)
+                Text(errorCount > 0 ? "Errors (\(errorCount))" : "Errors").tag(true)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -452,12 +458,13 @@ private struct PCodeBrowserConsoleDrawer: View {
             .fixedSize()
             Spacer()
             headerButton("Copy", help: "Copy shown messages") {
-                let text = entries.map(Self.line).joined(separator: "\n")
+                let text = shown.map(Self.line).joined(separator: "\n")
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             }
-            .disabled(entries.isEmpty)
-            headerButton("Clear", help: "Clear console") { tab.clearConsole() }
+            .disabled(shown.isEmpty)
+            // One buffer backs both this view and the agent's `browser_console_logs`.
+            headerButton("Clear", help: "Clear console (the agent's view too)") { tab.clearConsole() }
                 .disabled(tab.consoleEntries.isEmpty)
             Button(action: close) {
                 Image(systemName: "xmark")
@@ -480,24 +487,32 @@ private struct PCodeBrowserConsoleDrawer: View {
             .help(help)
     }
 
-    private var list: some View {
+    /// Follows new messages, except while the pointer is over the list so the user can scroll
+    /// back and read without being yanked to the bottom.
+    private func list(_ shown: [PCodeBrowserConsoleEntry]) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(entries) { entry in
+                    ForEach(shown) { entry in
                         row(entry)
                             .id(entry.id)
                     }
                 }
                 .textSelection(.enabled)
             }
-            .onAppear { scrollToEnd(proxy) }
-            .onChange(of: entries.last?.id) { _ in scrollToEnd(proxy) }
+            .onHover { isHovering = $0 }
+            .onAppear {
+                // A lazy stack may not be laid out yet on appear.
+                DispatchQueue.main.async { scrollToEnd(proxy, shown.last?.id) }
+            }
+            .onChange(of: shown.last?.id) { last in
+                if !isHovering { scrollToEnd(proxy, last) }
+            }
         }
     }
 
-    private func scrollToEnd(_ proxy: ScrollViewProxy) {
-        if let last = entries.last?.id {
+    private func scrollToEnd(_ proxy: ScrollViewProxy, _ last: UUID?) {
+        if let last {
             proxy.scrollTo(last, anchor: .bottom)
         }
     }
@@ -524,7 +539,7 @@ private struct PCodeBrowserConsoleDrawer: View {
     private static func icon(_ level: String) -> String {
         switch level {
         case "error": return "xmark.octagon.fill"
-        case "network": return "network.slash"
+        case "network": return "wifi.exclamationmark"
         case "warn": return "exclamationmark.triangle.fill"
         case "info": return "info.circle"
         default: return "chevron.right"
