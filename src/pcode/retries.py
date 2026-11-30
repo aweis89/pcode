@@ -15,6 +15,7 @@ class RequestCheckpoint(AbstractCapability):
     def __init__(self):
         self.messages = None
         self.step = 0
+        self.emitted_output = False
 
     def get_ordering(self):
         # Innermost, so this before-request hook runs after every other one
@@ -31,6 +32,7 @@ class RequestCheckpoint(AbstractCapability):
         messages = as_in_history(list(request_context.messages))
         self.messages = deepcopy(messages) if is_provider_valid(messages) else None
         self.step = ctx.run_step
+        self.emitted_output = False
         return request_context
 
     async def wrap_model_request(self, ctx, *, request_context, handler):

@@ -109,5 +109,8 @@ def test_cache_control_reaches_the_wire(tmp_path, monkeypatch):
     asyncio.run(run())
     body = bodies[0]
     assert body["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
-    assert body["tools"][-1]["cache_control"]
+    # Anthropic rejects cache_control on deferred tools, so Pydantic AI marks
+    # the last non-deferred tool definition instead.
+    cacheable_tools = [tool for tool in body["tools"] if not tool.get("defer_loading")]
+    assert cacheable_tools[-1]["cache_control"]
     assert_instructions_breakpoint(body["system"])

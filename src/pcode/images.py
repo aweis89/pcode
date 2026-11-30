@@ -106,6 +106,10 @@ def image_support(model: str | Model) -> bool | None:
     setting = os.environ.get("PCODE_IMAGE_INPUT", "").strip().lower()
     if setting in ("on", "off"):
         return setting == "on"
+    if not isinstance(model, str):
+        from pcode.fallback_chains import unwrap_failover
+
+        model = unwrap_failover(model)
     kinds = model_metadata.model_inputs(model)
     if kinds:
         return "image" in kinds

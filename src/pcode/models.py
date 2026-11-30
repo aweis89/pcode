@@ -144,9 +144,13 @@ def _configured(requirements: tuple[tuple[str, ...], ...]) -> bool:
 
 
 def active_providers(current: str | None) -> set[str]:
+    from pcode.accounts import base_provider, stored_profiles
+
     active = set()
-    if current and current.partition(":")[0] in PROVIDERS:
-        active.add(current.partition(":")[0])
+    if current:
+        current_provider = base_provider(current)
+        if current_provider in PROVIDERS:
+            active.add(current_provider)
     if claude_sdk_installed() and claude_code_configured():
         active.add("claude")
     if shutil.which("agy"):
@@ -160,8 +164,28 @@ def active_providers(current: str | None) -> set[str]:
     codex_home = os.environ.get("CODEX_HOME", "").strip()
     directory = Path(codex_home).expanduser() if codex_home else Path.home() / ".codex"
     try:
-        if have_credentials() or (directory / "auth.json").is_file():
+        if (
+            have_credentials()
+            or (directory / "auth.json").is_file()
+            or stored_profiles("openai-codex")
+        ):
             active.add("openai-codex")
+    except OSError:
+        pass
+    # Any provider with stored named account profiles is active too.
+    try:
+        from pcode.accounts import accounts_dir, supports_named_profiles
+
+        root = accounts_dir()
+        if root.is_dir():
+            for entry in root.iterdir():
+                if (
+                    entry.is_dir()
+                    and entry.name in PROVIDERS
+                    and supports_named_profiles(entry.name)
+                    and stored_profiles(entry.name)
+                ):
+                    active.add(entry.name)
     except OSError:
         pass
     from pcode.preferences import load_preferences
@@ -221,21 +245,28 @@ def session_provider(model) -> str:
     """
     if model is None:
         return ""
-    provider = (
-        model.partition(":")[0]
-        if isinstance(model, str)
-        else str(getattr(model, "system", "") or "")
-    )
+    if isinstance(model, str):
+        from pcode.accounts import base_provider
+
+        provider = base_provider(model)
+    else:
+        provider = str(getattr(model, "system", "") or "")
     return provider if provider in PROVIDERS else ""
 
 
 def has_provider(name: str) -> bool:
-    """Whether `name` names its provider, as in `claude:claude-opus-5-5`.
+    """Whether `name` names its provider, as in `claude:claude-opus-5-5`,
+    `openai-codex@work:gpt-5.6-luna`, `openai@*:gpt-5`, or `chain:work`.
 
     Model ids can hold `:` themselves (`llama3:8b`), so only a known provider
-    before the first one counts.
+    (or `chain:`) before the first one counts.
     """
-    return name.partition(":")[0] in PROVIDERS
+    from pcode.accounts import base_provider
+    from pcode.fallback_chains import is_chain_spec
+
+    if is_chain_spec(name):
+        return True
+    return base_provider(name) in PROVIDERS
 
 
 def provider_models(provider: str) -> list[str]:

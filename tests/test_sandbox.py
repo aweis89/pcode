@@ -532,3 +532,17 @@ def test_run_unsandboxed_blocked_under_remote_profile(repo, monkeypatch):
         assert "run_unsandboxed" not in tool_names
     finally:
         remote_profile.activate(None)
+
+
+def test_policy_denies_reads_to_accounts_directory(tmp_path, monkeypatch):
+    config_home = tmp_path / "pcode-config"
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(config_home))
+    accounts_root = config_home / "accounts"
+    secret = accounts_root / "anthropic" / "work.json"
+    secret.parent.mkdir(parents=True)
+    secret.write_text('{"type": "api_key", "provider": "anthropic", "api_key": "sk-secret"}\n')
+
+    policy = sandbox.Policy.build([tmp_path / "repo"], config={})
+    assert not policy.can_read(sandbox.real(accounts_root))
+    assert not policy.can_read(sandbox.real(secret))
+    assert sandbox.glob_regex(str(sandbox.real(accounts_root))) in policy.seatbelt_profile()

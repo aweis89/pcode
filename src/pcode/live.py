@@ -8,6 +8,7 @@ from contextlib import aclosing, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from pydantic_ai import (
@@ -36,7 +37,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.usage import RunUsage, UsageLimits
-from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.file_system import FileSystem
 from pydantic_ai_harness.planning import InMemoryPlanStore, Planning
 from pydantic_ai_harness.shell import Shell
@@ -92,6 +92,8 @@ from pcode.runtime import (
     Event,
     Message,
     PlanPreview,
+    TextDelta,
+    ThinkingDelta,
     ToolStarted,
     ToolSummary,
     WorkerStatus,
@@ -170,6 +172,7 @@ class TurnModel:
     model: SideModel | None
     settings: dict | None
     conversation_id: str
+    keep_autocompact: bool = False
 
     @property
     def borrowed(self) -> bool:
@@ -182,7 +185,13 @@ class TurnModel:
         if self.model is None and settings is None:
             yield
             return
-        with agent.override(model_settings=settings):
+        overrides = {"model_settings": settings}
+        if self.model is not None:
+            # Override `agent.model` before `async with agent:` so entering the
+            # agent enters only the active candidate rather than every model in
+            # a `FailoverModel` chain.
+            overrides["model"] = self.model.model
+        with agent.override(**overrides):
             yield
 
 
@@ -604,9 +613,23 @@ class AgentRuntime:
             agent = agent if after.agent is None else after.agent
             model = after.model
             settings = after.settings
+        from pcode.fallback_chains import FailoverModel
+
         target_model = model.model if model is not None else agent.model
         created_side_model = None
-        if getattr(target_model, "system", None) == "antigravity":
+        if isinstance(target_model, FailoverModel) and target_model.has_non_side_antigravity():
+            # Rebuild any `antigravity:` candidate inside the chain with `side=True`
+            # so `/btw` never shares the main conversation's `agy` session or lock.
+            created_side_model = target_model.side_copy()
+            if model is None:
+                model = SideModel(
+                    target_model.spec,
+                    created_side_model,
+                    settings if settings is not None else agent.model_settings,
+                )
+            else:
+                model = SideModel(model.name, created_side_model, model.settings)
+        elif getattr(target_model, "system", None) == "antigravity":
             from pcode.antigravity import AntigravityModel, unwrap
 
             native = unwrap(target_model)
@@ -641,7 +664,7 @@ class AgentRuntime:
         other: dict = {}
         if model is not None:
             other = {"model": model.model}
-            override = agent.override(model_settings=model.settings)
+            override = agent.override(model=model.model, model_settings=model.settings)
         elif settings is not None:
             override = agent.override(model_settings=settings)
         else:
@@ -977,16 +1000,20 @@ class AgentRuntime:
         return _local_workspace(self.agent) or Path.cwd()
 
     @staticmethod
-    def _run_workspace(agent) -> LocalWorkspaceBackend | None:
-        """The run's workspace, named explicitly rather than taken from history.
+    def _run_workspace(agent) -> Literal["new"] | None:
+        """Ask the agent's own `LocalWorkspace` capability for a fresh workspace.
 
         Pydantic AI records each run's workspace on its responses and, left to
         choose, refuses history recorded in another directory. pcode continues
         sessions elsewhere on purpose (a removed worktree's session moves to the
         mainline, `-C DIR --continue`), and the history stays byte-identical.
+
+        Passing `'new'` (rather than an explicit bare `LocalWorkspaceBackend`)
+        still ignores the historical ref while letting `LocalWorkspace` wrap
+        the backend with its configured `authority` (e.g. `'none'` in untrusted
+        folders) and `path_authority`.
         """
-        directory = _local_workspace(agent)
-        return None if directory is None else LocalWorkspaceBackend(directory)
+        return "new" if _local_workspace(agent) is not None else None
 
     async def record_shell(self, run: ShellRun) -> str | ToolReturn:
         """Queue a finished `!command` as a shell tool exchange for the next request.
@@ -1132,6 +1159,12 @@ class AgentRuntime:
             ):
                 self.history = self.history[:-1]
                 send = CONTINUE
+        from pcode.fallback_chains import (
+            FailoverModel,
+            failover_notice,
+            next_failover_index,
+        )
+
         attempt = self.retry_attempts if provider_continuation else 0
         repaired = False
         orphans_checked = False
@@ -1139,9 +1172,59 @@ class AgentRuntime:
         rehosted = False
         self._images_reported.clear()
         chosen = None
-        if model is not None or settings is not None:
+        failover: FailoverModel | None = None
+        failover_borrowed = False
+        failover_effort = ""
+        failover_conversation_id = self.conversation_id
+        failover_settings_override: dict | None = None
+        if model is not None and isinstance(model.model, FailoverModel):
+            failover = model.model
+            failover_borrowed = True
+            failover_effort = model.effort
+            failover_conversation_id = self._model_conversation(model, "turn")
+        elif model is None and isinstance(self.agent.model, FailoverModel):
+            failover = self.agent.model
+            failover_borrowed = False
+            failover_settings_override = settings
+            failover_conversation_id = self.conversation_id
+        elif model is not None or settings is not None:
             chosen = TurnModel(model, settings, self._model_conversation(model, "turn"))
+        candidate_index = 0
         while True:
+            if failover is not None:
+                try:
+                    chosen = self._failover_turn_model(
+                        failover,
+                        candidate_index,
+                        borrowed=failover_borrowed,
+                        effort_override=failover_effort,
+                        settings_override=failover_settings_override,
+                        conversation_id=failover_conversation_id,
+                    )
+                except Exception as resolve_error:
+                    if (
+                        not provider_continuation
+                        and (
+                            nxt := next_failover_index(
+                                failover.candidates, candidate_index, resolve_error, resolving=True
+                            )
+                        )
+                        is not None
+                    ):
+                        next_idx, kind = nxt
+                        self.retry_notice(
+                            failover_notice(
+                                failover.candidates[candidate_index].spec,
+                                failover.candidates[next_idx].spec,
+                                resolve_error,
+                                kind=kind,
+                            )
+                        )
+                        candidate_index = next_idx
+                        attempt = 0
+                        continue
+                    raise
+            turn_had_events = False
             try:
                 with profiled_activity("turn"):
                     async with aclosing(
@@ -1153,6 +1236,7 @@ class AgentRuntime:
                         )
                     ) as turn:
                         async for event in turn:
+                            turn_had_events = True
                             yield event
             except Exception as error:
                 if provider_continuation:
@@ -1194,40 +1278,60 @@ class AgentRuntime:
                         "now sends them there. Retrying…"
                     )
                     continue
+                if self.context.checkpoint.messages is not None and not self.recovery_blocked:
+                    # Results the current login cannot decrypt fail identically on
+                    # every attempt, so repair the history once rather than spend
+                    # the retry budget on a request that cannot succeed.
+                    if not repaired and unreadable_native_results(error):
+                        dropped = drop_unreadable_results(self.context.history)
+                        if dropped:
+                            repaired = True
+                            send = None
+                            self.retry_notice(
+                                f"Dropped {dropped} unreadable web search "
+                                f"{'result' if dropped == 1 else 'results'} from an earlier "
+                                "sign-in, and retrying…"
+                            )
+                            continue
+                    # A history compacted before the cut learned about native
+                    # calls spanning responses still holds the orphans. Checking
+                    # the history rather than the wording also covers a 400 that
+                    # names an orphaned result instead of a caller.
+                    if (
+                        not orphans_checked
+                        and isinstance(error, ModelHTTPError)
+                        and error.status_code == 400
+                    ):
+                        orphans_checked = True
+                        if dropped := drop_orphaned_native_parts(self.context.history):
+                            send = None
+                            self.retry_notice(
+                                f"Dropped {dropped} server tool "
+                                f"{'block' if dropped == 1 else 'blocks'} whose originating "
+                                "call was compacted away, and retrying…"
+                            )
+                            continue
+                # Failover across fallback chain models or wildcard account profiles
+                # before partial output is emitted (or on stream-start/auth errors).
+                if (
+                    failover is not None
+                    and not self.recovery_blocked
+                    and not self.context.checkpoint.emitted_output
+                    and (self.context.checkpoint.messages is not None or not turn_had_events)
+                    and (nxt := next_failover_index(failover.candidates, candidate_index, error))
+                    is not None
+                ):
+                    next_idx, kind = nxt
+                    failed_spec = failover.candidates[candidate_index].spec
+                    next_spec = failover.candidates[next_idx].spec
+                    if self.context.checkpoint.messages is not None:
+                        send = None
+                    candidate_index = next_idx
+                    attempt = 0
+                    self.retry_notice(failover_notice(failed_spec, next_spec, error, kind=kind))
+                    continue
                 if self.recovery_blocked or self.context.checkpoint.messages is None:
                     raise
-                # Results the current login cannot decrypt fail identically on
-                # every attempt, so repair the history once rather than spend
-                # the retry budget on a request that cannot succeed.
-                if not repaired and unreadable_native_results(error):
-                    dropped = drop_unreadable_results(self.context.history)
-                    if dropped:
-                        repaired = True
-                        send = None
-                        self.retry_notice(
-                            f"Dropped {dropped} unreadable web search "
-                            f"{'result' if dropped == 1 else 'results'} from an earlier "
-                            "sign-in, and retrying…"
-                        )
-                        continue
-                # A history compacted before the cut learned about native
-                # calls spanning responses still holds the orphans. Checking
-                # the history rather than the wording also covers a 400 that
-                # names an orphaned result instead of a caller.
-                if (
-                    not orphans_checked
-                    and isinstance(error, ModelHTTPError)
-                    and error.status_code == 400
-                ):
-                    orphans_checked = True
-                    if dropped := drop_orphaned_native_parts(self.context.history):
-                        send = None
-                        self.retry_notice(
-                            f"Dropped {dropped} server tool "
-                            f"{'block' if dropped == 1 else 'blocks'} whose originating "
-                            "call was compacted away, and retrying…"
-                        )
-                        continue
                 if attempt == self.retry_attempts or not transient(error):
                     raise
                 # _turn saved the exact failed request, including steering and
@@ -1241,6 +1345,51 @@ class AgentRuntime:
                 await asyncio.sleep(retries.RETRY_DELAY)
             else:
                 return
+
+    def _failover_turn_model(
+        self,
+        failover,
+        index: int,
+        *,
+        borrowed: bool,
+        effort_override: str = "",
+        settings_override: dict | None = None,
+        conversation_id: str,
+    ) -> TurnModel:
+        """Resolve one candidate of a `FailoverModel` with its own per-model settings."""
+        from types import SimpleNamespace
+
+        from pcode.agent import resolve_candidate_model, with_effort
+        from pcode.cache_settings import model_settings
+        from pcode.preferences import apply_thinking, effort_for, thinking_mode_preference
+
+        candidate = failover.candidates[index]
+        if index in failover.prebound_models:
+            candidate_model = failover.prebound_models[index]
+        else:
+            candidate_model = resolve_candidate_model(candidate.spec, side=borrowed)
+            failover.prebound_models[index] = candidate_model
+        failover.active_index = index
+        if index in failover.candidate_settings:
+            candidate_settings = failover.candidate_settings[index]
+        else:
+            base_settings = model_settings(candidate.spec)
+            effort = effort_override or effort_for(candidate.spec)
+            candidate_settings = with_effort(candidate.spec, candidate_model, base_settings, effort)
+            holder = SimpleNamespace(model=candidate_model, model_settings=candidate_settings)
+            apply_thinking(holder, candidate.spec, thinking_mode_preference())
+            candidate_settings = holder.model_settings
+        if settings_override is not None:
+            candidate_settings = {**(candidate_settings or {}), **settings_override}
+        side = SideModel(
+            candidate.spec, candidate_model, candidate_settings, effort=effort_override
+        )
+        return TurnModel(
+            side,
+            None,
+            conversation_id,
+            keep_autocompact=not borrowed,
+        )
 
     def _follow_region(self, error: BaseException, chosen: TurnModel | None) -> str | None:
         """The regional host this turn's OpenAI requests now go to, if the error named one."""
@@ -1324,6 +1473,8 @@ class AgentRuntime:
                 async for event in stream:
                     if isinstance(event, ToolStarted):
                         tools_started = True
+                    if isinstance(event, (TextDelta, ThinkingDelta, Message, ToolStarted)):
+                        context.checkpoint.emitted_output = True
                     if isinstance(
                         event,
                         (
@@ -1484,8 +1635,10 @@ class AgentRuntime:
         return attached.content
 
     def _report_images(self, attached, model) -> None:
+        from pcode.fallback_chains import unwrap_failover
         from pcode.images import image_support
 
+        model = unwrap_failover(model)
         if attached.names:
             count = len(attached.names)
             self.notice(f"Attached {count} image{'s' * (count != 1)}: {', '.join(attached.names)}")
@@ -1552,7 +1705,7 @@ class AgentRuntime:
                     ),
                     lambda: self.has_steering(),
                     # A message naming images brings them, as a prompt does.
-                    prepare=lambda text: self._with_images(text, self.agent.model),
+                    prepare=lambda text: self._with_images(text, context.model or self.agent.model),
                     reminder=STEERING_REMINDER,
                     commit_messages=lambda messages: self._commit_steering(run_id, messages),
                 ),
@@ -1581,7 +1734,11 @@ class AgentRuntime:
             # `$MODEL` turn borrowed: its window and summarizer would
             # decide what the conversation keeps from then on.
             # Installed whatever `auto_compact` says; it checks that per request.
-            + ([AutoCompaction(self, context)] if chosen.model is None else [])
+            + (
+                [AutoCompaction(self, context)]
+                if chosen.model is None or chosen.keep_autocompact
+                else []
+            )
             # A borrowed turn or provider continuation keeps its model to the end.
             # Pydantic AI refuses to resume a suspended response under a model
             # selector, so a turn continuing one stays on its model too.

@@ -21,7 +21,7 @@ from uuid import uuid4
 import anyio
 from pydantic_ai import ModelRetry, RunContext
 from pydantic_ai.messages import UserPromptPart
-from pydantic_ai.workspaces import LocalWorkspaceBackend, Workspace
+from pydantic_ai.workspaces import AuthorityWorkspace, LocalWorkspaceBackend, Workspace
 from pydantic_ai_harness.sub_agents import SubAgents, SubAgentToolset
 
 # Private: `_crash_outcome` must return the record Harness's `_settle` reads,
@@ -674,8 +674,13 @@ class WorkspaceSubAgentToolset(SubAgentToolset):
                     "finishing; remaining jobs will be terminated when delegation ends."
                 )
                 # Harness hands a delegate the parent's workspace; this one
-                # works in its own checkout instead.
-                workspace = Workspace(LocalWorkspaceBackend(record.worktree))
+                # works in its own checkout instead. Preserve the parent's
+                # authority (e.g. 'none' in an untrusted folder) so isolated
+                # workers never escalate repo instructions or skills.
+                workspace: Workspace = Workspace(LocalWorkspaceBackend(record.worktree))
+                parent_authority = getattr(getattr(ctx, "workspace", None), "authority", "operator")
+                if parent_authority != "operator":
+                    workspace = AuthorityWorkspace(workspace, authority=parent_authority)
                 ended = await self._run_delegation(
                     replace(ctx, workspace=workspace),
                     agent_name,

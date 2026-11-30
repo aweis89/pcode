@@ -345,10 +345,11 @@ def setup_scripts(worktree: Worktree, project: bool | None = None) -> list[Path]
     inside that repo.
     """
     from pcode.project_trust import is_trusted
+    from pcode.trust import is_folder_trusted
 
     scripts = [preferences_path().parent / SETUP_SCRIPT]
     if project is None:
-        project = is_trusted(worktree.main)
+        project = is_trusted(worktree.main) and is_folder_trusted(worktree.main)
     if project:
         scripts.append(
             next(

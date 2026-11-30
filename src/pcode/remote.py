@@ -196,7 +196,16 @@ _serving: set[asyncio.Task] = set()
 # The host's argument completers a terminal can run itself: each reads only the
 # model catalog the host sends with its state, or the shared filesystem.
 COMPLETERS = frozenset(
-    {"aside_completions", "model_list_completions", "advisor_completions", "path_completions"}
+    {
+        "aside_completions",
+        "model_list_completions",
+        "model_command_completions",
+        "chain_completions",
+        "accounts_completions",
+        "login_completions",
+        "advisor_completions",
+        "path_completions",
+    }
 )
 
 
@@ -232,6 +241,10 @@ class RemoteController:
 
     aside_completions = SessionController.aside_completions
     model_list_completions = SessionController.model_list_completions
+    model_command_completions = SessionController.model_command_completions
+    chain_completions = SessionController.chain_completions
+    accounts_completions = SessionController.accounts_completions
+    login_completions = SessionController.login_completions
     advisor_completions = SessionController.advisor_completions
 
     def path_completions(self, argument: str):

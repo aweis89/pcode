@@ -1,0 +1,537 @@
+"""Named model fallback chains (`chain:NAME`) and unified failover orchestration.
+
+Chains live in `<config_dir>/chains.json` (honoring `PCODE_CONFIG_DIR` and
+`XDG_CONFIG_HOME`). A chain maps a short name to an ordered list of model specs
+(`provider:model`, `provider@profile:model`, `provider@*:model`, or another
+`chain:other` without cycles).
+
+`FailoverModel` subclasses Pydantic AI's `FallbackModel`:
+- In sub-agents (`delegate_task`) and `/btw`, Pydantic AI's `FallbackModel.request_stream`
+  provides automatic stream-start failover.
+- In `AgentRuntime.stream`, pcode drives failover across `FailoverModel.candidates`
+  directly so each fallback model receives its own `model_settings` (caching,
+  effort, thinking), emits clear transcript notices, and coordinates safely with
+  `RequestCheckpoint` and account rotation (`PROVIDER@*`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import tempfile
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from filelock import FileLock
+from pydantic_ai.exceptions import ModelAPIError, UsageLimitExceeded, UserError
+from pydantic_ai.models import Model
+from pydantic_ai.models.fallback import FallbackModel
+
+from pcode.accounts import (
+    DEFAULT_PROFILE,
+    _is_mcp_error,
+    expand_wildcard_profiles,
+    parse_model_spec,
+    should_rotate_account,
+)
+from pcode.auth import LoginError
+from pcode.diagnostics import transient
+from pcode.preferences import config_dir
+
+CHAIN_PREFIX = "chain:"
+_CHAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+class ChainCycleError(ValueError):
+    """Raised when a fallback chain references itself directly or indirectly."""
+
+
+def chains_path() -> Path:
+    """Path to the user's named fallback chains file."""
+    return config_dir() / "chains.json"
+
+
+def is_chain_spec(spec: str) -> bool:
+    """Whether `spec` is a `chain:NAME` reference."""
+    return spec.startswith(CHAIN_PREFIX) and len(spec) > len(CHAIN_PREFIX)
+
+
+def parse_chain_name(spec: str) -> str | None:
+    """Extract `NAME` from `chain:NAME`, or `None` if `spec` is not a chain reference."""
+    if not is_chain_spec(spec):
+        return None
+    return spec.removeprefix(CHAIN_PREFIX)
+
+
+def validate_chain_name(name: str) -> str:
+    """Validate a chain name; raises ValueError if invalid."""
+    cleaned = name.strip()
+    if not cleaned:
+        raise ValueError("Chain name cannot be empty.")
+    if not _CHAIN_NAME_RE.fullmatch(cleaned):
+        raise ValueError(
+            f"Invalid chain name {name!r}. Use letters, digits, hyphens, or underscores "
+            "(starting with a letter or digit, up to 64 characters)."
+        )
+    return cleaned
+
+
+def _write_chains_json(path: Path, chains: dict[str, list[str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"version": 1, "chains": chains}
+    name = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+            name = file.name
+            json.dump(payload, file, indent=2, ensure_ascii=False)
+            file.write("\n")
+        os.replace(name, path)
+        name = None
+    finally:
+        if name is not None:
+            Path(name).unlink(missing_ok=True)
+
+
+def load_chains(path: Path | None = None) -> dict[str, list[str]]:
+    """Load all named fallback chains from `chains.json`."""
+    target = path if path is not None else chains_path()
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    raw = data.get("chains", data) if "chains" in data else data
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for name, members in raw.items():
+        if isinstance(name, str) and _CHAIN_NAME_RE.fullmatch(name) and isinstance(members, list):
+            cleaned = [m.strip() for m in members if isinstance(m, str) and m.strip()]
+            if cleaned:
+                result[name] = cleaned
+    return result
+
+
+def list_chains(path: Path | None = None) -> dict[str, list[str]]:
+    """Return all configured chains sorted by name."""
+    loaded = load_chains(path)
+    return {name: loaded[name] for name in sorted(loaded)}
+
+
+def get_chain(name: str, *, path: Path | None = None) -> list[str] | None:
+    """Return the model list for `name`, or `None` if not defined."""
+    return load_chains(path).get(name)
+
+
+def check_no_cycles(chains: dict[str, list[str]], start: str) -> None:
+    """Verify `start` has no direct or indirect cycle in `chains`."""
+
+    def visit(current: str, stack: tuple[str, ...]) -> None:
+        if current in stack:
+            cycle = " -> ".join(f"{CHAIN_PREFIX}{n}" for n in (*stack, current))
+            raise ChainCycleError(f"Cycle detected in fallback chain: {cycle}")
+        members = chains.get(current)
+        if not members:
+            return
+        next_stack = (*stack, current)
+        for member in members:
+            if (ref := parse_chain_name(member)) is not None:
+                visit(ref, next_stack)
+
+    visit(start, ())
+
+
+def _validate_chain_member(member: str) -> str:
+    from pcode.models import has_provider
+
+    cleaned = member.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"Invalid model entry in chain: {member!r}.")
+    if is_chain_spec(cleaned):
+        validate_chain_name(cleaned.removeprefix(CHAIN_PREFIX))
+        return cleaned
+    if not has_provider(cleaned) or not cleaned.partition(":")[2]:
+        raise ValueError(
+            f"Invalid model entry {cleaned!r}: use PROVIDER:MODEL, "
+            "PROVIDER@PROFILE:MODEL, PROVIDER@*:MODEL, or chain:NAME."
+        )
+    return cleaned
+
+
+def save_chain(
+    name: str,
+    models: Sequence[str],
+    *,
+    path: Path | None = None,
+) -> list[str]:
+    """Create or replace fallback chain `name`, checking for cycles before writing."""
+    validated_name = validate_chain_name(name)
+    cleaned = [_validate_chain_member(m) for m in models]
+    if not cleaned:
+        raise ValueError("A fallback chain must include at least one model.")
+    target = path if path is not None else chains_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(target) + ".lock", timeout=5):
+        chains = load_chains(target)
+        updated = {**chains, validated_name: cleaned}
+        check_no_cycles(updated, validated_name)
+        _write_chains_json(target, updated)
+    return cleaned
+
+
+def remove_chain(name: str, *, path: Path | None = None) -> bool:
+    """Delete fallback chain `name`; returns whether it existed."""
+    validated_name = validate_chain_name(name)
+    target = path if path is not None else chains_path()
+    if not target.exists():
+        return False
+    with FileLock(str(target) + ".lock", timeout=5):
+        chains = load_chains(target)
+        if validated_name not in chains:
+            return False
+        chains.pop(validated_name)
+        _write_chains_json(target, chains)
+    return True
+
+
+@dataclass(frozen=True)
+class FailoverCandidate:
+    """One concrete model attempt in an expanded failover plan.
+
+    `group` identifies which chain entry produced this candidate: multiple
+    profiles expanded from one `PROVIDER@*:MODEL` share a `group`, while
+    distinct entries in a fallback chain get distinct `group`s.
+    """
+
+    spec: str
+    group: int = 0
+    is_account_rotation: bool = False
+
+
+def _dedup_spec_key(spec: str) -> str:
+    """Canonical dedup key equating `provider:model` and `provider@default:model`."""
+    parsed = parse_model_spec(spec)
+    if parsed.provider:
+        profile = DEFAULT_PROFILE if parsed.profile in (None, DEFAULT_PROFILE) else parsed.profile
+        return f"{parsed.provider}@{profile}:{parsed.model_id}"
+    return spec
+
+
+def expand_failover_plan(
+    spec: str,
+    *,
+    chains: dict[str, list[str]] | None = None,
+) -> list[FailoverCandidate]:
+    """Resolve `chain:NAME` and/or `PROVIDER@*:MODEL` into ordered concrete candidates.
+
+    Raises:
+        ChainCycleError: if a chain references itself directly or indirectly.
+        ValueError: if a chain name is unknown or a wildcard provider has no accounts.
+    """
+    loaded_chains = load_chains() if chains is None else chains
+    candidates: list[FailoverCandidate] = []
+    seen_specs: set[str] = set()
+    next_group = 0
+
+    def add_leaf(entry: str, *, allow_empty_wildcard: bool) -> None:
+        nonlocal next_group
+        parsed = parse_model_spec(entry)
+        if parsed.is_wildcard:
+            try:
+                expanded = expand_wildcard_profiles(entry)
+            except ValueError:
+                if allow_empty_wildcard:
+                    return
+                raise
+            group = next_group
+            next_group += 1
+            rotating = len(expanded) > 1
+            for concrete in expanded:
+                key = _dedup_spec_key(concrete)
+                if key not in seen_specs:
+                    seen_specs.add(key)
+                    candidates.append(
+                        FailoverCandidate(concrete, group=group, is_account_rotation=rotating)
+                    )
+            return
+        key = _dedup_spec_key(entry)
+        if key not in seen_specs:
+            seen_specs.add(key)
+            candidates.append(FailoverCandidate(entry, group=next_group, is_account_rotation=False))
+            next_group += 1
+
+    def walk(entry: str, stack: tuple[str, ...]) -> None:
+        chain_name = parse_chain_name(entry)
+        if chain_name is None:
+            add_leaf(entry, allow_empty_wildcard=bool(stack))
+            return
+        if chain_name in stack:
+            cycle = " -> ".join(f"{CHAIN_PREFIX}{n}" for n in (*stack, chain_name))
+            raise ChainCycleError(f"Cycle detected in fallback chain: {cycle}")
+        if chain_name not in loaded_chains:
+            raise ValueError(
+                f"Unknown fallback chain: {CHAIN_PREFIX}{chain_name}. List with /chain."
+            )
+        next_stack = (*stack, chain_name)
+        for member in loaded_chains[chain_name]:
+            walk(member, next_stack)
+
+    walk(spec, ())
+    if not candidates:
+        raise ValueError(
+            f"Fallback chain {spec} has no runnable models "
+            "(check that referenced wildcard providers have configured accounts)."
+        )
+    return candidates
+
+
+def should_failover_chain(error: BaseException) -> bool:
+    """Whether `error` warrants falling back to the next model in a fallback chain.
+
+    Allows retryable/API/rate-limit/quota/provider/auth errors while rejecting
+    local errors (cancellation, local usage limits, MCP server failures, session
+    or workspace errors, local tool-argument retry ceilings).
+    """
+    from pcode.compaction import CompactionError
+    from pcode.live import retry_ceiling
+    from pcode.sessions import SessionError
+    from pcode.workspace import WorkspaceGoneError
+    from pcode.worktree import WorktreeError
+
+    if isinstance(
+        error,
+        (
+            asyncio.CancelledError,
+            KeyboardInterrupt,
+            SystemExit,
+            UsageLimitExceeded,
+            SessionError,
+            CompactionError,
+            WorkspaceGoneError,
+            WorktreeError,
+        ),
+    ):
+        return False
+    if _is_mcp_error(error):
+        return False
+    if isinstance(error, Exception) and retry_ceiling(error) is not None:
+        return False
+    if should_rotate_account(error):
+        return True
+    if transient(error):
+        return True
+    if isinstance(error, (ModelAPIError, LoginError)):
+        return True
+    if isinstance(error, UserError):
+        text = str(error).lower()
+        if any(
+            marker in text
+            for marker in (
+                "anthropic_api_key",
+                "codex cli credentials",
+                "api_key",
+                "api key",
+                "credentials",
+            )
+        ):
+            return True
+    return False
+
+
+def next_failover_index(
+    candidates: Sequence[FailoverCandidate],
+    current_index: int,
+    error: BaseException,
+    *,
+    resolving: bool = False,
+) -> tuple[int, str] | None:
+    """Choose the next candidate index and failover kind (`"account"` or `"chain"`), or `None`.
+
+    When `resolving=True`, candidate-resolution errors (`LoginError`, `UserError`,
+    `ValueError`, `ImportError`) are failover-eligible, matching `build_failover_model`.
+    """
+    if current_index + 1 >= len(candidates):
+        return None
+    current = candidates[current_index]
+    if should_rotate_account(error):
+        nxt = candidates[current_index + 1]
+        kind = "account" if nxt.group == current.group else "chain"
+        return current_index + 1, kind
+    if should_failover_chain(error) or (
+        resolving and isinstance(error, (LoginError, UserError, ValueError, ImportError))
+    ):
+        if resolving and isinstance(error, (UserError, ValueError)):
+            # A credential/config failure on one profile (e.g. missing env var on
+            # `default`) may not affect a saved named profile in the same group.
+            nxt = candidates[current_index + 1]
+            kind = "account" if nxt.group == current.group else "chain"
+            return current_index + 1, kind
+        for idx in range(current_index + 1, len(candidates)):
+            if candidates[idx].group != current.group:
+                return idx, "chain"
+    return None
+
+
+def failover_notice(
+    failed_spec: str,
+    next_spec: str,
+    error: BaseException,
+    *,
+    kind: str,
+) -> str:
+    """Format a clear, redacted user-facing notice when failover advances."""
+    from pcode.live import error_message
+
+    reason = (
+        error_message(error) if isinstance(error, Exception) else type(error).__name__
+    ).rstrip(".")
+    verb = "Rotating to account" if kind == "account" else "Falling back to"
+    return f"{failed_spec} failed ({reason}). {verb} {next_spec}…"
+
+
+class FailoverModel(FallbackModel):
+    """A `FallbackModel` carrying pcode's structured failover candidates.
+
+    `AgentRuntime.stream` reads `candidates` to drive failover with per-model
+    settings and transcript notices, while sub-agents (`delegate_task`) and
+    `/btw` inherit `FallbackModel.request_stream` directly.
+    """
+
+    def __init__(
+        self,
+        spec: str,
+        candidates: Sequence[FailoverCandidate],
+        models: Sequence[Model],
+        *,
+        prebound_models: dict[int, Model] | None = None,
+        candidate_settings: dict[int, dict | None] | None = None,
+    ) -> None:
+        if not models:
+            raise ValueError(f"Cannot build FailoverModel for {spec}: no usable models.")
+        all_same_group = len({c.group for c in candidates}) == 1
+        predicate = should_rotate_account if all_same_group else should_failover_chain
+        super().__init__(models[0], *models[1:], fallback_on=predicate)
+        self.spec = spec
+        self.candidates = tuple(candidates)
+        self.prebound_models: dict[int, Model] = dict(prebound_models or {})
+        self.candidate_settings: dict[int, dict | None] = dict(candidate_settings or {})
+        self.active_index: int = min(self.prebound_models) if self.prebound_models else 0
+
+    @property
+    def active_model(self) -> Model:
+        """The currently active inner model (for metadata, cache settings, and image checks)."""
+        if self.active_index in self.prebound_models:
+            return self.prebound_models[self.active_index]
+        if 0 <= self.active_index < len(self.models):
+            return self.models[self.active_index]
+        return self.models[0]
+
+    def _unique_inner_models(self) -> list[Model]:
+        seen: set[int] = set()
+        unique: list[Model] = []
+        for model in (*self.models, *self.prebound_models.values()):
+            if id(model) not in seen:
+                seen.add(id(model))
+                unique.append(model)
+        return unique
+
+    def retire(self) -> None:
+        """Retire every instantiated inner model (e.g. `AntigravityModel` subprocesses)."""
+        for model in self._unique_inner_models():
+            retire = getattr(model, "retire", None)
+            if callable(retire):
+                retire()
+
+    def reset(self) -> None:
+        """Reset every instantiated inner model (e.g. on `/new`)."""
+        for model in self._unique_inner_models():
+            reset = getattr(model, "reset", None)
+            if callable(reset):
+                reset()
+
+    def has_non_side_antigravity(self) -> bool:
+        """Whether any inner model is a main-conversation (`side=False`) `AntigravityModel`."""
+        from pcode.antigravity import unwrap
+
+        return any(
+            (native := unwrap(model)) is not None and not native._side
+            for model in self._unique_inner_models()
+        )
+
+    def side_copy(self) -> FailoverModel:
+        """Clone with fresh `side=True` `AntigravityModel` instances for `/btw` isolation."""
+        from pcode.antigravity import AntigravityModel, unwrap
+
+        rebuilt: dict[int, Model] = {}
+
+        def _for_side(model: Model) -> Model:
+            key = id(model)
+            if key in rebuilt:
+                return rebuilt[key]
+            native = unwrap(model)
+            if native is not None and not native._side:
+                clone = AntigravityModel(native.model_name, side=True)
+                rebuilt[key] = clone
+                return clone
+            rebuilt[key] = model
+            return model
+
+        new_models = [_for_side(model) for model in self.models]
+        new_prebound = {idx: _for_side(model) for idx, model in self.prebound_models.items()}
+        clone = FailoverModel(
+            self.spec,
+            self.candidates,
+            new_models,
+            prebound_models=new_prebound,
+            candidate_settings=self.candidate_settings,
+        )
+        clone.active_index = self.active_index
+        return clone
+
+    @classmethod
+    def from_models(
+        cls,
+        spec: str,
+        entries: Sequence[tuple[str, Model] | tuple[str, Model, dict | None]],
+        *,
+        account_rotation: bool = False,
+    ) -> FailoverModel:
+        """Build a `FailoverModel` directly from pre-instantiated models (useful in tests)."""
+        candidates: list[FailoverCandidate] = []
+        models: list[Model] = []
+        prebound: dict[int, Model] = {}
+        settings_map: dict[int, dict | None] = {}
+        for idx, entry in enumerate(entries):
+            if len(entry) == 3:
+                cand_spec, model, settings = entry
+                settings_map[idx] = settings
+            else:
+                cand_spec, model = entry
+            group = 0 if account_rotation else idx
+            candidates.append(
+                FailoverCandidate(
+                    cand_spec,
+                    group=group,
+                    is_account_rotation=account_rotation and len(entries) > 1,
+                )
+            )
+            models.append(model)
+            prebound[idx] = model
+        return cls(
+            spec,
+            candidates,
+            models,
+            prebound_models=prebound,
+            candidate_settings=settings_map,
+        )
+
+
+def unwrap_failover(model):
+    """Return the active inner model for a `FailoverModel`, else `model` unchanged."""
+    while isinstance(model, FailoverModel):
+        model = model.active_model
+    return model

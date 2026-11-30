@@ -284,6 +284,23 @@ def isolated_preferences(monkeypatch, tmp_path, request):
             name,
             replace_setting(preferences.SETTINGS[name], default="off"),
         )
+    # Untrusted Folder Mode ships "on" by default, but existing repo-context,
+    # skill, and agent tests construct fresh tmp_path workspaces without
+    # populating trust.json; tests/test_trust.py exercises folder_trust="on".
+    from pcode import trust
+
+    trust.clear_session_trust()
+    if "shipped_folder_trust" not in request.fixturenames:
+        monkeypatch.setitem(
+            preferences.SETTINGS,
+            "folder_trust",
+            replace_setting(preferences.SETTINGS["folder_trust"], default="off"),
+        )
+
+
+@pytest.fixture
+def shipped_folder_trust():
+    """Opt out of the suite's legacy folder_trust='off' default."""
 
 
 @pytest.fixture

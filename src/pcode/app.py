@@ -483,11 +483,13 @@ class PreviewApp:
                 group="Inspect",
             ),
             self.controller.registry.find("/model"),
+            self.controller.registry.find("/chain"),
             self.controller.registry.find("/effort"),
             self.controller.registry.find("/advisor"),
             self.controller.registry.find("/mcp"),
             self.controller.registry.find("/login"),
             self.controller.registry.find("/logout"),
+            self.controller.registry.find("/accounts"),
             self.controller.registry.find("/extensions"),
             self.controller.registry.find("/subagents"),
             self.controller.registry.find("/reload"),
@@ -1199,6 +1201,14 @@ class PreviewApp:
         from pcode import sandbox
 
         return sandbox.is_enabled()
+
+    def _folder_untrusted(self) -> bool:
+        if self.hosted:
+            info = getattr(self.controller, "state", {}).get("trust")
+            return (not bool(info.get("trusted", True))) if isinstance(info, dict) else False
+        from pcode.trust import is_folder_trusted
+
+        return not is_folder_trusted(self.workspace)
 
     @property
     def next_send_mode(self) -> str:
@@ -3225,6 +3235,7 @@ class PreviewApp:
             "btw_running": self.asides.running,
             "btw_ready": self.asides.unread,
             "cache_note": self.activity.cache_note or "",
+            "untrusted": self._folder_untrusted(),
         }
 
     def toolbar(self):
@@ -3252,6 +3263,8 @@ class PreviewApp:
             segments = [("mode", f"{self.next_send_mode}{once}")]
         if self._sandbox_enabled():
             segments.extend([("sep", " · "), ("activity", "sandbox")])
+        if self._folder_untrusted():
+            segments.extend([("sep", " · "), ("untrusted", "untrusted")])
         if self._startup_pending:
             segments.extend([("sep", " · "), ("activity", "starting")])
         # No "working" label: the status on the editor's top border already says so.
