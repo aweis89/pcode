@@ -78,6 +78,11 @@ def main() -> None:
         from pcode.profiles import run_profile_auth_cli
 
         sys.exit(run_profile_auth_cli(sys.argv[2:]))
+    if sys.argv[1:2] == ["--history-search-serve"]:
+        # Pcode.app's sidebar session search: skip the frontend import.
+        from pcode.history_serve import serve
+
+        sys.exit(serve())
     if sys.argv[1:2] == ["app-ui"]:
         # A script or another agent looking at Pcode.app: no frontend needed.
         from pcode.app_ui import main as app_ui

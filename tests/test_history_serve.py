@@ -1,0 +1,115 @@
+"""Pcode.app's sidebar session search helper."""
+
+import io
+import json
+
+import pytest
+from test_session_history import save, turn
+
+from pcode.history import match_expression
+from pcode.history_serve import TURNS_PER_SESSION, Searcher, SessionListing, serve
+from pcode.sessions import list_sessions
+
+
+@pytest.fixture(autouse=True)
+def no_embeddings(monkeypatch):
+    monkeypatch.delenv("PCODE_HISTORY_EMBEDDING_MODEL", raising=False)
+
+
+@pytest.fixture
+def root(tmp_path):
+    return tmp_path / "sessions"
+
+
+def ask(root, *requests) -> list[dict]:
+    stdin = io.StringIO("".join(json.dumps(request) + "\n" for request in requests) + "\n")
+    stdout = io.StringIO()
+    assert serve(stdin, stdout, root) == 0
+    return [json.loads(line) for line in stdout.getvalue().splitlines()]
+
+
+def test_last_word_matches_as_a_prefix_only_while_typing():
+    assert match_expression("ghostty lo", prefix=True) == '"ghostty" OR "lo"*'
+    assert match_expression("ghostty lo ", prefix=True) == '"ghostty" OR "lo"'
+    assert match_expression("ghostty lo") == '"ghostty" OR "lo"'
+
+
+def test_search_groups_turns_by_session_with_a_snippet_at_the_match(tmp_path, root):
+    filler = "unrelated words " * 40
+    records = turn(prompt="Bump the lock", response=f"{filler}then run make app-lock after pushing")
+    records += turn(prompt="Again", response="make app-lock once more", identity="run-b")
+    save(root, tmp_path, name="Ghostty fork", records=records)
+    save(root, tmp_path, "session-b", records=turn(prompt="Nothing relevant"))
+
+    [reply] = ask(root, {"id": 7, "query": "app-lo", "workspace": str(tmp_path)})
+
+    assert reply["id"] == 7 and reply["pending"] == 0
+    [session] = reply["sessions"]
+    assert session["session_id"] == "session-a" and session["title"] == "Ghostty fork"
+    assert {t["turn_id"] for t in session["turns"]} == {"run-a", "run-b"}
+    long = next(t for t in session["turns"] if t["turn_id"] == "run-a")
+    # Starts shortly before the match, at a word, not at the top of the turn.
+    assert long["snippet"].startswith("…") and "make app-lock" in long["snippet"]
+    assert not long["snippet"].startswith("…User")
+
+
+def test_scope_and_turn_cap(tmp_path, root):
+    here, elsewhere = tmp_path / "here", tmp_path / "elsewhere"
+    here.mkdir()
+    elsewhere.mkdir()
+    records = [
+        record
+        for index in range(TURNS_PER_SESSION + 2)
+        for record in turn(prompt=f"needle {index}", identity=f"run-{index}")
+    ]
+    save(root, here, records=records)
+    save(root, elsewhere, "session-b", records=turn(prompt="needle elsewhere"))
+
+    project, everywhere = ask(
+        root,
+        {"id": 1, "query": "needle", "workspace": str(here)},
+        {"id": 2, "query": "needle", "workspace": str(here), "scope": "all"},
+    )
+
+    assert [s["session_id"] for s in project["sessions"]] == ["session-a"]
+    assert len(project["sessions"][0]["turns"]) == TURNS_PER_SESSION
+    assert {s["session_id"] for s in everywhere["sessions"]} == {"session-a", "session-b"}
+
+
+def test_listing_matches_list_sessions_and_rereads_only_changed_metadata(tmp_path, root):
+    save(root, tmp_path, created="2026-01-01T00:00:00Z")
+    save(root, tmp_path, "session-b", created="2026-02-01T00:00:00Z")
+    listing = SessionListing()
+    first = listing(root)
+    assert [info.id for info in first] == [info.id for info in list_sessions(root)]
+    assert listing(root)[0] is first[0]  # Unchanged: the cached copy.
+    path = root / "session-a" / "session.json"
+    path.write_text(path.read_text().replace('"model":"test"', '"model":"other"'))
+    assert next(i for i in listing(root) if i.id == "session-a").model == "other"
+    (root / "session-b" / "session.json").unlink()
+    assert [info.id for info in listing(root)] == ["session-a"]
+
+
+def test_index_refreshes_at_most_every_interval(tmp_path, root, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr("pcode.history_serve.time.monotonic", lambda: clock[0])
+    save(root, tmp_path)
+    searcher = Searcher(root)
+    request = {"query": "redraws", "workspace": str(tmp_path)}
+    assert searcher.search(request)["sessions"]
+    save(root, tmp_path, "session-b", records=turn(response="more redraws"))
+    clock[0] += 1
+    # Too soon: the new session waits for the next refresh, and is not "pending".
+    reply = searcher.search(request)
+    assert len(reply["sessions"]) == 1 and reply["pending"] == 0
+    clock[0] += 10
+    assert len(searcher.search(request)["sessions"]) == 2
+
+
+def test_empty_query_and_bad_lines_still_answer(tmp_path, root):
+    save(root, tmp_path)
+    stdout = io.StringIO()
+    serve(io.StringIO('{"id": 1, "query": "  "}\nnot json\n'), stdout, root)
+    empty, bad = (json.loads(line) for line in stdout.getvalue().splitlines())
+    assert empty == {"id": 1, "sessions": [], "pending": 0}
+    assert bad["id"] is None and "JSONDecodeError" in bad["error"]

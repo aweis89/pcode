@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from pcode.conversation_tree import side_record
 from pcode.diagnostics import redact
@@ -189,7 +189,10 @@ class Chunk:
     id: int = 0
 
     def excerpt_start(self, query: str) -> int:
-        """Anchor on the densest match in prose: tool lines rarely hold the answer."""
+        return max(0, self.match_position(query) - 150)
+
+    def match_position(self, query: str) -> int:
+        """The densest match in prose (tool lines rarely hold the answer), else 0."""
         words = list(dict.fromkeys(query.casefold().split()))
         folded = self.text.casefold()
         positions = sorted(
@@ -212,8 +215,7 @@ class Chunk:
             return sum(word in window for word in words)
 
         # Most distinct terms in the window the excerpt would show; ties go earlier.
-        best = max(candidates or positions, key=lambda position: (density(position), -position))
-        return max(0, best - 150)
+        return max(candidates or positions, key=lambda position: (density(position), -position))
 
     def result(self, query: str) -> dict:
         start = self.excerpt_start(query)
@@ -420,9 +422,15 @@ def _tokens(text: str) -> list[str]:
     return list(dict.fromkeys(match.group().casefold() for match in _TOKEN.finditer(text)))
 
 
-def match_expression(query: str) -> str:
-    """Any query word, as FTS5 terms: BM25 then favors rare words and short chunks."""
-    return " OR ".join(f'"{token}"' for token in _tokens(query))
+def match_expression(query: str, *, prefix: bool = False) -> str:
+    """Any query word, as FTS5 terms: BM25 then favors rare words and short chunks.
+
+    `prefix` lets the last word match as a prefix, for search as you type.
+    """
+    terms = [f'"{token}"' for token in _tokens(query)]
+    if prefix and terms and query[-1:].isalnum():
+        terms[-1] += "*"
+    return " OR ".join(terms)
 
 
 def fuse(rankings: list[list[int]]) -> list[int]:
@@ -466,43 +474,49 @@ class History:
         root: Path,
         session_id: str | None = None,
         refresh_seconds: float | None = None,
+        lister: Callable[[Path], list[SessionInfo]] = list_sessions,
     ):
         self.workspace = workspace.resolve()
         self.root = root
         self.session_id = session_id
         self.index = HistoryIndex(root)
         self.refresh_seconds = REFRESH_SECONDS if refresh_seconds is None else refresh_seconds
+        # A long-lived caller can pass a cached listing; every call lists twice.
+        self.lister = lister
+        # Each session's project, by its (project, workspace): working one out can
+        # take a git call, so a reused History asks once.
+        self.projects: dict[tuple[str | None, str], Path] = {}
 
     def sessions(self, scope: Scope) -> list[SessionInfo]:
         if scope not in SCOPES:
             raise ValueError("scope must be session, project, workspace, or all")
-        records = list_sessions(self.root)
+        records = self.lister(self.root)
         if scope == "session":
             return [s for s in records if s.id == self.session_id]
         if scope == "all":
             return records
         if scope == "workspace":
             return [s for s in records if Path(s.workspace).resolve() == self.workspace]
-        project = project_path(self.workspace)
-        projects: dict[tuple[str | None, str], Path] = {}
+        project = self._project(None, str(self.workspace))
         result = []
         for info in records:
-            key = (info.project, info.workspace)
-            if key not in projects:
-                projects[key] = (
-                    Path(info.project).resolve()
-                    if info.project
-                    else project_path(Path(info.workspace))
-                )
-            if projects[key] == project:
+            if self._project(info.project, info.workspace) == project:
                 result.append(info)
         return result
+
+    def _project(self, project: str | None, workspace: str) -> Path:
+        key = (project, workspace)
+        if key not in self.projects:
+            self.projects[key] = (
+                Path(project).resolve() if project else project_path(Path(workspace))
+            )
+        return self.projects[key]
 
     def _refresh(self, db, sessions: list[SessionInfo], deadline: float | None) -> Coverage:
         """Reindex changed sessions in scope and forget deleted ones."""
         coverage = Coverage(sessions_in_scope=len(sessions))
         saved = self.index.signatures(db)
-        listed = {info.id for info in list_sessions(self.root)}
+        listed = {info.id for info in self.lister(self.root)}
         gone = [identity for identity in saved if identity not in listed]
         for info in sessions:
             known = saved.get(info.id)
@@ -641,20 +655,28 @@ class History:
         since: datetime | None = None,
         until: datetime | None = None,
         exclude_current: bool = True,
+        prefix: bool = False,
+        refresh: bool = True,
     ) -> tuple[list[Chunk], Coverage]:
-        """Chunks matching any query, fused across queries, best first."""
+        """Chunks matching any query, fused across queries, best first.
+
+        `refresh=False` searches the index as the last refresh left it.
+        """
         with self.index.connect() as db:
             infos, coverage = self._scope(
                 db,
                 scope,
-                self._deadline(),
+                self._deadline() if refresh else 0.0,
                 since=since,
                 until=until,
                 exclude_current=exclude_current,
             )
             exclude = self._exclude(exclude_turn)
             with self.index.snapshot(db):
-                ranked = [self._rank(db, query, infos, exclude, since, until) for query in queries]
+                ranked = [
+                    self._rank(db, query, infos, exclude, since, until, prefix=prefix)
+                    for query in queries
+                ]
         chunks = {chunk.id: chunk for ranking in ranked for chunk in ranking}
         rankings = [[chunk.id for chunk in ranking] for ranking in ranked]
         ranking = rankings[0] if len(rankings) == 1 else fuse(rankings)
@@ -668,9 +690,11 @@ class History:
         exclude,
         since: datetime | None = None,
         until: datetime | None = None,
+        *,
+        prefix: bool = False,
     ) -> list[Chunk]:
         """BM25 order, plus a bonus for chunks holding the query as an exact phrase."""
-        expression = match_expression(query)
+        expression = match_expression(query, prefix=prefix)
         if not expression or not infos:
             return []
         phrase = " ".join(query.casefold().split())
