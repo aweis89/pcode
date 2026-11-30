@@ -2907,7 +2907,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         lastTheme = theme
 
         let canExpand = !payload.patch.isEmpty
-        let padX: CGFloat = 12
+        let padX = PCodeCodeBlockView.textInsetX
         let padY: CGFloat = 8
 
         let iconFrame = CGRect(x: 9, y: floor((Self.headerHeight - 12) * 0.5), width: 12, height: 12)
@@ -3059,7 +3059,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let contentWidth = max(1, width - padX * 2)
         let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
         let widest = PCodeCodeBlockView.widestLineWidth(in: attributedPatch.string, font: codeFont)
-        let layoutWidth = max(contentWidth, ceil(widest) + 12)
+        let layoutWidth = max(contentWidth, ceil(widest) + PCodeCodeBlockView.lineSlack)
         let textHeight = attributedPatch.length > 0
             ? textView.configure(attributedText: attributedPatch, width: layoutWidth)
             : 0
