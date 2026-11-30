@@ -938,12 +938,6 @@ struct PCodeInspectorTabsTests {
         #expect(!truncated.contains("line1"))
     }
 
-    @Test func commandHeadlineKeepsFirstLine() {
-        #expect(PCodeInspectorActivityView.commandHeadline("make app; echo done") == "make app; echo done")
-        #expect(PCodeInspectorActivityView.commandHeadline("\n  set -e\n  make app\n") == "set -e …")
-        #expect(PCodeInspectorActivityView.commandHeadline("") == "")
-    }
-
     @Test func commandOutputHeightFitsShortOutputAndCapsLongOutput() {
         let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
         let height = { PCodeInspectorActivityView.commandOutputHeight(for: $0, font: font) }

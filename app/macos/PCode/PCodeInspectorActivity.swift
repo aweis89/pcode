@@ -255,6 +255,7 @@ struct PCodeInspectorActivityView: View {
     @State var isFollowingTail: Bool = true
     @State var scrollToBottomToken: Int = 0
     @State var copiedCommandID: String?
+    @State var copiedCommandLineID: String?
 
     init(
         state: PCodeInspectorState,
@@ -471,6 +472,11 @@ struct PCodeInspectorActivityView: View {
                 },
                 action: { toggleCommand(item) }
             )
+            // The title is cut to one line: hovering shows the whole command, and the menu copies it.
+            .help(Self.fullCommand(item))
+            .contextMenu {
+                Button("Copy Command") { actions.copyToClipboard(Self.fullCommand(item)) }
+            }
         } detail: {
             commandDetailPane(for: item)
         }

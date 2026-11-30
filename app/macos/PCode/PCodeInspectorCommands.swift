@@ -585,19 +585,39 @@ extension PCodeInspectorActivityView {
 
     func commandDetailPane(for item: PCodeInspectorCommandItem) -> some View {
         let isCopied = copiedCommandID == item.id
-        let fullCommand = item.command.isEmpty ? item.displayTitle : item.command
+        let fullCommand = Self.fullCommand(item)
+        let isCommandCopied = copiedCommandLineID == item.id
 
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(Self.commandHeadline(fullCommand))
+                // The row above already shows the command cut to one line; here it is whole.
+                HStack(alignment: .top, spacing: 6) {
+                    Text(fullCommand)
                         .font(Font(resolvedCodeFont as CTFont))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(Self.commandLineLimit)
                         .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                        .help(fullCommand)
-                    Spacer(minLength: 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        actions.copyToClipboard(fullCommand)
+                        copiedCommandLineID = item.id
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            if copiedCommandLineID == item.id {
+                                copiedCommandLineID = nil
+                            }
+                        }
+                    } label: {
+                        Image(systemName: isCommandCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(isCommandCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy command")
+                    .accessibilityLabel("Copy command")
                 }
 
                 HStack(spacing: 6) {
@@ -699,15 +719,12 @@ extension PCodeInspectorActivityView {
         }
     }
 
-    /// The command's first non-blank line, with `…` when more follow; the header has room
-    /// for one line and the tooltip carries the rest.
-    static func commandHeadline(_ command: String) -> String {
-        let lines = command.split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        guard let first = lines.first else { return command }
-        return lines.count > 1 ? first + " …" : first
+    static func fullCommand(_ item: PCodeInspectorCommandItem) -> String {
+        item.command.isEmpty ? item.displayTitle : item.command
     }
+
+    /// Enough for any one-liner; a longer script (a heredoc) is cut, and Copy still takes all of it.
+    static let commandLineLimit = 8
 
     /// Output text never scrolls past this; longer output scrolls inside it.
     static let commandOutputMaxHeight: CGFloat = 220
