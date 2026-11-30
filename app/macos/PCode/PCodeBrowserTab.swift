@@ -98,9 +98,15 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
         let controller = WKUserContentController()
         let proxy = ScriptMessageProxy { [weak self] message in
-            let body = message.body
-            Task { @MainActor [weak self] in
-                self?.handleConsoleMessage(body)
+            // WebKit delivers script messages on the main thread. The handler lives in the page
+            // world, which every frame and every popup (they share this configuration) can
+            // reach, so only this tab's own top document may log here.
+            MainActor.assumeIsolated {
+                guard let self, self.acceptsConsoleMessage(from: message) else { return }
+                let body = message.body
+                Task { @MainActor [weak self] in
+                    self?.handleConsoleMessage(body)
+                }
             }
         }
         self.messageProxy = proxy
@@ -400,9 +406,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         var username = false
         var password = false
         var otp = false
+        /// The document's `self.origin` is opaque or differs from `location.origin` (a sandboxed
+        /// frame or a CSP-sandbox page). Such a document is never a fill target.
+        var opaqueOrigin = false
 
         var isAuthWall: Bool { password || otp }
         var hasFillableFields: Bool { username || password || otp }
+        var isFillable: Bool { hasFillableFields && !opaqueOrigin }
 
         /// The document's own URL, when it is a real http(s) page.
         var pageURL: URL? {
@@ -424,7 +434,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             href: (raw["href"] as? String) ?? "",
             username: (raw["username"] as? Bool) ?? false,
             password: (raw["password"] as? Bool) ?? false,
-            otp: (raw["otp"] as? Bool) ?? false
+            otp: (raw["otp"] as? Bool) ?? false,
+            // Fail closed: a bridge that doesn't say its origin is real counts as opaque.
+            opaqueOrigin: (raw["opaque"] as? Bool) ?? true
         )
     }
 
@@ -460,8 +472,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func refreshLoginFormState() async {
-        if await describeLoginForm().hasFillableFields {
+        let form = await describeLoginForm()
+        if form.isFillable {
             pageHasLoginForm = true
+            return
+        }
+        if form.opaqueOrigin {
+            pageHasLoginForm = false
             return
         }
         pageHasLoginForm = await bestEmbeddedLoginFrame() != nil
@@ -476,6 +493,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         /// `WKFrameInfo.securityOrigin` as `scheme://host[:port]`.
         let origin: String
         let order: Int
+        /// Its last describe timed out (say, WebKit suspended a hidden frame). Evicted first.
+        var unresponsive = false
     }
 
     /// A subframe that shows sign-in fields, as described just now.
@@ -523,12 +542,27 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             origin: originString,
             order: frameRegistrationCount
         )
-        if registeredFrames.count > Self.maxRegisteredFrames,
-           let oldest = registeredFrames.min(by: { $0.value.order < $1.value.order })?.key
-        {
-            registeredFrames.removeValue(forKey: oldest)
+        if registeredFrames.count > Self.maxRegisteredFrames {
+            // Frames that stopped answering go first, so a page can't push out a live login
+            // frame by stacking up suspended ones.
+            let byOrder: ((key: String, value: RegisteredFrame), (key: String, value: RegisteredFrame)) -> Bool = {
+                $0.value.order < $1.value.order
+            }
+            let victim = registeredFrames.filter { $0.value.unresponsive }.min(by: byOrder)?.key
+                ?? registeredFrames.min(by: byOrder)?.key
+            if let victim {
+                registeredFrames.removeValue(forKey: victim)
+            }
         }
     }
+
+    /// Forgets every subframe registration. Called when the main frame commits a new document.
+    func clearFrameRegistry() {
+        registeredFrames.removeAll()
+    }
+
+    /// Number of subframe documents currently registered (for tests).
+    var registeredFrameCount: Int { registeredFrames.count }
 
     nonisolated static func isFrameToken(_ token: String) -> Bool {
         token.count == 32 && token.allSatisfy { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
@@ -547,14 +581,79 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return "\(scheme)://\(host)\(portPart)"
     }
 
+    /// Collects parallel frame descriptions until all answered, the deadline passed, the
+    /// caller moved on, or the task was cancelled, whichever comes first.
+    @MainActor
+    private final class FrameDescribeCollector {
+        var results: [Int: EmbeddedLoginFrame] = [:]
+        var remaining: Int
+        var continuation: CheckedContinuation<Void, Never>?
+        private(set) var isFinished = false
+
+        init(count: Int) {
+            remaining = count
+        }
+
+        func deliver(_ frame: EmbeddedLoginFrame?, at index: Int) {
+            guard !isFinished else { return }
+            if let frame { results[index] = frame }
+            remaining -= 1
+            if remaining <= 0 { finish() }
+        }
+
+        func finish() {
+            guard !isFinished else { return }
+            isFinished = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
     /// Every registered subframe that still answers, described in its current document.
-    func describeEmbeddedLoginFrames() async -> [EmbeddedLoginFrame] {
+    ///
+    /// Frames are asked in parallel, and the whole pass ends after `deadlineSeconds` even if a
+    /// frame never answers (WebKit can suspend a hidden frame's event loop). It also ends early
+    /// once `isCurrent` turns false (the user moved on) or the calling task is cancelled.
+    func describeEmbeddedLoginFrames(
+        deadlineSeconds: Double = PCodeBrowserTab.frameEnumerationDeadlineSeconds,
+        isCurrent: @escaping @MainActor () -> Bool = { true }
+    ) async -> [EmbeddedLoginFrame] {
+        guard !isClosed, isCurrent(), !Task.isCancelled else { return [] }
+        let ordered = registeredFrames.sorted { $0.value.order < $1.value.order }
+        guard !ordered.isEmpty else { return [] }
+        let collector = FrameDescribeCollector(count: ordered.count)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                collector.continuation = cont
+                for (index, (token, entry)) in ordered.enumerated() {
+                    Task { @MainActor [weak self] in
+                        let frame = await self?.describeFrame(
+                            registeredAs: token,
+                            entry: entry,
+                            timeoutSeconds: deadlineSeconds
+                        )
+                        collector.deliver(frame, at: index)
+                    }
+                }
+                let deadline = Date().addingTimeInterval(deadlineSeconds)
+                Task { @MainActor [weak self] in
+                    while !collector.isFinished {
+                        if (self?.isClosed ?? true) || !isCurrent() || Date() >= deadline {
+                            collector.finish()
+                            return
+                        }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in collector.finish() }
+        }
+        guard !isClosed, isCurrent(), !Task.isCancelled else { return [] }
         var seen = Set<String>()
         var frames: [EmbeddedLoginFrame] = []
-        let ordered = registeredFrames.sorted { $0.value.order < $1.value.order }
-        for (token, entry) in ordered where !seen.contains(token) {
-            guard !isClosed else { return [] }
-            guard let frame = await describeFrame(registeredAs: token, entry: entry) else { continue }
+        for index in ordered.indices {
+            guard let frame = collector.results[index] else { continue }
             if seen.insert(frame.token).inserted {
                 frames.append(frame)
             }
@@ -563,8 +662,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     /// The best subframe to fill when the main frame has nothing (see `PCodeLoginFrameSelector`).
-    func bestEmbeddedLoginFrame() async -> EmbeddedLoginFrame? {
-        let frames = await describeEmbeddedLoginFrames()
+    func bestEmbeddedLoginFrame(isCurrent: @escaping @MainActor () -> Bool = { true }) async -> EmbeddedLoginFrame? {
+        let frames = await describeEmbeddedLoginFrames(isCurrent: isCurrent)
         guard let index = PCodeLoginFrameSelector.pick(frames.map(\.candidate)) else { return nil }
         return frames[index]
     }
@@ -572,23 +671,38 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Describes the frame again, only if it still shows the same document.
     func redescribe(_ frame: EmbeddedLoginFrame) async -> EmbeddedLoginFrame? {
         guard let entry = registeredFrames[frame.token],
-              let current = await describeFrame(registeredAs: frame.token, entry: entry),
+              let current = await describeFrame(
+                  registeredAs: frame.token,
+                  entry: entry,
+                  timeoutSeconds: Self.frameDescribeTimeoutSeconds
+              ),
               current.token == frame.token
         else { return nil }
         return current
     }
 
-    private func describeFrame(registeredAs token: String, entry: RegisteredFrame) async -> EmbeddedLoginFrame? {
+    private func describeFrame(
+        registeredAs token: String,
+        entry: RegisteredFrame,
+        timeoutSeconds: Double
+    ) async -> EmbeddedLoginFrame? {
         // WebKit can suspend a hidden cross-origin frame's event loop, and then this call never
-        // returns. A frame that doesn't answer in time is skipped (but kept for next time).
+        // returns. A frame that doesn't answer in time is skipped (but kept for next time, and
+        // evicted before live frames when the registry is full).
         let raw = await evalBridge(
             "window.__pcodeBrowser && window.__pcodeBrowser.describeFrame ? await window.__pcodeBrowser.describeFrame() : {ok: false}",
             arguments: [:],
             in: entry.frameInfo,
-            timeoutSeconds: Self.frameDescribeTimeoutSeconds
+            timeoutSeconds: timeoutSeconds
         )
+        if (raw["timed_out"] as? Bool) == true {
+            registeredFrames[token]?.unresponsive = true
+            return nil
+        }
+        registeredFrames[token]?.unresponsive = false
         guard (raw["ok"] as? Bool) == true, let answered = raw["token"] as? String else {
-            // The frame is gone (removed, or its page navigated away).
+            // The frame is gone (removed, or its page navigated away). A sandboxed document
+            // answers `{ok: false}` without an error and is simply never a fill target.
             if raw["error"] != nil { registeredFrames.removeValue(forKey: token) }
             return nil
         }
@@ -607,7 +721,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             pageURL: pageURL,
             shape: LoginFormShape(
                 origin: current.origin,
-                href: (raw["href"] as? String) ?? "",
+                // The bridge sends only the origin; the frame's full URL never leaves the page.
+                href: pageURL.absoluteString,
                 username: (raw["username"] as? Bool) ?? false,
                 password: (raw["password"] as? Bool) ?? false,
                 otp: (raw["otp"] as? Bool) ?? false
@@ -636,6 +751,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     private static let closedResult: [String: Any] = ["ok": false, "error": "The browser tab was closed."]
     private static let frameDescribeTimeoutSeconds: Double = 2
+    /// Overall budget for describing every registered frame (they're asked in parallel).
+    static let frameEnumerationDeadlineSeconds: Double = 2
 
     /// `evalBridge`, but gives up after `timeoutSeconds` with `{ok: false, timed_out: true}`.
     /// The script keeps running in the page; only the wait ends.
@@ -686,6 +803,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     // MARK: - Helpers
+
+    /// Console posts count only from the main frame of this tab's own web view: not from a
+    /// subframe calling the page-world handler, and not from a popup sharing the configuration.
+    func acceptsConsoleMessage(from message: WKScriptMessage) -> Bool {
+        guard let view = _webView else { return false }
+        return message.frameInfo.isMainFrame && message.webView === view
+    }
 
     private func handleConsoleMessage(_ body: Any) {
         guard let dict = body as? [String: Any],
@@ -846,6 +970,11 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // Synchronously, before the new document's subframes can register: every registered
+        // frame belonged to the old page.
+        MainActor.assumeIsolated {
+            self.clearFrameRegistry()
+        }
         Task { @MainActor in
             self.syncNavigationState()
             // A new document: any picker or fill status belongs to the old page.

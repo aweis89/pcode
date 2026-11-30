@@ -280,6 +280,15 @@ private struct PCodeBrowserPageView: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .padding(.bottom, 2)
+            if let confirmation = store.credentialConfirmation {
+                // Choosing a login below is the confirmation.
+                Label(confirmation, systemImage: "exclamationmark.shield")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 4)
+            }
             ForEach(store.credentialChoices) { item in
                 Button {
                     store.chooseCredential(item)
@@ -294,6 +303,12 @@ private struct PCodeBrowserPageView: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if let note = store.credentialChoiceNotes[item.id] {
+                            Text(note)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.orange)
+                                .lineLimit(1)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 8)
