@@ -101,24 +101,37 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
         return Self.list(trusted, matches: host) ? .allowed : .prompt
     }
 
-    /// `decision(forHost:)` for a URL; non-http(s) URLs (about:, data:) are
-    /// allowed since they leave the machine for no host.
+    /// Schemes that load in-page content with no host and no local file access.
+    static let hostlessSchemes: Set<String> = ["about", "data", "blob"]
+
+    /// `decision(forHost:)` for a URL. `about:`, `data:` and `blob:` are
+    /// allowed; `file:` and any other scheme (app links like `vscode:`)
+    /// prompt, since they read local files or leave the browser. Check
+    /// WebKit's canonical `navigationAction.request.url`, not the agent's raw
+    /// string, so parsing quirks (`\`, numeric IPs) can't diverge.
     func decision(for url: URL) -> Decision {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return .allowed
-        }
+        guard let scheme = url.scheme?.lowercased() else { return .prompt }
+        if Self.hostlessSchemes.contains(scheme) { return .allowed }
+        guard scheme == "http" || scheme == "https" else { return .prompt }
         return decision(forHost: url.host)
     }
 
-    /// True if `host` is `entry` or one of its subdomains.
+    /// True if `host` is `entry` or one of its subdomains. IP entries match
+    /// only exactly, so `0.1` can't cover `10.0.0.1`.
     static func host(_ host: String, matches entry: String) -> Bool {
         let host = normalizedHost(host)
         guard let entry = normalizedEntry(entry) else { return false }
-        return host == entry || host.hasSuffix("." + entry)
+        if host == entry { return true }
+        if isIPLiteral(entry) { return false }
+        return host.hasSuffix("." + entry)
     }
 
     private static func list(_ entries: [String], matches host: String) -> Bool {
         entries.contains { Self.host(host, matches: $0) }
+    }
+
+    static func isIPLiteral(_ host: String) -> Bool {
+        host.contains(":") || host.allSatisfy { $0.isASCII && ($0.isNumber || $0 == ".") }
     }
 
     /// A URL host as compared: lowercased, without IPv6 brackets or a trailing dot.
@@ -134,8 +147,22 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
     /// `example.com`. Strips a scheme, user info, path, query, fragment, port,
     /// a leading `*.` and a leading `www.` (an entry already covers its
     /// subdomains, so `www.` would only narrow it by accident). Returns nil
-    /// for input with no usable host.
+    /// for input with no usable host, for non-ASCII hosts (WebKit reports
+    /// IDNs as punycode, so enter the `xn--` form), and for a single label
+    /// other than `localhost` (`*.com` would trust a whole TLD).
     static func normalizedEntry(_ raw: String) -> String? {
+        guard let host = normalizedEntryAllowingWWW(raw) else { return nil }
+        if host.hasPrefix("www."), host.dropFirst(4).contains(".") { return String(host.dropFirst(4)) }
+        return host
+    }
+
+    /// A prompt's host as Always Allow stores it: exactly what the user saw
+    /// (`www.foo.com` stays `www.foo.com`), plus its subdomains.
+    static func exactEntry(forHost host: String) -> String? {
+        normalizedEntryAllowingWWW(host)
+    }
+
+    private static func normalizedEntryAllowingWWW(_ raw: String) -> String? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let range = text.range(of: "://") { text = String(text[range.upperBound...]) }
         if let end = text.firstIndex(where: { "/?#".contains($0) }) { text = String(text[..<end]) }
@@ -148,10 +175,10 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
             text = String(text[..<colon])
         }
         while text.hasPrefix("*.") { text.removeFirst(2) }
-        if text.hasPrefix("www."), text.dropFirst(4).contains(".") { text.removeFirst(4) }
         while text.hasSuffix(".") { text.removeLast() }
         guard !text.isEmpty, !text.hasPrefix("."), !text.contains(where: \.isWhitespace),
-              !text.contains("..") else { return nil }
+              !text.contains(".."), text.allSatisfy(\.isASCII) else { return nil }
+        if !text.contains("."), !text.contains(":"), text != "localhost" { return nil }
         return text
     }
 }
@@ -238,7 +265,11 @@ struct PCodeBrowserSearchEngine: Codable, Equatable, Sendable {
               let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: Self.queryAllowed) else {
             return nil
         }
-        return URL(string: effectiveTemplate.replacingOccurrences(of: Self.placeholder, with: encoded))
+        let fill = { (template: String) in
+            URL(string: template.replacingOccurrences(of: Self.placeholder, with: encoded))
+        }
+        // A template that can't hold this query (`%s` in the host) uses Google.
+        return fill(effectiveTemplate) ?? fill(Preset.google.template!)
     }
 
     /// RFC 3986 unreserved characters; everything else (`&`, `+`, `=`, `#`,
@@ -261,6 +292,7 @@ enum PCodeBrowserAddressBar {
     /// - has a scheme: `scheme://…`, or `about:`/`data:`/`mailto:`/`file:`/`blob:`;
     /// - is `localhost` (or `*.localhost`), an IPv4 address or a bracketed
     ///   IPv6 address, with an optional port and path; these default to http;
+    /// - (without a scheme, input with `@` before the path always searches);
     /// - has no spaces and its host has a dot and doesn't end in a numeric
     ///   label (`3.14` searches); these default to https.
     ///
@@ -281,7 +313,10 @@ enum PCodeBrowserAddressBar {
         }
         guard !text.contains(where: \.isWhitespace) else { return nil }
         let authorityEnd = text.firstIndex(where: { "/?#".contains($0) }) ?? text.endIndex
-        guard let host = hostOf(authority: String(text[..<authorityEnd])) else { return nil }
+        let authority = String(text[..<authorityEnd])
+        // `me@example.com` is an email to search for, and `x@evil.com` the
+        // userinfo trick; neither should load as a URL.
+        guard !authority.contains("@"), let host = hostOf(authority: authority) else { return nil }
         if isLocal(host) { return URL(string: "http://" + text) }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count >= 2, !labels.contains(where: \.isEmpty),
@@ -367,9 +402,17 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         normalize()
     }
 
+    /// Decodes one profile, or nothing if it's malformed, so one bad entry
+    /// can't take the rest down with it.
+    private struct LossyProfile: Decodable {
+        let profile: PCodeBrowserProfile?
+        init(from decoder: Decoder) throws { profile = try? PCodeBrowserProfile(from: decoder) }
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        profiles = try container.decodeIfPresent([PCodeBrowserProfile].self, forKey: .profiles) ?? []
+        profiles = (try container.decodeIfPresent([LossyProfile].self, forKey: .profiles) ?? [])
+            .compactMap(\.profile)
         projectDefaults = try container.decodeIfPresent([String: UUID].self, forKey: .projectDefaults) ?? [:]
         trust = try container.decodeIfPresent(PCodeBrowserTrust.self, forKey: .trust) ?? PCodeBrowserTrust()
         searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
@@ -406,6 +449,13 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
         }
         profiles = cleaned
         projectDefaults = projectDefaults.filter { seen.contains($0.value) || $0.value == PCodeBrowserProfile.defaultID }
+        trust.trusted = Self.unique(trust.trusted)
+        trust.blocked = Self.unique(trust.blocked)
+    }
+
+    private static func unique(_ entries: [String]) -> [String] {
+        var seen: Set<String> = []
+        return entries.filter { seen.insert($0).inserted }
     }
 }
 
@@ -448,12 +498,18 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         settings = Self.load(from: defaults)
     }
 
+    /// Where undecodable settings are copied before defaults replace them.
+    static let backupKey = "PCodeBrowserSettings.unreadable"
+
     static func load(from defaults: UserDefaults) -> PCodeBrowserSettings {
-        guard let data = defaults.data(forKey: defaultsKey),
-              let settings = try? JSONDecoder().decode(PCodeBrowserSettings.self, from: data) else {
+        guard let data = defaults.data(forKey: defaultsKey) else { return PCodeBrowserSettings() }
+        do {
+            return try JSONDecoder().decode(PCodeBrowserSettings.self, from: data)
+        } catch {
+            NSLog("PCodeBrowserSettings: unreadable, kept under %@: %@", backupKey, "\(error)")
+            defaults.set(data, forKey: backupKey)
             return PCodeBrowserSettings()
         }
-        return settings
     }
 
     private func update(_ change: (inout PCodeBrowserSettings) -> Void) {
@@ -491,13 +547,19 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         }
     }
 
+    /// Posted (main thread, `object` = the store, `userInfo["profileID"]` =
+    /// the UUID) just before a profile's data is removed. Browser panes close
+    /// that profile's tabs on it: WebKit refuses to remove a data store a
+    /// live web view still uses.
+    static let profileWillBeDeletedNotification = Notification.Name("PCodeBrowserProfileWillBeDeleted")
+
     /// Deletes a profile (never Default), clears project defaults that
-    /// pointed at it, and removes its website data and history.
-    ///
-    /// WebKit refuses to remove a data store that a live web view still uses,
-    /// so close the profile's tabs first.
+    /// pointed at it, and removes its website data and history, after
+    /// posting `profileWillBeDeletedNotification`.
     func deleteProfile(_ id: UUID) {
         guard id != PCodeBrowserProfile.defaultID, settings.profile(id: id) != nil else { return }
+        NotificationCenter.default.post(
+            name: Self.profileWillBeDeletedNotification, object: self, userInfo: ["profileID": id])
         update { settings in
             settings.profiles.removeAll { $0.id == id }
             settings.projectDefaults = settings.projectDefaults.filter { $0.value != id }
@@ -573,9 +635,18 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         return true
     }
 
-    /// The prompt's Always Allow: trust `host` from now on.
+    /// The prompt's Always Allow: trust exactly `host` (and its subdomains)
+    /// from now on, `www.` kept, and drop any blocked entry that covers it so
+    /// the choice sticks. Returns false if `host` isn't usable.
     @discardableResult
-    func alwaysTrust(host: String) -> Bool { addTrusted(host) }
+    func alwaysTrust(host: String) -> Bool {
+        guard let entry = PCodeBrowserTrust.exactEntry(forHost: host) else { return false }
+        update { settings in
+            settings.trust.blocked.removeAll { PCodeBrowserTrust.host(entry, matches: $0) }
+            if !settings.trust.trusted.contains(entry) { settings.trust.trusted.append(entry) }
+        }
+        return true
+    }
 
     func removeTrusted(_ entry: String) {
         update { $0.trust.trusted.removeAll { $0 == entry } }

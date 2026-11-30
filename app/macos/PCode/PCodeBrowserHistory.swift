@@ -39,6 +39,10 @@ final class PCodeBrowserHistory {
     private var profiles: [UUID: [String: PCodeBrowserHistoryEntry]] = [:]
     private var dirty: Set<UUID> = []
     private var pendingSave: DispatchWorkItem?
+    /// When the oldest unsaved change was made; a steady stream of changes
+    /// can't put the write off past `maxSaveDelay` from it.
+    private var dirtySince: Date?
+    private static let maxSaveDelay: TimeInterval = 10
     private var terminateObserver: NSObjectProtocol?
     private static let writeQueue = DispatchQueue(label: "pcode.browser-history.write", qos: .utility)
 
@@ -61,11 +65,14 @@ final class PCodeBrowserHistory {
         if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
     }
 
-    /// The key a URL is stored under, or nil for non-http(s) URLs.
+    /// The key a URL is stored under (no fragment, no `user:password@`), or
+    /// nil for non-http(s) URLs.
     static func key(for url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         components.fragment = nil
+        components.user = nil
+        components.password = nil
         return components.string
     }
 
@@ -197,10 +204,13 @@ final class PCodeBrowserHistory {
     private func store(_ entries: [String: PCodeBrowserHistoryEntry], for profileID: UUID) {
         profiles[profileID] = entries
         dirty.insert(profileID)
+        let started = dirtySince ?? Date()
+        dirtySince = started
+        let delay = min(saveDelay, max(0, Self.maxSaveDelay - Date().timeIntervalSince(started)))
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.flush() }
         pendingSave = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// Writes changed profiles now. Writes go to a background queue unless
@@ -208,6 +218,7 @@ final class PCodeBrowserHistory {
     func flush(synchronously: Bool = false) {
         pendingSave?.cancel()
         pendingSave = nil
+        dirtySince = nil
         let writes: [(URL, Data)] = dirty.compactMap { id in
             let entries = (profiles[id] ?? [:]).values.sorted { $0.lastVisit > $1.lastVisit }
             guard let data = try? JSONEncoder().encode(File(entries: entries)) else { return nil }

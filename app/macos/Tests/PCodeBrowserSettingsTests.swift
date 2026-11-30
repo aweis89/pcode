@@ -51,6 +51,11 @@ struct PCodeBrowserSettingsTests {
     @Test func urlDecisionsAllowNonHTTP() {
         let trust = PCodeBrowserTrust()
         #expect(trust.decision(for: URL(string: "about:blank")!) == .allowed)
+        #expect(trust.decision(for: URL(string: "data:text/html,hi")!) == .allowed)
+        #expect(trust.decision(for: URL(string: "file:///etc/hosts")!) == .prompt)
+        #expect(trust.decision(for: URL(string: "vscode://file/x")!) == .prompt)
+        #expect(PCodeBrowserTrust(mode: .defaultTrusted).decision(for: URL(string: "file:///x")!) == .prompt)
+        #expect(trust.decision(for: URL(string: "http://example.com@evil.com/")!) == .prompt)
         #expect(trust.decision(for: URL(string: "https://example.com/x")!) == .prompt)
         #expect(trust.decision(for: URL(string: "http://localhost:3000/")!) == .allowed)
     }
@@ -71,6 +76,19 @@ struct PCodeBrowserSettingsTests {
         #expect(PCodeBrowserTrust.normalizedEntry("foo bar.com") == nil)
         #expect(PCodeBrowserTrust.normalizedEntry("https://") == nil)
         #expect(PCodeBrowserTrust.normalizedEntry("a..b") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("*.com") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("intranet") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("localhost") == "localhost")
+        #expect(PCodeBrowserTrust.normalizedEntry("bücher.de") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("xn--bcher-kva.de") == "xn--bcher-kva.de")
+        #expect(PCodeBrowserTrust.exactEntry(forHost: "www.Example.com") == "www.example.com")
+    }
+
+    @Test func ipEntriesMatchExactly() {
+        let trust = PCodeBrowserTrust(trusted: ["0.1", "10.0.0.5"])
+        #expect(trust.decision(forHost: "10.0.0.1") == .prompt)
+        #expect(trust.decision(forHost: "10.0.0.5") == .allowed)
+        #expect(trust.decision(forHost: "110.0.0.5") == .prompt)
     }
 
     @Test func messyEntriesStillMatch() {
@@ -102,6 +120,9 @@ struct PCodeBrowserSettingsTests {
         // Invalid custom templates fall back to Google.
         let broken = PCodeBrowserSearchEngine(preset: .custom, customTemplate: "https://search.example/")
         #expect(broken.searchURL(for: "x")?.host == "www.google.com")
+        // A template that can't hold the query falls back to Google too.
+        let inHost = PCodeBrowserSearchEngine(preset: .custom, customTemplate: "https://%s.example.com/")
+        #expect(inHost.searchURL(for: "a b") != nil)
     }
 
     @Test func templateValidation() {
@@ -137,7 +158,7 @@ struct PCodeBrowserSettingsTests {
 
     @Test(arguments: [
         "foo bar", "what is 2+2", "my.file name", "hello", "3.14", "javascript:alert(1)",
-        "localhost:abc", "999.1.1.1 x", "1.2.3",
+        "localhost:abc", "999.1.1.1 x", "1.2.3", "me@example.com", "user@evil.com/x",
     ])
     func addressBarSearchesEverythingElse(input: String) {
         let url = PCodeBrowserAddressBar.destination(for: input, engine: PCodeBrowserSearchEngine())
@@ -172,6 +193,22 @@ struct PCodeBrowserSettingsTests {
         #expect(settings.searchEngine.preset == .google)
     }
 
+    @Test func oneBadProfileDoesNotLoseTheRest() throws {
+        let good = UUID()
+        let json = #"{"profiles":[{"name":"No id"},{"id":"\#(good.uuidString)","name":"Good"}],"trust":{"trusted":["a.com","a.com"]}}"#
+        let settings = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data(json.utf8))
+        #expect(settings.profiles.map(\.id) == [PCodeBrowserProfile.defaultID, good])
+        #expect(settings.trust.trusted == ["a.com"])
+    }
+
+    @Test @MainActor func unreadableSettingsAreBackedUp() {
+        let defaults = UserDefaults(suiteName: "pcode-browser-tests-\(UUID().uuidString)")!
+        defaults.set(Data("not json".utf8), forKey: PCodeBrowserSettingsStore.defaultsKey)
+        let store = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        #expect(store.settings == PCodeBrowserSettings())
+        #expect(defaults.data(forKey: PCodeBrowserSettingsStore.backupKey) == Data("not json".utf8))
+    }
+
     @MainActor
     private func makeStore(deleted: @escaping @MainActor (UUID) -> Void = { _ in }) -> (PCodeBrowserSettingsStore, UserDefaults) {
         let defaults = UserDefaults(suiteName: "pcode-browser-tests-\(UUID().uuidString)")!
@@ -197,7 +234,7 @@ struct PCodeBrowserSettingsTests {
         #expect(reloaded.profile(id: work.id)?.name == "Client")
         #expect(reloaded.profile(id: work.id)?.allowAgent == false)
         #expect(reloaded.defaultProfile(forProject: "/p/app").id == work.id)
-        #expect(reloaded.trust.trusted == ["example.com"])
+        #expect(reloaded.trust.trusted == ["www.example.com"])
         #expect(reloaded.searchEngine.preset == .kagi)
     }
 
@@ -214,6 +251,30 @@ struct PCodeBrowserSettingsTests {
         #expect(store.trust.trusted == ["example.com"])
         store.removeTrusted("example.com")
         #expect(store.trust.trusted.isEmpty)
+    }
+
+    @Test @MainActor func alwaysAllowBeatsABlockedParent() {
+        let (store, _) = makeStore()
+        store.addBlocked("example.com")
+        store.alwaysTrust(host: "api.example.com")
+        #expect(store.trust.decision(forHost: "api.example.com") == .allowed)
+        #expect(store.trust.blocked.isEmpty)
+        #expect(!store.alwaysTrust(host: ""))
+    }
+
+    @Test @MainActor func deletingPostsWillBeDeleted() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let (store, _) = makeStore()
+        let work = try #require(store.addProfile(name: "Work"))
+        var posted: [UUID] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: PCodeBrowserSettingsStore.profileWillBeDeletedNotification, object: store, queue: nil
+        ) { note in
+            if let id = note.userInfo?["profileID"] as? UUID { posted.append(id) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        store.deleteProfile(work.id)
+        #expect(posted == [work.id])
     }
 
     @Test @MainActor func deletingAProfileFallsBackToDefault() throws {
@@ -284,11 +345,12 @@ struct PCodeBrowserSettingsTests {
         history.record(url: URL(string: "https://example.com/a")!, title: nil, profileID: profile)
         history.record(url: URL(string: "about:blank")!, title: "Blank", profileID: profile)
         history.record(url: URL(string: "file:///etc/hosts")!, title: "hosts", profileID: profile)
+        history.record(url: URL(string: "https://me:secret@example.com/a")!, title: nil, profileID: profile)
         let entries = history.entries(profileID: profile)
         #expect(entries.count == 1)
         #expect(entries.first?.url == "https://example.com/a")
         #expect(entries.first?.title == "Page A")
-        #expect(entries.first?.visitCount == 3)
+        #expect(entries.first?.visitCount == 4)
         #expect(history.entries(profileID: UUID()).isEmpty)
     }
 

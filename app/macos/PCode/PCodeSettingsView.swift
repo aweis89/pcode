@@ -367,11 +367,9 @@ private struct PCodeBrowserSettingsPane: View {
         }
         .padding(20)
         .frame(width: 480)
-        .alert("Rename Profile", isPresented: isPresent($renaming)) {
+        .alert("Rename Profile", isPresented: isPresent($renaming), presenting: renaming) { profile in
             TextField("Name", text: $renameText)
-            Button("Rename") {
-                if let renaming { store.renameProfile(renaming.id, to: renameText) }
-            }
+            Button("Rename") { store.renameProfile(profile.id, to: renameText) }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog(
@@ -500,7 +498,7 @@ private struct PCodeBrowserSettingsPane: View {
                 "Blocked", entries: store.trust.blocked, text: $newBlocked,
                 add: { store.addBlocked($0) }, remove: { store.removeBlocked($0) })
 
-            Text("An entry covers its subdomains. localhost and 127.0.0.1 are always allowed.")
+            Text("An entry covers its subdomains. localhost, 127.0.0.1 and [::1] are always allowed.")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
