@@ -49,6 +49,7 @@ from pcode.repo_context import create_repo_context
 from pcode.shell_tools import JobShell
 from pcode.stream_timeout import FirstEventTimeout
 from pcode.strict_tools import create_strict_tools, provider_strict_off
+from pcode.tool_args import StringifiedArgs
 from pcode.tool_output_limits import create_tool_output_limits
 from pcode.worker_channel import ChildChannel
 from pcode.workspace import WorkspaceGuard
@@ -322,6 +323,7 @@ def _worker_capabilities(capabilities: Sequence) -> list:
         ToolOutputLimits,
         ModelOutputLimits,
         ImageGate,
+        StringifiedArgs,
         CacheBustReporting,
         TurnLimits,
     )
@@ -403,6 +405,7 @@ def _delegation(
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),
+            StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
             replace(output_limits),
@@ -448,6 +451,7 @@ def create_coder(
         ModelOutputLimits(),
         FirstEventTimeout(),
         ImageGate(),
+        StringifiedArgs(),
         *turn_limits(),
     ]
     # Ahead of the worker copy below, so a delegate edits under the same schema.
