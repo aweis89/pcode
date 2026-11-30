@@ -6297,7 +6297,7 @@ class Transcript:
                 # Informational, like a retained note: muted, no marker or title.
                 self.print(Text(command_text(event.text), style="pcode.muted"))
             elif isinstance(event, RunWarning):
-                self.print(WarningNotice(event.text))
+                self.print(WarningNotice(command_text(event.text)))
             elif isinstance(event, Thinking):
                 self.thinking(event.text.rstrip("\n") + "\n\n")
             elif isinstance(event, Message):

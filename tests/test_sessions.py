@@ -651,13 +651,27 @@ def test_a_filtered_reply_warns_live_and_on_resume(tmp_path):
         reopened.close()
 
 
-def test_an_ordinary_reply_carries_no_filter_warning():
+def test_the_filter_warning_covers_earlier_replies_and_strips_controls():
     from pydantic_ai.messages import ModelResponse, TextPart
 
     from pcode.stream_events import filtered_notice
 
-    assert filtered_notice([ModelResponse([TextPart("ok")], finish_reason="stop")]) is None
+    ok = ModelResponse([TextPart("ok")], finish_reason="stop")
+    assert filtered_notice([ok]) is None
     assert filtered_notice([]) is None
+    # A filtered reply that called tools too lets the run carry on past it.
+    cut = ModelResponse(
+        [TextPart("half")],
+        finish_reason="content_filter",
+        provider_details={"finish_reason": "refusal", "refusal": "No\x1b]0;evil\x07 thanks."},
+    )
+    notice = filtered_notice([cut, ok])
+    assert notice is not None
+    assert "\x1b" not in notice.text and "\x07" not in notice.text
+    assert "\nNo]0;evil thanks.\n" in notice.text
+    # A bare refusal: the headline and the advice, no "refusal:" echo.
+    bare = ModelResponse([TextPart("half")], finish_reason="content_filter")
+    assert filtered_notice([bare]).text.count("\n") == 1
 
 
 def snapshot_rows(saved):
