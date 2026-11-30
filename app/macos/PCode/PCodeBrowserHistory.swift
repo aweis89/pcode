@@ -19,7 +19,14 @@ struct PCodeBrowserHistoryEntry: Codable, Equatable, Sendable {
 /// loaded on first use and written a moment after the last change, and on quit.
 @MainActor
 final class PCodeBrowserHistory {
-    static let shared = PCodeBrowserHistory()
+    /// Under `xcodebuild test` this is a throwaway directory, so tests that load pages
+    /// through the default tab never touch real history.
+    static let shared = PCodeBrowserHistory(
+        directory: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+            ? defaultDirectory
+            : FileManager.default.temporaryDirectory
+                .appendingPathComponent("pcode-browser-history-tests-\(ProcessInfo.processInfo.processIdentifier)")
+    )
     /// Entries kept per profile; the least recently visited go first.
     static let cap = 5_000
 
