@@ -72,15 +72,35 @@ final class PCodeBrowserHistory {
         if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
     }
 
-    /// The key a URL is stored under (no fragment, no `user:password@`), or
-    /// nil for non-http(s) URLs.
-    static func key(for url: URL) -> String? {
+    /// The key a URL is stored under (no fragment, no `user:password@`, no
+    /// credential-like query parameters), or nil for non-http(s) URLs.
+    nonisolated static func key(for url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         components.fragment = nil
         components.user = nil
         components.password = nil
+        if let items = components.percentEncodedQueryItems {
+            let kept = items.filter { !isSensitiveQueryName($0.name) }
+            if kept.count != items.count {
+                components.percentEncodedQueryItems = kept.isEmpty ? nil : kept
+            }
+        }
         return components.string
+    }
+
+    /// Query parameter names that carry one-time codes, tokens or secrets (OAuth callbacks,
+    /// magic links, signed URLs, password resets), matched case-insensitively.
+    private nonisolated static let sensitiveQueryNames: Set<String> = [
+        "code", "state", "token", "access_token", "id_token", "refresh_token", "auth", "key",
+        "sig", "signature", "password", "reset", "reset_token", "otp", "session", "magic",
+        "magic_link",
+    ]
+
+    /// Whether history drops query parameter `name`: a known secret, or any `…_token`.
+    nonisolated static func isSensitiveQueryName(_ name: String) -> Bool {
+        let name = (name.removingPercentEncoding ?? name).lowercased()
+        return sensitiveQueryNames.contains(name) || name.hasSuffix("_token")
     }
 
     /// Records a visit: bumps the count and last-visit time of an existing
