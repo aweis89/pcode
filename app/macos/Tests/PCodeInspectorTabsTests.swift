@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -935,6 +936,27 @@ struct PCodeInspectorTabsTests {
         #expect(truncated.contains("… (truncated)"))
         #expect(truncated.contains("line4\nline5"))
         #expect(!truncated.contains("line1"))
+    }
+
+    @Test func commandHeadlineKeepsFirstLine() {
+        #expect(PCodeInspectorActivityView.commandHeadline("make app; echo done") == "make app; echo done")
+        #expect(PCodeInspectorActivityView.commandHeadline("\n  set -e\n  make app\n") == "set -e …")
+        #expect(PCodeInspectorActivityView.commandHeadline("") == "")
+    }
+
+    @Test func commandOutputHeightFitsShortOutputAndCapsLongOutput() {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let height = { PCodeInspectorActivityView.commandOutputHeight(for: $0, font: font) }
+        let maxHeight = PCodeInspectorActivityView.commandOutputMaxHeight
+
+        let three = height("a\nb\nc")
+        #expect(three < maxHeight)
+        #expect(height("a\nb\nc\n") == three) // a trailing newline adds no visible line
+        #expect(height("a") < three)
+        #expect(height("a") == height(""))
+
+        let long = (1...500).map(String.init).joined(separator: "\n")
+        #expect(height(long) == maxHeight)
     }
 
     // MARK: - Activity: agents and commands as one list
