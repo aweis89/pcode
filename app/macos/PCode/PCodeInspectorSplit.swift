@@ -470,6 +470,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             let isFileListDropdownActive = inspectorState.isOpen
                 && inspectorState.activeTab == .files
                 && inspectorState.isFileListDropdownPresented
+            // The panel itself also keeps one structural position for split, overlay, and
+            // expanded, changing only its width. Rebuilding it elsewhere pulls hosted AppKit views
+            // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
+            let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     mainContent()
@@ -486,21 +490,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             )
                             .frame(width: 1)
 
-                        inspectorPanel(totalWidth: inspectorWidth, isOverlay: false)
+                        // Reserves the split's space; the panel draws on top of it below.
+                        Color.clear
                             .frame(width: inspectorWidth)
                             .frame(maxHeight: .infinity)
                     }
-                }
-
-                if isSplit {
-                    resizeHandle(
-                        totalWidth: totalWidth,
-                        displayedWidth: inspectorWidth,
-                        isOverlay: false
-                    )
-                    .frame(width: 11)
-                    .offset(x: -(inspectorWidth - 5))
-                    .zIndex(5)
                 }
 
                 if isOverlay {
@@ -510,28 +504,24 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             inspectorState.close()
                             pane.focusInput()
                         }
-
-                    ZStack(alignment: .leading) {
-                        inspectorPanel(totalWidth: drawerWidth, isOverlay: true)
-                            .frame(width: drawerWidth)
-                            .frame(maxHeight: .infinity)
-                            .shadow(color: Color.black.opacity(0.28), radius: 14, x: -4, y: 0)
-
-                        resizeHandle(
-                            totalWidth: totalWidth,
-                            displayedWidth: drawerWidth,
-                            isOverlay: true
-                        )
-                        .frame(width: 11)
-                        .offset(x: -5)
-                    }
-                    .frame(width: drawerWidth)
-                    .frame(maxHeight: .infinity)
                 }
 
-                if isExpanded {
-                    inspectorPanel(totalWidth: totalWidth, isOverlay: false)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if inspectorState.isOpen {
+                    inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
+                        .frame(width: panelWidth)
+                        .frame(maxHeight: .infinity)
+                        .shadow(color: Color.black.opacity(isOverlay ? 0.28 : 0), radius: 14, x: -4, y: 0)
+                }
+
+                if isSplit || isOverlay {
+                    resizeHandle(
+                        totalWidth: totalWidth,
+                        displayedWidth: panelWidth,
+                        isOverlay: isOverlay
+                    )
+                    .frame(width: 11)
+                    .offset(x: -(panelWidth - 5))
+                    .zIndex(5)
                 }
             }
             .background(
