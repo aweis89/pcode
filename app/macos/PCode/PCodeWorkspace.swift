@@ -5510,26 +5510,29 @@ private struct PCodeSessionRow<Actions: View>: View {
             .help(isStarred ? "Unstar session" : "Star session")
         }
         // The unread dot and the … button share the trailing slot: the dot at rest,
-        // the button on hover, so neither meets the chip or star.
-        ZStack {
-            if unread {
-                PCodeUnreadDot()
-                    .opacity(hovering ? 0 : 1)
-                    .help("Unread response")
+        // the button on hover. With neither showing the slot folds away, so a
+        // starred row's star sits flush right instead of beside an empty gap.
+        if unread || hovering {
+            ZStack {
+                if unread {
+                    PCodeUnreadDot()
+                        .opacity(hovering ? 0 : 1)
+                        .help("Unread response")
+                }
+                Menu {
+                    actions()
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 11))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .opacity(hovering ? 1 : 0)
+                .help("Session actions")
             }
-            Menu {
-                actions()
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 11))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .opacity(hovering ? 1 : 0)
-            .help("Session actions")
+            .frame(width: 16, height: 14)
         }
-        .frame(width: 16, height: 14)
     }
 }
 
