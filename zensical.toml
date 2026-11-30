@@ -24,7 +24,6 @@ nav = [
   ] },
   { "Workflows" = [
     { "Manager mode" = "manager.md" },
-    { "Planning in Obsidian" = "obsidian.md" },
     { "Email remote control" = "email.md" },
     { "Conversation tree" = "conversation-tree.md" },
     { "Side questions" = "side-questions.md" },

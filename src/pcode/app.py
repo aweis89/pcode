@@ -4895,7 +4895,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         if args.json:
             import json
 
-            # A contract for callers such as the Obsidian bridge: add keys, never rename.
+            # A contract for external callers that parse this JSON: add keys, never rename.
             keys = ("id", "session_id", "state", "workspace", "title", "last_prompt", "attached")
             print(json.dumps([{key: getattr(entry, key) for key in keys} for entry in entries]))
             return

@@ -122,7 +122,7 @@ What has to be built:
 - A two-way Swift host client. `PCodeHostClient.swift` is read-only today
   (`observe_transcript` v1). For 3a it mostly needs state mirroring
   (`SESSION_FIELDS` in `pcode.controller`), since the terminal editor still
-  does the submitting. `integrations/obsidian` is a working reference client.
+  does the submitting.
 - App-launched sessions always hosted. Today a new pane runs pcode in-process
   and only moves into a host when the app restarts; the transcript falls back
   to tailing the journal for those.
