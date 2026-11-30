@@ -21,6 +21,8 @@ SCHEMA = {
         "maybe": {"anyOf": [{"type": "array"}, {"type": "null"}]},
         "text": {"type": "string"},
         "either": {"anyOf": [{"type": "array"}, {"type": "string"}]},
+        "loose": {"anyOf": [{"type": "array"}, {}]},
+        "nullable": {"type": ["array", "null"]},
     },
     "$defs": {"Item": {"type": "object", "properties": {"content": {"type": "string"}}}},
 }
@@ -31,11 +33,13 @@ def test_decodes_stringified_list_and_object():
         "items": '[{"content": "a"}]',
         "item": '{"content": "b"}',
         "maybe": "[1]",
+        "nullable": "[2]",
     }
     assert decode_stringified(args, SCHEMA) == {
         "items": [{"content": "a"}],
         "item": {"content": "b"},
         "maybe": [1],
+        "nullable": [2],
     }
 
 
@@ -43,11 +47,25 @@ def test_leaves_strings_the_schema_accepts_or_that_do_not_fit():
     args = {
         "text": "[1]",
         "either": "[1]",
+        "loose": "[1]",
         "items": "not json",
         "item": "[1]",  # a list where an object belongs
         "unknown": "[1]",
     }
     assert decode_stringified(args, SCHEMA) is args
+
+
+def test_raw_string_args():
+    tool_def = type("T", (), {"parameters_json_schema": SCHEMA})()
+
+    def run(args):
+        return asyncio.run(
+            StringifiedArgs().before_tool_validate(None, call=None, tool_def=tool_def, args=args)
+        )
+
+    assert run(json.dumps({"items": "[]"})) == {"items": []}
+    for unchanged in ("", "  ", "[1]", "{bad", json.dumps({"text": "x"})):
+        assert run(unchanged) == unchanged
 
 
 def test_agent_runs_tool_with_stringified_list():
