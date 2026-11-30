@@ -4820,11 +4820,9 @@ struct PCodeWorkspaceView: View {
         return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
     }
 
-    private var sidebarHeader: some View {
+    /// Window-wide controls. They cover browsers too, so they sit above the Browsers section.
+    private var sidebarToolbar: some View {
         HStack(spacing: 6) {
-            Text(workspace.sessionSearchActive ? "Search" : workspace.unreadFilterOn ? "Unread" : "Projects")
-                .font(.headline)
-                .lineLimit(1)
             Spacer(minLength: 4)
             Button {
                 if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
@@ -4859,9 +4857,13 @@ struct PCodeWorkspaceView: View {
         .padding(.bottom, 6)
     }
 
-    /// The `Unread` toggle, on its own line under the header controls.
-    private var sidebarFilterBar: some View {
-        HStack(spacing: 6) {
+    /// The Projects title and its `Unread` toggle. Neither applies to browsers, so this sits
+    /// below the Browsers section.
+    private var projectsHeader: some View {
+        HStack(spacing: 8) {
+            Text(workspace.unreadFilterOn ? "Unread" : "Projects")
+                .font(.headline)
+                .lineLimit(1)
             PCodeUnreadFilterToggle(
                 count: workspace.unreadCount,
                 isOn: workspace.unreadFilterOn,
@@ -4872,16 +4874,21 @@ struct PCodeWorkspaceView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
+        .padding(.top, workspace.globalBrowsers.isEmpty ? 0 : 4)
         .padding(.bottom, 8)
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            sidebarHeader
+            sidebarToolbar
             if workspace.sessionSearchActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else {
-                sidebarFilterBar
+                if !workspace.globalBrowsers.isEmpty {
+                    PCodeBrowsersSectionView(workspace: workspace)
+                        .padding(.horizontal, 8)
+                }
+                projectsHeader
                 sessionList
             }
         }
@@ -4905,9 +4912,6 @@ struct PCodeWorkspaceView: View {
             let now = context.date
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
-                    if !workspace.globalBrowsers.isEmpty {
-                        PCodeBrowsersSectionView(workspace: workspace)
-                    }
                     if workspace.unreadFilterOn {
                         unreadList(now: now)
                     } else {

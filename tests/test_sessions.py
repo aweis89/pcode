@@ -589,6 +589,91 @@ def test_resumed_history_draws_without_a_runtime(tmp_path):
         reopened.close()
 
 
+def test_a_filtered_reply_warns_live_and_on_resume(tmp_path):
+    """A provider's refusal mid-reply completes the turn; only the warning says why it stops."""
+    from dataclasses import replace
+    from io import StringIO
+
+    from pydantic_ai.capabilities import Hooks
+    from rich.console import Console
+
+    from pcode.app import PreviewApp
+    from pcode.runtime import RunWarning
+
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    identity = saved.info.id
+
+    async def model(messages, info):
+        yield "Mostly yes. The ter"
+
+    def refuse(ctx, /, *, request_context, response):
+        details = {
+            "finish_reason": "refusal",
+            "refusal": "This request was blocked.",
+            "refusal_category": "reasoning_extraction",
+        }
+        return replace(response, finish_reason="content_filter", provider_details=details)
+
+    async def run():
+        agent = Agent(
+            FunctionModel(stream_function=model),
+            capabilities=[Hooks(after_model_request=refuse)],
+        )
+        runtime = AgentRuntime(agent, saved)
+        try:
+            return [event async for event in runtime.stream("QUESTION")]
+        finally:
+            runtime.close()
+
+    events = asyncio.run(run())
+    warnings = [event for event in events if isinstance(event, RunWarning)]
+    assert len(warnings) == 1
+    assert "content filter cut this reply off" in warnings[0].text
+    assert "reasoning_extraction: This request was blocked." in warnings[0].text
+    reopened = SavedSession.open(identity, root)
+    try:
+        app = PreviewApp(
+            model="test:local",
+            saved_session=reopened,
+            resume=True,
+            console=Console(file=StringIO(), width=200, color_system=None),
+        )
+        app.replay(reopened)
+        stream = StringIO()
+        console = Console(file=stream, width=200, color_system=None)
+        for objects, end, soft_wrap in app.transcript.replay():
+            console.print(*objects, end=end, soft_wrap=soft_wrap)
+        shown = stream.getvalue()
+        assert shown.index("Mostly yes. The ter") < shown.index("content filter cut this reply")
+        assert "This request was blocked." in shown
+    finally:
+        reopened.close()
+
+
+def test_the_filter_warning_covers_earlier_replies_and_strips_controls():
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    from pcode.stream_events import filtered_notice
+
+    ok = ModelResponse([TextPart("ok")], finish_reason="stop")
+    assert filtered_notice([ok]) is None
+    assert filtered_notice([]) is None
+    # A filtered reply that called tools too lets the run carry on past it.
+    cut = ModelResponse(
+        [TextPart("half")],
+        finish_reason="content_filter",
+        provider_details={"finish_reason": "refusal", "refusal": "No\x1b]0;evil\x07 thanks."},
+    )
+    notice = filtered_notice([cut, ok])
+    assert notice is not None
+    assert "\x1b" not in notice.text and "\x07" not in notice.text
+    assert "\nNo]0;evil thanks.\n" in notice.text
+    # A bare refusal: the headline and the advice, no "refusal:" echo.
+    bare = ModelResponse([TextPart("half")], finish_reason="content_filter")
+    assert filtered_notice([bare]).text.count("\n") == 1
+
+
 def snapshot_rows(saved):
     with sqlite3.connect(saved.directory / "steps.sqlite3") as connection:
         return connection.execute("select count(*) from snapshots").fetchone()[0]

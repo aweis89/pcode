@@ -103,8 +103,6 @@ def test_defaults_and_path_do_not_create_files():
         "tool_error_scrollback": "off",
         "regenerate_on_resize": "on",
         "paced_scrollback": "rows",
-        "smooth_scroll": "off",
-        "reader_park": "off",
         "show_commands": "off",
         "show_edits": "on",
         "live_edits": "off",

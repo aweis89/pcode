@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report shell-report harness-src app app-build app-test app-lock app-status app-restart app-prune worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
+.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report shell-report harness-src app app-build app-test app-lock app-patches-checkout app-patches-export app-status app-restart app-prune worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
 
 # Harness lives in the pydantic-ai repo (src/pydantic_ai_harness, docs/harness,
 # tests/harness) and ships with each Pydantic AI release.
@@ -78,8 +78,12 @@ harness-src: ## Check out upstream Harness source at the locked Pydantic AI rele
 	git -C $(HARNESS_DIR) checkout --quiet --detach "$$tag"; \
 	echo "$(HARNESS_DIR) @ $$tag"
 
-# Pcode.app: the Ghostty fork at app/ghostty.lock plus app/macos (app/scripts/build.sh).
-GHOSTTY_FORK_URL := https://github.com/aweis89/ghostty-smooth.git
+# Pcode.app: upstream Ghostty at app/ghostty.lock, plus app/ghostty/patches and
+# app/macos (app/scripts/build.sh).
+GHOSTTY_URL := https://github.com/ghostty-org/ghostty.git
+# Where app-patches-checkout puts the patches as commits: one per checkout,
+# since tmp/ is shared by every worktree.
+GHOSTTY_PATCHES ?= tmp/ghostty-patches-$(notdir $(CURDIR))
 
 app: ## Build Pcode.app and install it as builds/current (main checkout only)
 	app/scripts/build.sh
@@ -94,13 +98,34 @@ app-test: ## Run Pcode.app's Swift unit tests (after make app or app-build)
 	trap '[ -n "$${GHOSTTY_SRC:-}" ] || rmdir "$$lock"' EXIT; \
 	cd $${GHOSTTY_SRC:-tmp/ghostty}/macos && xcodebuild test -scheme Ghostty -skipPackagePluginValidation -only-testing:GhosttyTests/PCodeCompletionTests -only-testing:GhosttyTests/PCodeLaunchTests -only-testing:GhosttyTests/PCodePickMatchTests -only-testing:GhosttyTests/PCodePickStyleTests -only-testing:GhosttyTests/PCodeSyntaxPaletteTests -only-testing:GhosttyTests/PCodeSidebarTests -only-testing:GhosttyTests/PCodeTypographyTests -only-testing:GhosttyTests/PCodeTranscriptTests -only-testing:GhosttyTests/PCodeBtwDrawerTests -only-testing:GhosttyTests/PCodeHostStateTests -only-testing:GhosttyTests/PCodePaneStateTests -only-testing:GhosttyTests/PCodeInspectorModelsTests -only-testing:GhosttyTests/PCodeInspectorFilesStoreTests -only-testing:GhosttyTests/PCodeUnreadTests -only-testing:GhosttyTests/PCodeDiffParserTests -only-testing:GhosttyTests/PCodeSessionChangesStoreTests -only-testing:GhosttyTests/PCodeInspectorTabsTests -only-testing:GhosttyTests/PCodeInspectorBrowserTests -only-testing:GhosttyTests/PCodeGlobalBrowserTests -only-testing:GhosttyTests/PCodeBrowserTabTests -only-testing:GhosttyTests/PCodeBrowserSettingsTests -only-testing:GhosttyTests/PCodeProfilesTests -only-testing:GhosttyTests/PCodeBrowserProfileTrustTests -only-testing:GhosttyTests/PCodeBrowserAddressBarTests -only-testing:GhosttyTests/PCodeCredentialProviderTests -only-testing:GhosttyTests/PCodeExternalEditorTests -only-testing:GhosttyTests/PCodeConversationTreeTests -only-testing:GhosttyTests/PCodeMenuTests -only-testing:GhosttyTests/PCodeFileIndexTests -only-testing:GhosttyTests/PCodeCommandCatalogTests -only-testing:GhosttyTests/PCodePromptHistoryTests -only-testing:GhosttyTests/PCodePastedImageTests -only-testing:GhosttyTests/PCodeComposerTests -only-testing:GhosttyTests/PCodeNativeCommandsTests -only-testing:GhosttyTests/PCodeSessionSearchTests
 
-app-lock: ## Point app/ghostty.lock at a fork branch, or a full commit SHA (not checked; must be pushed) (make app-lock [REF=pcode-smooth])
-	@ref=$${REF:-pcode-smooth}; \
-	heads=$$(git ls-remote $(GHOSTTY_FORK_URL) "refs/heads/$$ref") || { echo 'git ls-remote on the fork failed' >&2; exit 1; }; \
-	sha=$$(printf '%s' "$$heads" | cut -f1); \
+app-lock: ## Point app/ghostty.lock at an upstream Ghostty branch, tag or full SHA; the patches must still apply (make app-lock REF=main)
+	@ref=$${REF:?usage: make app-lock REF=<upstream branch, tag or full SHA>}; \
+	heads=$$(git ls-remote $(GHOSTTY_URL) "refs/heads/$$ref" "refs/tags/$$ref^{}" "refs/tags/$$ref") || { echo 'git ls-remote on upstream failed' >&2; exit 1; }; \
+	sha=$$(printf '%s\n' "$$heads" | awk '{ s = s ? s : $$1 } $$2 ~ /\^\{\}$$/ { p = $$1 } END { print p ? p : s }'); \
 	case "$$ref" in *[!0-9a-f]*) ;; *) [ $${#ref} = 40 ] && sha=$$ref ;; esac; \
-	if [ -z "$$sha" ]; then echo "no branch $$ref on the fork (pass a full commit SHA, or push it first)" >&2; exit 1; fi; \
+	if [ -z "$$sha" ]; then echo "no branch or tag $$ref upstream (or pass a full commit SHA)" >&2; exit 1; fi; \
 	printf '%s\n' "$$sha" > app/ghostty.lock; echo "app/ghostty.lock -> $$sha ($$ref)"
+
+app-patches-checkout: ## Clone upstream at the lock into GHOSTTY_PATCHES with app/ghostty/patches applied as commits, to edit or rebase them
+	@dir=$(GHOSTTY_PATCHES); lock=$$(tr -d '[:space:]' < app/ghostty.lock); \
+	if [ -e "$$dir" ]; then echo "$$dir exists: export from it, or remove it" >&2; exit 1; fi; \
+	git clone --quiet --filter=blob:none --no-checkout $(GHOSTTY_URL) "$$dir" && \
+	git -C "$$dir" checkout --quiet -b pcode "$$lock" && \
+	git -C "$$dir" config user.name "$$(git config user.name)" && \
+	git -C "$$dir" config user.email "$$(git config user.email)" && \
+	git -C "$$dir" am --quiet "$(CURDIR)"/app/ghostty/patches/*.patch && \
+	printf '%s\n' /macos/Sources/Features/PCode/ /macos/Tests/Features/PCode/ /macos/PCodeDeps/ >> "$$dir/.git/info/exclude" && \
+	git -C "$$dir" update-index --skip-worktree macos/Ghostty.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved && \
+	echo "$$dir: branch pcode, $$(ls app/ghostty/patches | wc -l | tr -d ' ') patches on $$lock"
+
+app-patches-export: ## Rewrite app/ghostty/patches from GHOSTTY_PATCHES's commits since the lock
+	@dir=$(GHOSTTY_PATCHES); lock=$$(tr -d '[:space:]' < app/ghostty.lock); \
+	git -C "$$dir" merge-base --is-ancestor "$$lock" HEAD || { echo "$$dir is not on app/ghostty.lock ($$lock); rebase it or run make app-lock" >&2; exit 1; }; \
+	git -C "$$dir" diff --quiet HEAD || { echo "$$dir has uncommitted changes: commit them first" >&2; exit 1; }; \
+	rm -f app/ghostty/patches/*.patch; \
+	git -C "$$dir" format-patch --quiet --zero-commit --no-signature -o "$(CURDIR)/app/ghostty/patches" "$$lock..HEAD" && \
+	grep -h '^From: ' app/ghostty/patches/*.patch | sort -u && \
+	ls app/ghostty/patches
 
 app-status: ## Show whether running Pcode.app builds are current
 	@app/scripts/status.sh

@@ -10,7 +10,7 @@ head=$(git rev-parse --short HEAD)
 lock=$(cut -c1-9 app/ghostty.lock)
 
 echo "pcode HEAD:      $head$( [ -n "$(git status --porcelain -- app)" ] && echo ' (app/ dirty)')"
-echo "fork lock:       $lock"
+echo "ghostty lock:    $lock"
 echo "builds/current:  ${current:-<none>}"
 
 if [ -n "$current" ]; then
@@ -21,9 +21,9 @@ if [ -n "$current" ]; then
     esac
     case "$current" in
         *"-g$lock"* | *"-g$(echo "$lock" | cut -c1-7)"*) ;;
-        *) echo "  maybe stale: built from a fork commit other than app/ghostty.lock" ;;
+        *) echo "  maybe stale: built from a Ghostty commit other than app/ghostty.lock" ;;
     esac
-    newer=$(find app -newer "$bin" -type f \( -name '*.swift' -o -name ghostty.lock -o -name AppIcon.icns \) | head -n 1)
+    newer=$(find app -newer "$bin" -type f \( -name '*.swift' -o -name '*.patch' -o -name ghostty.lock -o -name Package.swift -o -name Package.resolved -o -name AppIcon.icns \) | head -n 1)
     [ -n "$newer" ] && echo "  STALE: $newer changed after this build (run 'make app')"
 fi
 

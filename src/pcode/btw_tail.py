@@ -1,4 +1,4 @@
-"""The /btw thread in Ghostty Smooth's drawer: `python -m pcode.btw_tail HOST THREAD`.
+"""The /btw thread in Pcode.app's drawer: `python -m pcode.btw_tail HOST THREAD`.
 
 The terminal app runs this in the drawer's own terminal (`pcode.drawer`), on the
 session host's interpreter. It watches the host's side questions as an

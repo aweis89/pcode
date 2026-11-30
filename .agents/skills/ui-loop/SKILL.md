@@ -1,13 +1,13 @@
 ---
 name: ui-loop
-description: See and drive the Pcode macOS app (app/macos on the Ghostty fork, including the Swift workspace) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer, docked editor or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
+description: See and drive the Pcode macOS app (app/macos on patched upstream Ghostty, including the Swift workspace) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer, docked editor or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
 ---
 
 # UI loop
 
-The Pcode app (pcode's Swift in `app/macos`, built onto the Ghostty fork
-[aweis89/ghostty-smooth](https://github.com/aweis89/ghostty-smooth) at
-`app/ghostty.lock` by `app/scripts/build.sh`) has a debug socket. Start
+The Pcode app (pcode's Swift in `app/macos`, built onto upstream Ghostty at
+`app/ghostty.lock` plus `app/ghostty/patches` by `app/scripts/build.sh`) has
+a debug socket (`app/macos/PCode/Ghostty/DebugSocket.swift`). Start
 the app with `GHOSTTY_DEBUG_SOCKET=<path>` and `scripts/gdbg.py` can then read
 and drive it:
 - **What it gives you:** every terminal's frame, grid size, focus and text, plus
@@ -31,7 +31,8 @@ look at it with `read_file`, then drive the interaction that broke.
 
 ```sh
 # From the pcode repo (any worktree). A separate bundle ID keeps the user's
-# Pcode.app untouched. Add GHOSTTY_SRC=<fork checkout> to try unmerged Zig work.
+# Pcode.app untouched. Add GHOSTTY_SRC=<checkout> to try patch work in
+# progress (make app-patches-checkout).
 APP_NAME=PcodeMytest BUNDLE_ID=com.pcode.terminal.mytest app/scripts/build.sh --out /tmp/mytest/PcodeMytest.app
 
 # Replaces whatever app was on the socket, waits for a terminal.
@@ -109,12 +110,11 @@ launch. `--json` prints the raw reply.
   workspace (`pgrep -f 'pcode.host .*--workspace /private/tmp/<yours>'`).
 - **Keys assume a US layout.** Key codes are US ANSI; characters without a key
   are inserted as text.
-- **The Ghostty build has its own traps.** A release tag on `HEAD` fails the
-  build ("tagged releases must be in vX.Y.Z format"), so commit first. A
-  one-off `xcodebuild -create-xcframework` failure (exit 70) passes on rerun.
-  Compile errors are hidden behind zig's "exit 65". To see them, run
-  `xcodebuild -target Ghostty -configuration ReleaseLocal -arch arm64 build SYMROOT=/tmp/x | grep error:`
-  in `macos/`.
+- **The Ghostty build has its own traps.** A one-off
+  `xcodebuild -create-xcframework` failure (exit 70) passes on rerun. Compile
+  errors are hidden behind zig's "exit 65"; see
+  [dev/dependencies.md](../../../dev/dependencies.md) for rerunning the failed
+  command to see them.
 - **The workspace window ignores `--command`.** With workspace mode on (the
   default), the window starts each pane's host by running `$PCODE_COMMAND`,
   and `launch` passes your environment on. Run from inside a pcode session,
@@ -134,7 +134,7 @@ launch. `--json` prints the raw reply.
 - **Synthetic ⌘V doesn't paste** (not even text): test image paste with
   `/paste-image`, which takes the same save-and-insert path.
 - **`make app-test` runs the last build's copy of the tests.** After editing
-  `app/macos/Tests`, rebuild (or rsync them into `tmp/ghostty`) first.
+  `app/macos/Tests`, rebuild (`app/scripts/build.sh --no-install`) first.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
   task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`; jobs and `/btw` need a
   real model.
