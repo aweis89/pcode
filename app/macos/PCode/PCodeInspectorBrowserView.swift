@@ -46,6 +46,8 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     @ObservedObject var tab: PCodeBrowserTab
     @Binding var sidebarCollapsed: Bool
     let trailingControls: () -> TrailingControls
+    @AppStorage("PCodeBrowserConsoleOpen") private var consoleOpen = false
+    @State private var consoleErrorsOnly = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,7 +74,14 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     .allowsHitTesting(false)
             )
 
-            if tab.errorCount > 0 {
+            if consoleOpen {
+                Divider()
+                PCodeBrowserConsoleDrawer(
+                    tab: tab,
+                    errorsOnly: $consoleErrorsOnly,
+                    close: { consoleOpen = false }
+                )
+            } else if tab.errorCount > 0 {
                 Divider()
                 consoleFooter
             }
@@ -143,6 +152,24 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                         .fill(Color.primary.opacity(0.06))
                 )
                 .layoutPriority(1)
+
+            Button {
+                // The toolbar opens the full console; the error footer opens it filtered.
+                if !consoleOpen { consoleErrorsOnly = false }
+                consoleOpen.toggle()
+            } label: {
+                Image(systemName: "terminal")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(tab.errorCount > 0 ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color.primary.opacity(consoleOpen ? 0.1 : 0))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(consoleOpen ? "Hide console" : "Show console")
+            .accessibilityLabel(consoleOpen ? "Hide console" : "Show console")
 
             trailingControls()
 
@@ -348,15 +375,26 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .allowsHitTesting(false)
     }
 
+    /// Collapsed summary while the console is hidden; clicking it opens the console on errors.
     private var consoleFooter: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.red)
-            Text("\(tab.errorCount) console / network \(tab.errorCount == 1 ? "error" : "errors")")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            Spacer()
+            Button {
+                consoleErrorsOnly = true
+                consoleOpen = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.red)
+                    Text("\(tab.errorCount) console / network \(tab.errorCount == 1 ? "error" : "errors")")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show console")
             Button("Clear") {
                 tab.clearConsole()
             }
@@ -366,6 +404,159 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
+    }
+}
+
+/// Console drawer under the page: the tab's captured console output, uncaught errors, and
+/// failed fetch/XHR requests, newest at the bottom. Text is selectable; Copy grabs what's shown.
+private struct PCodeBrowserConsoleDrawer: View {
+    @ObservedObject var tab: PCodeBrowserTab
+    @Binding var errorsOnly: Bool
+    let close: () -> Void
+    @State private var isHovering = false
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
+    private var entries: [PCodeBrowserConsoleEntry] {
+        errorsOnly ? tab.consoleEntries.filter(\.isError) : tab.consoleEntries
+    }
+
+    var body: some View {
+        let shown = entries
+        VStack(spacing: 0) {
+            header(shown)
+            Divider()
+            if shown.isEmpty {
+                Text(errorsOnly ? "No errors" : "No console messages")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                list(shown)
+            }
+        }
+        .frame(height: 180)
+    }
+
+    private func header(_ shown: [PCodeBrowserConsoleEntry]) -> some View {
+        let errorCount = tab.errorCount
+        return HStack(spacing: 8) {
+            Text("Console")
+                .font(.system(size: 11, weight: .semibold))
+            Picker("", selection: $errorsOnly) {
+                Text("All").tag(false)
+                Text(errorCount > 0 ? "Errors (\(errorCount))" : "Errors").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.mini)
+            .fixedSize()
+            Spacer()
+            headerButton("Copy", help: "Copy shown messages") {
+                let text = shown.map(Self.line).joined(separator: "\n")
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            .disabled(shown.isEmpty)
+            // One buffer backs both this view and the agent's `browser_console_logs`.
+            headerButton("Clear", help: "Clear console (the agent's view too)") { tab.clearConsole() }
+                .disabled(tab.consoleEntries.isEmpty)
+            Button(action: close) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .frame(width: 16, height: 16)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Hide console")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+    }
+
+    private func headerButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .help(help)
+    }
+
+    /// Follows new messages, except while the pointer is over the list so the user can scroll
+    /// back and read without being yanked to the bottom.
+    private func list(_ shown: [PCodeBrowserConsoleEntry]) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown) { entry in
+                        row(entry)
+                            .id(entry.id)
+                    }
+                }
+                .textSelection(.enabled)
+            }
+            .onHover { isHovering = $0 }
+            .onAppear {
+                // A lazy stack may not be laid out yet on appear.
+                DispatchQueue.main.async { scrollToEnd(proxy, shown.last?.id) }
+            }
+            .onChange(of: shown.last?.id) { last in
+                if !isHovering { scrollToEnd(proxy, last) }
+            }
+        }
+    }
+
+    private func scrollToEnd(_ proxy: ScrollViewProxy, _ last: UUID?) {
+        if let last {
+            proxy.scrollTo(last, anchor: .bottom)
+        }
+    }
+
+    private func row(_ entry: PCodeBrowserConsoleEntry) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: Self.icon(entry.level))
+                .font(.system(size: 9.5))
+                .foregroundStyle(Self.color(entry.level))
+                .frame(width: 12)
+            Text(Self.timeFormatter.string(from: entry.timestamp))
+                .foregroundStyle(.tertiary)
+            Text(entry.message)
+                .foregroundStyle(entry.isError ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
+        .background(Self.color(entry.level).opacity(entry.isError || entry.level == "warn" ? 0.07 : 0))
+    }
+
+    private static func icon(_ level: String) -> String {
+        switch level {
+        case "error": return "xmark.octagon.fill"
+        case "network": return "wifi.exclamationmark"
+        case "warn": return "exclamationmark.triangle.fill"
+        case "info": return "info.circle"
+        default: return "chevron.right"
+        }
+    }
+
+    private static func color(_ level: String) -> Color {
+        switch level {
+        case "error", "network": return .red
+        case "warn": return .orange
+        case "info": return .blue
+        default: return .secondary
+        }
+    }
+
+    private static func line(_ entry: PCodeBrowserConsoleEntry) -> String {
+        "\(timeFormatter.string(from: entry.timestamp)) [\(entry.level)] \(entry.message)"
     }
 }
 

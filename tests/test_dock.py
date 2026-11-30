@@ -9,8 +9,8 @@ import pytest
 from prompt_toolkit.data_structures import Size
 from rich.console import Console
 
-from pcode import dock, smooth_scroll
-from pcode.ui import SYNC_END, SYNC_START, TerminalOutput
+from pcode import dock
+from pcode.ui import TerminalOutput
 
 
 class FakePane:
@@ -97,8 +97,6 @@ def test_rows_written_stop_at_the_region_bottom(docked):
 def test_growing_scrolls_before_the_card_is_told(docked):
     answer(docked, 24)
     docked.pane.take()
-    glides = []
-    docked.glide = lambda rows: (glides.append(rows) or "<before>", "<after>")
     sent = []
     app = SimpleNamespace(
         layout=SimpleNamespace(container=SimpleNamespace(_measured=(0, 0, 5))),
@@ -109,8 +107,7 @@ def test_growing_scrolls_before_the_card_is_told(docked):
     docked.report_rows(app)
     # Five rows hide seven pane rows: two more scroll up from the old bottom.
     scroll = "\x1b[25;1H\n\n\x1b[1;23r\x1b[23;1H"
-    assert docked.pane.text == dock.SYNC_START + "<before>" + scroll + "<after>" + dock.SYNC_END
-    assert glides == [2]
+    assert docked.pane.text == scroll
     # The pane had scrolled by the time the card heard.
     assert sent == [(dock._apc("dock-rows;5"), docked.pane.text)]
     assert docked.pane_row == 22
@@ -235,49 +232,25 @@ def test_the_layout_budget_is_in_the_dock_rows(docked, monkeypatch):
 
 @pytest.fixture
 def transcript(docked, monkeypatch):
-    """The transcript's output, writing to the docked pane, gliding."""
-    monkeypatch.setattr("pcode.ui.monotonic", lambda: 5.0)
+    """The transcript's output, writing to the docked pane."""
     monkeypatch.setattr(dock, "_active", docked)
     app = SimpleNamespace(output=SimpleNamespace(), invalidate=lambda: None)
     out = TerminalOutput(Console(force_terminal=True, width=80), app)
     monkeypatch.setattr(out, "_screen_size", lambda: Size(rows=30, columns=80))
-    out.docked_glide = True
-    docked.glide = out._docked_room
     return out
 
 
 def test_a_rebuilt_frame_sets_the_region_again_first(docked, transcript):
     answer(docked, 10)
-    text = transcript._docked_frame(docked, "a\nb\n", [(0, 2, True)], rebuilt=True, glide=False)
+    text = transcript._docked_frame(docked, "a\nb\n", rebuilt=True)
     assert text == "\x1b[1;25r\x1b[1;1Ha\nb\n"
     assert docked.pane_row == 2
 
 
-def test_the_glide_covers_the_whole_pane_and_scrolls_in_the_region(docked, transcript):
-    answer(docked, 24)
-    text = transcript._docked_frame(docked, "x\n", [(0, 1, True)], rebuilt=False, glide=True)
-    # Declared over all 30 rows, the last (under the card) hidden; the row
-    # scrolled in the 25 above the card.
-    assert text.startswith(SYNC_START + smooth_scroll.declaration(29, 80) + "x\n")
-    flags = smooth_scroll.ADVANCE_BATCH | smooth_scroll.ADVANCE_FADE
-    assert smooth_scroll.advance(1, flags=flags) in text
-    assert text.endswith(SYNC_END)
-    assert docked.pane_row == 24
-
-
-def test_making_room_for_the_card_glides_in_one_frame(docked, transcript):
-    answer(docked, 24)
-    docked.pane.take()
-    docked._rows = 5
-    docked._move_card_edge()
-    scroll = "\x1b[25;1H\n\n\x1b[1;23r\x1b[23;1H"
-    assert docked.pane.take() == (
-        SYNC_START
-        + smooth_scroll.declaration(29, 80)
-        + scroll
-        + smooth_scroll.advance(2)
-        + SYNC_END
-    )
+def test_a_frame_moves_the_pane_row_on(docked, transcript):
+    answer(docked, 20)
+    assert transcript._docked_frame(docked, "x\n", rebuilt=False) == "x\n"
+    assert docked.pane_row == 21
 
 
 def test_report_rows_uses_drawn_measurement(docked):

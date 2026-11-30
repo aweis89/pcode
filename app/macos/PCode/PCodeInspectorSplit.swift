@@ -679,7 +679,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 tabButton(.activity, count: activityRunningCount, running: activityRunningCount > 0)
                 tabButton(
                     .browser,
-                    count: browserStore.errorCount,
+                    count: 0,
                     running: browserStore.isAgentDriving || browserStore.isWaitingForHuman
                 )
             }
@@ -779,7 +779,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         case .activity:
             return running ? "Activity, \(count) running" : "Activity"
         case .browser:
-            return count > 0 ? "Browser, \(count) errors" : "Browser"
+            return running ? "Browser, active" : "Browser"
         }
     }
 

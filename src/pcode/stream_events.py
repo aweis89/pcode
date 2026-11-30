@@ -47,6 +47,7 @@ from pcode.background_delegation import (
 )
 from pcode.cache_warnings import CacheBustEvent
 from pcode.delegation import ChildActivity, ChildOutput
+from pcode.diagnostics import strip_controls
 from pcode.edit_preview import StreamingEditPreview
 from pcode.filesystem import FileChangeEvent
 from pcode.inspection import capture
@@ -59,6 +60,7 @@ from pcode.runtime import (
     Message,
     PlanUpdated,
     RunStatus,
+    RunWarning,
     TextDelta,
     Thinking,
     ThinkingDelta,
@@ -92,6 +94,40 @@ from pcode.worker_channel import WorkerUpdate
 
 if TYPE_CHECKING:
     from pcode.live import AgentRuntime
+
+
+def filtered_notice(messages: list) -> RunWarning | None:
+    """Say so when the provider's content filter ended the run's last reply.
+
+    A filtered reply with no text fails the run (`ContentFilterError`), but one
+    with partial text becomes the output and the turn completes normally: on
+    screen it is a reply that stops mid-word, which reads as a rendering bug.
+    """
+    # Not only the last reply: one that also called tools lets the run carry
+    # on, but its text still stops mid-word on screen.
+    response = next(
+        (
+            m
+            for m in reversed(messages)
+            if isinstance(m, ModelResponse) and m.finish_reason == "content_filter"
+        ),
+        None,
+    )
+    if response is None:
+        return None
+    details = response.provider_details or {}
+    text = "The provider's content filter cut this reply off."
+    # The provider's own words, which pcode prints: no terminal controls.
+    reason = strip_controls(str(details.get("refusal") or "")).strip()
+    category = strip_controls(str(details.get("refusal_category") or "")).strip()
+    if reason or category:
+        text += "\n" + (f"{category}: " if category else "") + (reason or "no reason given")
+    # The cut-off reply stays in history, so the same prompt again usually
+    # meets the same refusal.
+    return RunWarning(
+        text + "\nRephrase rather than resend, branch from before this turn with /tree,"
+        " or switch model."
+    )
 
 
 class EventTranslator:
@@ -597,6 +633,8 @@ class EventTranslator:
         result = event.result
         if result.output and not self.emitted_text:
             yield Message(str(result.output))
+        if (notice := filtered_notice(result.new_messages())) is not None:
+            yield notice
         # Full successful history. The outer persistence wrapper also
         # recovers settled tool-boundary snapshots after failures.
         self.context.history = result.all_messages()

@@ -1,0 +1,780 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Mon, 30 Nov 2026 15:05:35 -0700
+Subject: [PATCH 4/5] pcode: route upstream Swift through PCodeHooks
+
+Pcode.app's Swift (workspace window, docked terminals, popups, pickers)
+is built into the app from the pcode repo, along with PCodeHooks, the
+protocol these call sites use. Each call site defers to pcode where it
+needs to: app lifecycle and menus, window restoration, close and reset
+from an overlay or picker, surface focus, mouse and key handling, file
+links, pcode_event dispatch, the config override file, and the debug
+socket's start and stop.
+---
+ macos/Sources/App/AppDelegate.swift           | 85 +++++++++++++++++--
+ macos/Sources/App/MainMenu.xib                |  7 ++
+ .../Secure Input/SecureInputOverlay.swift     |  5 +-
+ .../Terminal/BaseTerminalController.swift     | 10 ++-
+ .../Sources/Features/Terminal/ErrorView.swift |  2 +-
+ .../Terminal/TerminalRestorable.swift         |  6 ++
+ macos/Sources/Ghostty/Ghostty.App.swift       | 71 +++++++++++++++-
+ macos/Sources/Ghostty/Ghostty.Config.swift    | 36 ++++++++
+ .../Ghostty/Surface View/InspectorView.swift  |  5 +-
+ .../Surface View/SurfaceScrollView.swift      | 12 +++
+ .../Ghostty/Surface View/SurfaceView.swift    | 14 ++-
+ .../Surface View/SurfaceView_AppKit.swift     | 34 +++++++-
+ macos/Sources/Helpers/UntrustedURLAlert.swift |  2 +-
+ 13 files changed, 264 insertions(+), 25 deletions(-)
+
+diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
+index 2ea098a51..3c66a7f3a 100644
+--- a/macos/Sources/App/AppDelegate.swift
++++ b/macos/Sources/App/AppDelegate.swift
+@@ -35,6 +35,7 @@ class AppDelegate: NSObject,
+     @IBOutlet private var menuAbout: NSMenuItem?
+     @IBOutlet private var menuServices: NSMenu?
+     @IBOutlet private var menuCheckForUpdates: NSMenuItem?
++    @IBOutlet private var menuRestartPcode: NSMenuItem?
+     @IBOutlet private var menuOpenConfig: NSMenuItem?
+     @IBOutlet private var menuReloadConfig: NSMenuItem?
+     @IBOutlet private var menuSecureInput: NSMenuItem?
+@@ -238,6 +239,9 @@ class AppDelegate: NSObject,
+         // Store our start time
+         applicationLaunchTime = ProcessInfo.processInfo.systemUptime
+ 
++        // A socket for scripts to inspect and drive the app, if one is asked for.
++        DebugSocket.startIfRequested()
++
+         // Check if secure input was enabled when we last quit.
+         if UserDefaults.ghostty.bool(forKey: "SecureInput") != SecureInput.shared.enabled {
+             toggleSecureInput(self)
+@@ -345,6 +349,13 @@ class AppDelegate: NSObject,
+ 
+         // Setup our menu
+         setupMenuImages()
++        // Restart Pcode moves the workspace window's sessions; there is none
++        // without it.
++        menuRestartPcode?.isHidden = !PCodeHooks.shared.replacesTerminalWindows
++        if let mainMenu = NSApp.mainMenu {
++            PCodeHooks.shared.configureMainMenu(mainMenu)
++            syncMenuShortcuts(ghostty.config)
++        }
+ 
+         // Setup signal handlers
+         setupSignals()
+@@ -390,7 +401,10 @@ class AppDelegate: NSObject,
+             // is possible to have other windows in a few scenarios:
+             //   - if we're opening a URL since `application(_:openFile:)` is called before this.
+             //   - if we're restoring from persisted state
+-            if TerminalController.all.isEmpty && derivedConfig.initialWindow {
++            // pcode's workspace window replaces Ghostty's terminal windows.
++            if PCodeHooks.shared.replacesTerminalWindows {
++                PCodeHooks.shared.showWorkspace(ghostty)
++            } else if TerminalController.all.isEmpty && derivedConfig.initialWindow {
+                 undoManager.disableUndoRegistration()
+                 _ = TerminalController.newWindow(ghostty)
+                 undoManager.enableUndoRegistration()
+@@ -403,6 +417,9 @@ class AppDelegate: NSObject,
+     }
+ 
+     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
++        // Restart Pcode was confirmed already, and relaunches the app.
++        if PCodeHooks.shared.terminatesImmediately { return .terminateNow }
++
+         let windows = NSApplication.shared.windows
+         if windows.isEmpty { return .terminateNow }
+ 
+@@ -437,6 +454,9 @@ class AppDelegate: NSObject,
+     }
+ 
+     func applicationWillTerminate(_ notification: Notification) {
++        // Don't leave a socket file for clients to find with nothing behind it.
++        DebugSocket.stop()
++
+         // We have no notifications we want to persist after death,
+         // so remove them all now. In the future we may want to be
+         // more selective and only remove surface-targeted notifications.
+@@ -485,6 +505,10 @@ class AppDelegate: NSObject,
+         }
+ 
+         // No visible windows, open a new one.
++        if PCodeHooks.shared.replacesTerminalWindows {
++            PCodeHooks.shared.showWorkspace(ghostty)
++            return false
++        }
+         _ = TerminalController.newWindow(ghostty)
+         return false
+     }
+@@ -540,7 +564,7 @@ class AppDelegate: NSObject,
+                 Self.logger.warning("refusing to execute file with control characters path=\(filename.debugDescription, privacy: .public)")
+                 let alert = NSAlert()
+                 alert.messageText = "Cannot Execute File"
+-                alert.informativeText = "This file's path contains hidden control characters, which could make Ghostty run a different command than the one shown."
++                alert.informativeText = "This file's path contains hidden control characters, which could make \(PCodeHooks.shared.appDisplayName) run a different command than the one shown."
+                 alert.addButton(withTitle: "OK")
+                 alert.alertStyle = .warning
+                 alert.runModal()
+@@ -569,7 +593,7 @@ class AppDelegate: NSObject,
+             // may want to show this as a sheet on the focused window (especially if we're
+             // opening a tab). I'm not sure.
+             let alert = NSAlert()
+-            alert.messageText = "Allow Ghostty to execute \"\(filename)\"?"
++            alert.messageText = "Allow \(PCodeHooks.shared.appDisplayName) to execute \"\(filename)\"?"
+             alert.addButton(withTitle: "Allow")
+             alert.addButton(withTitle: "Cancel")
+             alert.alertStyle = .warning
+@@ -798,10 +822,18 @@ class AppDelegate: NSObject,
+     @objc private func ghosttyNewWindow(_ notification: Notification) {
+         let configAny = notification.userInfo?[Ghostty.Notification.NewSurfaceConfigKey]
+         let config = configAny as? Ghostty.SurfaceConfiguration
++        if PCodeHooks.shared.replacesTerminalWindows {
++            PCodeHooks.shared.newSession(ghostty)
++            return
++        }
+         _ = TerminalController.newWindow(ghostty, withBaseConfig: config)
+     }
+ 
+     @objc private func ghosttyNewTab(_ notification: Notification) {
++        if PCodeHooks.shared.replacesTerminalWindows {
++            PCodeHooks.shared.newSession(ghostty)
++            return
++        }
+         guard let surfaceView = notification.object as? Ghostty.SurfaceView else { return }
+         guard let window = surfaceView.window else { return }
+ 
+@@ -912,7 +944,9 @@ class AppDelegate: NSObject,
+             GlobalEventTap.shared.disable()
+         }
+ 
+-        updateAppIcon(from: config)
++        // pcode: no updateAppIcon(from:). A `macos-icon` in a shared Ghostty
++        // config would paint Ghostty's icon over Pcode's, writing into the
++        // bundle and breaking its signature.
+     }
+ 
+     /// Temporarily override the configured application appearance for this session.
+@@ -1029,6 +1063,7 @@ class AppDelegate: NSObject,
+     // MARK: - IB Actions
+ 
+     @IBAction func openConfig(_ sender: Any?) {
++        if PCodeHooks.shared.showSettings() { return }
+         ghostty.openConfig()
+     }
+ 
+@@ -1037,15 +1072,40 @@ class AppDelegate: NSObject,
+     }
+ 
+     @IBAction func checkForUpdates(_ sender: Any?) {
+-        updateController.checkForUpdates()
++        // pcode: Sparkle's feeds are upstream Ghostty's, so "updating" would
++        // replace Pcode.app with stock Ghostty. Homebrew owns updates instead.
++        let alert = NSAlert()
++        alert.messageText = "Update with Homebrew"
++        alert.informativeText = "Run this in a terminal:\n\nbrew upgrade --cask aweis89/tap/pcode"
++        alert.addButton(withTitle: "Copy Command")
++        alert.addButton(withTitle: "OK")
++        if alert.runModal() == .alertFirstButtonReturn {
++            NSPasteboard.general.clearContents()
++            NSPasteboard.general.setString("brew upgrade --cask aweis89/tap/pcode", forType: .string)
++        }
+         // UpdateSimulator.happyPath.simulate(with: updateViewModel)
+     }
+ 
++    /// Move the workspace's sessions into background hosts and start the
++    /// newest build, which reopens them.
++    @IBAction func restartPcode(_ sender: Any?) {
++        guard PCodeHooks.shared.replacesTerminalWindows else { return }
++        PCodeHooks.shared.restart()
++    }
++
+     @IBAction func newWindow(_ sender: Any?) {
++        if PCodeHooks.shared.replacesTerminalWindows {
++            PCodeHooks.shared.newWindow(ghostty)
++            return
++        }
+         _ = TerminalController.newWindow(ghostty)
+     }
+ 
+     @IBAction func newTab(_ sender: Any?) {
++        if PCodeHooks.shared.replacesTerminalWindows {
++            PCodeHooks.shared.newSession(ghostty)
++            return
++        }
+         _ = TerminalController.newTab(
+             ghostty,
+             from: TerminalController.preferredParent?.window
+@@ -1058,10 +1118,12 @@ class AppDelegate: NSObject,
+     }
+ 
+     @IBAction func showAbout(_ sender: Any?) {
++        if PCodeHooks.shared.showAbout() { return }
+         AboutController.shared.show()
+     }
+ 
+     @IBAction func showHelp(_ sender: Any) {
++        if PCodeHooks.shared.showHelp() { return }
+         guard let url = URL(string: "https://ghostty.org/docs") else { return }
+         NSWorkspace.shared.open(url)
+     }
+@@ -1185,6 +1247,7 @@ extension AppDelegate {
+         dockMenu.removeAllItems()
+         dockMenu.addItem(newWindow)
+         dockMenu.addItem(newTab)
++        PCodeHooks.shared.configureDockMenu(dockMenu)
+     }
+ 
+     /// Setup all the images for our menu items.
+@@ -1193,6 +1256,7 @@ extension AppDelegate {
+         // modify this stuff as code.
+         self.menuAbout?.setImageIfDesired(systemSymbolName: "info.circle")
+         self.menuCheckForUpdates?.setImageIfDesired(systemSymbolName: "square.and.arrow.down")
++        self.menuRestartPcode?.setImageIfDesired(systemSymbolName: "arrow.clockwise")
+         self.menuOpenConfig?.setImageIfDesired(systemSymbolName: "gear")
+         self.menuReloadConfig?.setImageIfDesired(systemSymbolName: "arrow.trianglehead.2.clockwise.rotate.90")
+         self.menuSecureInput?.setImageIfDesired(systemSymbolName: "lock.display")
+@@ -1304,6 +1368,7 @@ extension AppDelegate {
+     }
+ 
+     @MainActor private func syncMenuShortcut(_ config: Ghostty.Config, action: String, menuItem: NSMenuItem?) {
++        guard let menuItem, menuItem.menu != nil else { return }
+         menuShortcutManager.syncMenuShortcut(config, action: action, menuItem: menuItem)
+     }
+ 
+@@ -1348,7 +1413,7 @@ extension AppDelegate {
+                 let alert = NSAlert()
+                 alert.messageText = "Failed to Set Default Terminal"
+                 alert.informativeText = """
+-                Ghostty could not be set as the default terminal application.
++                \(PCodeHooks.shared.appDisplayName) could not be set as the default terminal application.
+ 
+                 Error: \(error.localizedDescription)
+                 """
+@@ -1365,8 +1430,12 @@ extension AppDelegate: NSMenuItemValidation {
+     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+         switch item.action {
+         case #selector(setAsDefaultTerminal(_:)):
++            if PCodeHooks.shared.replacesTerminalWindows { return false }
+             return NSWorkspace.shared.defaultTerminal != Bundle.main.bundleURL
+ 
++        case #selector(restartPcode(_:)):
++            return PCodeHooks.shared.replacesTerminalWindows
++
+         case #selector(floatOnTop(_:)),
+             #selector(useAsDefault(_:)):
+             // Float on top items only active if the key window is a primary
+@@ -1410,7 +1479,7 @@ extension AppDelegate {
+         if controllersNeedConfirmation.count == 1 {
+             Task {
+                 let response = await controllersNeedConfirmation[0].confirmCloseAsync(
+-                    messageText: "Quit Ghostty?",
++                    messageText: "Quit \(PCodeHooks.shared.appDisplayName)?",
+                     informativeText: "The terminal still has a running process. If you quit, the process will be killed.",
+                     confirmButtonTitle: "Terminate",
+                 )
+@@ -1444,7 +1513,7 @@ extension AppDelegate {
+         Task {
+             for controller in controllers {
+                 let response = await controller.confirmCloseAsync(
+-                    messageText: "Quit Ghostty?",
++                    messageText: "Quit \(PCodeHooks.shared.appDisplayName)?",
+                     informativeText: "The terminal still has a running process. If you quit, the process will be killed.",
+                     confirmButtonTitle: "Terminate",
+                 )
+diff --git a/macos/Sources/App/MainMenu.xib b/macos/Sources/App/MainMenu.xib
+index aab8f1f09..f27e2251d 100644
+--- a/macos/Sources/App/MainMenu.xib
++++ b/macos/Sources/App/MainMenu.xib
+@@ -50,6 +50,7 @@
+                 <outlet property="menuReadonly" destination="xpe-ia-Yjw" id="MMT-Sl-AfD"/>
+                 <outlet property="menuRedo" destination="EX8-lB-4s7" id="wON-2J-yT1"/>
+                 <outlet property="menuReloadConfig" destination="KKH-XX-5py" id="Wvp-7J-wqX"/>
++                <outlet property="menuRestartPcode" destination="pRs-tP-cDe" id="pRs-oU-tLt"/>
+                 <outlet property="menuResetFontSize" destination="Jah-MY-aLX" id="ger-qM-wrm"/>
+                 <outlet property="menuReturnToDefaultSize" destination="Gbx-Vi-OGC" id="po9-qC-Iz6"/>
+                 <outlet property="menuScrollToSelection" destination="1rN-4k-Dz3" id="aRr-aT-oe3"/>
+@@ -93,6 +94,12 @@
+                                     <action selector="checkForUpdates:" target="bbz-4X-AYv" id="z2n-lC-48f"/>
+                                 </connections>
+                             </menuItem>
++                            <menuItem title="Restart Pcode…" id="pRs-tP-cDe">
++                                <modifierMask key="keyEquivalentModifierMask"/>
++                                <connections>
++                                    <action selector="restartPcode:" target="bbz-4X-AYv" id="pRs-aC-tNn"/>
++                                </connections>
++                            </menuItem>
+                             <menuItem isSeparatorItem="YES" id="VOq-y0-SEH"/>
+                             <menuItem title="Preferences…" keyEquivalent="," id="BOF-NM-1cW">
+                                 <connections>
+diff --git a/macos/Sources/Features/Secure Input/SecureInputOverlay.swift b/macos/Sources/Features/Secure Input/SecureInputOverlay.swift
+index 3dbdcd64b..e657e1d20 100644
+--- a/macos/Sources/Features/Secure Input/SecureInputOverlay.swift	
++++ b/macos/Sources/Features/Secure Input/SecureInputOverlay.swift	
+@@ -55,11 +55,12 @@ struct SecureInputOverlay: View {
+                     }
+                     .backport.pointerStyle(.link)
+                     .popover(isPresented: $isPopover, arrowEdge: .bottom) {
++                        let appName = PCodeHooks.shared.appDisplayName
+                         Text("""
+                         Secure Input is active. Secure Input is a macOS security feature that
+                         prevents applications from reading keyboard events. This is enabled
+-                        automatically whenever Ghostty detects a password prompt in the terminal,
+-                        or at all times if `Ghostty > Secure Keyboard Entry` is active.
++                        automatically whenever \(appName) detects a password prompt in the terminal,
++                        or at all times if `\(appName) > Secure Keyboard Entry` is active.
+                         """)
+                         .padding(.all)
+                     }
+diff --git a/macos/Sources/Features/Terminal/BaseTerminalController.swift b/macos/Sources/Features/Terminal/BaseTerminalController.swift
+index 79ca5b6e0..bb94a615b 100644
+--- a/macos/Sources/Features/Terminal/BaseTerminalController.swift
++++ b/macos/Sources/Features/Terminal/BaseTerminalController.swift
+@@ -1308,7 +1308,11 @@ class BaseTerminalController: NSWindowController,
+     // MARK: First Responder
+ 
+     @IBAction func close(_ sender: Any) {
+-        guard let surface = focusedSurface?.surface else { return }
++        // A native pcode picker with the keyboard closes, not pcode's terminal under it.
++        if PCodeHooks.shared.cancelKeyboardPicker(in: window) { return }
++        // A pcode overlay with the keyboard closes itself (its owner observes
++        // the close), not the terminal it stands for as the focused surface.
++        guard let surface = (PCodeHooks.shared.keyboardOverlay(in: window) ?? focusedSurface)?.surface else { return }
+         ghostty.requestClose(surface: surface)
+     }
+ 
+@@ -1470,7 +1474,9 @@ class BaseTerminalController: NSWindowController,
+     }
+ 
+     @objc func resetTerminal(_ sender: Any) {
+-        guard let surface = focusedSurface?.surface else { return }
++        // As `close`: never reset pcode's terminal from inside its overlay or picker.
++        guard !PCodeHooks.shared.hasKeyboardPicker(in: window) else { return }
++        guard let surface = (PCodeHooks.shared.keyboardOverlay(in: window) ?? focusedSurface)?.surface else { return }
+         ghostty.resetTerminal(surface: surface)
+     }
+ 
+diff --git a/macos/Sources/Features/Terminal/ErrorView.swift b/macos/Sources/Features/Terminal/ErrorView.swift
+index 31078ac04..b0379d282 100644
+--- a/macos/Sources/Features/Terminal/ErrorView.swift
++++ b/macos/Sources/Features/Terminal/ErrorView.swift
+@@ -10,7 +10,7 @@ struct ErrorView: View {
+ 
+             VStack(alignment: .leading) {
+                 Text("Oh, no. 😭").font(.title)
+-                Text("Something went fatally wrong.\nCheck the logs and restart Ghostty.")
++                Text("Something went fatally wrong.\nCheck the logs and restart \(PCodeHooks.shared.appDisplayName).")
+             }
+         }
+         .padding()
+diff --git a/macos/Sources/Features/Terminal/TerminalRestorable.swift b/macos/Sources/Features/Terminal/TerminalRestorable.swift
+index c93ea75b6..34f6a7c2f 100644
+--- a/macos/Sources/Features/Terminal/TerminalRestorable.swift
++++ b/macos/Sources/Features/Terminal/TerminalRestorable.swift
+@@ -139,6 +139,12 @@ class TerminalWindowRestoration: NSObject, NSWindowRestoration {
+         // no matter what. Note its safe to use "ghostty.config" directly here
+         // because window restoration is only ever invoked on app start so we
+         // don't have to deal with config reloads.
++        // pcode's workspace window reopens its own sessions instead.
++        if PCodeHooks.shared.replacesTerminalWindows {
++            completionHandler(nil, nil)
++            return
++        }
++
+         if appDelegate.ghostty.config.windowSaveState == "never" {
+             AppDelegate.logger.warning("skip restoration: window-save-state=never")
+             completionHandler(nil, nil)
+diff --git a/macos/Sources/Ghostty/Ghostty.App.swift b/macos/Sources/Ghostty/Ghostty.App.swift
+index 0cf2c1f35..d06a2a873 100644
+--- a/macos/Sources/Ghostty/Ghostty.App.swift
++++ b/macos/Sources/Ghostty/Ghostty.App.swift
+@@ -122,6 +122,7 @@ extension Ghostty {
+         }
+ 
+         private static func openConfig(_ app: ghostty_app_t) {
++            if PCodeHooks.shared.showSettings() { return }
+             guard let app_ud = ghostty_app_userdata(app) else { return }
+             let app = Unmanaged<App>.fromOpaque(app_ud).takeUnretainedValue()
+             app.openConfig()
+@@ -569,7 +570,36 @@ extension Ghostty {
+ 
+         // MARK: Actions (macOS)
+ 
++        /// SPIKE: actions about the window's layout (splits, tabs, the window),
++        /// which a pcode overlay (its dock, a popup) cannot carry out itself.
++        private static func isPaneAction(_ tag: ghostty_action_tag_e) -> Bool {
++            switch tag {
++            case GHOSTTY_ACTION_NEW_SPLIT, GHOSTTY_ACTION_GOTO_SPLIT, GHOSTTY_ACTION_RESIZE_SPLIT,
++                 GHOSTTY_ACTION_EQUALIZE_SPLITS, GHOSTTY_ACTION_TOGGLE_SPLIT_ZOOM,
++                 GHOSTTY_ACTION_NEW_TAB, GHOSTTY_ACTION_GOTO_TAB, GHOSTTY_ACTION_MOVE_TAB,
++                 GHOSTTY_ACTION_CLOSE_TAB, GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
++                 GHOSTTY_ACTION_TOGGLE_TAB_OVERVIEW, GHOSTTY_ACTION_NEW_WINDOW,
++                 GHOSTTY_ACTION_CLOSE_WINDOW, GHOSTTY_ACTION_TOGGLE_FULLSCREEN,
++                 GHOSTTY_ACTION_TOGGLE_MAXIMIZE, GHOSTTY_ACTION_FLOAT_WINDOW,
++                 GHOSTTY_ACTION_TOGGLE_COMMAND_PALETTE, GHOSTTY_ACTION_INSPECTOR:
++                return true
++            default:
++                return false
++            }
++        }
++
+         static func action(_ app: ghostty_app_t, target: ghostty_target_s, action: ghostty_action_s) -> Bool {
++            // SPIKE: a keybinding pressed in a pcode overlay (the docked editor,
++            // a popup) acts on the pane it belongs to: the overlay is not in the
++            // window's split tree, so a split of it would go nowhere.
++            var target = target
++            if target.tag == GHOSTTY_TARGET_SURFACE, isPaneAction(action.tag),
++               let surface = target.target.surface,
++               let view = surfaceView(from: surface),
++               let pane = PCodeHooks.shared.pane(forOverlay: view)?.surface {
++                target.target.surface = pane
++            }
++
+             // Make sure it a target we understand so all our action handlers can assert
+             switch target.tag {
+             case GHOSTTY_TARGET_APP, GHOSTTY_TARGET_SURFACE:
+@@ -651,6 +681,9 @@ extension Ghostty {
+             case GHOSTTY_ACTION_PWD:
+                 pwdChanged(app, target: target, v: action.action.pwd)
+ 
++            case GHOSTTY_ACTION_PCODE_EVENT:
++                pcodeEvent(target: target, v: action.action.pcode_event)
++
+             case GHOSTTY_ACTION_OPEN_CONFIG:
+                 openConfig(app)
+ 
+@@ -733,7 +766,7 @@ extension Ghostty {
+                 checkForUpdates(app)
+ 
+             case GHOSTTY_ACTION_OPEN_URL:
+-                return openURL(action.action.open_url)
++                return openURL(action.action.open_url, target: target)
+ 
+             case GHOSTTY_ACTION_UNDO:
+                 return undo(app, target: target)
+@@ -795,10 +828,21 @@ extension Ghostty {
+         }
+ 
+         private static func openURL(
+-            _ v: ghostty_action_open_url_s
++            _ v: ghostty_action_open_url_s,
++            target: ghostty_target_s? = nil
+         ) -> Bool {
+             let action = Ghostty.Action.OpenURL(c: v)
+ 
++            // A local file clicked in a surface may open in pcode's own viewer.
++            // Only a file URL reaches the hook, so no target is launched from here.
++            if let target, target.tag == GHOSTTY_TARGET_SURFACE,
++               let surface = target.target.surface,
++               let view = surfaceView(from: surface),
++               let fileURL = localFileURL(action),
++               PCodeHooks.shared.openLocalFile(fileURL, from: view) {
++                return true
++            }
++
+             // OSC 8 targets are producer-controlled terminal output. Keep them
+             // out of the unrestricted generic opener so unsafe local files and
+             // deceptive targets cannot reach Launch Services directly.
+@@ -855,6 +899,19 @@ extension Ghostty {
+             return true
+         }
+ 
++        /// The `file:` URL an open-URL action points at, or nil for anything else.
++        private static func localFileURL(_ action: Ghostty.Action.OpenURL) -> URL? {
++            if let candidate = URL(string: action.url), let scheme = candidate.scheme {
++                return scheme.lowercased() == "file" && candidate.isFileURL ? candidate : nil
++            }
++            // Matched link text without a scheme is a path, which the core resolves
++            // against the surface's directory when it can. One still relative was
++            // not resolved and would resolve against the app's own directory.
++            guard action.kind != .osc8, !action.url.isEmpty else { return nil }
++            let path = NSString(string: action.url).standardizingPath
++            return path.hasPrefix("/") ? URL(filePath: path) : nil
++        }
++
+         private static func openUntrustedURL(_ value: String) -> Bool {
+             let target = UntrustedURL(value)
+             switch target.decision {
+@@ -1938,6 +1995,16 @@ extension Ghostty {
+             }
+         }
+ 
++        /// A pcode drawer or popup command for a surface (`Features/PCode`).
++        private static func pcodeEvent(target: ghostty_target_s, v: ghostty_action_pcode_event_s) {
++            guard target.tag == GHOSTTY_TARGET_SURFACE,
++                  let surface = target.target.surface,
++                  let surfaceView = self.surfaceView(from: surface),
++                  // Copied now: the string is only valid during this call.
++                  let text = String(cString: v.payload, encoding: .utf8) else { return }
++            PCodeHooks.shared.handleEvent(text, from: surfaceView)
++        }
++
+         private static func pwdChanged(
+             _ app: ghostty_app_t,
+             target: ghostty_target_s,
+diff --git a/macos/Sources/Ghostty/Ghostty.Config.swift b/macos/Sources/Ghostty/Ghostty.Config.swift
+index fb7325d44..cccbb679d 100644
+--- a/macos/Sources/Ghostty/Ghostty.Config.swift
++++ b/macos/Sources/Ghostty/Ghostty.Config.swift
+@@ -79,6 +79,10 @@ extension Ghostty {
+ 
+             ghostty_config_load_recursive_files(cfg)
+ 
++            if let overridePath = PCodeHooks.shared.configOverrideFilePath {
++                ghostty_config_load_file(cfg, overridePath)
++            }
++
+             // TODO: we'd probably do some config loading here... for now we'd
+             // have to do this synchronously. When we support config updating we can do
+             // this async and update later.
+@@ -475,6 +479,38 @@ extension Ghostty {
+             )
+         }
+ 
++        var foregroundColor: Color {
++            colorValue("foreground") ?? Color(NSColor.textColor)
++        }
++
++        /// The palette's colors at `indexes` (0...255; others are skipped), or
++        /// nil if the config can't be read.
++        func palette(_ indexes: [Int]) -> [Int: Color]? {
++            guard let config = self.config else { return nil }
++            var v: ghostty_config_palette_s = .init()
++            let key = "palette"
++            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
++            return withUnsafeBytes(of: &v.colors) { raw in
++                let colors = raw.bindMemory(to: ghostty_config_color_s.self)
++                var result: [Int: Color] = [:]
++                for index in indexes where colors.indices.contains(index) {
++                    result[index] = Self.color(colors[index])
++                }
++                return result
++            }
++        }
++
++        private func colorValue(_ key: String) -> Color? {
++            guard let config = self.config else { return nil }
++            var color: ghostty_config_color_s = .init()
++            guard ghostty_config_get(config, &color, key, UInt(key.lengthOfBytes(using: .utf8))) else { return nil }
++            return Self.color(color)
++        }
++
++        private static func color(_ color: ghostty_config_color_s) -> Color {
++            .init(red: Double(color.r) / 255, green: Double(color.g) / 255, blue: Double(color.b) / 255)
++        }
++
+         var backgroundOpacity: Double {
+             guard let config = self.config else { return 1 }
+             var v: Double = 1
+diff --git a/macos/Sources/Ghostty/Surface View/InspectorView.swift b/macos/Sources/Ghostty/Surface View/InspectorView.swift
+index e7320c782..30ac31175 100644
+--- a/macos/Sources/Ghostty/Surface View/InspectorView.swift	
++++ b/macos/Sources/Ghostty/Surface View/InspectorView.swift	
+@@ -24,7 +24,7 @@ extension Ghostty {
+ 
+             ZStack {
+                 if !surfaceView.inspectorVisible {
+-                    SurfaceWrapper(surfaceView: surfaceView, isSplit: isSplit)
++                    PCodeHooks.shared.surfaceContent(surfaceView, isSplit: isSplit)
+                 } else {
+                     SplitView(.vertical, $split, dividerColor: ghostty.config.splitDividerColor, left: {
+                         SurfaceWrapper(surfaceView: surfaceView, isSplit: isSplit)
+@@ -38,6 +38,9 @@ extension Ghostty {
+                     })
+                 }
+             }
++            // pcode's completion list and toast over the terminal, and its popup
++            // over all of it, with or without the inspector.
++            .overlay { PCodeHooks.shared.surfaceOverlay(surfaceView) }
+             .onReceive(pubInspector) { onControlInspector($0) }
+             .onChange(of: surfaceView.inspectorVisible) { inspectorVisible in
+                 // When we show the inspector, we want to focus on the inspector.
+diff --git a/macos/Sources/Ghostty/Surface View/SurfaceScrollView.swift b/macos/Sources/Ghostty/Surface View/SurfaceScrollView.swift
+index eccd0d701..074ecb6c4 100644
+--- a/macos/Sources/Ghostty/Surface View/SurfaceScrollView.swift	
++++ b/macos/Sources/Ghostty/Surface View/SurfaceScrollView.swift	
+@@ -25,6 +25,18 @@ class SurfaceScrollView: NSView {
+     /// on the same row.
+     private var lastSentRow: Int?
+ 
++    /// A pcode dock's terminal is taller than its card; the clipped-off
++    /// top must let clicks through to the transcript drawn there. This is the
++    /// outermost view, so declining here (not in the surface) keeps the scroll
++    /// view from claiming the click instead.
++    override func hitTest(_ point: NSPoint) -> NSView? {
++        let hit = super.hitTest(point)
++        guard hit != nil, let visible = PCodeHooks.shared.clickableHeight(surfaceView) else { return hit }
++        let local = convert(point, from: superview)
++        let fromBottom = isFlipped ? bounds.height - local.y : local.y
++        return fromBottom <= visible ? hit : nil
++    }
++
+     init(contentSize: CGSize, surfaceView: Ghostty.SurfaceView) {
+         self.surfaceView = surfaceView
+         // The scroll view is our outermost view that controls all our scrollbar
+diff --git a/macos/Sources/Ghostty/Surface View/SurfaceView.swift b/macos/Sources/Ghostty/Surface View/SurfaceView.swift
+index e1fab0a3a..7697e3aa9 100644
+--- a/macos/Sources/Ghostty/Surface View/SurfaceView.swift	
++++ b/macos/Sources/Ghostty/Surface View/SurfaceView.swift	
+@@ -42,9 +42,12 @@ extension Ghostty {
+ 
+                     SurfaceRepresentable(view: surfaceView, size: geo.size)
+                         .focused($surfaceFocus)
+-                        .focusedValue(\.ghosttySurfacePwd, surfaceView.pwd)
+-                        .focusedValue(\.ghosttySurfaceView, surfaceView)
+-                        .focusedValue(\.ghosttySurfaceCellSize, surfaceView.cellSize)
++                        // A pcode overlay (drawer viewer, popup) stands in for the
++                        // surface it is over: that one is in the window's split tree,
++                        // so the window keeps its title, directory and split actions.
++                        .focusedValue(\.ghosttySurfacePwd, PCodeHooks.shared.windowSurface(for: surfaceView).pwd)
++                        .focusedValue(\.ghosttySurfaceView, PCodeHooks.shared.windowSurface(for: surfaceView))
++                        .focusedValue(\.ghosttySurfaceCellSize, PCodeHooks.shared.windowSurface(for: surfaceView).cellSize)
+                         .onReceive(pubBecomeKey) { notification in
+                             guard let window = notification.object as? NSWindow else { return }
+                             guard let surfaceWindow = surfaceView.window else { return }
+@@ -63,7 +66,10 @@ extension Ghostty {
+                         SurfaceResizeOverlay(
+                             geoSize: geo.size,
+                             size: surfaceSize,
+-                            overlay: ghostty.config.resizeOverlay,
++                            // A pcode dock changing height resizes its pane (and
++                            // the dock) all the time: no size pill for that.
++                            overlay: PCodeHooks.shared.suppressesResizeOverlay(surfaceView)
++                                ? .never : ghostty.config.resizeOverlay,
+                             position: ghostty.config.resizeOverlayPosition,
+                             duration: ghostty.config.resizeOverlayDuration,
+                             focusInstant: surfaceView.focusInstant)
+diff --git a/macos/Sources/Ghostty/Surface View/SurfaceView_AppKit.swift b/macos/Sources/Ghostty/Surface View/SurfaceView_AppKit.swift
+index ac095a560..1bae5d230 100644
+--- a/macos/Sources/Ghostty/Surface View/SurfaceView_AppKit.swift	
++++ b/macos/Sources/Ghostty/Surface View/SurfaceView_AppKit.swift	
+@@ -437,6 +437,14 @@ extension Ghostty {
+             progressReportTimer?.invalidate()
+         }
+ 
++        /// Free the core surface now rather than at deinit: its process is hung
++        /// up and its pty closed even while something still holds this view,
++        /// which is inert afterwards. Only for surfaces no window controller
++        /// owns (pcode overlays).
++        func freeSurface() {
++            surfaceModel = nil
++        }
++
+         override func endSearch() {
+             Ghostty.moveFocus(to: self)
+             super.endSearch()
+@@ -710,7 +718,10 @@ extension Ghostty {
+ 
+             // If our window/app is already focused, then this click is only
+             // being used to transfer split focus.
++            // Not under a shown pcode dock, which takes the keyboard back
++            // after every click: the transcript would never get a click through.
+             suppressLeftMouseUntilRelease = NSApp.isActive && window.isKeyWindow
++                && !PCodeHooks.shared.clicksThroughOnFocus(self)
+ 
+             // Make ourselves the first responder
+             window.makeFirstResponder(self)
+@@ -845,7 +856,11 @@ extension Ghostty {
+ 
+         override func becomeFirstResponder() -> Bool {
+             let result = super.becomeFirstResponder()
+-            if result { focusDidChange(true) }
++            if result {
++                focusDidChange(true)
++                // An open pcode popup over this surface takes the keyboard back.
++                PCodeHooks.shared.didBecomeFirstResponder(self)
++            }
+             return result
+         }
+ 
+@@ -928,6 +943,8 @@ extension Ghostty {
+         }
+ 
+         override func mouseUp(with event: NSEvent) {
++            // pcode: after the release (and its selection) is handled.
++            defer { PCodeHooks.shared.didMouseUp(self) }
+             // If this mouse-up corresponds to a focus-only click transfer,
+             // suppress it so we don't emit a release without a press.
+             if suppressLeftMouseUntilRelease {
+@@ -1004,7 +1021,8 @@ extension Ghostty {
+             let pos = self.convert(event.locationInWindow, from: nil)
+             mouseLocationInSurface = pos
+ 
+-            guard let surfaceModel else { return }
++            // An unseen pcode popup: no cursor shape or mouse report from it.
++            guard let surfaceModel, !PCodeHooks.shared.ignoresMouse(self) else { return }
+ 
+             // On mouse enter we need to reset our cursor position. This is
+             // super important because we set it to -1/-1 on mouseExit and
+@@ -1043,7 +1061,7 @@ extension Ghostty {
+             let pos = self.convert(event.locationInWindow, from: nil)
+             mouseLocationInSurface = pos
+ 
+-            guard let surfaceModel else { return }
++            guard let surfaceModel, !PCodeHooks.shared.ignoresMouse(self) else { return }
+ 
+             // Convert window position to view position. Note (0, 0) is bottom left.
+             let mouseEvent = Ghostty.Input.MousePosEvent(
+@@ -1059,7 +1077,8 @@ extension Ghostty {
+                !controller.commandPaletteIsShowing,
+                window.isKeyWindow &&
+                     !self.focused &&
+-                    controller.focusFollowsMouse {
++                    controller.focusFollowsMouse &&
++                    PCodeHooks.shared.allowsMouseFocus(self) {
+                 Ghostty.moveFocus(to: self)
+             }
+         }
+@@ -1120,6 +1139,7 @@ extension Ghostty {
+         }
+ 
+         override func keyDown(with event: NSEvent) {
++            PCodeHooks.shared.willKeyDown(self, event)
+             guard let surface = self.surface else {
+                 self.interpretKeyEvents([event])
+                 return
+@@ -1652,6 +1672,7 @@ extension Ghostty {
+             item.setImageIfDesired(systemSymbolName: "pencil.line")
+             item = menu.addItem(withTitle: "Change Terminal Title...", action: #selector(changeTitle(_:)), keyEquivalent: "")
+ 
++            PCodeHooks.shared.configureSurfaceContextMenu(menu)
+             return menu
+         }
+ 
+@@ -1896,6 +1917,7 @@ extension Ghostty {
+             case uuid
+             case title
+             case isUserSetTitle
++            case pcodeSession
+         }
+ 
+         required convenience init(from decoder: Decoder) throws {
+@@ -1912,6 +1934,9 @@ extension Ghostty {
+             config.workingDirectory = try container.decode(String?.self, forKey: .pwd)
+             let savedTitle = try container.decodeIfPresent(String.self, forKey: .title)
+             let isUserSetTitle = try container.decodeIfPresent(Bool.self, forKey: .isUserSetTitle) ?? false
++            // The pcode session this terminal showed: its shell reopens it.
++            let pcodeSession = try container.decodeIfPresent(String.self, forKey: .pcodeSession)
++            config.initialInput = PCodeHooks.shared.resumeInput(session: pcodeSession)
+ 
+             self.init(app, baseConfig: config, uuid: uuid)
+ 
+@@ -1931,6 +1956,7 @@ extension Ghostty {
+             try container.encode(id.uuidString, forKey: .uuid)
+             try container.encode(title, forKey: .title)
+             try container.encode(titleFromTerminal != nil, forKey: .isUserSetTitle)
++            try container.encodeIfPresent(PCodeHooks.shared.restorableSession(self), forKey: .pcodeSession)
+         }
+     }
+ }
+diff --git a/macos/Sources/Helpers/UntrustedURLAlert.swift b/macos/Sources/Helpers/UntrustedURLAlert.swift
+index 0c93b7c40..86d2edabf 100644
+--- a/macos/Sources/Helpers/UntrustedURLAlert.swift
++++ b/macos/Sources/Helpers/UntrustedURLAlert.swift
+@@ -36,7 +36,7 @@ enum UntrustedURLAlert {
+             let alert = NSAlert()
+             alert.alertStyle = .warning
+             alert.icon = NSImage(named: NSImage.cautionName)
+-            alert.messageText = "Ghostty Blocked This Link"
++            alert.messageText = "\(PCodeHooks.shared.appDisplayName) Blocked This Link"
+             alert.informativeText = reason.message
+             alert.accessoryView = targetView(displayString)
+             alert.addButton(withTitle: "OK")

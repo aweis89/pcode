@@ -24,7 +24,7 @@ if [ -n "$version" ]; then
     pb "Set :CFBundleVersion $version"
 fi
 # Sparkle's feeds are upstream Ghostty's; keep automatic checks off for good
-# (the fork's AppDelegate.checkForUpdates points at Homebrew instead).
+# (the AppDelegate patch points checkForUpdates at Homebrew instead).
 pb "Set :SUEnableAutomaticChecks false" 2>/dev/null || pb "Add :SUEnableAutomaticChecks bool false"
 
 # Upstream's "New Ghostty Tab/Window Here" Finder services open stock Ghostty windows.

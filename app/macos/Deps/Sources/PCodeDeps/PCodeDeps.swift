@@ -1,0 +1,7 @@
+// Linking this product builds every module below into the app, where pcode's
+// Swift imports them by name. (Textual is here for its Prism resource bundle,
+// which `PCodeSyntaxHighlighter` falls back to in unbranded test builds.)
+@_exported import CodeEditLanguages
+@_exported import CodeEditSourceEditor
+@_exported import Markdown
+@_exported import Textual

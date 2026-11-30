@@ -27,6 +27,7 @@ EVENT_TYPES = (
     runtime.ToolSummary,
     runtime.EditCompleted,
     runtime.CacheBust,
+    runtime.RunWarning,
     runtime.RunStatus,
     runtime.PlanUpdated,
 )

@@ -1,11 +1,11 @@
 """Run the editor, tasks and status bar on a terminal docked under pcode's pane.
 
-Two modes share this module. The dock (`PCODE_DOCK=1`, a spike for the
-standalone Ghostty Smooth fork) is described first; editor-only, which
+Two modes share this module. The dock (`PCODE_DOCK=1`, a spike for
+Pcode.app) is described first; editor-only, which
 Pcode.app uses for every workspace pane, is at the end.
 
-Dock: opt in with `PCODE_DOCK=1` in Ghostty Smooth built from the matching
-spike branch. pcode asks the terminal for a dock (`pcode;dock;<token>`), and the
+Dock: opt in with `PCODE_DOCK=1` in a Pcode.app build from the matching spike
+branch. pcode asks the terminal for a dock (`pcode;dock;<token>`), and the
 terminal lays a second terminal in a styled card below pcode's pane. That
 terminal runs `pcode.popup_bridge <token>`, which hands its tty back here,
 the same way an overlay popup does (`popup_surface.overlay`). The prompt_toolkit
@@ -38,7 +38,7 @@ editor with no pane behind it: a host client whose own terminal shows just
 the editor, tasks and status bar full screen, while the app shows the
 transcript natively from the host. `EditorOnly` stands in for the dock, so
 every docked branch applies, but on pcode's own stdin/stdout, with no
-handoff, key forwarding, scroll region, cursor reports or glide. The
+handoff, key forwarding, scroll region or cursor reports. The
 transcript still runs, since the live panel is built from the same events,
 but its writes go nowhere (`NullSink`, `TerminalOutput.discard`).
 """
@@ -54,7 +54,6 @@ import struct
 import sys
 import termios
 import time
-from collections.abc import Callable
 from contextlib import suppress
 
 from prompt_toolkit.application import Application
@@ -62,7 +61,7 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input.vt100 import Vt100Input
 from prompt_toolkit.output.vt100 import Vt100_Output
 
-from pcode import popup_surface, smooth_scroll
+from pcode import popup_surface
 from pcode.popup_bridge import HELLO, RESIZED
 from pcode.startup_input import TerminalReplyParser
 
@@ -76,8 +75,6 @@ MAX_ROWS = 40
 CARD_SLACK_ROWS = 2.0
 # The rows the app shows before pcode asks for any (`PCodeDock.rows`).
 INITIAL_ROWS = 3
-SYNC_START = "\x1b[?2026h"
-SYNC_END = "\x1b[?2026l"
 
 _active: "Dock | None" = None
 
@@ -178,8 +175,7 @@ class Dock:
         self.tint: str | None = None
         self._sent_tint: str | None = None
         # Where the cursor is on pcode's own pane (0-based row), which holds
-        # only scrollback now, for the transcript's glide (`Transcript`'s
-        # docked glide); None until the terminal says (`ask_cursor`). The
+        # only scrollback now; None until the terminal says (`ask_cursor`). The
         # pane's resizes pull rows out of scrollback and back, so after one
         # the row is asked again rather than guessed.
         self.pane_row: int | None = None
@@ -205,10 +201,6 @@ class Dock:
         # set, the cursor is always inside it: below it, a newline at the
         # pane's last row would scroll nothing and rows would overwrite.
         self._region: int | None = None
-        # The transcript's glide for rows the pane scrolls to make room for
-        # the card: the text to send before and after the scroll
-        # (`TerminalOutput._docked_room`).
-        self.glide: Callable[[int], tuple[str, str]] | None = None
 
     # The editor's application, once it runs.
 
@@ -334,8 +326,8 @@ class Dock:
         """Follow the card to its new height (``self._rows``) with the reserve.
 
         Growing, the rows about to go under the card scroll up out of its way
-        first: a real scroll, which sends the top rows to scrollback and which
-        the transcript's glide animates. Shrinking only widens the region,
+        first: a real scroll, which sends the top rows to scrollback.
+        Shrinking only widens the region,
         leaving a gap the next rows fill.
         """
         raw = self.raw_pane_rows()
@@ -376,9 +368,6 @@ class Dock:
         else:
             out = "\x1b7" + _region(new) + "\x1b8"
         self._region = new
-        if lift and self.glide is not None:
-            before, after = self.glide(lift)
-            out = SYNC_START + before + out + after + SYNC_END
         sys.stdout.write(out)
         sys.stdout.flush()
         if row is None and new < old:
@@ -524,15 +513,10 @@ class Dock:
                     time.sleep(0.05)
                     termios.tcflush(main, termios.TCIFLUSH)
                 termios.tcsetattr(main, termios.TCSANOW, self._termios)
-        # The transcript's glide region (`Transcript._docked_frame`) hides the
-        # pane's last row, and the scroll region stops above the card; the
-        # pane is about to be an ordinary terminal again. DECSTBM homes the
-        # cursor, so it is saved around it.
-        sys.stdout.write(
-            smooth_scroll.region_off(smooth_scroll.REGION_ID)
-            + "\x1b7\x1b[r\x1b8\x1b[?25h"
-            + _apc("dock-close")
-        )
+        # The scroll region stops above the card; the pane is about to be an
+        # ordinary terminal again. DECSTBM homes the cursor, so it is saved
+        # around it.
+        sys.stdout.write("\x1b7\x1b[r\x1b8\x1b[?25h" + _apc("dock-close"))
         sys.stdout.flush()
         with suppress(OSError):
             self.connection.close()
@@ -629,7 +613,7 @@ class EditorOnly(Dock):
     """The editor on pcode's own terminal, with no pane behind it to keep.
 
     Everything a `Dock` does to pcode's pane (the reserve, the scroll
-    region, cursor reports, the glide, key forwarding) is a no-op, and the
+    region, cursor reports, key forwarding) is a no-op, and the
     layout gets the terminal's own size. What the editor's terminal needs
     still goes to it: `pcode;ready` before the first frame, the tint and
     `pcode;dock-rows;<n>` after each render (`report_rows`), and popups,
@@ -653,7 +637,6 @@ class EditorOnly(Dock):
         self._sent_tint: str | None = None
         self.pane_row: int | None = None
         self.reserve = 0
-        self.glide: Callable[[int], tuple[str, str]] | None = None
 
     def attach(self, app: Application, on_theme=None) -> None:
         self.app = app

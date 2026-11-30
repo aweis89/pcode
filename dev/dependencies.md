@@ -414,6 +414,27 @@ Inspect library source and package metadata, not credential stores, `.env`
 files, private keys, or token files. API discovery should not require live model
 requests or authentication.
 
+### Pcode.app build (upstream Ghostty plus patches)
+
+How it's put together is in [ghostty-app-plan.md](ghostty-app-plan.md#building-ghostty-from-source).
+Traps:
+
+- `zig build` shows only the last lines of a failed `xcodebuild`. To see the
+  error, rerun its `failed command` by hand under the build lock, from
+  `$(realpath tmp/ghostty)/macos` and with its `SYMROOT` exactly as printed.
+  A `SYMROOT` spelled through a worktree's `tmp` symlink is the same
+  directory under another name: Xcode warns of stale files "outside of the
+  allowed root paths", and the next real build failed in a package module
+  (`SwiftDriver CodeEditLanguages`) until one more clean rerun.
+- "The following build commands failed: Running SwiftLint for
+  CodeEditSourceEditor/CodeEditTextView" is noise from those packages' own
+  lint plugins (`The folder "Output" doesn't exist`). The build still
+  succeeds; look for `BUILD FAILED` or a nonzero exit instead.
+- `app/macos/Deps/Package.resolved` must be the whole workspace file with
+  Xcode's own `originHash`. Merging our pins into upstream's file without a
+  matching hash makes Xcode re-resolve and quietly float every unpinned
+  transitive package.
+
 ### Context indicator
 
 `src/pcode/model_metadata.py` resolves context limits; `context_usage.py` and

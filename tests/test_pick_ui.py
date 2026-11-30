@@ -1,6 +1,6 @@
 """Pick lists (`pcode.pick_ui`): matching, the terminal list, and the native picker's protocol.
 
-The native tests play Ghostty Smooth: when pcode asks for a picker, a thread
+The native tests play Pcode.app: when pcode asks for a picker, a thread
 connects to its socket as the Swift client does, reads the list and answers.
 """
 
@@ -805,11 +805,11 @@ def test_a_failed_native_list_turns_native_lists_off(monkeypatch):
 
 
 def test_the_swift_copy_of_the_fixture_is_in_sync():
-    """Ghostty Smooth's `PCodePickMatchTests` reads a copy; point at a checkout to compare."""
+    """Pcode.app's `PCodePickMatchTests` reads a copy; point at its Ghostty tree to compare."""
     import os
 
     root = os.environ.get("PCODE_GHOSTTY_DIR")
     if not root:
-        pytest.skip("set PCODE_GHOSTTY_DIR to a Ghostty Smooth checkout")
+        pytest.skip("set PCODE_GHOSTTY_DIR to the Ghostty tree Pcode.app is built in")
     copy = Path(root) / "macos" / "Tests" / "Features" / "PCode" / FUZZY_FIXTURE.name
     assert copy.read_bytes() == FUZZY_FIXTURE.read_bytes()

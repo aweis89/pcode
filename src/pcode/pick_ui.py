@@ -1,6 +1,6 @@
 """Pick one item from a searchable list (`PopupSurface.pick`).
 
-The same list has two faces. In Ghostty Smooth's native overlay the terminal
+The same list has two faces. In Pcode.app's native overlay the terminal
 draws it as a native list (`popup_surface`, protocol 2); everywhere else
 `PickList` draws it with prompt_toolkit, on the full screen or in a terminal
 overlay. Either way the caller only sees the result, a `Picked`, and keeps

@@ -224,8 +224,9 @@ struct PCodeUsagePopoverView: View {
         PCodeUsageStore.provider(forModel: activeModel)
     }
 
+    /// Fixed canonical order, independent of the active pane, so cards don't move.
     private var providers: [String] {
-        usageStore.popoverProviders(activeModel: activeModel)
+        PCodeUsageStore.orderedProviders
     }
 
     var body: some View {

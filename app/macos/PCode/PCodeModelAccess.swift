@@ -1,6 +1,6 @@
 import AppKit
 
-/// Settings > Model Access: the fork's debug socket on a fixed path, so models
+/// Settings > Model Access: the debug socket on a fixed path, so models
 /// in pcode sessions can see Pcode.app (and, with Full control, drive it)
 /// without macOS Screen Recording or Accessibility permission. Agents reach it
 /// with `pcode app-ui` (`src/pcode/app_ui.py`).

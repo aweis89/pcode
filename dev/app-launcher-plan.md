@@ -1,5 +1,9 @@
 # Pcode.app launcher and surface defaults plan
 
+The `ghostty-smooth` fork named below was retired on 2026-11-30: Zig and
+upstream Swift changes now go in `app/ghostty/patches`, the rest in
+`app/macos`.
+
 Status: design settled (2026-11-23), not yet implemented. Builds on
 [ghostty-app-plan.md](ghostty-app-plan.md) and the existing CLI picker in
 `src/pcode/launch.py`.

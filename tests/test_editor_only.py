@@ -87,7 +87,7 @@ def test_only_a_host_client_goes_editor_only(monkeypatch):
 
 
 def test_editor_only_leaves_the_pane_alone(tty):
-    """No cursor reports, scroll regions, glide or hidden cursor: there is no pane."""
+    """No cursor reports, scroll regions or hidden cursor: there is no pane."""
     editor = dock.open_editor_only()
     assert dock.active() is editor and editor.owns_tty and editor.input is None
     app = SimpleNamespace(layout=SimpleNamespace(container=SimpleNamespace(drawn=(0, 0, 7))))
@@ -122,12 +122,12 @@ def test_transcript_goes_nowhere_while_the_live_panel_updates(monkeypatch, tty):
     written: list[str] = []
     sink = app.transcript.console.file
     sink.write = lambda text: written.append(text) or len(text)
-    editor = dock.open_editor_only()
+    dock.open_editor_only()
     output = TerminalOutput(app.transcript.console, SimpleNamespace(invalidate=lambda: None))
     app.transcript.output = output
     app.output = output
-    assert output.discard and not output.paced and not output.docked_glide
-    assert output.resize_replay is None and editor.glide is None
+    assert output.discard and not output.paced
+    assert output.resize_replay is None
 
     async def run() -> None:
         app.turn_started("fix the parser", echo=True)

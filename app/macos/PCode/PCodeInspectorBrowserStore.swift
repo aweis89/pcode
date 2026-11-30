@@ -9,6 +9,9 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
     let timestamp: Date
     let level: String
     let message: String
+
+    /// Uncaught JS errors, `console.error`, and failed fetch/XHR requests.
+    var isError: Bool { level == "error" || level == "network" }
 }
 
 /// Per-pane controller and agent RPC bridge for the Inspector Browser tab.
@@ -187,7 +190,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var currentURLString: String { activeTab.currentURLString }
     var pageTitle: String { activeTab.pageTitle }
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
-    var errorCount: Int { activeTab.errorCount }
 
     /// Tear down every tab and resolve pending continuations when the owning pane closes.
     func teardown() {

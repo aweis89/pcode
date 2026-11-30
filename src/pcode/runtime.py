@@ -139,6 +139,17 @@ class CacheBust:
 
 
 @dataclass(frozen=True)
+class RunWarning:
+    """A warning about the run itself, kept in the journal so a replay shows it.
+
+    For what would otherwise look like a pcode bug: a reply the provider cut
+    off ends the turn normally, with nothing but its partial text on screen.
+    """
+
+    text: str
+
+
+@dataclass(frozen=True)
 class RunStatus:
     text: str
 
@@ -212,6 +223,7 @@ Event = (
     | Thinking
     | RunStatus
     | CacheBust
+    | RunWarning
     | PlanUpdated
     | PlanPreview
     | ChildPlan
