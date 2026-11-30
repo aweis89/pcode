@@ -915,8 +915,8 @@ class SessionController:
         return (
             Command(
                 "/new",
-                "Start a new conversation; clears the screen. With PROMPT, one working on "
-                "it in a background session, and this terminal stays here",
+                "Start a new conversation; with PROMPT, start one on it in another "
+                "session and stay on this one",
                 self.new,
                 free_arguments=True,
                 group="Session",
