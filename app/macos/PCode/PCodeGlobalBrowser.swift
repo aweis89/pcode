@@ -34,6 +34,13 @@ final class PCodeGlobalBrowser: Identifiable, ObservableObject {
         }
     }
 
+    deinit {
+        let store = self.store
+        Task { @MainActor in
+            store.teardown()
+        }
+    }
+
     var displayTitle: String {
         if let customName = customName?.trimmingCharacters(in: .whitespacesAndNewlines), !customName.isEmpty {
             return customName
@@ -171,17 +178,16 @@ struct PCodeGlobalBrowserControls: View {
             HStack(spacing: 4) {
                 Image(systemName: boundPane != nil ? "link" : "globe")
                     .font(.system(size: 10.5, weight: .medium))
-                ViewThatFits(in: .horizontal) {
+                if isFullWidth {
                     Text(boundPane.map { sessionLabel(for: $0) } ?? "Unbound")
                         .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: 110, alignment: .leading)
-                    EmptyView()
+                        .frame(maxWidth: 120, alignment: .leading)
                 }
             }
             .foregroundStyle(boundPane != nil ? Color.accentColor : Color.secondary)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, isFullWidth ? 7 : 5)
             .frame(height: 22)
             .background(
                 RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -434,37 +440,72 @@ struct PCodeSidebarBrowserIndicator: View {
         self.action = action
     }
 
-    private var isVisible: Bool {
-        if boundGlobalBrowser != nil { return true }
-        if browserStore.isAgentDriving || browserStore.isWaitingForHuman { return true }
-        return inspectorState.isOpen && inspectorState.activeTab == .browser
-    }
-
-    private var isHighlighted: Bool {
-        if let bound = boundGlobalBrowser {
-            return bound.store.isAgentDriving || bound.store.isWaitingForHuman || true
-        }
-        return browserStore.isAgentDriving || browserStore.isWaitingForHuman
-    }
-
-    private var helpText: String {
-        if let bound = boundGlobalBrowser {
-            return "Open attached browser (\(bound.displayTitle))"
-        }
-        return "Open session browser"
-    }
-
     var body: some View {
-        if isVisible {
+        if let bound = boundGlobalBrowser {
+            PCodeSidebarBoundBrowserButton(browser: bound, action: action)
+        } else if browserStore.isAgentDriving
+            || browserStore.isWaitingForHuman
+            || (inspectorState.isOpen && inspectorState.activeTab == .browser)
+        {
             Button(action: action) {
                 Image(systemName: "globe")
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isHighlighted ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(
+                        (browserStore.isWaitingForHuman || browserStore.isPausedByUser)
+                            ? Color.orange
+                            : (browserStore.isAgentDriving ? Color.accentColor : Color.secondary)
+                    )
                     .frame(width: 16, height: 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(helpText)
+            .help("Open session browser")
         }
+    }
+}
+
+private struct PCodeSidebarBoundBrowserButton: View {
+    @ObservedObject var browser: PCodeGlobalBrowser
+    var action: () -> Void
+
+    private var tint: Color {
+        if browser.store.isWaitingForHuman || browser.store.isPausedByUser {
+            return .orange
+        }
+        return .accentColor
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "globe")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 16, height: 15)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open attached browser (\(browser.displayTitle))")
+    }
+}
+
+/// Title bar content shown when viewing a global browser full-width.
+struct PCodeGlobalBrowserTitleContent: View {
+    @ObservedObject var browser: PCodeGlobalBrowser
+    var leadingClearance: CGFloat
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "globe")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            Text(browser.displayTitle)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.leading, leadingClearance)
+        .padding(.trailing, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 }

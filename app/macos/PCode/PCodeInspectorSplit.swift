@@ -359,14 +359,17 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     init(
         pane: PCodeSessionPane,
         workspace: PCodeWorkspace? = nil,
+        pinnedGlobalBrowser: PCodeGlobalBrowser? = nil,
+        pinnedSplitTab: PCodeInspectorTab = .browser,
+        pinnedSplitFraction: CGFloat = PCodeInspectorState.defaultSplitFraction,
         @ViewBuilder mainContent: @escaping () -> MainContent
     ) {
         self.pane = pane
         self.workspace = workspace
-        let pinned = workspace?.pinnedGlobalBrowser
+        let pinned = pinnedGlobalBrowser ?? workspace?.pinnedGlobalBrowser
         self.pinnedGlobalBrowser = pinned
-        self.pinnedSplitTab = workspace?.pinnedSplitTab ?? .browser
-        self.pinnedSplitFraction = workspace?.pinnedSplitFraction ?? PCodeInspectorState.defaultSplitFraction
+        self.pinnedSplitTab = pinned != nil ? pinnedSplitTab : .browser
+        self.pinnedSplitFraction = pinnedSplitFraction
         self.inspectorState = pane.inspectorState
         self.changesStore = pane.changesStore
         self.filesStore = pane.filesStore
@@ -410,7 +413,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     state.isExpanded = false
                 }
                 if isOverlay {
-                    state.close()
+                    closePanel()
                 }
                 if let surface {
                     surface.surfaceModel?.sendText(text)
@@ -575,6 +578,26 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         }
         .onChange(of: effectiveActiveTab) { _ in
             syncChangesStoreGitPolling()
+        }
+        .onChange(of: inspectorState.activeTab) { nextTab in
+            if isPinnedBrowserActive, inspectorState.isOpen {
+                workspace?.pinnedSplitTab = nextTab
+            }
+        }
+        .onChange(of: inspectorState.isQuickOpenPresented) { presented in
+            if presented, isPinnedBrowserActive {
+                workspace?.pinnedSplitTab = .files
+            }
+        }
+        .onChange(of: inspectorState.fileScrollToken) { _ in
+            if isPinnedBrowserActive {
+                workspace?.pinnedSplitTab = .files
+            }
+        }
+        .onChange(of: inspectorState.activityRevealToken) { _ in
+            if isPinnedBrowserActive {
+                workspace?.pinnedSplitTab = .activity
+            }
         }
     }
 

@@ -985,6 +985,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     @Published var boundBrowserStore: PCodeInspectorBrowserStore?
     /// Called when the agent triggers a browser action while bound to a global browser.
     var onSurfaceBoundBrowser: (() -> Void)?
+    /// Called when the agent triggers a browser action on this session's own browser.
+    var onSurfaceOwnBrowser: (() -> Void)?
     /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript to a turn.
     var onScrollToTurn: ((String) -> Void)?
 
@@ -1086,6 +1088,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         if self.boundBrowserStore != nil {
                             self.onSurfaceBoundBrowser?()
                         } else {
+                            self.onSurfaceOwnBrowser?()
                             self.inspectorState.openBrowser()
                         }
                     }
@@ -1952,6 +1955,11 @@ final class PCodeWorkspace: ObservableObject {
             self.dormant.append(info)
             self.peek.clearHover(paneID: pane.id)
             self.panes.remove(at: index)
+            MainActor.assumeIsolated {
+                if let boundGlobal = self.globalBrowser(boundTo: pane.id) {
+                    self.unbindGlobalBrowser(boundGlobal)
+                }
+            }
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
             if let surface = pane.surface { PCode.retire(surface) }
@@ -2089,7 +2097,9 @@ final class PCodeWorkspace: ObservableObject {
         }
         if selectFullWidth {
             selectedGlobalBrowserID = browser.id
+            cancelDwell()
         }
+        syncOcclusion()
         return browser
     }
 
@@ -2099,6 +2109,8 @@ final class PCodeWorkspace: ObservableObject {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
         selectedGlobalBrowserID = browser.id
+        cancelDwell()
+        syncOcclusion()
     }
 
     @MainActor
@@ -2108,6 +2120,7 @@ final class PCodeWorkspace: ObservableObject {
         pinnedSplitTab = .browser
         if returnToSession, selectedPane != nil {
             selectedGlobalBrowserID = nil
+            syncOcclusion()
         }
     }
 
@@ -2120,7 +2133,8 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func bindGlobalBrowser(_ browser: PCodeGlobalBrowser, to pane: PCodeSessionPane) {
         guard globalBrowsers.contains(where: { $0.id == browser.id }) else { return }
-        // Unbind any previous session from this browser.
+        // Unbind any previous session from this browser (canceling any in-flight handoff).
+        let switchingPane = browser.boundPaneID != nil && browser.boundPaneID != pane.id
         if let prevPane = browser.boundPane, prevPane.id != pane.id {
             prevPane.boundBrowserStore = nil
             prevPane.onSurfaceBoundBrowser = nil
@@ -2129,10 +2143,16 @@ final class PCodeWorkspace: ObservableObject {
             prevPane.boundBrowserStore = nil
             prevPane.onSurfaceBoundBrowser = nil
         }
+        if switchingPane, browser.store.isWaitingForHuman || browser.store.isPausedByUser {
+            browser.store.cancelHumanHandoff()
+        }
         // Unbind any other global browser previously bound to this pane.
         for other in globalBrowsers where other.id != browser.id && other.boundPaneID == pane.id {
             other.boundPaneID = nil
             other.boundPane = nil
+            if other.store.isWaitingForHuman || other.store.isPausedByUser {
+                other.store.cancelHumanHandoff()
+            }
         }
         browser.boundPaneID = pane.id
         browser.boundPane = pane
@@ -2141,6 +2161,12 @@ final class PCodeWorkspace: ObservableObject {
             guard let self, let browser else { return }
             self.pinnedGlobalBrowserID = browser.id
             self.pinnedSplitTab = .browser
+            if self.selectedPane != nil {
+                self.selectedGlobalBrowserID = nil
+            } else {
+                self.selectedGlobalBrowserID = browser.id
+            }
+            self.syncOcclusion()
         }
         objectWillChange.send()
     }
@@ -2154,6 +2180,9 @@ final class PCodeWorkspace: ObservableObject {
                   let pane = panes.first(where: { $0.id == paneID }) {
             pane.boundBrowserStore = nil
             pane.onSurfaceBoundBrowser = nil
+        }
+        if browser.store.isWaitingForHuman || browser.store.isPausedByUser {
+            browser.store.cancelHumanHandoff()
         }
         browser.boundPaneID = nil
         browser.boundPane = nil
@@ -2173,6 +2202,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         globalBrowsers.remove(at: index)
         browser.store.teardown()
+        syncOcclusion()
     }
 
     @MainActor
@@ -2187,6 +2217,9 @@ final class PCodeWorkspace: ObservableObject {
             pinnedGlobalBrowserID = bound.id
             pinnedSplitTab = .browser
         } else {
+            if pinnedGlobalBrowserID != nil {
+                unpinGlobalBrowser()
+            }
             pane.inspectorState.openBrowser()
         }
     }
@@ -3037,6 +3070,10 @@ final class PCodeWorkspace: ObservableObject {
 
     func openDirectoryPicker() {
         peek.dismiss(restoreFocus: false)
+        if selectedGlobalBrowserID != nil {
+            selectedGlobalBrowserID = nil
+            syncOcclusion()
+        }
         if selectedPane == nil {
             launcherFocusTrigger += 1
             return
@@ -3459,8 +3496,9 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         let peekedPaneID = peek.target?.paneID
+        let showingSession = selectedGlobalBrowserID == nil
         for pane in panes {
-            let visible = windowVisible && (pane.id == selected || pane.id == peekedPaneID)
+            let visible = windowVisible && ((showingSession && pane.id == selected) || pane.id == peekedPaneID)
             for view in pane.surfaces {
                 // Always sent: a new surface's flag starts false while its
                 // renderer starts visible, so comparing would skip hiding it.
@@ -3562,6 +3600,18 @@ final class PCodeWorkspace: ObservableObject {
             // The draft row becomes a session row, sorted with the others.
             self?.objectWillChange.send()
         }
+        pane.onSurfaceOwnBrowser = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            MainActor.assumeIsolated {
+                if self.selected == pane.id {
+                    self.selectedGlobalBrowserID = nil
+                    if self.pinnedGlobalBrowserID != nil {
+                        self.unpinGlobalBrowser()
+                    }
+                    self.syncOcclusion()
+                }
+            }
+        }
     }
 
     // MARK: Unread responses
@@ -3570,7 +3620,7 @@ final class PCodeWorkspace: ObservableObject {
     /// window (no window is key while the app is in the background), and that
     /// window is on screen (a locked screen or asleep display leaves it key).
     private func isViewed(_ pane: PCodeSessionPane) -> Bool {
-        pane.id == selected && (window?.isKeyWindow ?? false) && windowVisible()
+        selectedGlobalBrowserID == nil && pane.id == selected && (window?.isKeyWindow ?? false) && windowVisible()
     }
 
     /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
@@ -4084,16 +4134,20 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The conversation tree popup (`/tree`, ⌥⌘3) for the selected session.
     func showConversationTree() {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, selectedGlobalBrowserID == nil, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             PCodeConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
         }
     }
 
     func toggleInspectorExpanded() {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, selectedGlobalBrowserID == nil, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            pane.inspectorState.toggleExpanded()
+            if let pinned = pinnedGlobalBrowser, pinnedSplitTab == .browser {
+                selectGlobalBrowser(pinned)
+            } else {
+                pane.inspectorState.toggleExpanded()
+            }
         }
     }
 
@@ -4108,17 +4162,20 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func openQuickFilePicker() {
-        guard !showingDirectoryPicker else { return }
+        guard !showingDirectoryPicker, selectedGlobalBrowserID == nil else { return }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             pane.filesStore.ensureTreeAndIndexLoaded()
             pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true
+            if pinnedGlobalBrowserID != nil {
+                pinnedSplitTab = .files
+            }
         }
     }
 
     func toggleShell() {
-        guard let pane = selectedPane else { return }
+        guard selectedGlobalBrowserID == nil, let pane = selectedPane else { return }
         if pane.shell == nil {
             var config = Ghostty.SurfaceConfiguration()
             config.workingDirectory = pane.directory
@@ -4593,7 +4650,10 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
-                Button("") { workspace.selectedPane?.composer?.openModelPicker() }
+                Button("") {
+                    guard workspace.selectedGlobalBrowserID == nil else { return }
+                    workspace.selectedPane?.composer?.openModelPicker()
+                }
                     .keyboardShortcut("l", modifiers: .command)
                 Button("") { workspace.toggleUsagePopover() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
@@ -4620,7 +4680,13 @@ struct PCodeWorkspaceView: View {
                     .id(browser.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let pane = workspace.selectedPane {
-                PCodeSessionPaneView(pane: pane, workspace: workspace)
+                PCodeSessionPaneView(
+                    pane: pane,
+                    workspace: workspace,
+                    pinnedGlobalBrowser: workspace.pinnedGlobalBrowser,
+                    pinnedSplitTab: workspace.pinnedSplitTab,
+                    pinnedSplitFraction: workspace.pinnedSplitFraction
+                )
                     .environment(\.pcodeWorkspace, workspace)
                     .id(pane.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4632,7 +4698,7 @@ struct PCodeWorkspaceView: View {
             PCodePeekOverlay(
                 peek: workspace.peek,
                 resolveLivePane: { paneID in
-                    guard paneID != workspace.selected else { return nil }
+                    guard paneID != workspace.selected || workspace.selectedGlobalBrowserID != nil else { return nil }
                     return workspace.panes.first { $0.id == paneID }
                 }
             ) { target in
@@ -4729,13 +4795,13 @@ struct PCodeWorkspaceView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date
             ScrollView(.vertical) {
-                if workspace.unreadFilterOn {
-                    unreadList(now: now)
-                } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if !workspace.globalBrowsers.isEmpty {
-                            PCodeBrowsersSectionView(workspace: workspace)
-                        }
+                VStack(alignment: .leading, spacing: 2) {
+                    if !workspace.globalBrowsers.isEmpty {
+                        PCodeBrowsersSectionView(workspace: workspace)
+                    }
+                    if workspace.unreadFilterOn {
+                        unreadList(now: now)
+                    } else {
                         ForEach(workspace.projectGroups) { group in
                             PCodeFolderSectionView(
                                 workspace: workspace,
@@ -4747,9 +4813,9 @@ struct PCodeWorkspaceView: View {
                             )
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 12)
                 }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
             }
         }
     }
@@ -4772,8 +4838,6 @@ struct PCodeWorkspaceView: View {
                     )
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 12)
         }
     }
 
@@ -6329,6 +6393,9 @@ private struct PCodePaneStartupOverlay: View {
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
     var workspace: PCodeWorkspace? = nil
+    var pinnedGlobalBrowser: PCodeGlobalBrowser? = nil
+    var pinnedSplitTab: PCodeInspectorTab = .browser
+    var pinnedSplitFraction: CGFloat = PCodeInspectorState.defaultSplitFraction
     var showInspector = true
     /// False for a live peek: a native composer stays with the pane that owns it.
     var interactive = true
@@ -6342,7 +6409,13 @@ struct PCodeSessionPaneView: View {
 
     var body: some View {
         if showInspector {
-            PCodeInspectorSplit(pane: pane, workspace: workspace) {
+            PCodeInspectorSplit(
+                pane: pane,
+                workspace: workspace,
+                pinnedGlobalBrowser: pinnedGlobalBrowser,
+                pinnedSplitTab: pinnedSplitTab,
+                pinnedSplitFraction: pinnedSplitFraction
+            ) {
                 paneContent
             }
         } else {
@@ -6424,7 +6497,13 @@ private struct PCodeWindowTitleBar: View {
                 .allowsHitTesting(false)
 
             Group {
-                if let pane = workspace.selectedPane {
+                if let browser = workspace.selectedGlobalBrowser {
+                    PCodeGlobalBrowserTitleContent(
+                        browser: browser,
+                        leadingClearance: leadingClearance
+                    )
+                    .id(browser.id)
+                } else if let pane = workspace.selectedPane {
                     PCodeActiveSessionTitleContent(
                         pane: pane,
                         workspace: workspace,
@@ -7120,6 +7199,12 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         if let overlay = PCode.keyboardOverlay(in: window)?.surface {
             workspace.ghostty.requestClose(surface: overlay)
+            return
+        }
+        if let browser = workspace.selectedGlobalBrowser {
+            MainActor.assumeIsolated {
+                workspace.closeGlobalBrowser(browser)
+            }
             return
         }
         guard let pane = workspace.selectedPane else { return }
