@@ -39,8 +39,6 @@ The app is a new client of the session host, not a refactor of the core.
   mirrored busy/queue/prompt state).
 - `pcode.gateway` starts hosts and drives them without a terminal. `--attach -p`
   and the email listener use it.
-- `integrations/obsidian` is an existing TypeScript client, with its own build
-  and tests. `dev/obsidian-plugin.md` records what testing it taught us.
 
 So: do not add a `--rpc` stdio mode or a second event vocabulary. Electron's
 main process connects to host sockets. That keeps sessions alive across app
@@ -128,8 +126,7 @@ The protocol works for a Python terminal client. A TypeScript client needs:
 
 - **A schema.** Events, view calls, intents, queries, and session fields
   described once, with TypeScript types generated from it and a test that fails
-  when the Python side drifts. Today the Obsidian plugin hand-copies what it
-  needs.
+  when the Python side drifts.
 - **Structured tool data.** `ToolStarted.detail` and friends are strings
   formatted for a terminal. Check what `arguments`, `result`, and
   `EditCompleted.patch` already carry before adding fields.
@@ -141,8 +138,8 @@ The protocol works for a Python terminal client. A TypeScript client needs:
   and which assume a terminal (`redraw`, `flash`, `run_command`, the async
   pickers). A rich client must be able to decline the second kind cleanly.
 
-Any incompatible change bumps `PROTOCOL`. The terminal client and the Obsidian
-plugin must keep working; that is the acceptance test.
+Any incompatible change bumps `PROTOCOL`. The terminal client must keep
+working; that is the acceptance test.
 
 ### Phase 2: single-pane app
 
@@ -192,10 +189,9 @@ plugin must keep working; that is the acceptance test.
 - Python protocol changes get ordinary pytest coverage, including the schema
   drift test.
 - TypeScript logic (spring, pacing queue, prefix state machine, message
-  decoding) is pure and unit-tested, following the split the Obsidian plugin
-  uses between `core.ts` and UI code.
-- UI needs a real run. The Obsidian plugin shipped a dialog with no text field
-  while `tsc` and unit tests passed. Drive the built app with Playwright's
+  decoding) is pure and unit-tested, kept apart from UI code.
+- UI needs a real run: a dialog with no text field can pass `tsc` and unit
+  tests. Drive the built app with Playwright's
   Electron support against a host started from this checkout's venv.
 - Scroll quality is checked by the Phase 0 trace criteria, rerun in the real
   app in Phase 2.

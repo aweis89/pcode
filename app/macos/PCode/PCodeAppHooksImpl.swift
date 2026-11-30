@@ -102,6 +102,22 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
         view.isPCodeOverlay ? view.pcodeOwner?.surfaceView : nil
     }
 
+    /// A text file clicked in a pane's terminal opens in that pane's inspector
+    /// editor, as transcript links do; anything else goes to upstream's opener.
+    func openLocalFile(_ url: URL, from view: Ghostty.SurfaceView) -> Bool {
+        let surface = pane(forOverlay: view) ?? view
+        guard let target = PCodeExternalEditor.inspectorFileTarget(for: url),
+              PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+        else { return false }
+        return MainActor.assumeIsolated {
+            guard let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surface) else {
+                return false
+            }
+            pane.openFileInInspector(path: target.path, line: target.startLine, endLine: target.endLine)
+            return true
+        }
+    }
+
     func handleEvent(_ payload: String, from view: Ghostty.SurfaceView) {
         view.pcodeEvent(payload)
     }

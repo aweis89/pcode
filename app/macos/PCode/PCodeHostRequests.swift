@@ -43,6 +43,25 @@ enum PCodeHostRequests {
             readSecret(title: title, prompt: prompt, detail: detail, session: session) { secret in
                 client.reply(id: id, result: secret)
             }
+        case "confirm":
+            let title = (args.first as? String) ?? "Confirm action?"
+            let message = (args.count > 1 ? args[1] as? String : nil) ?? ""
+            let detail = (args.count > 2 ? args[2] as? String : nil) ?? ""
+            let allowLabel = (args.count > 3 ? args[3] as? String : nil) ?? "Allow"
+            let denyLabel = (args.count > 4 ? args[4] as? String : nil) ?? "Deny"
+            if let existing = session.pendingApproval {
+                session.pendingApproval = nil
+                existing.resolve(false)
+            }
+            session.pendingApproval = PCodePendingApproval(
+                title: title,
+                message: message,
+                detail: detail,
+                allowLabel: allowLabel,
+                denyLabel: denyLabel
+            ) { approved in
+                client.reply(id: id, result: approved)
+            }
         case "browse_jobs":
             // Replied at once: the host's command queue must not wait on the sheet.
             PCodeNativeCommands.browseJobs(context: .live(session: session, client: client))

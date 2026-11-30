@@ -731,6 +731,8 @@ struct PCodeHostStateTests {
                 "shell_sandbox": true,
                 "writable": ["/tmp/repo", "/tmp/extra"],
                 "session_grants": ["/tmp/extra"],
+                "project_grants": ["/tmp/project-extra"],
+                "global_grants": ["/tmp/global-extra"],
                 "config_path": "/Users/test/.config/pcode/sandbox.json",
                 "config_error": "",
             ] as [String: Any],
@@ -744,6 +746,8 @@ struct PCodeHostStateTests {
             shellSandbox: true,
             writable: ["/tmp/repo", "/tmp/extra"],
             sessionGrants: ["/tmp/extra"],
+            projectGrants: ["/tmp/project-extra"],
+            globalGrants: ["/tmp/global-extra"],
             configPath: "/Users/test/.config/pcode/sandbox.json",
             configError: ""))
     }

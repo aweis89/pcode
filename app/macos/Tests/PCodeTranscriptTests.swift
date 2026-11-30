@@ -2635,6 +2635,35 @@ struct PCodeTranscriptTests {
         #expect(largeTail == "Fatal: café broke")
     }
 
+    @Test @MainActor func liveTranscriptControllerKeepsRowsWhenBootingHostGainsID() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        var resolved: [String?] = []
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveSocketPath: { _, hostID in
+                resolved.append(hostID)
+                return nil
+            })
+        controller.attach(sessionID: "sess-keep-rows", hostID: nil, documentView: doc)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // Stands in for the disk preload drawn while the host boots.
+        doc.setItems([
+            PCodeTranscriptItem(id: "p1", payload: .prompt(label: "", text: "hi", isSide: false), spacingAfter: 10),
+        ], pinToBottom: true)
+
+        // The host comes up: its ID arrives, and the drawn rows stay put.
+        controller.attach(sessionID: "sess-keep-rows", hostID: "abcd1234", documentView: doc)
+        #expect(doc.items.map(\.id) == ["p1"])
+        #expect(controller.connectionState == .starting)
+        #expect(resolved.last == "abcd1234")
+
+        // Another session still starts from a blank transcript.
+        controller.attach(sessionID: "sess-other", hostID: "abcd1234", documentView: doc)
+        #expect(doc.items.isEmpty)
+        controller.detach()
+    }
+
     @Test @MainActor func liveTranscriptControllerAutoRelaunchesThenShowsFailureAndManualReopen() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)

@@ -125,13 +125,10 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   endpoint and aren't covered.
 - `/worktree [status|merge|resolve|finish|remove|list|clean]`: manage this session's git
   worktree ([details](workspace.md#one-git-worktree-per-session)).
-- `/plan [--obsidian|--local] [request]`: discuss a change and keep a written plan
-  before implementing. New plans go in `.pcode/plans/` by default; `--obsidian`
-  keeps the plan in your org's Obsidian vault instead (or a shared `default`
-  vault when no org is configured). Bare `/plan` resumes the active plan, or else the newest local one.
+- `/plan [request]`: discuss a change and keep a written plan in `.pcode/plans/`
+  before implementing. Bare `/plan` resumes the active plan, or else the newest one.
   `/plan status` shows its file; `/plan off` stops planning without deleting it.
-  Approve in the conversation to start implementation. See
-  [Planning in Obsidian](obsidian.md) for where vault plans go and feedback from Obsidian.
+  Approve in the conversation to start implementation.
 - `/manager [on [request]|off|status]`: make the agent a coordinator that hands the
   implementation to workers, checks each result, and keeps a decisions log, for large
   tasks that split into loosely coupled pieces. Opt-in: `/extensions on manager` adds

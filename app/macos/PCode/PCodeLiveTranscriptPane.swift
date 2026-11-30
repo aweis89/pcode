@@ -35,6 +35,14 @@ final class PCodeLiveTranscriptController: ObservableObject {
         /// The session host reported a handshake or protocol error.
         case error(String)
 
+        /// Waiting for a host to come up, not yet failed or disconnected.
+        var isAwaitingBoot: Bool {
+            switch self {
+            case .starting, .relaunching: true
+            default: false
+            }
+        }
+
         var showsAction: Bool {
             switch self {
             case .failedToStart, .error: return true
@@ -144,6 +152,33 @@ final class PCodeLiveTranscriptController: ObservableObject {
             attachedHostID = normalizedHost ?? attachedHostID
             if sessionState.sessionID.isEmpty, let normalizedSession {
                 sessionState.sessionID = normalizedSession
+            }
+            return
+        }
+        // A saved session drawn from disk while its host boots gains a host ID once
+        // the host is up. Keep the drawn rows and just aim the pending connection at
+        // it: tearing down here would blank and redraw the transcript (a visible
+        // flash), and the welcome already skips redrawing history that matches.
+        if self.documentView === documentView,
+           let normalizedSession,
+           attachedSessionID == normalizedSession,
+           !isConnectingSocket,
+           connectionState.isAwaitingBoot,
+           let reducer
+        {
+            if attachedHostID != normalizedHost {
+                // The new host gets a full start window, as a fresh attach would.
+                waitStartedAt = now()
+            }
+            attachedHostID = normalizedHost
+            if let sockPath = resolveSocketPath(normalizedSession, normalizedHost) {
+                connectToHost(
+                    socketPath: sockPath, generation: attachGeneration,
+                    documentView: documentView, reducer: reducer)
+            } else if hostRetryTimer == nil {
+                startHostReconnectTimer(
+                    generation: attachGeneration, documentView: documentView,
+                    reducer: reducer, afterStop: false)
             }
             return
         }

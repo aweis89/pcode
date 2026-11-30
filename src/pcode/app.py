@@ -927,6 +927,40 @@ class PreviewApp:
         except _PopupSuperseded:
             return None
 
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        detail: str = "",
+        allow_label: str = "Allow",
+        deny_label: str = "Deny",
+    ) -> bool:
+        """Two-choice confirmation sheet; returns False when dismissed or non-interactive."""
+        output, session = self.output, self.prompt_session
+        if output is None or session is None:
+            return False
+        from pcode.pick_ui import PickItem
+
+        header = "\n".join(part for part in (message, detail) if part)
+        # Put Deny first so an accidental Enter never approves an unsandboxed command.
+        items = [
+            PickItem(id="deny", label=deny_label),
+            PickItem(id="allow", label=allow_label),
+        ]
+        try:
+            async with self.popup(
+                output, session, layout="sheet", title=title, pick=True
+            ) as surface:
+                picked = await surface.pick(
+                    items,
+                    title=title,
+                    header=header,
+                    style=session.app.style,
+                )
+        except _PopupSuperseded:
+            return False
+        return picked is not None and picked.id == "allow"
+
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
 
@@ -4895,7 +4929,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         if args.json:
             import json
 
-            # A contract for callers such as the Obsidian bridge: add keys, never rename.
+            # A contract for external callers that parse this JSON: add keys, never rename.
             keys = ("id", "session_id", "state", "workspace", "title", "last_prompt", "attached")
             print(json.dumps([{key: getattr(entry, key) for key in keys} for entry in entries]))
             return

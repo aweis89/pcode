@@ -173,6 +173,15 @@ class SlashCompleter(Completer):
         name, prefix = text.split(maxsplit=1) if len(text.split()) > 1 else (text.strip(), "")
         command = self.registry.find(name)
         if command and command.argument_completer:
+            if command.arguments and " " not in prefix:
+                described = command.argument_descriptions or {}
+                for argument in command.arguments:
+                    if argument.startswith(prefix):
+                        yield Completion(
+                            argument,
+                            start_position=-len(prefix),
+                            display_meta=described.get(argument, ""),
+                        )
             yield from command.argument_completer(prefix)
         elif command:
             arguments = (

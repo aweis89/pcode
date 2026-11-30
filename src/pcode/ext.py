@@ -132,10 +132,12 @@ class ExtensionUI:
         notify: Notify | None = None,
         request_reload: Callable[[], None] | None = None,
         browser_action: Callable[[str, dict | None], Awaitable[dict | None]] | None = None,
+        confirm: Callable[[str, str, str, str, str], Awaitable[bool]] | None = None,
     ) -> None:
         self._notify = notify
         self._request_reload = request_reload
         self._browser_action = browser_action
+        self._confirm = confirm
 
     def notify(self, text: str, level: str = "info") -> None:
         """Print a transient notice in the transcript."""
@@ -164,6 +166,19 @@ class ExtensionUI:
         if isinstance(result, dict):
             return result
         return {"ok": False, "error": "The side-pane browser did not respond."}
+
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        detail: str = "",
+        allow_label: str = "Allow",
+        deny_label: str = "Deny",
+    ) -> bool:
+        """Ask the user a yes/no confirmation; returns False when unattended or declined."""
+        if self._confirm is None:
+            return False
+        return bool(await self._confirm(title, message, detail, allow_label, deny_label))
 
 
 class ExtensionAPI:

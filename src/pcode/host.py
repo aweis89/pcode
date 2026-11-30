@@ -513,6 +513,7 @@ class HostView:
         self._host.emit("after_turn", (), {})
 
     async def after_command(self, tag=None) -> None:
+        self._host.push_state()
         # Terminals get it untagged, as ever; a `run` caller is waiting for its own.
         self._host.emit("after_command", (), {})
         run = self._host.run_for(tag)
@@ -655,6 +656,37 @@ class HostView:
 
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
         return await self._ask("read_secret", title, prompt, detail)
+
+    async def confirm(
+        self,
+        title: str,
+        message: str,
+        detail: str = "",
+        allow_label: str = "Allow",
+        deny_label: str = "Deny",
+    ) -> bool:
+        from pcode.rpc import RemoteError
+
+        if remote_profile.active() is not None:
+            return False
+        candidates: list[_Client] = []
+        for client in (
+            self._host.running_command,
+            self._host.latest_client(),
+            *self._host.clients.values(),
+        ):
+            if client is not None and not client.headless and client not in candidates:
+                candidates.append(client)
+        for client in candidates:
+            try:
+                return bool(
+                    await client.peer.request(
+                        "confirm", title, message, detail, allow_label, deny_label
+                    )
+                )
+            except ConnectionError, RemoteError:
+                continue
+        return False
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None:
         from pcode.rpc import RemoteError
