@@ -2338,7 +2338,7 @@ struct PCodeTranscriptTests {
         #expect(!barRow.hasVisibleSurface)
     }
 
-    @Test @MainActor func columnMetricsCentersTheWideColumnAndClampsNarrowWindows() {
+    @Test @MainActor func columnMetricsCentersProseAndSlidesWideRowsInside() {
         typealias Doc = PCodeTranscriptDocumentView
         let pad = Doc.horizontalPadding
 
@@ -2367,6 +2367,8 @@ struct PCodeTranscriptTests {
         #expect(narrow.originX == pad)
         #expect(narrow.proseWidth == 500 - pad * 2)
         #expect(narrow.wideWidth == narrow.proseWidth)
+        #expect(narrow.maxX == 500 - pad)
+        #expect(narrow.minX(forWidth: narrow.wideWidth) == pad)
 
         // Wide is never narrower than prose.
         let inverted = Doc.columnMetrics(forAvailableWidth: 1600, proseMeasure: 700, wideMeasure: 500)

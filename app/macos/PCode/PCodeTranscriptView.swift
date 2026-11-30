@@ -500,9 +500,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         "When the cache misses, the loader reads the file from disk, parses each record, "
         + "and stores the result so the next request returns quickly."
 
-    /// Horizontal reading column. Rows are `proseWidth` wide; code, tables and diffs grow
-    /// to fit their content up to `wideWidth`. All start at `originX`, so a wider row's
-    /// extra width goes to the right, until it would pass `maxX` (`minX(forWidth:)`).
+    /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code,
+    /// tables and diffs grow to fit their content up to `wideWidth`. A wider top-level row
+    /// shares `originX` unless `minX(forWidth:)` slides it left to stay inside `maxX`;
+    /// indented rows keep `originX + indent` and are capped at `maxX` instead.
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat

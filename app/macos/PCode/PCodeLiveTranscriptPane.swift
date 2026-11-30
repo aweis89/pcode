@@ -1247,6 +1247,7 @@ struct PCodePendingPromptsOverlay: View {
         let visible = Array(prompts.prefix(Self.maxVisibleBubbles))
         let overflow = max(0, prompts.count - visible.count)
         let alignment: HorizontalAlignment = style == .rightPill ? .trailing : .leading
+        let columnWidth = PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose
 
         VStack(alignment: alignment, spacing: style == .band ? 0 : 8) {
             ForEach(visible) { item in
@@ -1254,7 +1255,8 @@ struct PCodePendingPromptsOverlay: View {
                     prompt: item,
                     style: style,
                     theme: theme,
-                    bodyFont: Font(typography.snapshot.proseNSFont()))
+                    bodyFont: Font(typography.snapshot.proseNSFont()),
+                    columnWidth: columnWidth)
                     .transition(Self.transition(for: style))
             }
 
@@ -1262,13 +1264,13 @@ struct PCodePendingPromptsOverlay: View {
                 overflowLabel(count: overflow)
                     .padding(.top, style == .band ? 6 : 0)
                     .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
-                                                    enabled: style == .band))
+                                                    width: columnWidth, enabled: style == .band))
                     .transition(Self.transition(for: style))
             }
         }
         // A band spans the pane like the transcript's; the rest sit in its text column.
         .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
-                                        enabled: style != .band))
+                                        width: columnWidth, enabled: style != .band))
     }
 
     private func overflowLabel(count: Int) -> some View {
@@ -1308,15 +1310,17 @@ struct PCodePendingPromptsOverlay: View {
     }
 }
 
-/// Confines content to the transcript's centred text column, as its rows are laid out.
+/// Confines content to the transcript's centred prose column (`width`, the reading
+/// measure), as `PCodeTranscriptDocumentView.columnMetrics` lays out its rows.
 private struct PCodeTranscriptColumn: ViewModifier {
     let alignment: Alignment
+    let width: CGFloat
     let enabled: Bool
 
     func body(content: Content) -> some View {
         if enabled {
             content
-                .frame(maxWidth: PCodeTranscriptDocumentView.maxContentWidth, alignment: alignment)
+                .frame(maxWidth: width, alignment: alignment)
                 .padding(.horizontal, PCodeTranscriptDocumentView.horizontalPadding)
                 .frame(maxWidth: .infinity, alignment: .center)
         } else {
@@ -1335,6 +1339,7 @@ private struct PCodePendingPromptBubble: View {
     let style: PCodePromptStyle
     let theme: PCodeTranscriptTheme
     let bodyFont: Font
+    let columnWidth: CGFloat
 
     @State private var pulse = false
 
@@ -1424,7 +1429,7 @@ private struct PCodePendingPromptBubble: View {
     private var band: some View {
         content
             .padding(.vertical, 10)
-            .modifier(PCodeTranscriptColumn(alignment: .leading, enabled: true))
+            .modifier(PCodeTranscriptColumn(alignment: .leading, width: columnWidth, enabled: true))
             .background(
                 ZStack {
                     ghostty.config.backgroundColor
