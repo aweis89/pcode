@@ -3,5 +3,7 @@
 // which `PCodeSyntaxHighlighter` falls back to in unbranded test builds.)
 @_exported import CodeEditLanguages
 @_exported import CodeEditSourceEditor
+@_exported import JSONRPC
+@_exported import LanguageServerProtocol
 @_exported import Markdown
 @_exported import Textual
