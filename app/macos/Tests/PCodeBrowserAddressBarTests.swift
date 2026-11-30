@@ -286,6 +286,8 @@ struct PCodeBrowserAddressBarTests {
         #expect(field.currentEditor() == nil)
         // Keys don't vanish into the detached field editor.
         #expect(!(window.firstResponder is NSText))
+        #expect(field.cell?.isScrollable == false)
+        #expect(field.lineBreakMode == .byTruncatingTail)
         #expect(!coordinator.isDropdownOpen)
         #expect(field.stringValue == "http://localhost/two")
         #expect(second.addressBarText == "http://localhost/two")
@@ -374,6 +376,9 @@ struct PCodeBrowserAddressBarTests {
         #expect(field.currentEditor() == nil)
         #expect(field.stringValue == "http://localhost/home")
         #expect(tab.addressBarText == "http://localhost/home")
+        // Idle again: truncates instead of scrolling.
+        #expect(field.cell?.isScrollable == false)
+        #expect(field.lineBreakMode == .byTruncatingTail)
 
         // Return with no row selected loads the typed text.
         #expect(window.makeFirstResponder(field))

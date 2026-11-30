@@ -152,7 +152,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         field.placeholderString = "Search or enter URL"
         field.usesSingleLineMode = true
         field.cell?.wraps = false
-        // Idle, a long URL ends in "…"; while editing it scrolls (see `Coordinator`).
+        // Idle, a long URL ends in "…"; while editing it scrolls (see `AddressTextField`).
         field.lineBreakMode = .byTruncatingTail
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -192,6 +192,23 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 DispatchQueue.main.async { [weak self] in self?.justFocused = false }
             }
             return became
+        }
+
+        override func textDidEndEditing(_ notification: Notification) {
+            super.textDidEndEditing(notification)
+            drawIdle()
+        }
+
+        override func abortEditing() -> Bool {
+            let aborted = super.abortEditing()
+            drawIdle()
+            return aborted
+        }
+
+        /// Idle, a long URL ends in "…" rather than showing wherever the caret last scrolled.
+        private func drawIdle() {
+            cell?.isScrollable = false
+            lineBreakMode = .byTruncatingTail
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -280,7 +297,6 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                     if let window = field.window, window.firstResponder === editor {
                         window.makeFirstResponder(nil)
                     }
-                    restoreIdleDrawing()
                     if let previous { revertAbandonedText(of: previous) }
                 }
                 field.stringValue = idleText(tab)
@@ -319,7 +335,6 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
 
         func controlTextDidEndEditing(_ obj: Notification) {
             closeDropdown()
-            restoreIdleDrawing()
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -380,11 +395,6 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         private func pick(_ index: Int) {
             guard let url = suggestions?.rows[safe: index]?.url else { return }
             submit(url)
-        }
-
-        private func restoreIdleDrawing() {
-            // Setting the line break mode also turns scrolling back off.
-            field?.lineBreakMode = .byTruncatingTail
         }
 
         // MARK: Dropdown
