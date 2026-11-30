@@ -691,7 +691,7 @@ private struct PCodeMarkdownReaderView: View {
                                 isDark: isDark,
                                 onCopy: { onCopyCode(fullCode) }
                             )
-                            .padding(.leading, indent.leadingInset)
+                            .padding(.leading, indent.leadingInset(typography: typography))
                         case .table(let table):
                             PCodeMarkdownReaderTableBlock(
                                 table: table,

@@ -89,9 +89,13 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
     }
 
     private static func withFeatures(_ font: NSFont, _ features: [(Int, Int)]) -> NSFont {
-        let settings: [[NSFontDescriptor.FeatureKey: Int]] = features.map {
-            [.typeIdentifier: $0.0, .selectorIdentifier: $0.1]
-        }
+        // Merge with the descriptor's own settings rather than replacing them, so features
+        // already on the font (stylistic sets, earlier calls here) survive.
+        let existing = font.fontDescriptor.object(forKey: .featureSettings)
+            as? [[NSFontDescriptor.FeatureKey: Int]] ?? []
+        let added = Set(features.map(\.0))
+        let settings = existing.filter { !added.contains($0[.typeIdentifier] ?? -1) }
+            + features.map { [.typeIdentifier: $0.0, .selectorIdentifier: $0.1] }
         let desc = font.fontDescriptor.addingAttributes([.featureSettings: settings])
         return NSFont(descriptor: desc, size: font.pointSize) ?? font
     }

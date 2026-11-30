@@ -520,6 +520,9 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
 // MARK: - Prose Row (TextKit 2 Markdown + Turn-End Inline Copy Icon)
 
 final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
+    /// Horizontal inset of the text view in the row (quote bars of split code cards match it).
+    static let textInsetX: CGFloat = 4
+    static let textInsetY: CGFloat = 2
     private static let idleButtonWidth: CGFloat = 24
     private static let buttonHeight: CGFloat = 20
     private static let buttonRightMargin: CGFloat = 4
@@ -629,7 +632,8 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?
     ) -> CGFloat {
-        let insets = NSEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+        let insets = NSEdgeInsets(
+            top: Self.textInsetY, left: Self.textInsetX, bottom: Self.textInsetY, right: Self.textInsetX)
         let textWidth = max(1, width - insets.left - insets.right)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
@@ -841,6 +845,9 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
     private let languageLabel = NSTextField(labelWithString: "")
     private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     private let dividerLayer = CALayer()
+    /// Blockquote bars for a card split out of a quote, drawn left of the card (outside its
+    /// bounds) at the column edge, like `PCodeTextLayoutFragment`'s prose quote bars.
+    private var quoteBarLayers: [CALayer] = []
 
     private var copyCode: String = ""
     private var highlightGeneration: UInt64 = 0
@@ -849,7 +856,7 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
     private var lastHighlightedCode: String?
     private var lastHighlightedLanguage: String?
     private var lastHighlightedAttr: NSAttributedString?
-    private var lastHighlightedPaletteDark: Bool?
+    private var lastHighlightedPalette: PCodeSyntaxPalette?
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -904,14 +911,57 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
         lastHighlightedCode = nil
         lastHighlightedLanguage = nil
         lastHighlightedAttr = nil
-        lastHighlightedPaletteDark = nil
+        lastHighlightedPalette = nil
         scrollView.resetScrollOrigin()
         copyButton.cancelCopiedFlash()
+        setQuoteBars(depth: 0, columnOffset: 0, extendAbove: 0, extendBelow: 0)
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
+        applyQuoteBarColor()
+    }
+
+    /// Show `depth` quote bars at `level * quoteStep` from the column edge, which is
+    /// `columnOffset` points left of this card. They run `extendAbove`/`extendBelow` past the
+    /// card so they meet the bars of neighbouring prose rows across the row gaps.
+    func setQuoteBars(depth: Int, columnOffset: CGFloat, extendAbove: CGFloat, extendBelow: CGFloat) {
+        guard let layer else { return }
+        while quoteBarLayers.count > depth {
+            quoteBarLayers.removeLast().removeFromSuperlayer()
+        }
+        while quoteBarLayers.count < depth {
+            let bar = CALayer()
+            bar.cornerRadius = 1.5
+            bar.actions = ["position": NSNull(), "bounds": NSNull()]
+            layer.addSublayer(bar)
+            quoteBarLayers.append(bar)
+        }
+        // The bars sit outside the card, so it must not clip (AppKit clips by default).
+        clipsToBounds = depth == 0
+        guard depth > 0 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (level, bar) in quoteBarLayers.enumerated() {
+            bar.frame = CGRect(
+                x: -columnOffset + CGFloat(level) * PCodeMarkdownIndent.quoteStep,
+                y: -extendAbove,
+                width: 3,
+                height: bounds.height + extendAbove + extendBelow)
+        }
+        CATransaction.commit()
+        applyQuoteBarColor()
+    }
+
+    private func applyQuoteBarColor() {
+        guard !quoteBarLayers.isEmpty else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let color = NSColor.labelColor.withAlphaComponent(0.20).cgColor
+            for bar in quoteBarLayers {
+                bar.backgroundColor = color
+            }
+        }
     }
 
     func configure(
@@ -950,13 +1000,13 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
             lastHighlightedCode = code
             lastHighlightedLanguage = language
             lastHighlightedAttr = styled
-            lastHighlightedPaletteDark = theme.isDark
+            lastHighlightedPalette = palette
             needsAsyncHighlight = false
             isStreamingExtension = false
         } else if let prevCode = lastHighlightedCode,
                   let prevAttr = lastHighlightedAttr,
                   lastHighlightedLanguage == language,
-                  lastHighlightedPaletteDark == theme.isDark,
+                  lastHighlightedPalette == palette,
                   code.hasPrefix(prevCode),
                   code.count > prevCode.count
         {
@@ -1044,7 +1094,7 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
                     self.lastHighlightedCode = code
                     self.lastHighlightedLanguage = language
                     self.lastHighlightedAttr = styled
-                    self.lastHighlightedPaletteDark = theme.isDark
+                    self.lastHighlightedPalette = palette
                     _ = self.textView.configure(attributedText: styled, width: layoutWidth)
                     self.textView.needsDisplay = true
                 }

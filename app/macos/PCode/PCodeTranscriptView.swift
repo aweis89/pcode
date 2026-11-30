@@ -178,12 +178,20 @@ struct PCodeTranscriptItem: Identifiable {
 
     /// Points the row is shifted right: sub-agent nesting plus, for a code card split out of a
     /// list item or quote, that container's content column.
-    var leadingIndent: CGFloat {
+    func leadingIndent(typography: PCodeTypographySnapshot) -> CGFloat {
         var indent = CGFloat(depth) * 16
-        if case .codeBlock(_, _, _, _, _, let markdownIndent) = payload {
-            indent += markdownIndent.leadingInset
+        if let markdownIndent = codeBlockMarkdownIndent {
+            indent += markdownIndent.leadingInset(typography: typography)
         }
         return indent
+    }
+
+    /// List/quote nesting of a code card split out of its container (`nil` for other rows).
+    var codeBlockMarkdownIndent: PCodeMarkdownIndent? {
+        if case .codeBlock(_, _, _, _, _, let markdownIndent) = payload {
+            return markdownIndent
+        }
+        return nil
     }
 
     /// Whether the row takes the wide column (code, tables, diffs, tool cards) rather than
@@ -557,8 +565,40 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         availableWidth: CGFloat
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
-        let indent = item.leadingIndent
+        let indent = item.leadingIndent(typography: typography)
         return (column.originX + indent, max(1, column.width(for: item) - indent))
+    }
+
+    /// Draw quote bars beside a code card split out of a blockquote, aligned with the prose
+    /// rows' bars (at the column edge) and bridging the gaps to neighbouring quoted rows.
+    private func updateQuoteBars(_ view: PCodeCodeBlockView, at index: Int, frame: CGRect, column: Column) {
+        let quoteDepth = items[index].codeBlockMarkdownIndent?.quoteDepth ?? 0
+        guard quoteDepth > 0 else {
+            view.setQuoteBars(depth: 0, columnOffset: 0, extendAbove: 0, extendBelow: 0)
+            return
+        }
+        let entries = layoutEngine.entries
+        func isQuoted(_ i: Int) -> Bool {
+            guard items.indices.contains(i), entries.indices.contains(i) else { return false }
+            switch items[i].payload {
+            case .prose(_, _, _, _, let indent): return indent.quoteDepth > 0
+            case .codeBlock(_, _, _, _, _, let indent): return indent.quoteDepth > 0
+            default: return false
+            }
+        }
+        // Reach across the row gap and the prose row's text inset to its bars.
+        let rowInset = PCodeProseRowView.textInsetY
+        let gapAbove = isQuoted(index - 1)
+            ? max(0, frame.minY - (entries[index - 1].yOffset + entries[index - 1].height)) + rowInset : 0
+        let gapBelow = isQuoted(index + 1)
+            ? max(0, entries[index + 1].yOffset - frame.maxY) + rowInset : 0
+        // Prose rows draw their bars from their text view's edge, inset inside the row.
+        let columnEdge = column.originX + CGFloat(items[index].depth) * 16 + PCodeProseRowView.textInsetX
+        view.setQuoteBars(
+            depth: quoteDepth,
+            columnOffset: frame.minX - columnEdge,
+            extendAbove: gapAbove,
+            extendBelow: gapBelow)
     }
 
     /// `rowHorizontalSpan` for the row at `index` at the current width, as `mountViews` places it.
@@ -2856,6 +2896,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 height: entry.height)
             if rowView.frame != targetFrame {
                 rowView.frame = targetFrame
+            }
+            if let codeView = rowView as? PCodeCodeBlockView {
+                updateQuoteBars(codeView, at: idx, frame: targetFrame, column: column)
             }
 
             // Apply active reveal state (or clear if fully revealed).

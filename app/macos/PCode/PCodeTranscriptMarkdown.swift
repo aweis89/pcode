@@ -37,12 +37,20 @@ struct PCodeMarkdownTable: Equatable {
 /// List/blockquote nesting of a block split out of its container (fenced code inside a list
 /// item or quote), so the pieces render at the inset they would have had inside it.
 struct PCodeMarkdownIndent: Equatable {
-    /// Enclosing list items (each adds one list content column).
-    var listDepth = 0
+    /// One entry per enclosing list item, outermost first: that item's list's largest ordered
+    /// number (which sets its marker column width), or `nil` for a bullet list.
+    var listMaxIndices: [Int?] = []
     /// Enclosing blockquotes.
     var quoteDepth = 0
+    /// For a slice of a split ordered list (its items, or one item's leading prose): the whole
+    /// original list's largest number, so every slice uses the same marker column. Both are
+    /// rounded up to the widest number of the same digit count (see `NestedCodeSplitter`).
+    var slicedListMaxIndex: Int?
 
     static let none = PCodeMarkdownIndent()
+
+    /// Enclosing list items (each adds one list content column).
+    var listDepth: Int { listMaxIndices.count }
 
     // Mirrors `ProseAttributedRenderer.paragraphStyle` so split code cards line up with the
     // text column of the list item (or quote) they came from.
@@ -50,17 +58,36 @@ struct PCodeMarkdownIndent: Equatable {
     static let quotePadding: CGFloat = 4
     static let listStep: CGFloat = 18
     static let listMarkerWidth: CGFloat = 20
+    /// Gap between an ordered-list number's right edge and the item text.
+    static let listMarkerGap: CGFloat = 6
+
+    /// Font for list markers: body prose with tabular digits so `9.` and `10.` line up.
+    static func markerFont(typography: PCodeTypographySnapshot, scale: CGFloat) -> NSFont {
+        PCodeTypographySnapshot.monospacedDigits(
+            typography.proseNSFont(scale: scale, weight: typography.weight.nsFontWeight))
+    }
+
+    /// Marker column width of a list: the default, widened for an ordered list to fit its
+    /// largest number plus `listMarkerGap`.
+    static func markerWidth(maxIndex: Int?, font: NSFont) -> CGFloat {
+        guard let maxIndex else { return listMarkerWidth }
+        let numberWidth = ("\(maxIndex)." as NSString).size(withAttributes: [.font: font]).width
+        return max(listMarkerWidth, ceil(numberWidth + listMarkerGap))
+    }
 
     /// Leading inset of the container's content column, in points.
-    var leadingInset: CGFloat {
+    func leadingInset(typography: PCodeTypographySnapshot, scale: CGFloat = 1) -> CGFloat {
         var inset: CGFloat = 0
         if quoteDepth > 0 {
             inset += CGFloat(quoteDepth) * Self.quoteStep + Self.quotePadding
         }
-        if listDepth > 0 {
-            inset += CGFloat(listDepth - 1) * Self.listStep + Self.listMarkerWidth
-        }
-        return inset
+        guard !listMaxIndices.isEmpty else { return inset }
+        let font = Self.markerFont(typography: typography, scale: scale)
+        let widths = listMaxIndices.map { Self.markerWidth(maxIndex: $0, font: font) }
+        // Same steps as `paragraphStyle`: each enclosing list adds its marker column less the
+        // default overlap, and the innermost adds its whole marker column.
+        let overlap = Self.listMarkerWidth - Self.listStep
+        return inset + widths.dropLast().reduce(0) { $0 + $1 - overlap } + (widths.last ?? 0)
     }
 }
 
@@ -142,6 +169,25 @@ enum PCodeTranscriptMarkdown {
             }
         }
         return blocks
+    }
+
+    /// Whether `markdown` ends inside a fenced code block nested in a list item or blockquote
+    /// that has not been closed yet. (`PCodeStreamingMessageDiffer.detectTrailingOpenFence`
+    /// only sees fences at column 0.) While it is open, later text still grows the block, so
+    /// none of its chunks may settle.
+    static func endsInOpenNestedFence(_ markdown: String) -> Bool {
+        let document = Document(parsing: markdown, options: [])
+        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        var node: any Markup = document
+        while let last = Array(node.children).last,
+              last is ListItemContainer || last is ListItem || last is BlockQuote || last is CodeBlock
+        {
+            node = last
+        }
+        guard let code = node as? CodeBlock, code.parent is ListItem || code.parent is BlockQuote else {
+            return false
+        }
+        return NestedCodeSplitter.isUnclosedFence(code, lines: lines)
     }
 
     /// Append `codeBlock` as one `.codeBlock` item per <= `maxCodeLinesPerItem`-line chunk.
@@ -343,6 +389,25 @@ private struct NestedCodeSplitter {
         return first == UInt8(ascii: "`") || first == UInt8(ascii: "~")
     }
 
+    /// Whether a fenced `code` block has no closing fence yet (its last line isn't a run of at
+    /// least as many of the opening fence characters, once container prefixes are dropped).
+    static func isUnclosedFence(_ code: CodeBlock, lines: [Substring]) -> Bool {
+        guard isFenced(code, lines: lines), let range = code.range else { return false }
+        let startIndex = range.lowerBound.line - 1
+        let endIndex = range.upperBound.line - 1
+        guard lines.indices.contains(startIndex) else { return false }
+        guard endIndex > startIndex, lines.indices.contains(endIndex) else { return true }
+        let column = max(0, range.lowerBound.column - 1)
+        let opening = String(decoding: lines[startIndex].utf8.dropFirst(column), as: UTF8.self)
+            .drop { $0 == " " }
+        guard let fenceChar = opening.first else { return true }
+        let fenceLength = opening.prefix { $0 == fenceChar }.count
+        let closing = lines[endIndex].drop { $0 == " " || $0 == "\t" || $0 == ">" }
+        let run = closing.prefix { $0 == fenceChar }.count
+        let closed = run >= fenceLength && closing.dropFirst(run).allSatisfy { $0 == " " || $0 == "\t" }
+        return !closed
+    }
+
     mutating func split(_ container: any Markup) {
         splitContainer(container, strips: [], indent: .none)
         flushRun()
@@ -360,15 +425,26 @@ private struct NestedCodeSplitter {
         if node is BlockQuote {
             var inner = indent
             inner.quoteDepth += 1
+            inner.slicedListMaxIndex = nil
             walk(Array(node.children), strips: strips + [.quote], indent: inner)
         } else {
-            // A list: items without code stay together (markers intact) as one slice.
+            // A list: items without code stay together (markers intact) as one slice. Every
+            // slice carries the whole list's largest number so marker columns match.
+            var listIndent = indent
+            if let ordered = node as? OrderedList {
+                // Markers use tabular digits, so only the digit count sets the column width.
+                // Rounding up to the widest number with as many digits (3 -> 9, 12 -> 99)
+                // keeps already-settled slices unchanged while a streaming list grows,
+                // except when it crosses into another digit count.
+                let maxIndex = Int(ordered.startIndex) + max(0, ordered.childCount - 1)
+                listIndent.slicedListMaxIndex = Int(String(repeating: "9", count: String(maxIndex).count))
+            }
             for child in node.children {
                 if let item = child as? ListItem, Self.containsFencedCode(item, lines: lines) {
                     flushRun()
-                    splitItem(item, strips: strips, indent: indent)
+                    splitItem(item, strips: strips, indent: listIndent)
                 } else {
-                    extendRun(with: child, strips: strips, indent: indent)
+                    extendRun(with: child, strips: strips, indent: listIndent)
                 }
             }
             flushRun()
@@ -397,8 +473,10 @@ private struct NestedCodeSplitter {
         guard lines.indices.contains(markerLineIndex) else { return }
         let markerLine = Self.apply(strips, to: lines[markerLineIndex])
         let contentOffset = Self.listContentOffset(markerLine) ?? 2
+        // `indent` is the item's list's slice context; inside the item, that list encloses.
         var inner = indent
-        inner.listDepth += 1
+        inner.listMaxIndices.append(indent.slicedListMaxIndex)
+        inner.slicedListMaxIndex = nil
 
         var children = Array(item.children)
         if let first = children.first, !isSplitPoint(first) {
@@ -449,7 +527,7 @@ private struct NestedCodeSplitter {
     /// Strip the enclosing containers' prefixes from one source line. Lazy continuation lines
     /// without a `>` or with less indentation are stripped as far as they go.
     static func apply(_ strips: [Strip], to line: Substring) -> Substring {
-        var rest = line
+        var rest = expandingPrefixTabs(line)
         for strip in strips {
             switch strip {
             case .quote:
@@ -477,6 +555,26 @@ private struct NestedCodeSplitter {
         return rest
     }
 
+    /// Expand tabs in a line's leading container prefix (spaces, tabs, `>`) to 4-column tab
+    /// stops, as CommonMark does, so prefixes can be stripped by counting spaces.
+    static func expandingPrefixTabs(_ line: Substring) -> Substring {
+        let prefixEnd = line.firstIndex { $0 != " " && $0 != "\t" && $0 != ">" } ?? line.endIndex
+        guard line[..<prefixEnd].contains("\t") else { return line }
+        var expanded = ""
+        var column = 0
+        for ch in line[..<prefixEnd] {
+            if ch == "\t" {
+                let width = 4 - column % 4
+                expanded += String(repeating: " ", count: width)
+                column += width
+            } else {
+                expanded.append(ch)
+                column += 1
+            }
+        }
+        return Substring(expanded + line[prefixEnd...])
+    }
+
     /// Column where a list item's content starts, from its marker line (CommonMark rules:
     /// marker plus 1-4 following spaces, or marker plus one when 5+ spaces or nothing follow).
     static func listContentOffset(_ line: Substring) -> Int? {
@@ -498,11 +596,13 @@ private struct NestedCodeSplitter {
             i += 1
         }
         let markerEnd = i
-        var spaces = 0
-        while i < chars.count, chars[i] == " " {
-            spaces += 1
+        // Whitespace after the marker, in columns (a tab runs to the next 4-column stop).
+        var column = markerEnd
+        while i < chars.count, chars[i] == " " || chars[i] == "\t" {
+            column += chars[i] == "\t" ? 4 - column % 4 : 1
             i += 1
         }
+        let spaces = column - markerEnd
         if i == chars.count || spaces == 0 || spaces > 4 {
             return markerEnd + 1
         }
@@ -515,8 +615,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
     /// H5/H6 stay at body size (weight and secondary colour set them apart) so they never
     /// read smaller than the text they introduce.
     static let headingScales: [CGFloat] = [1.42, 1.26, 1.14, 1.04, 1.0, 1.0]
-    /// Gap between an ordered-list number's right edge and the item text.
-    static let listMarkerGap: CGFloat = 6
+    static let listMarkerGap = PCodeMarkdownIndent.listMarkerGap
     /// Space between columns of a table nested in a list or quote.
     static let nestedTableColumnGap: CGFloat = 18
     /// Nested tables wider than this fall back to `a  |  b` rows rather than tab-aligned
@@ -542,6 +641,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
     private var headingLevel = 0
     /// First-line offset for the list-item paragraph whose marker was just emitted.
     private var markerLeadOffset: CGFloat = 0
+    /// Set by `enterContainers` for a slice of a split ordered list: its depth and the
+    /// original list's largest number.
+    private var slicedList: (depth: Int, maxIndex: Int)?
 
     private struct ListState {
         let ordered: Bool
@@ -567,8 +669,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     /// Font for list markers: body prose with tabular digits so `9.` and `10.` line up.
     private var markerFont: NSFont {
-        PCodeTypographySnapshot.monospacedDigits(
-            typography.proseNSFont(scale: currentScale, weight: typography.weight.nsFontWeight))
+        PCodeMarkdownIndent.markerFont(typography: typography, scale: currentScale)
     }
 
     init(
@@ -592,9 +693,13 @@ private struct ProseAttributedRenderer: MarkupWalker {
     /// fenced code), so paragraph indents, bullet glyphs and quote bars match the unsplit list.
     mutating func enterContainers(_ indent: PCodeMarkdownIndent) {
         blockquoteDepth += indent.quoteDepth
-        for _ in 0..<indent.listDepth {
-            listStack.append(ListState(ordered: false, nextIndex: 1))
+        for maxIndex in indent.listMaxIndices {
+            listStack.append(ListState(
+                ordered: false,
+                nextIndex: 1,
+                markerWidth: PCodeMarkdownIndent.markerWidth(maxIndex: maxIndex, font: markerFont)))
         }
+        slicedList = indent.slicedListMaxIndex.map { (depth: listStack.count, maxIndex: $0) }
     }
 
     private var effectiveWeight: NSFont.Weight {
@@ -776,9 +881,12 @@ private struct ProseAttributedRenderer: MarkupWalker {
     mutating func visitOrderedList(_ orderedList: OrderedList) {
         flushPendingListPrefixAsStandaloneLine()
         let start = Int(orderedList.startIndex)
-        let maxIndex = start + max(0, orderedList.childCount - 1)
-        let numberWidth = ("\(maxIndex)." as NSString).size(withAttributes: [.font: markerFont]).width
-        let markerWidth = max(PCodeMarkdownIndent.listMarkerWidth, ceil(numberWidth + Self.listMarkerGap))
+        var maxIndex = start + max(0, orderedList.childCount - 1)
+        if let slicedList, slicedList.depth == listStack.count {
+            // A slice of a split list: size the column for the whole original list.
+            maxIndex = max(maxIndex, slicedList.maxIndex)
+        }
+        let markerWidth = PCodeMarkdownIndent.markerWidth(maxIndex: maxIndex, font: markerFont)
         listStack.append(ListState(ordered: true, nextIndex: start, markerWidth: markerWidth))
         descendInto(orderedList)
         listStack.removeLast()
@@ -995,19 +1103,21 @@ private struct ProseAttributedRenderer: MarkupWalker {
         // glyphs without adding characters, so copied text is unchanged.
         let outset = PCodeTextLayoutFragment.inlineCodePillOutset
         if result.length > 0 {
-            let before = result.length - 1
-            let previous = (result.string as NSString).character(at: before)
+            // Whole composed character, so an emoji's surrogate pair isn't split.
+            let before = (result.string as NSString).rangeOfComposedCharacterSequence(at: result.length - 1)
+            let previous = (result.string as NSString).character(at: before.location)
             if ![0x0A, 0x09, 0x2028].contains(previous),
-               result.attribute(.pcodeInlineCodeFill, at: before, effectiveRange: nil) == nil
+               result.attribute(.pcodeInlineCodeFill, at: before.location, effectiveRange: nil) == nil
             {
-                let kern = (result.attribute(.kern, at: before, effectiveRange: nil) as? CGFloat) ?? 0
-                result.addAttribute(.kern, value: kern + outset, range: NSRange(location: before, length: 1))
+                let kern = (result.attribute(.kern, at: before.location, effectiveRange: nil) as? CGFloat) ?? 0
+                result.addAttribute(.kern, value: kern + outset, range: before)
             }
         }
         let start = result.length
         result.append(NSAttributedString(string: inlineCode.code, attributes: attrs))
         if result.length > start {
-            result.addAttribute(.kern, value: outset, range: NSRange(location: result.length - 1, length: 1))
+            let last = (result.string as NSString).rangeOfComposedCharacterSequence(at: result.length - 1)
+            result.addAttribute(.kern, value: outset, range: last)
         }
     }
 
@@ -1078,7 +1188,9 @@ extension PCodeTranscriptMarkdown {
 
     // Top-level blocks are separate transcript rows and TextKit 2 drops a row's first
     // `paragraphSpacingBefore` and last `paragraphSpacing`, so the gaps between top-level
-    // paragraphs and headings come from row `spacingAfter` instead (at the default size).
+    // paragraphs and headings come from row `spacingAfter` instead. These are fixed at the
+    // default font size: rows are flattened without typography and a font change doesn't
+    // re-flatten, so the gaps stay put while the text inside each row scales.
 
     /// Row `spacingAfter` for a prose block: a heading's `after`, else the paragraph gap
     /// (8pt for a list/quote slice split around nested code, which stays list-tight).
@@ -1100,25 +1212,12 @@ extension PCodeTranscriptMarkdown {
     }
 
     /// Level of a `.prose` block that is a single unindented ATX or setext heading.
+    /// Parsed rather than pattern-matched, so a list item ending in a setext underline
+    /// (or a `---` rule) isn't mistaken for a heading.
     static func topLevelHeadingLevel(_ block: PCodeMarkdownBlock) -> Int? {
         guard case .prose(let markdown, _, let indent) = block, indent == .none else { return nil }
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: true)
-        guard let first = lines.first else { return nil }
-        let atx = first.drop(while: { $0 == " " })
-        if first.count - atx.count <= 3, atx.first == "#" {
-            let hashes = atx.prefix(while: { $0 == "#" }).count
-            let rest = atx.dropFirst(hashes)
-            if hashes <= 6, rest.isEmpty || rest.first == " " || rest.first == "\t" {
-                return lines.count == 1 ? hashes : nil
-            }
-            return nil
-        }
-        if lines.count >= 2, let underline = lines.last?.trimmingCharacters(in: .whitespaces),
-           !underline.isEmpty
-        {
-            if underline.allSatisfy({ $0 == "=" }) { return 1 }
-            if underline.allSatisfy({ $0 == "-" }) { return 2 }
-        }
-        return nil
+        let children = Array(Document(parsing: markdown, options: []).children)
+        guard children.count == 1, let heading = children.first as? Heading else { return nil }
+        return heading.level
     }
 }

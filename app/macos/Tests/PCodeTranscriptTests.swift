@@ -460,7 +460,7 @@ struct PCodeTranscriptTests {
         #expect(attr.string.hasPrefix("2."))
         #expect(attr.string.contains("3."))
         if case .codeBlock(_, _, _, _, _, let codeIndent) = blocks[1] {
-            #expect(codeIndent.leadingInset == PCodeMarkdownIndent.listMarkerWidth)
+            #expect(codeIndent.leadingInset(typography: nestedSplitTypography) == PCodeMarkdownIndent.listMarkerWidth)
         }
     }
 
@@ -488,7 +488,7 @@ struct PCodeTranscriptTests {
               case .codeBlock(_, _, _, _, _, let codeIndent) = blocks[2],
               case .prose(let continuation, _, let proseIndent) = blocks[3]
         else { return }
-        #expect(codeIndent.leadingInset == PCodeMarkdownIndent.listStep + PCodeMarkdownIndent.listMarkerWidth)
+        #expect(codeIndent.leadingInset(typography: nestedSplitTypography) == PCodeMarkdownIndent.listStep + PCodeMarkdownIndent.listMarkerWidth)
         // The continuation paragraph's text column is the code card's left edge.
         let attr = PCodeTranscriptMarkdown.attributedString(
             forProse: continuation,
@@ -496,8 +496,106 @@ struct PCodeTranscriptTests {
             typography: nestedSplitTypography,
             theme: nestedSplitTheme)
         let style = attr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-        #expect(style?.headIndent == codeIndent.leadingInset)
-        #expect(style?.firstLineHeadIndent == codeIndent.leadingInset)
+        #expect(style?.headIndent == codeIndent.leadingInset(typography: nestedSplitTypography))
+        #expect(style?.firstLineHeadIndent == codeIndent.leadingInset(typography: nestedSplitTypography))
+    }
+
+    @Test func markdownSplitOrderedListKeepsOneMarkerColumnAcrossSlicesAndCard() {
+        let words = ["alpha", "bravo", "Install", "delta", "echo", "fox", "golf", "hotel", "india", "juliet", "kilo", "lima"]
+        var lines: [String] = []
+        for (i, word) in words.enumerated() {
+            lines.append("\(i + 1). \(word)")
+            if i == 2 {
+                lines += ["   ```sh", "   x", "   ```"]
+            }
+        }
+        // Default 14pt with a 12-item list (wider "12." column), and a 3-item list at 18pt
+        // where even "3." plus the gap overflows the default 20pt column.
+        let large = PCodeTypographySnapshot(style: .sansAndMono, size: 18, weight: .medium, codeFamilyAvailable: false)
+        let cases: [(String, PCodeTypographySnapshot, [String])] = [
+            (lines.joined(separator: "\n"), nestedSplitTypography, ["alpha", "Install", "delta", "lima"]),
+            ("1. one\n2. two\n   ```sh\n   x\n   ```\n3. three", large, ["one", "two", "three"]),
+        ]
+        for (md, typography, needles) in cases {
+            let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
+            guard let codeIndent = blocks.lazy.compactMap({ block -> PCodeMarkdownIndent? in
+                if case .codeBlock(_, _, _, _, _, let indent) = block { return indent }
+                return nil
+            }).first else {
+                Issue.record("Expected a code card")
+                continue
+            }
+            let cardInset = codeIndent.leadingInset(typography: typography)
+            var textIndents: [String: CGFloat] = [:]
+            for case .prose(let markdown, let refs, let indent) in blocks {
+                let attr = PCodeTranscriptMarkdown.attributedString(
+                    forProse: markdown,
+                    referenceDefinitions: refs,
+                    indent: indent,
+                    typography: typography,
+                    theme: nestedSplitTheme)
+                let str = attr.string as NSString
+                for needle in needles where str.range(of: needle).location != NSNotFound {
+                    let style = attr.attribute(.paragraphStyle, at: str.range(of: needle).location, effectiveRange: nil)
+                        as? NSParagraphStyle
+                    textIndents[needle] = style?.headIndent
+                }
+            }
+            #expect(textIndents.count == needles.count)
+            // Every slice's item text and the card share one content column.
+            #expect(Set(textIndents.values).count == 1)
+            #expect(textIndents.values.allSatisfy { $0 == cardInset })
+            #expect(cardInset > PCodeMarkdownIndent.listMarkerWidth)
+        }
+    }
+
+    @Test func markdownSettlerHoldsOpenNestedFenceOver200LinesUntilItCloses() {
+        let body = (1...250).map { "line \($0)" }
+        let md = "1. Big:\n   ```txt\n" + body.map { "   \($0)\n" }.joined() + "   ```\n2. after\n\n"
+            + "> ```txt\n" + body.map { "> \($0)\n" }.joined() + "> ```\n\nDone."
+        let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(md)
+        var settler = PCodeMarkdownSettler()
+        var settled: [PCodeMarkdownBlock] = []
+        var rewrites = 0
+        // Line by line, each split mid-line, so partial lines are seen too.
+        for line in md.split(separator: "\n", omittingEmptySubsequences: false).map({ $0 + "\n" }) {
+            let mid = line.index(line.startIndex, offsetBy: line.count / 2)
+            for piece in [String(line[..<mid]), String(line[mid...])] {
+                settled += settler.append(piece)
+                if Array(finalBlocks.prefix(settled.count)) != settled {
+                    rewrites += 1
+                }
+            }
+        }
+        settled += settler.finish()
+        #expect(rewrites == 0)
+        let fullCode = body.joined(separator: "\n")
+        let codeChunks = settled.compactMap { block -> (String, Int)? in
+            if case .codeBlock(_, _, let full, _, let total, _) = block { return (full, total) }
+            return nil
+        }
+        #expect(codeChunks.count == 4)
+        #expect(codeChunks.allSatisfy { $0.0 == fullCode && $0.1 == 2 })
+        #expect(PCodeTranscriptMarkdown.endsInOpenNestedFence("- x\n  ```sh\n  ls"))
+        #expect(PCodeTranscriptMarkdown.endsInOpenNestedFence("> ```sh\n> ls"))
+        #expect(!PCodeTranscriptMarkdown.endsInOpenNestedFence("- x\n  ```sh\n  ls\n  ```"))
+        #expect(!PCodeTranscriptMarkdown.endsInOpenNestedFence("```sh\nls"))
+    }
+
+    @Test func markdownSplitterExpandsTabIndentation() {
+        #expect(nestedSplitSummary(PCodeTranscriptMarkdown.parseBlocks(
+            "1.\tInstall:\n\t```sh\n\tls\n\t```\n2.\tNext")) == [
+            "prose(0,0):1.\tInstall:",
+            "code(1,0) sh:ls",
+            "prose(0,0):2.\tNext",
+        ])
+        #expect(nestedSplitSummary(PCodeTranscriptMarkdown.parseBlocks(
+            "- a\n\t- b\n\t  ```sh\n\t  ls\n\t  ```\n\t  after")) == [
+            "prose(0,0):- a",
+            "prose(1,0):  - b",
+            "code(2,0) sh:ls",
+            "prose(2,0):after",
+        ])
     }
 
     @Test func markdownSplitsNestedFenceInBlockquoteAndListInsideQuote() {
@@ -759,6 +857,9 @@ struct PCodeTranscriptTests {
         #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "Title\n===")) == 1)
         #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "#hashtag")) == nil)
         #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "Plain text")) == nil)
+        // A setext underline inside a list item makes a heading in the item, not the block.
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "- item\n  ---")) == nil)
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "> quote\n> ===")) == nil)
 
         let turns = [
             PCodePeekTurn(

@@ -77,6 +77,8 @@ struct PCodeMarkdownSettler {
             // is a leaf block that cannot continue after a blank line (never a list or blockquote,
             // which can have loose items / continuation paragraphs after a blank line!).
             let inOpenFence = PCodeStreamingMessageDiffer.detectTrailingOpenFence(in: fullMarkdown) != nil
+                || (Self.endsWithNestedCode(allBlocks)
+                    && PCodeTranscriptMarkdown.endsInOpenNestedFence(fullMarkdown))
             if inOpenFence {
                 var tailCodeCount = 0
                 for block in allBlocks.reversed() {
@@ -105,6 +107,13 @@ struct PCodeMarkdownSettler {
         let newlySettled = Array(allBlocks[settledBlockCount..<targetSettledCount])
         settledBlockCount = targetSettledCount
         return newlySettled
+    }
+
+    /// Cheap pre-check before re-parsing for an open nested fence: only a code card split out
+    /// of a list or quote can be one.
+    private static func endsWithNestedCode(_ blocks: [PCodeMarkdownBlock]) -> Bool {
+        guard case .codeBlock(_, _, _, _, _, let indent) = blocks.last else { return false }
+        return indent != .none
     }
 }
 
