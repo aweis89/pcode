@@ -37,7 +37,7 @@ enum PCodeConversationTreePopup {
             },
             scrollToTurn: { [weak pane] turnID in
                 dismiss()
-                pane?.onScrollToTurn?(turnID)
+                _ = pane?.onScrollToTurn?(turnID)
                 DispatchQueue.main.async { pane?.focusInput() }
             },
             navigateTree: { [weak pane] nodeID, edit, completion in

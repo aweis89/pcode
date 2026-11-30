@@ -989,11 +989,25 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var onSurfaceBoundBrowser: (() -> Void)?
     /// Called when the agent triggers a browser action on this session's own browser.
     var onSurfaceOwnBrowser: (() -> Void)?
-    /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript to a turn.
-    var onScrollToTurn: ((String) -> Void)?
+    /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript
+    /// to a turn. False when the transcript has no such turn (yet).
+    var onScrollToTurn: ((String) -> Bool)?
+    /// A turn to scroll to once the transcript's history arrives: a sidebar search
+    /// result opened in a pane that hasn't loaded yet.
+    private var pendingRevealTurnID: String?
+
+    /// Scroll to `turnID` now, or once the history holding it loads.
+    func revealTurn(_ turnID: String) {
+        pendingRevealTurnID = onScrollToTurn?(turnID) == true ? nil : turnID
+    }
 
     @MainActor
     func applyInspectorEvent(_ event: PCodeHostEvent) {
+        if case .history = event, let turnID = pendingRevealTurnID {
+            // Only this history: a later reload must not yank the view back here.
+            pendingRevealTurnID = nil
+            DispatchQueue.main.async { [weak self] in _ = self?.onScrollToTurn?(turnID) }
+        }
         if case .sessionMetadata(let model, let effort, let context) = event {
             if modelName != model { modelName = model }
             if modelEffort != effort { modelEffort = effort }
@@ -1636,6 +1650,9 @@ final class PCodeWorkspace: ObservableObject {
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
     let usageStore = PCodeUsageStore()
+    let sessionSearch = PCodeSessionSearchModel()
+    /// The sidebar shows session search instead of the project list.
+    @Published private(set) var sessionSearchActive = false
     @Published var usagePopoverShown = false
 
     func toggleUsagePopover() {
@@ -2728,6 +2745,7 @@ final class PCodeWorkspace: ObservableObject {
 
     private var canAutoHideSidebar: Bool {
         sidebarAutoHide && sidebarRevealed
+            && !sessionSearchActive
             && !isResizingSidebar
             && !isSidebarDropTargeted
             && menuTrackingDepth == 0
@@ -3822,6 +3840,49 @@ final class PCodeWorkspace: ObservableObject {
         unreadFilterOn.toggle()
     }
 
+    // MARK: Session search
+
+    /// Turn the sidebar into session search (`/resume`, ⌘⇧O, the sidebar's magnifier),
+    /// scoped to the selected session's project. Again while open, it just refocuses the field.
+    @MainActor
+    func beginSessionSearch() {
+        sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
+        guard !sessionSearchActive else { return }
+        sessionSearchActive = true
+        if sidebarAutoHide {
+            cancelSidebarHide()
+            sidebarRevealed = true
+        }
+    }
+
+    @MainActor
+    func endSessionSearch() {
+        guard sessionSearchActive else { return }
+        sessionSearchActive = false
+        sessionSearch.end()
+        scheduleSidebarHideIfPointerOutside()
+        selectedPane?.focusInput()
+    }
+
+    /// Open a search result, scrolled to `turnID` when given, and close the search.
+    @MainActor
+    func openSearchResult(sessionID: String, turnID: String?) {
+        let reveal: @MainActor (PCodeSessionInfo) -> Void = { [weak self] info in
+            guard let self else { return }
+            self.endSessionSearch()
+            self.open(info)
+            guard let turnID, let pane = self.panes.first(where: { $0.sessionID == info.id }) else { return }
+            // After the selection settles, so a pane already loaded scrolls now.
+            DispatchQueue.main.async { pane.revealTurn(turnID) }
+        }
+        if let info = historyByID[sessionID] { return reveal(info) }
+        // Saved since the last sidebar reload.
+        reloadHistory { [weak self] _ in
+            guard let info = self?.historyByID[sessionID] else { return }
+            MainActor.assumeIsolated { reveal(info) }
+        }
+    }
+
     private func updateDockBadge() {
         let label = PCodeUnread.badgeLabel(unreadCount)
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
@@ -4456,6 +4517,14 @@ enum PCodeSidebarLayout {
         return min(maxFolderHeight, max(minFolderHeight, proposed))
     }
 
+    /// How wide session search draws: room for snippets, never narrower than the sidebar,
+    /// and leaving some of the session showing.
+    static func searchWidth(_ sidebarWidth: CGFloat, totalWidth: CGFloat) -> CGFloat {
+        max(sidebarWidth, min(searchPanelWidth, totalWidth - searchMinDetailWidth))
+    }
+    static let searchPanelWidth: CGFloat = 480
+    static let searchMinDetailWidth: CGFloat = 200
+
     static func clampedWidth(_ proposed: CGFloat, totalWidth: CGFloat) -> CGFloat {
         let candidate = (proposed.isFinite && proposed > 0) ? proposed : defaultWidth
         let upper: CGFloat = totalWidth > 0
@@ -4506,6 +4575,11 @@ struct PCodeWorkspaceView: View {
                 GeometryReader { geometry in
                     let totalWidth = geometry.size.width
                     let sidebarWidth = workspace.effectiveSidebarWidth(in: totalWidth)
+                    // Search widens the sidebar over the session (whose inset stays put,
+                    // so nothing reflows) to give result snippets room.
+                    let panelWidth = workspace.sessionSearchActive
+                        ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
+                        : sidebarWidth
                     let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
                     let showSidebar = sidebarVisible || sidebarMounted
                     let detailLeadingInset: CGFloat = sidebarVisible ? sidebarWidth + 1 : 0
@@ -4520,7 +4594,7 @@ struct PCodeWorkspaceView: View {
                             if showSidebar {
                                 HStack(spacing: 0) {
                                     sidebar
-                                        .frame(width: sidebarWidth)
+                                        .frame(width: panelWidth)
                                         .background(sidebarBackground)
                                         .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
                                             if !sidebarVisible { onScreen = false }
@@ -4535,12 +4609,12 @@ struct PCodeWorkspaceView: View {
                                         )
                                         .frame(width: 1)
                                 }
-                                .frame(width: sidebarWidth + 1, height: geometry.size.height)
+                                .frame(width: panelWidth + 1, height: geometry.size.height)
                                 .transition(.identity)
                             }
                         }
                         .frame(
-                            width: sidebarVisible ? sidebarWidth + 1 : 0,
+                            width: sidebarVisible ? panelWidth + 1 : 0,
                             height: geometry.size.height,
                             alignment: .trailing
                         )
@@ -4549,6 +4623,7 @@ struct PCodeWorkspaceView: View {
                         .accessibilityHidden(!sidebarVisible)
                         .zIndex(2)
                         .animation(.easeOut(duration: Self.sidebarAnimationDuration), value: sidebarVisible)
+                        .animation(.easeOut(duration: Self.sidebarAnimationDuration), value: workspace.sessionSearchActive)
                         .onAppear {
                             sidebarMounted = sidebarVisible
                         }
@@ -4579,8 +4654,9 @@ struct PCodeWorkspaceView: View {
                         }
 
                         // Mounted above both sidebar and detailPane so Ghostty's NSView
-                        // never steals cursor tracking from the resize hit zone.
-                        if sidebarVisible {
+                        // never steals cursor tracking from the resize hit zone. Hidden while
+                        // searching: it would sit in the middle of the widened panel.
+                        if sidebarVisible && !workspace.sessionSearchActive {
                             PCodeResizeHandle(
                                 orientation: .horizontal,
                                 onHover: { sidebarHandleHovered = $0 },
@@ -4746,10 +4822,17 @@ struct PCodeWorkspaceView: View {
 
     private var sidebarHeader: some View {
         HStack(spacing: 6) {
-            Text(workspace.unreadFilterOn ? "Unread" : "Projects")
+            Text(workspace.sessionSearchActive ? "Search" : workspace.unreadFilterOn ? "Unread" : "Projects")
                 .font(.headline)
                 .lineLimit(1)
             Spacer(minLength: 4)
+            Button {
+                if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(workspace.sessionSearchActive ? Color.accentColor : Color.primary)
+            }
+            .help("Search sessions by title and conversation (⌘⇧O)")
             Button { workspace.toggleShell() } label: { Image(systemName: "terminal") }
                 .help("Toggle the shell under this session (⌘J)")
             Button { workspace.openDirectoryPicker() } label: { Image(systemName: "folder.badge.plus") }
@@ -4795,8 +4878,12 @@ struct PCodeWorkspaceView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             sidebarHeader
-            sidebarFilterBar
-            sessionList
+            if workspace.sessionSearchActive {
+                PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
+            } else {
+                sidebarFilterBar
+                sessionList
+            }
         }
         .overlay(
             RoundedRectangle(cornerRadius: 4)

@@ -24,7 +24,7 @@ enum PCodeNativeCommands {
         case tree
         /// Pcode.app's Settings window (`/config`).
         case settings
-        /// A searchable list of saved sessions to open (`/resume`).
+        /// The sidebar's session search, by title and conversation (`/resume`).
         case resume
         /// A running session host: by id (or prefix), or nil for a list of them (`/attach`).
         case attach(String?)

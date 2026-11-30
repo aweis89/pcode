@@ -1,0 +1,90 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// The sidebar's session search: local title matching, merging in the helper's
+/// conversation matches, and reading its replies.
+struct PCodeSessionSearchTests {
+    typealias Model = PCodeSessionSearchModel
+
+    static func info(
+        _ id: String, name: String, workspace: String = "/repo", project: String? = nil,
+        updated: String = "2026-01-02T00:00:00Z"
+    ) throws -> PCodeSessionInfo {
+        var fields: [String: Any] = [
+            "id": id, "workspace": workspace, "updated": updated, "name": name, "turns": 1,
+        ]
+        if let project { fields["project"] = project }
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        return try JSONDecoder().decode(PCodeSessionInfo.self, from: data)
+    }
+
+    @Test func titlesMatchEveryWordInTitleFolderOrIDWithinTheProject() throws {
+        let sessions = [
+            try Self.info("aaa11111", name: "Fix sidebar flicker"),
+            try Self.info("bbb22222", name: "Ghostty lock bump", workspace: "/other"),
+            try Self.info("ccc33333", name: "Sidebar search", workspace: "/repo/.worktrees/w1", project: "/repo"),
+        ]
+        let names = { (found: [PCodeSessionInfo]) in found.map(\.id) }
+        #expect(names(Model.titleMatches(sessions, query: "SIDEBAR", projectPath: "/repo", limit: 10))
+            == ["aaa11111", "ccc33333"])
+        // Every word, in any field: the worktree's folder name counts.
+        #expect(names(Model.titleMatches(sessions, query: "sidebar w1", projectPath: "/repo", limit: 10))
+            == ["ccc33333"])
+        #expect(names(Model.titleMatches(sessions, query: "bbb2", projectPath: nil, limit: 10)) == ["bbb22222"])
+        #expect(Model.titleMatches(sessions, query: "ghostty", projectPath: "/repo", limit: 10).isEmpty)
+        // No query lists recent sessions, up to the limit.
+        #expect(names(Model.titleMatches(sessions, query: "", projectPath: nil, limit: 2)) == ["aaa11111", "bbb22222"])
+    }
+
+    @Test func conversationHitsJoinTheirTitleRowOrFollowAsTheirOwn() throws {
+        let known = [
+            try Self.info("aaa11111", name: "Fix sidebar flicker"),
+            try Self.info("bbb22222", name: "Renamed later"),
+        ]
+        let turn = PCodeHistorySearchHit.Turn(turnID: "run-1", time: "", snippet: "…the sidebar redraw")
+        let hits = [
+            PCodeHistorySearchHit(
+                sessionID: "aaa11111", title: "", workspace: "/repo", updated: "", turns: [turn]),
+            PCodeHistorySearchHit(
+                sessionID: "bbb22222", title: "Old title", workspace: "/repo", updated: "", turns: [turn]),
+            PCodeHistorySearchHit(
+                sessionID: "zzz99999", title: "", workspace: "/gone", updated: "2026-01-01T00:00:00Z", turns: []),
+        ]
+        let rows = Model.merge(titles: [known[0]], hits: hits, known: known)
+        #expect(rows.titles.map(\.id) == ["aaa11111"])
+        #expect(rows.titles[0].turns == [turn])
+        #expect(rows.content.map(\.id) == ["bbb22222", "zzz99999"])
+        // The sidebar's own label wins; a session it doesn't know keeps the helper's.
+        #expect(rows.content.map(\.title) == ["Renamed later", "Untitled session"])
+        #expect(rows.content[1].updatedDate != nil)
+    }
+
+    @Test func highlightingMarksEveryMatchCaseInsensitively() {
+        let text = Model.highlighted("Sidebar and SIDEBAR search", words: ["sidebar", "zzz"])
+        let marked = text.runs.filter { $0.inlinePresentationIntent == .stronglyEmphasized }
+            .map { String(text[$0.range].characters) }
+        #expect(marked == ["Sidebar", "SIDEBAR"])
+        #expect(String(text.characters) == "Sidebar and SIDEBAR search")
+    }
+
+    @Test func repliesDecode() throws {
+        let line = """
+            {"id": 3, "pending": 2, "sessions": [{"session_id": "s1", "title": "T", "workspace": "/w",
+             "updated": "u", "turns": [{"turn_id": "r1", "time": "t", "snippet": "x"}]}]}
+            """
+        let reply = try JSONDecoder().decode(PCodeHistorySearchReply.self, from: Data(line.utf8))
+        #expect(reply.id == 3 && reply.pending == 2 && reply.error == nil)
+        #expect(reply.sessions?.first?.turns.first?.turnID == "r1")
+        let failed = try JSONDecoder().decode(
+            PCodeHistorySearchReply.self, from: Data(#"{"id": null, "error": "boom"}"#.utf8))
+        #expect(failed.error == "boom" && failed.sessions == nil)
+    }
+
+    @Test func searchWidensTheSidebarButLeavesSomeSessionShowing() {
+        #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 1400) == 480)
+        #expect(PCodeSidebarLayout.searchWidth(500, totalWidth: 1400) == 500)
+        #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 600) == 400)
+        #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 300) == 250)
+    }
+}

@@ -1020,7 +1020,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         if let pane = paneFor() {
             weak var docView = scrollView.transcriptDocumentView
             pane.onScrollToTurn = { turnID in
-                _ = docView?.scrollToTurn(turnID)
+                docView?.scrollToTurn(turnID) ?? false
             }
             MainActor.assumeIsolated {
                 pane.treeStore.onActivePromptTurnIDsChanged = { ids in

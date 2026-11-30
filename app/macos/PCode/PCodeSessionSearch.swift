@@ -1,0 +1,642 @@
+import AppKit
+import SwiftUI
+
+// MARK: - Helper protocol
+
+/// One session's matches from `pcode --history-search-serve` (`src/pcode/history_serve.py`).
+struct PCodeHistorySearchHit: Decodable, Equatable, Sendable {
+    struct Turn: Decodable, Equatable, Hashable, Sendable {
+        let turnID: String
+        let time: String
+        let snippet: String
+
+        enum CodingKeys: String, CodingKey {
+            case turnID = "turn_id", time, snippet
+        }
+    }
+
+    let sessionID: String
+    let title: String
+    let workspace: String
+    let updated: String
+    let turns: [Turn]
+
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id", title, workspace, updated, turns
+    }
+}
+
+/// One reply line: `sessions` and `pending` for a search, or `error`.
+struct PCodeHistorySearchReply: Decodable, Equatable, Sendable {
+    let id: Int?
+    let sessions: [PCodeHistorySearchHit]?
+    let pending: Int?
+    let error: String?
+}
+
+/// The long-lived `pcode --history-search-serve` process: a JSON request per line in, a
+/// reply per line out, in order. Started on the first search, and again on the next
+/// one after it exits. When the app quits its stdin closes and it exits too.
+final class PCodeHistorySearchClient: @unchecked Sendable {
+    // Process state is touched only on `queue`; `buffer` only by the read handler.
+    private let queue = DispatchQueue(label: "com.pcode.history-search")
+    private var process: Process?
+    private var input: FileHandle?
+    private var buffer = Data()
+    private let onReply: @Sendable (PCodeHistorySearchReply) -> Void
+    private let onExit: @Sendable () -> Void
+
+    init(
+        onReply: @escaping @Sendable (PCodeHistorySearchReply) -> Void,
+        onExit: @escaping @Sendable () -> Void
+    ) {
+        self.onReply = onReply
+        self.onExit = onExit
+    }
+
+    deinit {
+        process?.terminate()
+    }
+
+    func send(_ request: [String: Any]) {
+        guard var line = try? JSONSerialization.data(withJSONObject: request) else { return }
+        line.append(0x0A)
+        queue.async { [self] in
+            if process?.isRunning != true { start() }
+            guard let input else { return onExit() }
+            do {
+                try input.write(contentsOf: line)
+            } catch {
+                process?.terminate()
+                process = nil
+                self.input = nil
+                onExit()
+            }
+        }
+    }
+
+    private func start() {
+        PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
+        let home = NSHomeDirectory()
+        let launch = PCodeWorkspaceMode.launchConfig(["--history-search-serve"], directory: home)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", "exec \(launch.command)"]
+        proc.currentDirectoryURL = URL(fileURLWithPath: home)
+        proc.environment = ProcessInfo.processInfo.environment.merging(launch.env) { _, new in new }
+        let stdin = Pipe()
+        let stdout = Pipe()
+        proc.standardInput = stdin
+        proc.standardOutput = stdout
+        proc.standardError = FileHandle.nullDevice
+        // A write after the helper died fails with EPIPE rather than killing the app.
+        _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                return
+            }
+            self?.consume(data)
+        }
+        proc.terminationHandler = { [weak self] ended in
+            self?.queue.async {
+                guard let self, self.process === ended else { return }
+                self.process = nil
+                self.input = nil
+                self.onExit()
+            }
+        }
+        do {
+            try proc.run()
+        } catch {
+            stdout.fileHandleForReading.readabilityHandler = nil
+            return
+        }
+        buffer = Data()
+        process = proc
+        input = stdin.fileHandleForWriting
+    }
+
+    private func consume(_ data: Data) {
+        buffer.append(data)
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            let line = buffer[buffer.startIndex..<newline]
+            buffer.removeSubrange(buffer.startIndex...newline)
+            if let reply = try? JSONDecoder().decode(PCodeHistorySearchReply.self, from: line) {
+                onReply(reply)
+            }
+        }
+    }
+}
+
+// MARK: - Model
+
+/// A result row: a session matched by title, by conversation content, or both.
+struct PCodeSessionSearchRow: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let workspace: String
+    let worktreeName: String?
+    let updatedDate: Date?
+    /// The best matching turns, each a line to jump to.
+    let turns: [PCodeHistorySearchHit.Turn]
+}
+
+/// The sidebar's session search: titles filter locally as you type, and conversation
+/// content comes from the search helper a moment later.
+@MainActor
+final class PCodeSessionSearchModel: ObservableObject {
+    enum Scope: String, CaseIterable {
+        case project = "This Project"
+        case all = "All Projects"
+    }
+
+    /// Content search starts at this many characters; fewer match half the index.
+    static let minContentQuery = 2
+    static let titleLimit = 12
+    static let recentLimit = 30
+
+    @Published var query = "" {
+        didSet { if query != oldValue { queryChanged() } }
+    }
+    @Published var scope: Scope = .project {
+        didSet { if scope != oldValue { queryChanged() } }
+    }
+    @Published private(set) var hits: [PCodeHistorySearchHit] = []
+    @Published private(set) var searching = false
+    /// Sessions the index has yet to cover; their matches are still to come.
+    @Published private(set) var pending = 0
+    @Published private(set) var failed = false
+    /// The keyboard-selected row, an index into `rows`.
+    @Published var selection = 0
+    /// Bumped to put the keyboard in the search field.
+    @Published private(set) var focusRequest = 0
+    /// Whether the field has the keyboard: only then do ↑/↓, Return and Esc drive the list.
+    var fieldFocused = false
+    /// The selected session's project, which `.project` scope searches; nil searches all.
+    private(set) var projectPath: String?
+
+    private lazy var client = PCodeHistorySearchClient(
+        onReply: { [weak self] reply in Task { @MainActor in self?.received(reply) } },
+        onExit: { [weak self] in Task { @MainActor in self?.helperExited() } }
+    )
+    private var nextID = 0
+    private var inFlight: (id: Int, query: String, scope: Scope)?
+    /// The query changed while a search ran: search again when it answers.
+    private var stale = false
+    private var debounce: Task<Void, Never>?
+
+    /// Made by the (not main-actor) workspace; touched only from the main thread.
+    nonisolated init() {}
+
+    var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func begin(projectPath: String?) {
+        self.projectPath = projectPath
+        if projectPath == nil { scope = .all }
+        focusRequest += 1
+    }
+
+    func end() {
+        debounce?.cancel()
+        query = ""
+        hits = []
+        pending = 0
+        searching = false
+        failed = false
+    }
+
+    private func queryChanged() {
+        selection = 0
+        debounce?.cancel()
+        guard trimmedQuery.count >= Self.minContentQuery else {
+            hits = []
+            pending = 0
+            searching = false
+            return
+        }
+        searching = true
+        debounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            self?.search()
+        }
+    }
+
+    private func search() {
+        guard inFlight == nil else {
+            stale = true
+            return
+        }
+        let query = trimmedQuery
+        guard query.count >= Self.minContentQuery else { return }
+        nextID += 1
+        let scope = projectPath == nil ? Scope.all : self.scope
+        inFlight = (nextID, query, scope)
+        var request: [String: Any] = ["id": nextID, "query": query, "scope": scope == .all ? "all" : "project"]
+        if let projectPath { request["workspace"] = projectPath }
+        client.send(request)
+    }
+
+    private func received(_ reply: PCodeHistorySearchReply) {
+        guard let asked = inFlight, reply.id == asked.id else { return }
+        inFlight = nil
+        let current = asked.query == trimmedQuery && (asked.scope == scope || projectPath == nil)
+        if current {
+            failed = reply.error != nil
+            if reply.error == nil {
+                hits = reply.sessions ?? []
+                pending = reply.pending ?? 0
+            }
+        }
+        if stale {
+            stale = false
+            search()
+        } else if current, pending > 0, !failed {
+            // The index is still filling in: ask again for what it has covered since.
+            debounce = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                self?.search()
+            }
+        } else {
+            searching = false
+        }
+    }
+
+    private func helperExited() {
+        guard inFlight != nil else { return }
+        inFlight = nil
+        stale = false
+        searching = false
+        failed = true
+    }
+
+    /// The result list: title matches (or, with no query, recent sessions) first,
+    /// then sessions matched only by their conversation.
+    func rows(sessions: [PCodeSessionInfo]) -> (titles: [PCodeSessionSearchRow], content: [PCodeSessionSearchRow]) {
+        let path = scope == .project ? projectPath : nil
+        let query = trimmedQuery
+        let titles = Self.titleMatches(
+            sessions, query: query, projectPath: path,
+            limit: query.isEmpty ? Self.recentLimit : Self.titleLimit)
+        // Hits answer an earlier query while the next one runs, which keeps the list
+        // steady as you type; they are dropped once the query is too short to search.
+        let hits = query.count >= Self.minContentQuery ? hits : []
+        return Self.merge(titles: titles, hits: hits, known: sessions)
+    }
+
+    /// Sessions in scope whose title, folder or ID holds every query word, newest first.
+    nonisolated static func titleMatches(
+        _ sessions: [PCodeSessionInfo], query: String, projectPath: String?, limit: Int
+    ) -> [PCodeSessionInfo] {
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace)
+        var result: [PCodeSessionInfo] = []
+        for info in sessions where result.count < limit {
+            if let projectPath, info.normalizedProjectPath != projectPath { continue }
+            let haystack = [info.label, info.directoryName, info.worktreeName ?? "", info.id]
+                .joined(separator: " ").lowercased()
+            if words.allSatisfy({ haystack.contains($0) }) { result.append(info) }
+        }
+        return result
+    }
+
+    nonisolated static func merge(
+        titles: [PCodeSessionInfo], hits: [PCodeHistorySearchHit], known: [PCodeSessionInfo]
+    ) -> (titles: [PCodeSessionSearchRow], content: [PCodeSessionSearchRow]) {
+        let turnsByID = Dictionary(hits.map { ($0.sessionID, $0.turns) }, uniquingKeysWith: { a, _ in a })
+        let titleRows = titles.map { info in
+            PCodeSessionSearchRow(
+                id: info.id, title: info.label, workspace: info.workspace,
+                worktreeName: info.worktreeName, updatedDate: info.updatedDate,
+                turns: turnsByID[info.id] ?? [])
+        }
+        let titleIDs = Set(titles.map(\.id))
+        let infos = Dictionary(known.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let contentRows = hits.filter { !titleIDs.contains($0.sessionID) }.map { hit in
+            let info = infos[hit.sessionID]
+            return PCodeSessionSearchRow(
+                id: hit.sessionID,
+                title: info?.label ?? (hit.title.isEmpty ? "Untitled session" : hit.title),
+                workspace: info?.workspace ?? hit.workspace,
+                worktreeName: info?.worktreeName,
+                updatedDate: info?.updatedDate ?? PCodeWorkspace.parseISO8601(hit.updated),
+                turns: hit.turns)
+        }
+        return (titleRows, contentRows)
+    }
+
+    /// `text` with each occurrence of a query word emphasized.
+    nonisolated static func highlighted(_ text: String, words: [String]) -> AttributedString {
+        var marks: [Range<String.Index>] = []
+        for word in words where !word.isEmpty {
+            var from = text.startIndex
+            while let found = text.range(of: word, options: [.caseInsensitive, .diacriticInsensitive], range: from..<text.endIndex) {
+                marks.append(found)
+                from = found.upperBound
+            }
+        }
+        marks.sort { $0.lowerBound < $1.lowerBound }
+        var result = AttributedString()
+        var cursor = text.startIndex
+        for mark in marks where mark.lowerBound >= cursor {
+            result += AttributedString(text[cursor..<mark.lowerBound])
+            var match = AttributedString(text[mark])
+            match[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] = .primary
+            match.inlinePresentationIntent = .stronglyEmphasized
+            result += match
+            cursor = mark.upperBound
+        }
+        result += AttributedString(text[cursor...])
+        return result
+    }
+}
+
+// MARK: - View
+
+/// The sidebar while searching: the field, a scope switch, and the results.
+struct PCodeSessionSearchPanel: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var search: PCodeSessionSearchModel
+    @FocusState private var fieldFocused: Bool
+    @StateObject private var keys = PCodeSessionSearchKeyMonitor()
+
+    var body: some View {
+        let rows = search.rows(sessions: workspace.allHistory)
+        let all = rows.titles + rows.content
+        let words = search.trimmedQuery.split(whereSeparator: \.isWhitespace).map(String.init)
+        VStack(alignment: .leading, spacing: 0) {
+            field
+            Picker("Scope", selection: $search.scope) {
+                ForEach(PCodeSessionSearchModel.Scope.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
+            .disabled(search.projectPath == nil)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 6)
+            status(isEmpty: all.isEmpty)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        if !rows.titles.isEmpty {
+                            header(search.trimmedQuery.isEmpty ? "Recent" : "Sessions")
+                            ForEach(Array(rows.titles.enumerated()), id: \.element.id) { index, row in
+                                resultRow(row, words: words, selected: index == search.selection)
+                            }
+                        }
+                        if !rows.content.isEmpty {
+                            header("In conversations")
+                            ForEach(Array(rows.content.enumerated()), id: \.element.id) { index, row in
+                                resultRow(
+                                    row, words: words,
+                                    selected: rows.titles.count + index == search.selection)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 12)
+                }
+                .onChange(of: search.selection) { selection in
+                    guard all.indices.contains(selection) else { return }
+                    proxy.scrollTo(all[selection].id)
+                }
+            }
+        }
+        .onAppear {
+            keys.handler = { [weak workspace = workspace, weak search = search] event in
+                guard let workspace, let search, search.fieldFocused else { return event }
+                return Self.handle(event, workspace: workspace, search: search)
+            }
+            keys.start()
+            DispatchQueue.main.async { fieldFocused = true }
+        }
+        .onDisappear {
+            keys.stop()
+            search.fieldFocused = false
+        }
+        .onChange(of: search.focusRequest) { _ in fieldFocused = true }
+        .onChange(of: fieldFocused) { search.fieldFocused = $0 }
+    }
+
+    private var field: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search titles and conversations", text: $search.query)
+                .textFieldStyle(.plain)
+                .focused($fieldFocused)
+            if !search.query.isEmpty {
+                Button { search.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .help("Clear")
+            }
+            Button("Done") { workspace.endSessionSearch() }
+                .buttonStyle(.borderless)
+                .help("Close search (Esc)")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private func status(isEmpty: Bool) -> some View {
+        let text: String? = if search.failed {
+            "Conversation search is unavailable; showing title matches."
+        } else if search.pending > 0 {
+            "Indexing \(search.pending) more session\(search.pending == 1 ? "" : "s")…"
+        } else if search.searching {
+            "Searching conversations…"
+        } else if isEmpty {
+            search.trimmedQuery.isEmpty ? "No saved sessions yet." : "No matches."
+        } else {
+            nil
+        }
+        if let text {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 6)
+        }
+    }
+
+    private func header(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+    }
+
+    private func resultRow(_ row: PCodeSessionSearchRow, words: [String], selected: Bool) -> some View {
+        PCodeSessionSearchResultRow(
+            row: row,
+            words: words,
+            subtitle: PCodeWorkspace.sessionSubtitle(
+                folderName: row.worktreeName ?? (row.workspace as NSString).lastPathComponent,
+                updatedDate: row.updatedDate),
+            isSelected: selected,
+            onOpen: { turnID in workspace.openSearchResult(sessionID: row.id, turnID: turnID) })
+        .id(row.id)
+    }
+
+    /// ↑/↓ (or ⌃P/⌃N) move the selection, Return opens it, Esc clears then closes.
+    private static func handle(
+        _ event: NSEvent, workspace: PCodeWorkspace, search: PCodeSessionSearchModel
+    ) -> NSEvent? {
+        guard event.window === workspace.window, event.window?.attachedSheet == nil else { return event }
+        if let client = event.window?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return event
+        }
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let rows = search.rows(sessions: workspace.allHistory)
+        let all = rows.titles + rows.content
+        switch event.keyCode {
+        case 53 where flags.isEmpty:
+            if search.query.isEmpty { workspace.endSessionSearch() } else { search.query = "" }
+            return nil
+        case 125 where flags.isEmpty, 45 where flags == .control:
+            if !all.isEmpty { search.selection = min(search.selection + 1, all.count - 1) }
+            return nil
+        case 126 where flags.isEmpty, 35 where flags == .control:
+            search.selection = max(search.selection - 1, 0)
+            return nil
+        case 36 where flags.isEmpty, 76 where flags.isEmpty:
+            guard all.indices.contains(search.selection) else { return nil }
+            let row = all[search.selection]
+            workspace.openSearchResult(sessionID: row.id, turnID: row.turns.first?.turnID)
+            return nil
+        default:
+            return event
+        }
+    }
+}
+
+/// One result: the session's title and folder, then its matching lines, each opening
+/// the session at that turn.
+private struct PCodeSessionSearchResultRow: View {
+    let row: PCodeSessionSearchRow
+    let words: [String]
+    let subtitle: String?
+    let isSelected: Bool
+    let onOpen: (_ turnID: String?) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(PCodeSessionSearchModel.highlighted(row.title, words: words))
+                .foregroundStyle(Color.primary.opacity(isSelected ? 1 : 0.85))
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            ForEach(row.turns, id: \.turnID) { turn in
+                PCodeSessionSearchSnippet(text: PCodeSessionSearchModel.highlighted(turn.snippet, words: words)) {
+                    onOpen(turn.turnID)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(
+                    isSelected
+                        ? Color.accentColor.opacity(0.22)
+                        : (hovering ? Color.primary.opacity(0.06) : Color.clear))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { onOpen(row.turns.first?.turnID) }
+        .onHover { hovering = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+private struct PCodeSessionSearchSnippet: View {
+    let text: AttributedString
+    let onOpen: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(2)
+            .truncationMode(.tail)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(hovering ? Color.primary.opacity(0.08) : Color.primary.opacity(0.03)))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onOpen)
+            .onHover { hovering = $0 }
+            .help("Open at this turn")
+    }
+}
+
+/// File > Find Session… (⌘⇧O). Targets this object rather than the responder chain,
+/// so it works whichever view has the keyboard.
+final class PCodeSessionSearchMenu: NSObject, NSMenuItemValidation {
+    static let shared = PCodeSessionSearchMenu()
+    static let title = "Find Session…"
+
+    /// Add the item after New Session, once.
+    func install(in fileMenu: NSMenu) {
+        guard !fileMenu.items.contains(where: { $0.action == #selector(findSession(_:)) }) else { return }
+        // ⌘⇧O: free in the app's menus and in Ghostty's default bindings.
+        let item = NSMenuItem(title: Self.title, action: #selector(findSession(_:)), keyEquivalent: "o")
+        item.keyEquivalentModifierMask = [.command, .shift]
+        item.target = self
+        let after = fileMenu.items.firstIndex { $0.action == Selector(("newTab:")) }
+        fileMenu.insertItem(item, at: after.map { $0 + 1 } ?? fileMenu.items.count)
+    }
+
+    private var workspace: PCodeWorkspace? { PCodeWorkspaceController.existing?.workspace }
+
+    @objc func findSession(_ sender: Any?) {
+        MainActor.assumeIsolated { workspace?.beginSessionSearch() }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        workspace != nil
+    }
+}
+
+/// Owns the local keyDown monitor while the search panel is up.
+private final class PCodeSessionSearchKeyMonitor: ObservableObject {
+    private var monitor: Any?
+    var handler: ((NSEvent) -> NSEvent?)?
+
+    func start() {
+        stop()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handler?(event) ?? event
+        }
+    }
+
+    func stop() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+
+    deinit { stop() }
+}

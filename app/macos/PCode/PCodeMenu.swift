@@ -84,6 +84,7 @@ enum PCodeMenu {
                     "newTab:": "New Session",
                 ])
                 removeItems(in: fileMenu, actions: fileWorkspaceRemovedActions)
+                PCodeSessionSearchMenu.shared.install(in: fileMenu)
             }
 
             if let viewMenu = submenu(named: "View", in: menu) {

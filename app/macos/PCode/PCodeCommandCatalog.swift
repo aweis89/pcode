@@ -304,7 +304,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
             PCodeCommand("/paste-image", "Save the clipboard's image and add its path to the prompt", group: "Inspect", handling: .native),
             PCodeCommand("/tree", "Browse the conversation tree and fork from any point", group: "Inspect", handling: .native),
             PCodeCommand("/agents", "Follow delegated agents' own output, live and read-only", group: "Inspect", handling: .native),
-            PCodeCommand("/resume", "Browse and search saved sessions to resume", group: "Session", handling: .native),
+            PCodeCommand("/resume", "Search saved sessions by title and conversation", group: "Session", handling: .native),
             PCodeCommand(
                 "/attach", "Show a running session here, leaving this one running if it is in a host: HOST | - (the previous one); bare lists them",
                 aliases: ["/switch"], freeArguments: true, group: "Session", handling: .native),

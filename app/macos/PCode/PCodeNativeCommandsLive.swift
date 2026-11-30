@@ -77,15 +77,7 @@ extension PCodeNativeCommands {
         case .settings:
             MainActor.assumeIsolated { PCodeSettingsController.shared.show() }
         case .resume:
-            guard let workspace else { return }
-            let sessions = workspace.history
-            guard !sessions.isEmpty else { return toast("No saved sessions yet.") }
-            let picker = PCodePicker()
-            picker.showLocal(sessionList(sessions, current: session.state.sessionID)) { [weak workspace] id, _ in
-                guard let workspace, let info = sessions.first(where: { $0.id == id }) else { return }
-                workspace.open(info)
-            }
-            present(.picker(title: "Sessions", picker))
+            MainActor.assumeIsolated { workspace?.beginSessionSearch() }
         case .attach(let wanted):
             guard let workspace else { return }
             let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
@@ -149,17 +141,6 @@ extension PCodeNativeCommands {
         case 1: return .found(matches[0])
         default: return .ambiguous
         }
-    }
-
-    /// The `/resume` picker: saved sessions, newest first as `history` keeps them.
-    static func sessionList(_ sessions: [PCodeSessionInfo], current: String) -> [String: Any] {
-        let items = sessions.map { info in
-            pickItem(
-                id: info.id, label: info.label, detail: info.directoryName,
-                marker: info.id == current ? "current" : "",
-                search: [info.label, info.directoryName, info.id])
-        }
-        return pickList(title: "Sessions", empty: "No matching sessions.", items: items, enterLabel: "Open")
     }
 
     /// The bare `/attach` picker: sessions running in background hosts.
