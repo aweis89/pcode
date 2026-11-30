@@ -5428,9 +5428,10 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
-        // Draft rows without a worktree have nothing for a second line, so their
-        // controls stay on the title line rather than adding an empty one.
-        let hasSecondLine = !subtitleText.isEmpty || changesStore != nil || onToggleStar != nil
+        // A row with no subtitle (a draft without a worktree, a session with no
+        // date) keeps its controls on the title line rather than gaining a blank
+        // one; a starred row keeps the line so its star stays visible.
+        let hasSecondLine = !subtitleText.isEmpty || (isStarred && onToggleStar != nil)
         HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
             Group {
                 if isDraft {
@@ -5468,9 +5469,9 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .accessibilityHidden(true)
                         trailingControls
                     }
-                    // The controls are taller than a caption line; keep the row's
-                    // height what it was with text alone.
-                    .frame(height: 14)
+                    // Sized to the chip (the tallest control) so it never spills
+                    // toward the title.
+                    .frame(height: 15)
                 }
             }
         }
@@ -5503,36 +5504,39 @@ private struct PCodeSessionRow<Actions: View>: View {
                 Image(systemName: isStarred ? "star.fill" : "star")
                     .font(.system(size: 10))
                     .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 16, height: 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(isStarred ? "Unstar session" : "Star session")
         }
         // The unread dot and the … button share the trailing slot: the dot at rest,
-        // the button on hover. With neither showing the slot folds away, so a
-        // starred row's star sits flush right instead of beside an empty gap.
-        if unread || hovering {
-            ZStack {
-                if unread {
-                    PCodeUnreadDot()
-                        .opacity(hovering ? 0 : 1)
-                        .help("Unread response")
-                }
-                Menu {
-                    actions()
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 11))
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .opacity(hovering ? 1 : 0)
-                .help("Session actions")
+        // the button on hover. With neither showing the slot folds to zero width, so
+        // a starred row's star sits flush right. The Menu stays in the tree either
+        // way: removing it when hover ends could tear it down while its menu is open.
+        let showSlot = unread || hovering
+        ZStack {
+            if unread {
+                PCodeUnreadDot()
+                    .opacity(hovering ? 0 : 1)
+                    .help("Unread response")
             }
-            .frame(width: 16, height: 14)
+            Menu {
+                actions()
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
+            .help("Session actions")
         }
+        // Hidden and click-through at rest, so an unclipped zero-width frame is fine;
+        // the negative padding cancels the HStack spacing it would otherwise leave.
+        .frame(width: showSlot ? nil : 0)
+        .padding(.leading, showSlot ? 0 : -4)
     }
 }
 

@@ -838,7 +838,7 @@ struct PCodeSidebarSessionChangeStats: View {
                 }
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .padding(.horizontal, 4)
-                .padding(.vertical, 2)
+                .padding(.vertical, 1)
                 .background(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.primary.opacity(hovering ? 0.12 : 0))
