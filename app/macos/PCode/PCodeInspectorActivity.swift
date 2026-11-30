@@ -278,7 +278,7 @@ struct PCodeInspectorActivityView: View {
 
     var resolvedCodeFont: NSFont {
         if let codeFont { return codeFont }
-        return PCodeTypography.shared.snapshot.codeNSFont(scale: 0.82)
+        return PCodeTypography.shared.snapshot.diffCodeNSFont()
     }
 
     private var entries: [PCodeActivityEntry] {
@@ -473,12 +473,8 @@ struct PCodeInspectorActivityView: View {
             )
         } detail: {
             commandDetailPane(for: item)
-                .frame(height: Self.commandDetailHeight)
         }
     }
-
-    /// Room for the command line, its actions and a useful stretch of output.
-    static let commandDetailHeight: CGFloat = 280
 
     static func statusLabel(for item: PCodeInspectorCommandItem) -> String {
         switch item.status {

@@ -585,16 +585,17 @@ extension PCodeInspectorActivityView {
 
     func commandDetailPane(for item: PCodeInspectorCommandItem) -> some View {
         let isCopied = copiedCommandID == item.id
+        let fullCommand = item.command.isEmpty ? item.displayTitle : item.command
 
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(item.command.isEmpty ? item.displayTitle : item.command)
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                    Text(Self.commandHeadline(fullCommand))
+                        .font(Font(resolvedCodeFont as CTFont))
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
-                        .help(item.command.isEmpty ? item.displayTitle : item.command)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(fullCommand)
                     Spacer(minLength: 4)
                 }
 
@@ -677,7 +678,8 @@ extension PCodeInspectorActivityView {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             } else {
                 PCodeCommandOutputTailView(
                     commandID: item.id,
@@ -689,9 +691,45 @@ extension PCodeInspectorActivityView {
                     isFollowingTail: $isFollowingTail,
                     scrollToBottomToken: scrollToBottomToken
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.commandOutputHeight(for: item.output, font: resolvedCodeFont))
             }
         }
+    }
+
+    /// The command's first non-blank line, with `…` when more follow; the header has room
+    /// for one line and the tooltip carries the rest.
+    static func commandHeadline(_ command: String) -> String {
+        let lines = command.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard let first = lines.first else { return command }
+        return lines.count > 1 ? first + " …" : first
+    }
+
+    /// Output text never scrolls past this; longer output scrolls inside it.
+    static let commandOutputMaxHeight: CGFloat = 220
+    /// Top plus bottom `textContainerInset` of the output view.
+    static let commandOutputVerticalInset: CGFloat = 16
+
+    /// Height that shows `text` without scrolling, capped at `commandOutputMaxHeight`, so a
+    /// three-line command gets a three-line pane instead of a mostly empty box.
+    static func commandOutputHeight(for text: String, font: NSFont) -> CGFloat {
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+        let maxLines = Int(((commandOutputMaxHeight - commandOutputVerticalInset) / lineHeight).rounded(.up))
+        var lines = 1
+        for byte in text.utf8 where byte == 0x0A {
+            lines += 1
+            if lines > maxLines { break }
+        }
+        if lines <= maxLines, text.utf8.last == 0x0A {
+            lines -= 1 // a trailing newline doesn't start a visible line
+        }
+        // A legacy (always-visible) horizontal scroller takes room from the text.
+        let scroller: CGFloat = NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        let fitted = CGFloat(max(1, lines)) * lineHeight + commandOutputVerticalInset + scroller
+        return min(commandOutputMaxHeight, fitted)
     }
 
     func statusPill(for item: PCodeInspectorCommandItem) -> some View {
@@ -828,7 +866,7 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
 
             coordinator.suppressScrollObservation = true
             textView.string = text
-            textView.textColor = .labelColor
+            textView.textColor = textColor
             textView.font = font
             coordinator.lastCommandID = commandID
             coordinator.lastText = text
