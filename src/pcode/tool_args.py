@@ -19,7 +19,11 @@ JSON_TYPES = {list: "array", dict: "object"}
 
 
 def _types(schema: Any, root: dict, seen: frozenset = frozenset()) -> set[str]:
-    """The JSON types `schema` accepts, following local `$ref`s and unions."""
+    """The JSON types `schema` accepts, following local `$ref`s and unions.
+
+    A schema that names no type (`{}`, a bare `enum`) may accept a string, so
+    it counts as one.
+    """
     if not isinstance(schema, dict):
         return set()
     ref = schema.get("$ref")
@@ -35,7 +39,7 @@ def _types(schema: Any, root: dict, seen: frozenset = frozenset()) -> set[str]:
     for key in ("anyOf", "oneOf", "allOf"):
         for branch in schema.get(key) or ():
             found |= _types(branch, root, seen)
-    return found
+    return found or {"string"}
 
 
 def decode_stringified(args: dict[str, Any], schema: dict) -> dict[str, Any]:
