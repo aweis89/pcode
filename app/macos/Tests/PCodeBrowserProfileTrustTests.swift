@@ -299,6 +299,47 @@ struct PCodeBrowserProfileTrustTests {
     }
 
     @Test @MainActor
+    func popupSteeredToAnUntrustedHostIsGated() async throws {
+        let (store, _, prompt) = Self.makeStore()
+        prompt.answer = .block
+        try await Self.loadAsUser(
+            store.activeTab,
+            #"<button onclick="var w = window.open('about:blank', 'p', 'width=300,height=300'); w.location.href = 'https://popup.invalid/';">Open</button>"#
+        )
+        let ref = await Self.firstRef(store)
+        let result = await store.performRPCAction("click", params: ["ref": ref])
+        #expect(prompt.hosts == ["popup.invalid"])
+        #expect(result["error"] as? String == "The user blocked navigation to popup.invalid.")
+        store.teardown()
+    }
+
+    @Test @MainActor
+    func aBlockedHostIsNotAskedAgainInTheSameAction() async throws {
+        let (store, _, prompt) = Self.makeStore()
+        prompt.answer = .block
+        try await Self.loadAsUser(
+            store.activeTab,
+            #"<button onclick="location.href='https://evil.invalid/a'; setTimeout(function() { location.href='https://evil.invalid/b'; }, 120);">Go</button>"#
+        )
+        let ref = await Self.firstRef(store)
+        let result = await store.performRPCAction("click", params: ["ref": ref])
+        #expect(prompt.hosts == ["evil.invalid"])
+        #expect(result["ok"] as? Bool == false)
+    }
+
+    @Test @MainActor
+    func openOnABlockedActiveTabRevealsNothing() async throws {
+        let settings = Self.makeSettings()
+        let bank = try #require(settings.addProfile(name: "Bank"))
+        settings.setAllowAgent(false, forProfile: bank.id)
+        let (store, _, _) = Self.makeStore(settings: settings)
+        store.newTab(profileID: bank.id)
+        let opened = await store.performRPCAction("open", params: [:])
+        #expect(opened["agent_allowed"] as? Bool == false)
+        #expect(opened["url"] == nil && opened["title"] == nil)
+    }
+
+    @Test @MainActor
     func userNavigationIsNeverPrompted() async throws {
         let (store, _, prompt) = Self.makeStore()
         // A page the user loaded, and a link the user (not the agent) follows.

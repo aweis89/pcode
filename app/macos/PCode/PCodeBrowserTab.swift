@@ -66,6 +66,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var messageProxy: ScriptMessageProxy?
     private var popupWindows: [NSWindow] = []
     private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+    /// Navigation delegates of open popups, by web view (WebKit holds delegates weakly).
+    private var popupGates: [ObjectIdentifier: NSObject] = [:]
     private var activeNavigation: WKNavigation?
     private var navigationContinuation: CheckedContinuation<Result<Void, Error>, Never>?
     private var navigationTimeoutTask: Task<Void, Never>?
@@ -136,6 +138,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             window.close()
         }
         popupWindows.removeAll()
+        popupGates.removeAll()
         if let view = _webView {
             view.stopLoading()
             view.navigationDelegate = nil
@@ -263,6 +266,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                     try await Task.sleep(nanoseconds: UInt64(Self.navigationTimeoutSeconds * 1_000_000_000))
                 } catch {
                     return
+                }
+                // A trusted-sites prompt (say, for a redirect) waits for the user, not the clock.
+                while let self, self.activeNavigation === nav, self.pendingNavigationChecks > 0 {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
                 }
                 guard let self, self.activeNavigation === nav else { return }
                 self.resolveNavigation(.failure(BrowserError.timeout))
@@ -536,29 +543,37 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
         MainActor.assumeIsolated {
-            guard navigationAction.targetFrame?.isMainFrame ?? true,
-                  let url = navigationAction.request.url,
-                  let check = self.agentNavigationGate?(url)
-            else {
-                decisionHandler(.allow)
+            self.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
+        }
+    }
+
+    /// Shared by this tab's web view and its popups (which act for the same tab and profile).
+    func decideAgentNavigation(
+        _ navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        guard navigationAction.targetFrame?.isMainFrame ?? true,
+              let url = navigationAction.request.url,
+              let check = agentNavigationGate?(url)
+        else {
+            decisionHandler(.allow)
+            return
+        }
+        pendingNavigationChecks += 1
+        Task { @MainActor [weak self] in
+            let allowed = await check.value
+            guard let self else {
+                decisionHandler(.cancel)
                 return
             }
-            self.pendingNavigationChecks += 1
-            Task { @MainActor [weak self] in
-                let allowed = await check.value
-                guard let self else {
-                    decisionHandler(.cancel)
-                    return
-                }
-                self.pendingNavigationChecks = max(0, self.pendingNavigationChecks - 1)
-                if !allowed {
-                    // An agent `navigate` waiting on this load ends now with the block, rather
-                    // than on a timeout (WebKit doesn't always report a policy cancel).
-                    let host = PCodeInspectorBrowserStore.trustKey(for: url)
-                    self.resolveNavigation(.failure(BrowserError.blockedByUser(host)))
-                }
-                decisionHandler(allowed && !self.isClosed ? .allow : .cancel)
+            self.pendingNavigationChecks = max(0, self.pendingNavigationChecks - 1)
+            if !allowed {
+                // An agent `navigate` waiting on this load ends now with the block, rather
+                // than on a timeout (WebKit doesn't always report a policy cancel).
+                let host = PCodeInspectorBrowserStore.trustKey(for: url)
+                self.resolveNavigation(.failure(BrowserError.blockedByUser(host)))
             }
+            decisionHandler(allowed && !self.isClosed ? .allow : .cancel)
         }
     }
 
@@ -647,6 +662,11 @@ extension PCodeBrowserTab: WKUIDelegate {
                 configuration: configuration
             )
             popupWebView.uiDelegate = self
+            // Popups (OAuth, window.open) navigate for this tab: a page the agent drives can't
+            // reach an untrusted site by opening one and steering it there.
+            let gate = PopupNavigationGate(tab: self)
+            popupWebView.navigationDelegate = gate
+            self.popupGates[ObjectIdentifier(popupWebView)] = gate
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                 styleMask: [.titled, .closable, .resizable],
@@ -690,6 +710,33 @@ extension PCodeBrowserTab: WKUIDelegate {
         if let observer = popupCloseObservers.removeValue(forKey: key) {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let view = window.contentView {
+            popupGates[ObjectIdentifier(view)] = nil
+        }
         popupWindows.removeAll(where: { $0 === window })
+    }
+}
+
+/// A popup's navigation delegate: runs the owning tab's trusted-sites gate. Without a tab
+/// (closed), page-started navigations in the popup are cancelled.
+private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
+    weak var tab: PCodeBrowserTab?
+
+    init(tab: PCodeBrowserTab) {
+        self.tab = tab
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            guard let tab, !tab.isClosed else {
+                decisionHandler(.cancel)
+                return
+            }
+            tab.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
+        }
     }
 }

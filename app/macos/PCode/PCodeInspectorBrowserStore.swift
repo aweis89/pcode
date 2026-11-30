@@ -83,6 +83,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         var depth = 0
         var allowedOnce: Set<String> = []
         var blockedHost: String?
+        /// Hosts blocked during this action: a page retrying one doesn't ask again.
+        var blocked: Set<String> = []
     }
 
     private var agentScopes: [UUID: AgentScope] = [:]
@@ -336,6 +338,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         if action == "open" {
             let tab = activeTab
             _ = tab.webView
+            if agentBlockedError(for: tab) != nil {
+                // Don't reveal what the user has open in a profile the agent may not use.
+                return ["ok": true, "tab_id": tab.id.uuidString, "agent_allowed": false]
+            }
             return [
                 "ok": true,
                 "url": tab.currentURLString,
@@ -472,9 +478,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             result = await tab.performAgentAction(action, params: params)
         }
         let checksAuthWall = Self.triggersAuthWallCheck(action: action, params: params, result: result)
-        if checksAuthWall && action != "navigate" {
-            // Keep the gate armed until the navigation the click caused (and any prompt it
-            // raised) settles, so a block lands in this action's result.
+        if checksAuthWall || action == "navigate" {
+            // Keep the gate armed until the navigation the action caused (a click's link, or a
+            // redirect a loaded page fires at once) and any prompt it raised settle, so a
+            // block lands in this action's result.
             await tab.waitForPageToSettle()
         }
         if let host = endAgentScope(tab.id) {
@@ -544,6 +551,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard settings.trust.decision(for: url) == .prompt else { return nil }
         let key = Self.trustKey(for: url)
         if scope.allowedOnce.contains(key) { return nil }
+        if scope.blocked.contains(key) { return Task { false } }
         let window = (tab(withID: tabID)?.webView.window) ?? activeTab.webView.window
         return Task { @MainActor [weak self] in
             guard let self else { return false }
@@ -556,6 +564,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return true
             case .block:
                 self.agentScopes[tabID]?.blockedHost = key
+                self.agentScopes[tabID]?.blocked.insert(key)
                 return false
             }
         }
@@ -571,6 +580,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let task = Task { @MainActor [weak self] () -> TrustChoice in
             _ = await previous?.value
             guard let self else { return .block }
+            // Dropped before this task finishes, so a later ask never reuses a stale answer.
+            defer { self.trustPromptsByHost[key] = nil }
             // An earlier prompt may have trusted this host (Always Allow) while this one waited.
             if self.settings.trust.decision(for: url) == .allowed { return .alwaysAllow }
             let choice = await self.trustPrompt(key, window)
@@ -582,10 +593,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         lastTrustPrompt = task
         trustPromptsByHost[key] = task
-        let choice = await task.value
-        trustPromptsByHost[key] = nil
-        return choice
+        return await task.value
     }
+
+    /// An unanswered prompt blocks after this long, so a hidden sheet can't hold a navigation
+    /// (and the agent action) forever.
+    static let trustPromptTimeoutSeconds: UInt64 = 300
 
     /// The default prompt: a sheet on the browser's window. Block is the default button, so a
     /// stray Return never lets the agent through.
@@ -609,6 +622,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard let window = window ?? NSApp.keyWindow ?? NSApp.mainWindow else {
             return map(alert.runModal())
         }
+        let timeout = Task { @MainActor [weak window, weak alert] in
+            try? await Task.sleep(nanoseconds: trustPromptTimeoutSeconds * 1_000_000_000)
+            guard !Task.isCancelled, let window, let sheet = alert?.window, window.attachedSheet === sheet else { return }
+            window.endSheet(sheet, returnCode: .abort)
+        }
+        defer { timeout.cancel() }
         return await withCheckedContinuation { cont in
             alert.beginSheetModal(for: window) { response in
                 cont.resume(returning: map(response))
