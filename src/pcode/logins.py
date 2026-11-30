@@ -3,7 +3,11 @@
 `Logins` is a collaborator of `SessionController`, which holds one as
 `controller.logins`. The commands only record what was asked for
 (`controller.login_requested` / `logout_requested`); the controller's command
-loop runs the browser flow once the handler returns.
+loop runs the browser or secret-entry flow once the handler returns.
+
+Supports both default single-account logins (`/login openai-codex`, `/login claude`,
+`/login antigravity`) and named multi-account profiles (`/login PROVIDER@PROFILE`,
+`/logout PROVIDER@PROFILE`).
 """
 
 from __future__ import annotations
@@ -28,24 +32,69 @@ class Logins:
     def login(self, argument: str) -> None:
         # Signing in does not require the conversation to already be on that
         # provider; a session on another provider keeps its own model.
+        from pcode.accounts import (
+            account_provider,
+            base_provider,
+            supports_named_profiles,
+            validate_profile_name,
+        )
         from pcode.models import login_sources
 
+        raw = argument.strip()
+        if "@" in raw:
+            provider_raw, _, profile_raw = raw.partition("@")
+            if not supports_named_profiles(provider_raw):
+                self.view.note(
+                    "Named profiles are supported for openai-codex and API-key providers "
+                    f"(e.g. openai@work, anthropic@personal), not '{provider_raw}'."
+                )
+                return
+            try:
+                profile = validate_profile_name(profile_raw)
+            except ValueError as error:
+                self.view.error(str(error))
+                return
+            self.controller.login_requested = f"{account_provider(provider_raw)}@{profile}"
+            return
+
         sources = login_sources()
-        current = (self.controller.model or "").partition(":")[0]
+        current = base_provider(self.controller.model or "")
         default = current if current in sources else sources[0]
-        source = argument.strip() or default
+        source = raw or default
         if source not in sources:
-            self.view.note(f"Usage: /login [{'|'.join(sources)}]")
+            self.view.note(f"Usage: /login [{'|'.join(sources)}] (or PROVIDER@PROFILE)")
             return
         self.controller.login_requested = source
 
     def logout(self, argument: str) -> None:
+        from pcode.accounts import (
+            account_provider,
+            supports_named_profiles,
+            validate_profile_name,
+        )
         from pcode.models import logout_sources
 
+        raw = argument.strip()
+        if "@" in raw:
+            provider_raw, _, profile_raw = raw.partition("@")
+            if not supports_named_profiles(provider_raw):
+                self.view.note(
+                    f"No stored profile support for '{provider_raw}'. "
+                    "Usage: /logout [openai-codex | PROVIDER@PROFILE]"
+                )
+                return
+            try:
+                profile = validate_profile_name(profile_raw, allow_default=True)
+            except ValueError as error:
+                self.view.error(str(error))
+                return
+            self.controller.logout_requested = f"{account_provider(provider_raw)}@{profile}"
+            return
+
         sources = logout_sources()
-        source = argument.strip() or sources[0]
+        source = raw or sources[0]
         if source not in sources:
-            self.view.note(f"Usage: /logout [{'|'.join(sources)}]")
+            self.view.note(f"Usage: /logout [{'|'.join(sources)}] (or PROVIDER@PROFILE)")
             return
         self.controller.logout_requested = source
 
@@ -59,6 +108,19 @@ class Logins:
         """
         # Ctrl+C stops the work in front first; see `SessionController.cancel`.
         cancel = "Ctrl+C cancels once nothing else runs" if beside else "Ctrl+C cancels"
+        if source and "@" in source:
+            provider, _, profile = source.partition("@")
+            if provider == "openai-codex":
+                await self.login_codex(cancel, profile=profile)
+                return
+            if beside:
+                self.view.warning(
+                    "Wait for active work and queued messages to finish before running "
+                    f"/login {source} (it opens a secret-entry prompt)."
+                )
+                return
+            await self.login_api_key(provider, profile)
+            return
         if source == "openai-codex":
             await self.login_codex(cancel)
         elif source == "antigravity":
@@ -71,6 +133,38 @@ class Logins:
             await self.login_antigravity(cancel)
         else:
             await self.login_claude(cancel)
+
+    async def login_api_key(self, provider: str, profile: str) -> None:
+        """Prompt for an API key and store it as `provider@profile` (owner-only)."""
+        from pcode.accounts import save_api_key_profile
+        from pcode.models import PROVIDERS
+
+        shown = PROVIDERS.get(provider, provider)
+        detail = (
+            f"Enter the API key for {provider}@{profile}.\n"
+            "It will be saved owner-only (0600) in pcode's config directory."
+        )
+        try:
+            key = await self.view.read_secret(f"{shown} ({profile}) API key", "API key: ", detail)
+        except asyncio.CancelledError:
+            self.view.note(f"{shown} ({profile}) sign-in cancelled.")
+            raise
+        if key is None:
+            self.view.note(f"{shown} ({profile}) sign-in cancelled.")
+            return
+        try:
+            path = await asyncio.to_thread(save_api_key_profile, provider, profile, key)
+        except ValueError as error:
+            self.view.error(str(error))
+            return
+        except OSError:
+            self.view.error(f"Could not save credentials for {provider}@{profile}.")
+            return
+        self.view.note(
+            f"Saved API key for {provider}@{profile} in {path} (owner-only). "
+            f"Use {provider}@{profile}:MODEL or {provider}@*:MODEL; "
+            f"/logout {provider}@{profile} removes it."
+        )
 
     async def login_claude(self, cancel: str = "Ctrl+C cancels") -> None:
         """Run Claude Code's own sign-in for `claude:` models, with the CLI they run."""
@@ -104,31 +198,58 @@ class Logins:
         except Exception:
             self.view.error("Claude sign-in failed. No credential details were logged.")
 
-    async def login_codex(self, cancel: str = "Ctrl+C cancels") -> None:
-        from pcode.agent import codex_model
+    async def login_codex(
+        self, cancel: str = "Ctrl+C cancels", *, profile: str | None = None
+    ) -> None:
+        from pcode.accounts import profile_credentials_path, register_profile
+        from pcode.agent import codex_model, resolve_model
         from pcode.auth import LoginError
         from pcode.codex_login import credentials_path, login
 
         controller = self.controller
+        target_path = (
+            profile_credentials_path("openai-codex", profile)
+            if profile is not None
+            else credentials_path()
+        )
         self.view.note(
             "Sign in with your ChatGPT account in the browser. "
             f"If no browser opens, visit this URL ({cancel}):"
         )
         try:
-            await login(notify=self.view.note)
+            if profile is not None:
+                await login(path=target_path, notify=self.view.note)
+                await asyncio.to_thread(register_profile, "openai-codex", profile)
+            else:
+                await login(notify=self.view.note)
             # Codex credentials are read when the model is built, so a Codex
             # conversation must rebuild its model to adopt the new sign-in. A
             # running turn's next request goes to it (`FollowAgent`), unless
             # the turn borrowed another model.
-            codex = (controller.model or "").startswith("openai-codex:")
-            if codex and hasattr(controller.runtime, "agent"):
-                controller.runtime.agent.model = await asyncio.to_thread(
-                    codex_model, controller.model
+            current_model = controller.model or ""
+            if hasattr(controller.runtime, "agent"):
+                if profile is None and current_model.startswith("openai-codex:"):
+                    controller.runtime.agent.model = await asyncio.to_thread(
+                        codex_model, current_model
+                    )
+                elif profile is not None and (
+                    current_model.startswith(f"openai-codex@{profile}:")
+                    or current_model.startswith("openai-codex@*:")
+                ):
+                    controller.runtime.agent.model = await asyncio.to_thread(
+                        resolve_model, current_model
+                    )
+            if profile is not None:
+                self.view.note(
+                    f"Signed in to OpenAI Codex profile '{profile}'. Credentials are stored in "
+                    f"{target_path} (owner-only) and refreshed automatically; "
+                    f"/logout openai-codex@{profile} removes them."
                 )
-            self.view.note(
-                f"Signed in to OpenAI Codex. Credentials are stored in {credentials_path()} "
-                "(owner-only) and refreshed automatically; /logout openai-codex removes them."
-            )
+            else:
+                self.view.note(
+                    f"Signed in to OpenAI Codex. Credentials are stored in {target_path} "
+                    "(owner-only) and refreshed automatically; /logout openai-codex removes them."
+                )
         except asyncio.CancelledError:
             self.view.note("OpenAI Codex sign-in cancelled.")
             raise
@@ -181,10 +302,24 @@ class Logins:
             self.view.error("Antigravity sign-in failed. No credential details were logged.")
 
     async def perform_logout(self) -> None:
+        from pcode.accounts import remove_profile
         from pcode.auth import LoginError
         from pcode.codex_login import credentials_path, delete_credentials
 
-        self.controller.logout_requested = None
+        requested, self.controller.logout_requested = self.controller.logout_requested, None
+        if requested and "@" in requested:
+            provider, _, profile = requested.partition("@")
+            try:
+                removed = await asyncio.to_thread(remove_profile, provider, profile)
+            except (LoginError, ValueError) as error:
+                self.view.error(str(error))
+                return
+            self.view.note(
+                f"Removed stored profile {provider}@{profile}."
+                if removed
+                else f"No stored profile {provider}@{profile} to remove."
+            )
+            return
         try:
             removed = await asyncio.to_thread(delete_credentials, credentials_path())
         except LoginError as error:

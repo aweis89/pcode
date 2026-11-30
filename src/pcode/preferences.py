@@ -1179,7 +1179,11 @@ def recent_providers() -> list[str]:
 
 def record_recent_provider(model: str) -> None:
     """Move `model`'s provider to the front of `recent_providers`."""
-    provider = model.partition(":")[0]
+    from pcode.accounts import base_provider
+
+    provider = base_provider(model) or model.partition(":")[0]
+    if not provider or provider == "chain":
+        return
     with FileLock(str(preferences_path()) + ".lock", timeout=5):
         path = preferences_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1261,6 +1265,13 @@ def _antigravity_thought_levels(model: str | None, resolved=None) -> tuple[str, 
     return _cached_antigravity_thought_levels(name) if name else None
 
 
+def _provider_of(model: str | None) -> str:
+    if not model:
+        return ""
+    head = model.split(":", 1)[0]
+    return head.partition("@")[0] if "@" in head else head
+
+
 def effort_setting(model: str | None, resolved=None) -> str | None:
     """The settings key /effort writes for `model`, or None where it has none.
 
@@ -1269,7 +1280,7 @@ def effort_setting(model: str | None, resolved=None) -> str | None:
     `anthropic_effort` without consulting the profile. So asking Haiku for an
     effort is a 400 on the next turn, not a setting the provider ignores.
     """
-    provider = (model or "").split(":", 1)[0]
+    provider = _provider_of(model)
     if provider in OPENAI_PROVIDERS:
         return "openai_reasoning_effort"
     if provider in ANTHROPIC_PROVIDERS:
@@ -1284,7 +1295,7 @@ def effort_setting(model: str | None, resolved=None) -> str | None:
 
 def effort_unavailable(model: str | None) -> str:
     """Why /effort refuses `model`, naming the model where the provider is fine."""
-    provider = (model or "").split(":", 1)[0]
+    provider = _provider_of(model)
     if provider in ANTHROPIC_PROVIDERS:
         return (
             f"{model} has no effort control; Anthropic gates it to "
@@ -1430,7 +1441,7 @@ def thinking_settings(model: str, resolved, mode: str) -> dict:
     """
     if mode not in ("activity-panel", "scrollback"):
         return {}
-    provider = model.split(":", 1)[0]
+    provider = _provider_of(model)
     if provider == "anthropic":
         if mode == "activity-panel" and not ANTHROPIC_THINKS_BY_DEFAULT.search(model):
             return {}
@@ -1478,7 +1489,7 @@ THINKING_KEYS = {
 
 def apply_thinking(agent, model: str, mode: str) -> None:
     """Request readable thinking for `mode` on future turns, not just a UI preview."""
-    keys = THINKING_KEYS.get(model.split(":", 1)[0])
+    keys = THINKING_KEYS.get(_provider_of(model))
     if keys is None:
         return
     current = getattr(agent, "model_settings", None)

@@ -226,7 +226,7 @@ FRONTEND_COMMANDS = frozenset(
 
 # Session commands that can recover from a failed startup: picking a model that
 # builds starts the agent the bad one could not, and signing in is often the fix.
-RECOVERY_COMMANDS = frozenset({"/model", "/login"})
+RECOVERY_COMMANDS = frozenset({"/model", "/login", "/chain", "/accounts"})
 SAVE_FLAG = "--save"
 ADVISOR_USAGE = "Usage: /advisor [MODEL | off] [--save]"
 
@@ -795,8 +795,27 @@ class SessionController:
         return (
             Command(
                 "/model",
-                "Choose a model; keeps the conversation",
+                "Choose a model or switch directly (PROVIDER:MODEL, PROVIDER@PROFILE:MODEL, "
+                "or chain:NAME); keeps the conversation",
                 self.select_model,
+                free_arguments=True,
+                argument_completer=self.model_command_completions,
+                group="Model",
+            ),
+            Command(
+                "/chain",
+                "Manage model fallback chains: list / add NAME MODEL1 MODEL2 ... / "
+                "show NAME / remove NAME",
+                self.manage_chains,
+                ("list", "add", "show", "remove"),
+                free_arguments=True,
+                argument_descriptions={
+                    "list": "List configured fallback chains",
+                    "add": "Create or update a fallback chain",
+                    "show": "Show a chain's models and expanded failover order",
+                    "remove": "Delete a fallback chain",
+                },
+                argument_completer=self.chain_completions,
                 group="Model",
             ),
             Command(
@@ -817,18 +836,36 @@ class SessionController:
             ),
             Command(
                 "/login",
-                f"Sign in to {login_targets} in a browser",
+                f"Sign in to {login_targets}, or add a named profile (PROVIDER@PROFILE)",
                 self.logins.login,
                 login_sources(),
+                free_arguments=True,
+                argument_completer=self.login_completions,
                 group="Model",
             ),
             Command(
                 "/logout",
-                f"Remove a stored login ({' or '.join(logout_sources())})",
+                f"Remove a stored login ({' or '.join(logout_sources())}, or PROVIDER@PROFILE)",
                 self.logins.logout,
                 logout_sources(),
                 # The handler validates, so its own usage message wins.
                 free_arguments=True,
+                group="Model",
+            ),
+            Command(
+                "/accounts",
+                "Manage multi-account profiles: list / order PROVIDER P1 P2 ... / "
+                "rename PROVIDER OLD NEW / remove PROVIDER@PROFILE",
+                self.manage_accounts,
+                ("list", "order", "rename", "remove"),
+                free_arguments=True,
+                argument_descriptions={
+                    "list": "List configured accounts by provider",
+                    "order": "Set priority order for PROVIDER@* rotation",
+                    "rename": "Rename a stored profile",
+                    "remove": "Remove or log out a stored profile",
+                },
+                argument_completer=self.accounts_completions,
                 group="Model",
             ),
             Command(
@@ -1697,10 +1734,13 @@ class SessionController:
             return
         # Queued prompts count: the next turn would otherwise wait on the browser.
         beside = self.working() or bool(self.activity.queued_prompts)
-        if source == "antigravity" and beside:
+        needs_secret_prompt = source == "antigravity" or (
+            bool(source) and "@" in source and not source.startswith("openai-codex@")
+        )
+        if needs_secret_prompt and beside:
             self.view.warning(
                 "Wait for active work and queued messages to finish before running "
-                "/login antigravity (it opens a code-entry prompt)."
+                f"/login {source} (it opens an interactive entry prompt)."
             )
             return
         task = asyncio.create_task(self.logins.perform_login(source, beside=beside))
@@ -3978,17 +4018,24 @@ class SessionController:
         self.view.session_changed()
 
     async def select_model(self, argument: str) -> None:
-        """Pick a model in the terminal from the providers this session can reach."""
+        """Pick a model in the terminal, or switch directly when an argument is given."""
+        target = argument.strip()
+        if target:
+            await self.switch_model(target)
+            return
         model = await self.pick_model(self.model)
         if model is not None:
             await self.switch_model(model)
 
     async def pick_model(self, current: str | None) -> str | None:
-        """The /model picker over the reachable providers; None when dismissed or none."""
+        """The /model picker over the reachable providers and configured chains."""
+        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
         from pcode.models import active_providers, model_catalog
 
         providers = await asyncio.to_thread(active_providers, self.model)
-        if not providers:
+        chains = await asyncio.to_thread(list_chains)
+        chain_entries = [f"{CHAIN_PREFIX}{name}" for name in chains]
+        if not providers and not chain_entries:
             self.view.note(
                 "No active model providers. Use /login to sign in, "
                 "set ANTHROPIC_API_KEY, run codex login, or export another "
@@ -3996,8 +4043,321 @@ class SessionController:
                 "If model_providers is set, check that it allows an active provider."
             )
             return None
-        values = model_catalog(providers, current)
+        values = [*chain_entries, *model_catalog(providers, current)]
         return await self.view.choose_model(values, providers, current)
+
+    def model_command_completions(self, argument: str):
+        """Complete `/model` arguments: `chain:NAME` entries plus models from the catalog."""
+        from prompt_toolkit.completion import Completion
+
+        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
+
+        if " " in argument:
+            return
+        needle = argument.casefold()
+        for name, members in list_chains().items():
+            entry = f"{CHAIN_PREFIX}{name}"
+            if needle in entry.casefold():
+                yield Completion(
+                    entry,
+                    start_position=-len(argument),
+                    display_meta=" -> ".join(members),
+                )
+        for model in self.model_suggestions():
+            if not model.startswith(CHAIN_PREFIX) and needle in model.casefold():
+                yield Completion(model, start_position=-len(argument))
+
+    def manage_chains(self, argument: str) -> None:
+        """`/chain`: list, add, show, or remove named model fallback chains."""
+        from pcode.fallback_chains import (
+            CHAIN_PREFIX,
+            expand_failover_plan,
+            get_chain,
+            list_chains,
+            remove_chain,
+            save_chain,
+        )
+
+        tokens = argument.split()
+        action = tokens[0].lower() if tokens else "list"
+        if action == "list":
+            if len(tokens) > 1:
+                raise ValueError("Usage: /chain list")
+            chains = list_chains()
+            if not chains:
+                self.view.note(
+                    "No fallback chains configured. "
+                    "Add one with `/chain add NAME MODEL1 MODEL2 ...`, "
+                    "then select it with `/model chain:NAME` or `$chain:NAME`."
+                )
+                return
+            lines = [
+                "Fallback chains (use with /model chain:NAME, -m chain:NAME, or $chain:NAME):",
+                *(
+                    f"  {CHAIN_PREFIX}{name}: {' -> '.join(members)}"
+                    for name, members in chains.items()
+                ),
+            ]
+            self.view.note("\n".join(lines))
+            return
+        if action == "add":
+            if len(tokens) < 3:
+                raise ValueError("Usage: /chain add NAME MODEL1 [MODEL2 ...]")
+            name = tokens[1].removeprefix(CHAIN_PREFIX)
+            models = tokens[2:]
+            saved = save_chain(name, models)
+            self._model_suggestions = None
+            self.view.note(f"Saved fallback chain {CHAIN_PREFIX}{name}: {' -> '.join(saved)}.")
+            return
+        if action == "show":
+            if len(tokens) != 2:
+                raise ValueError("Usage: /chain show NAME")
+            name = tokens[1].removeprefix(CHAIN_PREFIX)
+            members = get_chain(name)
+            if members is None:
+                raise ValueError(f"Unknown fallback chain: {CHAIN_PREFIX}{name}. List with /chain.")
+            lines = [f"{CHAIN_PREFIX}{name}: {' -> '.join(members)}"]
+            try:
+                expanded = expand_failover_plan(f"{CHAIN_PREFIX}{name}")
+            except ValueError as error:
+                lines.append(f"Warning: {error}")
+            else:
+                specs = [c.spec for c in expanded]
+                if specs != members:
+                    lines.append(f"Expanded order: {' -> '.join(specs)}")
+            self.view.note("\n".join(lines))
+            return
+        if action in ("remove", "rm", "delete"):
+            if len(tokens) != 2:
+                raise ValueError("Usage: /chain remove NAME")
+            name = tokens[1].removeprefix(CHAIN_PREFIX)
+            removed = remove_chain(name)
+            self._model_suggestions = None
+            if removed:
+                self.view.note(f"Removed fallback chain {CHAIN_PREFIX}{name}.")
+            else:
+                self.view.note(f"No fallback chain named {CHAIN_PREFIX}{name}.")
+            return
+        raise ValueError(
+            "Usage: /chain [list | add NAME MODEL1 MODEL2 ... | show NAME | remove NAME]"
+        )
+
+    def chain_completions(self, argument: str):
+        """Tab completions for `/chain` subcommands, chain names, and model entries."""
+        from prompt_toolkit.completion import Completion
+
+        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
+        from pcode.models import latest_models
+
+        if not argument or " " not in argument:
+            # Top-level subcommands come from Command.arguments in SlashCompleter.
+            return
+        trailing = argument[-1].isspace()
+        words = argument.split()
+        action = words[0].lower()
+        fragment = "" if trailing else words[-1]
+        completed = words[1:] if trailing else words[1:-1]
+
+        if action in ("show", "remove", "rm", "delete"):
+            if completed:
+                return
+            needle = fragment.removeprefix(CHAIN_PREFIX).casefold()
+            for name, members in list_chains().items():
+                if needle in name.casefold():
+                    yield Completion(
+                        name,
+                        start_position=-len(fragment),
+                        display_meta=" -> ".join(members),
+                    )
+            return
+        if action == "add":
+            if not completed:
+                # Completing the new/existing chain name.
+                needle = fragment.casefold()
+                for name, members in list_chains().items():
+                    if needle in name.casefold():
+                        yield Completion(
+                            name,
+                            start_position=-len(fragment),
+                            display_meta=" -> ".join(members),
+                        )
+                return
+            # Completing model specs (after `add NAME`).
+            used = set(completed[1:])
+            needle = fragment.casefold()
+            for name, members in list_chains().items():
+                if name == completed[0]:
+                    continue
+                entry = f"{CHAIN_PREFIX}{name}"
+                if entry not in used and needle in entry.casefold():
+                    yield Completion(
+                        entry,
+                        start_position=-len(fragment),
+                        display_meta=" -> ".join(members),
+                    )
+            for model in latest_models(self.model_suggestions(), keep=self.model):
+                if (
+                    not model.startswith(CHAIN_PREFIX)
+                    and model not in used
+                    and needle in model.casefold()
+                ):
+                    yield Completion(model, start_position=-len(fragment))
+
+    def manage_accounts(self, argument: str) -> None:
+        """`/accounts`: list, reorder, rename, or remove multi-account profiles."""
+        from pcode.accounts import (
+            DEFAULT_PROFILE,
+            all_configured_accounts,
+            configured_profiles,
+            remove_profile,
+            rename_profile,
+            reorder_profiles,
+        )
+
+        tokens = argument.split()
+        action = tokens[0].lower() if tokens else "list"
+        if action == "list":
+            if len(tokens) > 2:
+                raise ValueError("Usage: /accounts [list [PROVIDER]]")
+            if len(tokens) == 2:
+                provider = tokens[1]
+                profiles = configured_profiles(provider)
+                if not profiles:
+                    self.view.note(
+                        f"No configured accounts for {provider}. "
+                        f"Add one with `/login {provider}@PROFILE`."
+                    )
+                    return
+                formatted = ", ".join(
+                    f"{idx}. {p}{' (default)' if p == DEFAULT_PROFILE else ''}"
+                    for idx, p in enumerate(profiles, start=1)
+                )
+                self.view.note(f"Accounts for {provider}: {formatted}")
+                return
+            accounts = all_configured_accounts()
+            if not accounts:
+                self.view.note(
+                    "No configured multi-account profiles. "
+                    "Add one with `/login PROVIDER@PROFILE` "
+                    "(e.g. `/login openai-codex@work` or `/login anthropic@personal`), "
+                    "then use `PROVIDER@PROFILE:MODEL` or `PROVIDER@*:MODEL`."
+                )
+                return
+            lines = [
+                "Configured accounts by provider (in rotation order for PROVIDER@*:MODEL):",
+                *(
+                    f"  {provider}: "
+                    + ", ".join(
+                        f"{idx}. {p}{' (default)' if p == DEFAULT_PROFILE else ''}"
+                        for idx, p in enumerate(profiles, start=1)
+                    )
+                    for provider, profiles in accounts.items()
+                ),
+                "Use `/accounts order PROVIDER P1 P2 ...`, `/accounts rename PROVIDER OLD NEW`, "
+                "or `/accounts remove PROVIDER@PROFILE`.",
+            ]
+            self.view.note("\n".join(lines))
+            return
+        if action == "order":
+            if len(tokens) < 3:
+                raise ValueError("Usage: /accounts order PROVIDER PROFILE1 [PROFILE2 ...]")
+            provider = tokens[1]
+            new_order = reorder_profiles(provider, tokens[2:])
+            self.view.note(f"Account rotation order for {provider}: {' -> '.join(new_order)}.")
+            return
+        if action == "rename":
+            if len(tokens) != 4:
+                raise ValueError("Usage: /accounts rename PROVIDER OLD NEW")
+            provider, old_name, new_name = tokens[1], tokens[2], tokens[3]
+            rename_profile(provider, old_name, new_name)
+            self.view.note(
+                f"Renamed account profile {provider}@{old_name} to {provider}@{new_name}."
+            )
+            return
+        if action in ("remove", "rm", "delete", "logout"):
+            if len(tokens) == 2 and "@" in tokens[1]:
+                provider, _, profile = tokens[1].partition("@")
+            elif len(tokens) == 3:
+                provider, profile = tokens[1], tokens[2]
+            else:
+                raise ValueError("Usage: /accounts remove PROVIDER@PROFILE")
+            removed = remove_profile(provider, profile)
+            if removed:
+                self.view.note(f"Removed account profile {provider}@{profile}.")
+            else:
+                self.view.note(f"No stored profile {provider}@{profile} to remove.")
+            return
+        raise ValueError(
+            "Usage: /accounts [list [PROVIDER] | order PROVIDER P1 P2 ... | "
+            "rename PROVIDER OLD NEW | remove PROVIDER@PROFILE]"
+        )
+
+    def accounts_completions(self, argument: str):
+        """Tab completions for `/accounts` subcommands, providers, and profiles."""
+        from prompt_toolkit.completion import Completion
+
+        from pcode.accounts import all_configured_accounts, configured_profiles
+
+        if not argument or " " not in argument:
+            return
+        trailing = argument[-1].isspace()
+        words = argument.split()
+        action = words[0].lower()
+        fragment = "" if trailing else words[-1]
+        completed = words[1:] if trailing else words[1:-1]
+        accounts = all_configured_accounts()
+
+        if action in ("remove", "rm", "delete", "logout"):
+            if not completed:
+                needle = fragment.casefold()
+                for provider, profiles in accounts.items():
+                    for profile in profiles:
+                        target = f"{provider}@{profile}"
+                        if needle in target.casefold():
+                            yield Completion(target, start_position=-len(fragment))
+            return
+        if action == "list":
+            if not completed:
+                needle = fragment.casefold()
+                for provider in accounts:
+                    if needle in provider.casefold():
+                        yield Completion(provider, start_position=-len(fragment))
+            return
+        if action in ("order", "rename"):
+            if not completed:
+                needle = fragment.casefold()
+                for provider in accounts:
+                    if needle in provider.casefold():
+                        yield Completion(provider, start_position=-len(fragment))
+                return
+            provider = completed[0]
+            if action == "rename" and len(completed) >= 2:
+                return
+            used = set(completed[1:])
+            needle = fragment.casefold()
+            for profile in configured_profiles(provider):
+                if profile not in used and needle in profile.casefold():
+                    yield Completion(profile, start_position=-len(fragment))
+
+    def login_completions(self, argument: str):
+        """Complete `PROVIDER@` suggestions for `/login PROVIDER@PROFILE`."""
+        from prompt_toolkit.completion import Completion
+
+        from pcode.accounts import API_KEY_PROVIDERS
+
+        if " " in argument or not argument:
+            return
+        if "@" not in argument:
+            candidates = sorted({"openai-codex", *API_KEY_PROVIDERS})
+            needle = argument.casefold()
+            for provider in candidates:
+                entry = f"{provider}@"
+                if entry.casefold().startswith(needle) and entry != argument:
+                    yield Completion(
+                        entry,
+                        start_position=-len(argument),
+                        display_meta="Add named profile",
+                    )
 
     async def initialize_runtime(self) -> None:
         """Build the agent (off the event loop) and restore a resumed conversation."""
@@ -4679,14 +5039,16 @@ class SessionController:
                 )
 
     def model_suggestions(self) -> list[str]:
-        """The /model picker's catalog, kept briefly so typing does not re-scan it."""
+        """The /model picker's catalog plus configured chains, kept briefly."""
         from time import monotonic
 
+        from pcode.fallback_chains import CHAIN_PREFIX, list_chains
         from pcode.models import active_providers, model_catalog
 
         cached = self._model_suggestions
         if cached is None or cached[0] != self.model or monotonic() - cached[1] > 30:
-            models = model_catalog(active_providers(self.model), self.model)
+            chains = [f"{CHAIN_PREFIX}{name}" for name in list_chains()]
+            models = [*chains, *model_catalog(active_providers(self.model), self.model)]
             cached = self._model_suggestions = (self.model, monotonic(), models)
         return cached[2]
 

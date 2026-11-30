@@ -558,10 +558,12 @@ def _create_worker(
     )
 
 
-def codex_model(model: str) -> OpenAICodexModel:
+def codex_model(model: str, *, profile: str | None = None) -> OpenAICodexModel:
     """Build a Codex model on pcode's stored login, else the CLI's `auth.json`.
 
-    Without a pcode store the provider reads the CLI file at construction time
+    Supports both `openai-codex:MODEL` (default profile) and
+    `openai-codex@PROFILE:MODEL` (named account profile). Without a pcode store
+    on the default profile, the provider reads the CLI file at construction time
     and keeps refreshed tokens in memory only.
     """
     # Imported here, not at module level: `openai_codex` loads the whole OpenAI
@@ -569,11 +571,30 @@ def codex_model(model: str) -> OpenAICodexModel:
     from pydantic_ai.models.openai_codex import OpenAICodexModel
     from pydantic_ai.providers.openai_codex import OpenAICodexProvider
 
-    from pcode.codex_login import credential_source
+    from pcode.accounts import DEFAULT_PROFILE, parse_model_spec, profile_credentials_path
+    from pcode.auth import LoginError
+    from pcode.codex_login import CredentialStore, credential_source, have_credentials
     from pcode.llm_proxy import ProxiedCodexProvider
 
+    parsed = parse_model_spec(model)
+    effective_profile = profile if profile is not None else parsed.profile
+    model_id = (
+        parsed.model_id
+        if parsed.provider == "openai-codex"
+        else model.removeprefix("openai-codex:")
+    )
+
     proxy = os.environ.get("PCODE_LLM_PROXY", "").strip()
-    source = credential_source()
+    if effective_profile in (None, DEFAULT_PROFILE):
+        source = credential_source()
+    else:
+        path = profile_credentials_path("openai-codex", effective_profile)
+        if not have_credentials(path):
+            raise LoginError(
+                f"No stored OpenAI Codex login for profile '{effective_profile}'. "
+                f"Run /login openai-codex@{effective_profile} to sign in."
+            )
+        source = CredentialStore(path)
     if proxy:
         provider = ProxiedCodexProvider(proxy, credential_source=source)
     elif source is not None:
@@ -587,7 +608,7 @@ def codex_model(model: str) -> OpenAICodexModel:
     # profile, which layers `OpenAIProvider.model_profile` under the Codex
     # dialect since AI 2.49.0 (pydantic/pydantic-ai#8693).
     return OpenAICodexModel(
-        model.removeprefix("openai-codex:"),
+        model_id,
         profile=OpenAIModelProfile(openai_supports_prompt_cache_breakpoints=False),
         **({"provider": provider} if provider is not None else {}),
     )
@@ -613,13 +634,14 @@ def google_cloud_model(model: str) -> Model | str:
     )
 
 
-def resolve_model(model: str) -> Model | str:
-    """The model object for a name, on pcode's own logins where it manages them.
+def _api_key_provider(provider_name: str, api_key: str):
+    from pydantic_ai.providers import infer_provider_class
 
-    Names pcode has no special handling for come back unchanged for Pydantic
-    AI's inference. So does an Anthropic name when API-key auth has no key yet,
-    which lets the terminal open and reach /login.
-    """
+    provider_cls = infer_provider_class(provider_name)
+    return provider_cls(api_key=api_key)
+
+
+def _resolve_single_model(model: str) -> Model | str:
     if model.startswith("openai-codex:"):
         return codex_model(model)
     if model.startswith("claude:"):
@@ -640,6 +662,107 @@ def resolve_model(model: str) -> Model | str:
     return anthropic_model(model, key) if key else model
 
 
+def profile_model(model: str) -> Model | str:
+    """Resolve a `PROVIDER@PROFILE:MODEL` spec using that profile's credentials."""
+    from pydantic_ai.models import infer_model
+
+    from pcode.accounts import (
+        DEFAULT_PROFILE,
+        is_api_key_provider,
+        parse_model_spec,
+        read_api_key_profile,
+    )
+    from pcode.auth import anthropic_model
+
+    parsed = parse_model_spec(model)
+    if parsed.profile is None:
+        return _resolve_single_model(model)
+    if parsed.provider == "openai-codex":
+        return codex_model(model)
+    if parsed.profile == DEFAULT_PROFILE:
+        return _resolve_single_model(parsed.canonical)
+    if is_api_key_provider(parsed.provider):
+        key = read_api_key_profile(parsed.provider, parsed.profile)
+        if parsed.provider == "anthropic":
+            return anthropic_model(parsed.canonical, key)
+        return infer_model(
+            parsed.canonical,
+            provider_factory=lambda name: _api_key_provider(name, key),
+        )
+    raise ValueError(f"Named account profiles are not supported for provider '{parsed.provider}'.")
+
+
+def resolve_candidate_model(spec: str, *, side: bool = False) -> Model:
+    """Resolve one concrete candidate (`PROVIDER[@PROFILE]:MODEL`) into a `Model`."""
+    from pydantic_ai.models import infer_model
+
+    from pcode.accounts import parse_model_spec
+    from pcode.openai_region import track
+
+    if side and spec.startswith("antigravity:"):
+        from pcode.antigravity import antigravity_model
+
+        return track(antigravity_model(spec, side=True))
+    parsed = parse_model_spec(spec)
+    resolved = profile_model(spec) if parsed.profile is not None else _resolve_single_model(spec)
+    if isinstance(resolved, str):
+        if parsed.provider == "anthropic":
+            from pcode.models import anthropic_credential_hint
+
+            raise ValueError(f"no Anthropic credentials. {anthropic_credential_hint()}")
+        resolved = infer_model(resolved)
+    return track(resolved)
+
+
+def build_failover_model(spec: str, *, side: bool = False) -> Model:
+    """Build a `FailoverModel` for `chain:NAME` or `PROVIDER@*:MODEL`."""
+    from pydantic_ai.exceptions import UserError
+
+    from pcode.auth import LoginError
+    from pcode.fallback_chains import FailoverModel, expand_failover_plan
+
+    candidates = expand_failover_plan(spec)
+    if len(candidates) == 1:
+        return resolve_candidate_model(candidates[0].spec, side=side)
+    built_models: list[Model] = []
+    built_map: dict[int, Model] = {}
+    first_error: Exception | None = None
+    for idx, candidate in enumerate(candidates):
+        try:
+            model_obj = resolve_candidate_model(candidate.spec, side=side)
+        except (LoginError, UserError, ValueError, ImportError) as error:
+            if first_error is None:
+                first_error = error
+            continue
+        built_models.append(model_obj)
+        built_map[idx] = model_obj
+    if not built_models:
+        assert first_error is not None
+        raise first_error
+    return FailoverModel(spec, candidates, built_models, prebound_models=built_map)
+
+
+def resolve_model(model: str) -> Model | str:
+    """The model object for a name, on pcode's own logins where it manages them.
+
+    Handles `chain:NAME`, `PROVIDER@*:MODEL`, `PROVIDER@PROFILE:MODEL`, and
+    plain `PROVIDER:MODEL`. Names pcode has no special handling for come back
+    unchanged for Pydantic AI's inference. So does an Anthropic name when
+    API-key auth has no key yet, which lets the terminal open and reach /login.
+    """
+    from pcode.accounts import parse_model_spec
+    from pcode.fallback_chains import is_chain_spec
+
+    if is_chain_spec(model):
+        return build_failover_model(model)
+    parsed = parse_model_spec(model)
+    if parsed.is_wildcard:
+        return build_failover_model(model)
+    if parsed.profile is not None:
+        return profile_model(model)
+    return _resolve_single_model(model)
+
+
 def is_unknown_model(error: BaseException) -> bool:
     """Whether Pydantic AI refused a model name it has no provider for.
 
@@ -657,6 +780,7 @@ class SideModel:
     name: str
     model: Model
     settings: dict | None
+    effort: str = ""
 
 
 def side_model(name: str, effort: str = "", session=None) -> SideModel:
@@ -703,8 +827,16 @@ def _side_model(name: str, effort: str) -> SideModel:
     from pydantic_ai.exceptions import UserError
     from pydantic_ai.models import infer_model
 
+    from pcode.accounts import parse_model_spec
+    from pcode.fallback_chains import is_chain_spec
     from pcode.preferences import effort_for
 
+    if is_chain_spec(name) or parse_model_spec(name).is_wildcard:
+        try:
+            resolved = build_failover_model(name, side=True)
+        except (UserError, ValueError, ImportError) as error:
+            raise ValueError(f"Cannot use {name}: {error}") from error
+        return SideModel(name, resolved, None, effort=effort)
     if name.startswith("antigravity:"):
         from pcode.antigravity import antigravity_model
 
