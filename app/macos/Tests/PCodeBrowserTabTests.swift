@@ -315,6 +315,52 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
+    func valuesFilledIntoSameOriginShadowFrameAreRedactedFromTopSnapshot() async throws {
+        let (store, server, window) = try await loadEmbeddedLogin(topHTML: { port in
+            """
+            <h1>Shop</h1>
+            <div id="host"></div>
+            <div id="copy"></div>
+            <script>
+            var root = document.getElementById('host').attachShadow({mode: 'open'});
+            root.innerHTML = '<iframe src="http://localhost:\(port)/frame" style="width:420px;height:300px;border:0"></iframe>';
+            </script>
+            """
+        })
+        defer { window.close(); server.stop() }
+        let tab = store.activeTab
+        let port = server.port
+        let frame = try #require(try await waitForLoginFrame(tab, host: "localhost"))
+
+        // The bridge reports the frame's origin, never its full URL.
+        let raw = await tab.evalBridge("await window.__pcodeBrowser.describeFrame()", arguments: [:], in: frame.frameInfo)
+        let described = (raw["value"] as? [String: Any]) ?? raw
+        #expect(described["ok"] as? Bool == true)
+        #expect(described["origin"] as? String == "http://localhost:\(port)")
+        #expect(described["href"] == nil)
+
+        store.fetchSecret = { _, _, _ in PCodeCredentialSecret(username: "octocat", password: "hunter2-shadow", totp: "") }
+        let target = try #require(await store.findFillTarget(in: tab).target)
+        await store.fill(Self.item(["http://localhost:\(port)"]), target: target, in: tab, generation: store.currentFillGeneration)
+        #expect(try await frameValue(tab, frame, "pass") == "hunter2-shadow")
+
+        // The page copies the filled password out of its same-origin frame into the top document.
+        _ = try await tab.webView.callAsyncJavaScript(
+            """
+            var f = document.getElementById('host').shadowRoot.querySelector('iframe');
+            document.getElementById('copy').textContent = 'pw: ' + f.contentDocument.getElementById('pass').value;
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let snapshotText = ((snapshot["elements"] as? String) ?? "") + ((snapshot["text"] as? String) ?? "")
+        #expect(snapshotText.contains("pw:"))
+        #expect(!snapshotText.contains("hunter2-shadow"), "\(snapshotText)")
+    }
+
+    @Test @MainActor
     func topOriginItemNeverFillsCrossOriginFrame() async throws {
         let (store, server, window) = try await loadEmbeddedLogin()
         defer { window.close(); server.stop() }

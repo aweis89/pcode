@@ -1447,18 +1447,36 @@ extension PCodeInspectorBrowserStore {
         });
         return out;
       }
+      // Cached for one synchronous pass (a snapshot calls this per element); cleared on the
+      // next microtask, so a later fill is always seen.
+      var filledCache = null;
       function filledValues() {
+        if (filledCache) return filledCache;
         var out = ownFilledValues();
-        var frames = document.querySelectorAll('iframe, frame');
-        for (var i = 0; i < frames.length; i++) {
+        // Frame elements, including inside open shadow roots and <object>. (`window.length` and
+        // `window[i]` are always empty in this content world.) Cross-origin children throw and
+        // are skipped. Frames inside closed shadow roots can't be reached from here.
+        var frameEls = [];
+        (function collect(root) {
+          var els = root.querySelectorAll('*');
+          for (var j = 0; j < els.length; j++) {
+            var tag = els[j].tagName;
+            if (tag === 'IFRAME' || tag === 'FRAME' || tag === 'OBJECT') frameEls.push(els[j]);
+            if (els[j].shadowRoot) collect(els[j].shadowRoot);
+          }
+        })(document);
+        for (var i = 0; i < frameEls.length; i++) {
           try {
-            var childBridge = frames[i].contentWindow && frames[i].contentWindow.__pcodeBrowser;
+            var childWindow = frameEls[i].contentWindow;
+            var childBridge = childWindow && childWindow.__pcodeBrowser;
             if (!childBridge || !childBridge.filledValues) continue;
             childBridge.filledValues().forEach(function(v) {
               if (out.indexOf(v) === -1) out.push(v);
             });
           } catch (_) {}
         }
+        filledCache = out;
+        queueMicrotask(function() { filledCache = null; });
         return out;
       }
       // A document whose own origin is opaque (sandboxed iframe, CSP `sandbox`, srcdoc frames
@@ -1828,6 +1846,10 @@ extension PCodeInspectorBrowserStore {
         ['snapshot', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
         // Register this document with Swift. The handler exists only in this content world, so a
         // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
+        // Only http(s) documents: about:blank and srcdoc children inherit their parent's origin,
+        // and a page creating many of them could otherwise push a real login frame out.
+        var isWebDocument = location.protocol === 'http:' || location.protocol === 'https:';
+        if (!isWebDocument) return;
         try {
           window.webkit.messageHandlers.pcodeFrame.postMessage({ token: frameToken });
         } catch (_) {}
