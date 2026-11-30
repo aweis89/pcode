@@ -225,7 +225,8 @@ struct PCodeComposerTests {
         #expect(!PCodeComposerSession.isShellCommand("hi !there"))
         let catalog = PCodeCommandCatalog()
         #expect(catalog.handling(for: "/help") == .native)
-        #expect(catalog.handling(for: "/paste-image") == .native)
+        #expect(catalog.handling(for: "/switch") == .native)
+        #expect(catalog.handling(for: "/paste-image") == .terminal)
         #expect(catalog.handling(for: "/new write the docs") == .native)
         #expect(catalog.handling(for: "/new") == .session)
         #expect(catalog.handling(for: "/compact") == .session)
@@ -672,19 +673,20 @@ struct PCodeComposerTests {
 
     // MARK: Phase 5 routing
 
-    /// The catalog's `.native` / `.terminal` marks and the router agree: a `.native`
-    /// command has a real native route, a `.terminal` one only a toast.
-    @Test func catalogMarksMatchTheRouter() {
-        for command in PCodeCommandCatalog.terminalCommands {
+    /// The catalog and the router agree: every command the menu offers has a real
+    /// native route (no toast, no no-op), and every hidden one at least has a route.
+    @Test func catalogMatchesTheRouter() {
+        for command in PCodeCommandCatalog.builtInCommands {
+            #expect(command.handling == .native, "\(command.name) is offered but not marked native")
             for name in [command.name] + command.aliases {
                 let route = PCodeNativeCommands.route(for: name)
-                if case .unsupported = route {
-                    #expect(command.handling == .terminal, "\(name) has no native route but is marked native")
-                } else {
-                    #expect(route != nil, "\(name) is a terminal command the router doesn't know")
-                    #expect(command.handling == .native, "\(name) is routed natively but marked terminal")
-                }
+                #expect(route != nil, "\(name) is offered but the router doesn't know it")
+                if case .unsupported = route { Issue.record("\(name) is offered but only toasts") }
+                #expect(route != .ignore, "\(name) is offered but does nothing")
             }
+        }
+        for name in PCodeCommandCatalog.hiddenCommands {
+            #expect(PCodeNativeCommands.route(for: name) != nil, "\(name) is hidden but the router doesn't know it")
         }
         #expect(PCodeNativeCommands.route(for: "/new fix it") == .action(.newSession(prompt: "fix it")))
         #expect(PCodeCommandCatalog().handling(for: "/new fix it") == .native)

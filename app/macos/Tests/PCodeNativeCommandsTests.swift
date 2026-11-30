@@ -20,9 +20,9 @@ struct PCodeNativeCommandsTests {
         for name in Self.terminalCommands {
             #expect(PCodeNativeCommands.route(for: name) != nil, "\(name) has no route")
         }
-        // ...and the catalog's terminal list is the same set.
-        let catalog = Set(PCodeCommandCatalog.terminalCommands.flatMap { [$0.name] + $0.aliases })
-        #expect(catalog == Set(Self.terminalCommands))
+        // ...and the catalog's offered and hidden lists make up the same set.
+        let offered = Set(PCodeCommandCatalog.builtInCommands.flatMap { [$0.name] + $0.aliases })
+        #expect(offered.union(PCodeCommandCatalog.hiddenCommands) == Set(Self.terminalCommands))
     }
 
     @Test func sessionCommandsGoToTheHost() {
@@ -49,9 +49,11 @@ struct PCodeNativeCommandsTests {
             ("/tools edits", .action(.inspector("changes"))),
             ("/tree", .action(.tree)),
             ("/agents", .action(.inspector("agents"))),
-            ("/resume", .action(.resume)),
-            ("/attach", .action(.attach(nil))),
-            ("/switch ab12cd34", .action(.attach("ab12cd34"))),
+            ("/switch", .action(.switchSession(nil))),
+            ("/resume", .action(.switchSession(nil))),
+            ("/attach", .action(.switchSession(nil))),
+            ("/switch ab12cd34", .action(.switchSession("ab12cd34"))),
+            ("/resume s-one", .action(.switchSession("s-one"))),
             ("/restart", .action(.restartHost)),
             ("/config", .action(.settings)),
             ("/config set theme dark", .config(["set", "theme", "dark"])),
@@ -59,8 +61,9 @@ struct PCodeNativeCommandsTests {
             ("/new fix the tests", .action(.newSession(prompt: "fix the tests"))),
             ("  /new   two  words ", .action(.newSession(prompt: "two  words"))),
             ("/show-thinking", .thinking(nil)),
+            ("/show-thinking on", .thinking("scrollback")),
+            ("/show-thinking off", .thinking("off")),
             ("/show-thinking scrollback", .thinking("scrollback")),
-            ("/show-thinking status-line", .thinking("activity-panel")),
             ("/group-tools", .groupTools(nil)),
             ("/group-tools off", .groupTools(false)),
             ("/redraw", .ignore),
@@ -71,7 +74,7 @@ struct PCodeNativeCommandsTests {
     }
 
     @Test func unsupportedAndUsage() {
-        for line in ["/bind", "/unbind x", "/detach", "/fork", "/fork do it", "/restart all", "/attach -",
+        for line in ["/bind", "/unbind x", "/detach", "/fork", "/fork do it", "/restart all", "/attach -", "/switch -",
                      "/show-activity", "/show-tasks on", "/autohide-tasks", "/show-edits", "/show-commands",
                      "/theme dark", "/syntax monokai", "/theme-preview"] {
             guard case .unsupported = PCodeNativeCommands.route(for: line) else {
@@ -80,7 +83,7 @@ struct PCodeNativeCommandsTests {
             }
         }
         for line in ["/status now", "/links x", "/tools all", "/restart now", "/group-tools maybe",
-                     "/show-thinking loud", "/quit now"] {
+                     "/show-thinking loud", "/show-thinking activity-panel", "/quit now"] {
             guard case .usage = PCodeNativeCommands.route(for: line) else {
                 Issue.record("\(line) should be a usage error")
                 continue
@@ -186,6 +189,10 @@ struct PCodeNativeCommandsTests {
         #expect(PCodeNativeCommands.attachTarget("ab1", among: hosts) == .found(0))
         #expect(PCodeNativeCommands.attachTarget("ab", among: hosts) == .ambiguous)
         #expect(PCodeNativeCommands.attachTarget("zz", among: hosts) == .none)
+        // A saved session has no host id, and an empty one never matches.
+        let saved = hosts + [(host: "", session: "s-three")]
+        #expect(PCodeNativeCommands.attachTarget("s-th", among: saved) == .found(2))
+        #expect(PCodeNativeCommands.attachTarget("s-t", among: saved) == .ambiguous)
     }
 
     @Test func readAsidesOpensTheDrawer() {

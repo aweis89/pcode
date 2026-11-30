@@ -61,17 +61,21 @@ struct PCodeCommandCatalogTests {
         #expect(PCodeCommandCatalog.Snapshot(sessionState: ["model": "x"]) == nil)
     }
 
-    @Test func terminalCommandsWinAndComeFirst() throws {
+    @Test func builtInCommandsWinAndComeFirst() throws {
         let catalog = try catalog()
         #expect(catalog.commands.first?.name == "/help")
         #expect(catalog.commands.filter { $0.name == "/help" }.count == 1)
         #expect(catalog.find("/help")?.handling == .native)
-        #expect(catalog.find("/switch")?.name == "/attach")
+        #expect(catalog.find("/resume")?.name == "/switch")
+        #expect(catalog.find("/attach")?.name == "/switch")
+        // Terminal-only commands stay out of the menu.
+        #expect(catalog.find("/theme") == nil)
+        #expect(catalog.find("/stop") == nil)
         #expect(catalog.find("/diffs")?.handling == .native)
         #expect(catalog.find("/review")?.handling == .session)
     }
 
-    @Test func terminalListMatchesPythonsSet() {
+    @Test func offeredAndHiddenMatchPythonsSet() {
         // TERMINAL_COMMANDS in src/pcode/controller.py.
         let expected: Set<String> = [
             "/help", "/commands", "/config", "/bind", "/unbind", "/quit", "/exit", "/status", "/tools",
@@ -80,8 +84,9 @@ struct PCodeCommandCatalogTests {
             "/show-thinking", "/show-edits", "/show-commands", "/group-tools", "/theme", "/syntax",
             "/theme-preview", "/redraw",
         ]
-        let names = Set(PCodeCommandCatalog.terminalCommands.flatMap { [$0.name] + $0.aliases })
-        #expect(names == expected)
+        let offered = Set(PCodeCommandCatalog.builtInCommands.flatMap { [$0.name] + $0.aliases })
+        #expect(offered.isDisjoint(with: PCodeCommandCatalog.hiddenCommands))
+        #expect(offered.union(PCodeCommandCatalog.hiddenCommands) == expected)
     }
 
     // MARK: Completion
@@ -92,7 +97,7 @@ struct PCodeCommandCatalogTests {
         #expect(texts(catalog.completions(before: "/as")) == ["/btw"])
         let first = try #require(catalog.completions(before: "/di").first)
         #expect(first == .init(text: "/diffs", replaceLength: 3, display: "/diffs",
-                               meta: "Git diff of this worktree's branch, or of files edited this session"))
+                               meta: "Open the Inspector's Files tab on changed files, as diffs"))
     }
 
     @Test func bareSlashListsEverything() throws {
@@ -107,8 +112,8 @@ struct PCodeCommandCatalogTests {
             .init(text: "now", replaceLength: 1, display: "now", meta: "Compact right away"),
             .init(text: "never", replaceLength: 1, display: "never", meta: ""),
         ])
-        #expect(texts(catalog.completions(before: "/theme ")) == ["dark", "light", "auto"])
-        #expect(catalog.completions(before: "/theme d ").isEmpty)
+        #expect(texts(catalog.completions(before: "/show-thinking ")) == ["on", "off"])
+        #expect(catalog.completions(before: "/show-thinking o ").isEmpty)
     }
 
     @Test func dynamicArgumentsReplaceFixedOnes() throws {
@@ -117,7 +122,7 @@ struct PCodeCommandCatalogTests {
 
     @Test func aliasFindsArguments() throws {
         #expect(texts(try catalog().completions(before: "/exit ")).isEmpty)
-        #expect(texts(try catalog().completions(before: "/switch ")).isEmpty)
+        #expect(texts(try catalog().completions(before: "/resume ")).isEmpty)
     }
 
     @Test func onlyOneLineWithNothingAfterTheCaret() throws {
@@ -165,6 +170,7 @@ struct PCodeCommandCatalogTests {
         #expect(catalog.handling(for: "  /switch host-1 ") == .native)
         #expect(catalog.handling(for: "/exit") == .native)
         #expect(catalog.handling(for: "/theme dark") == .terminal)
+        #expect(catalog.handling(for: "/stop") == .terminal)
         #expect(catalog.handling(for: "/new fix the build") == .native)
         #expect(catalog.handling(for: "/new") == .session)
         #expect(catalog.handling(for: "/new   ") == .session)
@@ -209,7 +215,7 @@ struct PCodeCommandCatalogTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = PCodeCatalogStore(directory: directory)
         #expect(store.load(workspace: "/tmp/a") == nil)
-        #expect(store.catalog(workspace: "/tmp/a").commands == PCodeCommandCatalog.terminalCommands)
+        #expect(store.catalog(workspace: "/tmp/a").commands == PCodeCommandCatalog.builtInCommands)
 
         let snapshot = try PCodeCommandCatalog.Snapshot(sessionStateJSON: Data(Self.sessionState.utf8))
         #expect(store.save(snapshot, workspace: "/tmp/a"))
