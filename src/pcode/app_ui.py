@@ -77,6 +77,13 @@ about to do, and never quit or restart it unless asked):
   sidebar {"width": 260, "auto_hide": true, "revealed": true, "reset": true}
   peek    {"session": "id prefix", "open": true, "dismiss": true}
 
+Other agents may be using the app at the same time. Looking is safe in
+parallel. Pass "window" or "surface" (ids from dump) rather than relying on
+the key window and focused terminal, which another agent can change. Driving
+commands run one at a time in arrival order, so one command's input is never
+mixed with another's, but another agent's command can still land between two
+of yours: after a click-then-type, check the result with text or snap.
+
 Points are [x, y] in points from the top-left of a window's content view.
 Instead of "at"/"from"/"to", "cell"/"from_cell"/"to_cell" take [col, row] of
 "surface". Most commands take "window" (index from dump) or "surface" (id from
