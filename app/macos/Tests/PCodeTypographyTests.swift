@@ -5,11 +5,9 @@ import Testing
 
 struct PCodeTypographyTests {
     private func withFreshDefaults(_ body: (UserDefaults) -> Void) {
-        let suite = "com.pcode.tests.typography.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        defer { defaults.removePersistentDomain(forName: suite) }
-        body(defaults)
+        let scratch = PCodeScratchDefaults("typography")
+        defer { scratch.remove() }
+        body(scratch.defaults)
     }
 
     @Test func defaultsMatchExpectedValues() {

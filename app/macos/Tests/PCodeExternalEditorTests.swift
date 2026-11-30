@@ -28,9 +28,9 @@ struct PCodeExternalEditorTests {
     }
 
     @Test func preferredEditorCommandFollowsDefaultsThenVisualThenEditor() {
-        let suiteName = "PCodeExternalEditorTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let scratch = PCodeScratchDefaults("externalEditor")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
 
         #expect(
             PCodeExternalEditor.preferredEditorCommand(

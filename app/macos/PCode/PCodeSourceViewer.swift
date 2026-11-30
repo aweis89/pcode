@@ -284,7 +284,7 @@ struct PCodeSourceViewer: View {
 
     private func makeEditorConfiguration() -> SourceEditorConfiguration {
         let bgNSColor = NSColor(surfaceBackground)
-        let palette = PCodeSyntaxPalette.make(isDark: isDark, foreground: foregroundColor)
+        let palette = PCodeSyntaxPalette.make(background: bgNSColor, foreground: foregroundColor)
         let lineHighlight = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.05 : 0.04)
         let selectionColor = NSColor.selectedTextBackgroundColor.withAlphaComponent(isDark ? 0.45 : 0.35)
         let invisiblesColor = foregroundColor.withAlphaComponent(0.28)
@@ -636,7 +636,7 @@ private struct PCodeMarkdownReaderView: View {
     /// Coalesce chunked code blocks back into single cards so long fenced blocks stay contiguous.
     private static func parseReaderBlocks(_ markdown: String) -> [PCodeMarkdownBlock] {
         PCodeTranscriptMarkdown.parseBlocks(markdown).filter { block in
-            if case .codeBlock(_, _, _, let chunkIndex, _) = block {
+            if case .codeBlock(_, _, _, let chunkIndex, _, _) = block {
                 return chunkIndex == 0
             }
             return true
@@ -668,7 +668,7 @@ private struct PCodeMarkdownReaderView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { _, block in
                         switch block {
-                        case .prose(let slice, let refDefs):
+                        case .prose(let slice, let refDefs, let indent):
                             if Self.isThematicBreak(slice) {
                                 Divider()
                                     .opacity(0.45)
@@ -677,18 +677,21 @@ private struct PCodeMarkdownReaderView: View {
                                 proseBlockView(
                                     markdown: slice,
                                     referenceDefinitions: refDefs,
+                                    indent: indent,
                                     theme: resolvedTheme
                                 )
                             }
-                        case .codeBlock(let language, _, let fullCode, _, _):
+                        case .codeBlock(let language, _, let fullCode, _, _, let indent):
                             PCodeMarkdownReaderCodeBlock(
                                 language: language,
                                 code: fullCode,
                                 typography: typography,
                                 foregroundColor: foregroundColor,
+                                surfaceBackground: NSColor(surfaceBackground),
                                 isDark: isDark,
                                 onCopy: { onCopyCode(fullCode) }
                             )
+                            .padding(.leading, indent.leadingInset)
                         case .table(let table):
                             PCodeMarkdownReaderTableBlock(
                                 table: table,
@@ -741,11 +744,13 @@ private struct PCodeMarkdownReaderView: View {
     private func proseBlockView(
         markdown: String,
         referenceDefinitions: String,
+        indent: PCodeMarkdownIndent,
         theme: PCodeTranscriptTheme
     ) -> some View {
         let nsAttr = PCodeTranscriptMarkdown.attributedString(
             forProse: markdown,
             referenceDefinitions: referenceDefinitions,
+            indent: indent,
             typography: typography,
             theme: theme
         )
@@ -768,6 +773,7 @@ private struct PCodeMarkdownReaderCodeBlock: View {
     let code: String
     let typography: PCodeTypographySnapshot
     let foregroundColor: NSColor
+    let surfaceBackground: NSColor
     let isDark: Bool
     let onCopy: () -> Void
 
@@ -781,20 +787,30 @@ private struct PCodeMarkdownReaderCodeBlock: View {
         let typography: PCodeTypographySnapshot
         let isDark: Bool
         let foregroundHex: String
+        let backgroundHex: String
     }
 
     private var highlightKey: HighlightKey {
-        let rgb = foregroundColor.usingColorSpace(.sRGB)
-        let hex = rgb.map {
-            String(format: "%02x%02x%02x", Int($0.redComponent * 255), Int($0.greenComponent * 255), Int($0.blueComponent * 255))
-        } ?? ""
+        func hex(_ color: NSColor) -> String {
+            color.usingColorSpace(.sRGB).map {
+                String(format: "%02x%02x%02x", Int($0.redComponent * 255), Int($0.greenComponent * 255), Int($0.blueComponent * 255))
+            } ?? ""
+        }
         return HighlightKey(
             language: language,
             code: code,
             typography: typography,
             isDark: isDark,
-            foregroundHex: hex
+            foregroundHex: hex(foregroundColor),
+            backgroundHex: hex(surfaceBackground)
         )
+    }
+
+    /// The block's fill (`Color.primary` over the surface) as one opaque color.
+    private var codeBackground: NSColor {
+        surfaceBackground.blended(
+            withFraction: isDark ? 0.065 : 0.04,
+            of: isDark ? .white : .black) ?? surfaceBackground
     }
 
     private var codeFont: NSFont {
@@ -869,7 +885,7 @@ private struct PCodeMarkdownReaderCodeBlock: View {
         if highlightedCode != code {
             highlighted = nil
         }
-        let palette = PCodeSyntaxPalette.make(isDark: isDark, foreground: foregroundColor)
+        let palette = PCodeSyntaxPalette.make(background: codeBackground, foreground: foregroundColor)
         let lh = typography.lineHeight(scale: typography.codeBlockScale)
         if let cached = PCodePrismSyntaxHighlighter.shared.cachedTokens(code: code, language: language) {
             let ns = PCodePrismSyntaxHighlighter.attributedString(from: cached, font: codeFont, palette: palette, lineHeight: lh)

@@ -373,7 +373,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         width: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
-        contentInsetX: CGFloat = 0
+        bandColumn: (originX: CGFloat, width: CGFloat)? = nil
     ) -> CGFloat {
         lastTheme = theme
         lastIsSide = isSidePrompt
@@ -424,9 +424,9 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         case .band:
             let topPad: CGFloat = 11
             let bottomPad: CGFloat = 11
-            let columnX = max(0, contentInsetX)
-            let columnWidth = max(1, width - columnX * 2)
-            let textWidth = max(1, columnWidth)
+            // Text sits in the transcript's prose column; without one, the full row.
+            let columnX = max(0, bandColumn?.originX ?? 0)
+            let textWidth = max(1, min(bandColumn?.width ?? width, width - columnX))
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: columnX, y: topPad, width: textWidth, height: textHeight)
@@ -935,7 +935,7 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
 
         let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
         let lineHeight = typography.lineHeight(scale: typography.codeBlockScale)
-        let palette = PCodeSyntaxPalette.make(isDark: theme.isDark, foreground: theme.foreground)
+        let palette = PCodeSyntaxPalette.make(background: theme.codeBackground, foreground: theme.foreground)
 
         let initialAttr: NSAttributedString
         let needsAsyncHighlight: Bool

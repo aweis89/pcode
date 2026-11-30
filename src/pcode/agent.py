@@ -93,6 +93,10 @@ PCODE_CLIENT_INSTRUCTIONS = (
     "Use fenced code blocks with a language tag for multiline code or shell examples, "
     "and inline backticks for identifiers and short commands. Close all code fences. "
     "Write ordinary prose outside code blocks. "
+    # Heavy Markdown renders as visual noise in both the terminal and the app.
+    "Format for reading, not for show: skip headings in short replies, bold "
+    "only the few words a skimmer must not miss, prefer short paragraphs to "
+    "nested bullets, and use tables only to compare items across columns. "
     "Full URLs are clickable in the terminal, so use them liberally and "
     "prefer them over bare references like issue numbers or page titles. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap

@@ -245,14 +245,8 @@ final class PCodeTranscriptAccessibilityRowElement: NSAccessibilityElement {
               let window = doc.window
         else { return .zero }
         let entry = doc.layoutEngine.entries[idx]
-        let indent = CGFloat(doc.items[idx].depth) * 16
-        let col = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: doc.bounds.width)
-        let contentW = max(1, col.contentWidth - indent)
-        var localRect = CGRect(
-            x: col.originX + indent,
-            y: entry.yOffset,
-            width: contentW,
-            height: entry.height)
+        let span = doc.rowSpan(at: idx)
+        var localRect = CGRect(x: span.x, y: entry.yOffset, width: span.width, height: entry.height)
         // Clip to unobstructed visible viewport so VoiceOver focus boxes never cover PCodeDockCard.
         if let scrollView = doc.enclosingScrollView {
             var vis = doc.visibleRect
@@ -361,7 +355,7 @@ extension PCodeTranscriptDocumentView {
             return (.staticText, "Prompt", label.isEmpty ? "You" : label, false)
         case .prose:
             return (.staticText, "Response", "Assistant response", false)
-        case .codeBlock(let lang, _, _, _, _):
+        case .codeBlock(let lang, _, _, _, _, _):
             let name = (lang?.isEmpty == false) ? "\(lang!) code block" : "Code block"
             return (.group, "Code block", name, false)
         case .table:

@@ -529,8 +529,8 @@ struct PCodeStreamingMessageDiffer {
 
     private static func blocksMatchForDiff(_ lhs: PCodeMarkdownBlock, _ rhs: PCodeMarkdownBlock) -> Bool {
         switch (lhs, rhs) {
-        case (.codeBlock(let l1, let c1, _, let idx1, _), .codeBlock(let l2, let c2, _, let idx2, _)):
-            return l1 == l2 && c1 == c2 && idx1 == idx2
+        case (.codeBlock(let l1, let c1, _, let idx1, _, let in1), .codeBlock(let l2, let c2, _, let idx2, _, let in2)):
+            return l1 == l2 && c1 == c2 && idx1 == idx2 && in1 == in2
         default:
             return lhs == rhs
         }
@@ -634,7 +634,8 @@ struct PCodeStreamingMessageDiffer {
         language: String?,
         expectedFullCode: String
     ) -> Int? {
-        guard case .codeBlock(let tailLang, _, let fullCode, let chunkIdx, let totalChunks) = blocks.last,
+        guard case .codeBlock(let tailLang, _, let fullCode, let chunkIdx, let totalChunks, let tailIndent) = blocks.last,
+              tailIndent == .none,
               tailLang == language,
               fullCode == expectedFullCode,
               chunkIdx == totalChunks - 1,

@@ -127,8 +127,19 @@ struct PCodeTranscriptItem: Identifiable {
 
     enum Payload {
         case prompt(label: String, text: String, isSide: Bool)
-        case prose(markdown: String, referenceDefinitions: String, copyMarkdown: String?, showCopyButton: Bool = false)
-        case codeBlock(language: String?, code: String, fullCopyCode: String, showHeader: Bool, groupID: String?)
+        case prose(
+            markdown: String,
+            referenceDefinitions: String,
+            copyMarkdown: String?,
+            showCopyButton: Bool = false,
+            indent: PCodeMarkdownIndent = .none)
+        case codeBlock(
+            language: String?,
+            code: String,
+            fullCopyCode: String,
+            showHeader: Bool,
+            groupID: String?,
+            indent: PCodeMarkdownIndent = .none)
         case table(PCodeMarkdownTable)
         case tool(PCodePeekToolCall, isExpanded: Bool)
         case toolGroup(PCodeToolGroupPayload)
@@ -165,9 +176,28 @@ struct PCodeTranscriptItem: Identifiable {
         }
     }
 
+    /// Points the row is shifted right: sub-agent nesting plus, for a code card split out of a
+    /// list item or quote, that container's content column.
+    var leadingIndent: CGFloat {
+        var indent = CGFloat(depth) * 16
+        if case .codeBlock(_, _, _, _, _, let markdownIndent) = payload {
+            indent += markdownIndent.leadingInset
+        }
+        return indent
+    }
+
+    /// Whether the row takes the wide column (code, tables, diffs, tool cards) rather than
+    /// the prose measure. Prompts, thinking and notes are prose and keep the reading measure.
+    var usesWideMeasure: Bool {
+        switch kind {
+        case .codeBlock, .table, .diff, .tool, .toolGroup: return true
+        case .prompt, .prose, .thinking, .note, .status, .answerActions: return false
+        }
+    }
+
     /// Group ID shared across contiguous >200-line chunks of the same fenced code block.
     var codeBlockGroupID: String? {
-        if case .codeBlock(_, _, _, _, let groupID) = payload {
+        if case .codeBlock(_, _, _, _, let groupID, _) = payload {
             return groupID
         }
         return nil
@@ -178,9 +208,9 @@ struct PCodeTranscriptItem: Identifiable {
         switch payload {
         case .prompt(let label, let text, _):
             return label.isEmpty ? text : "\(label)\n\(text)"
-        case .prose(let markdown, _, _, _):
+        case .prose(let markdown, _, _, _, _):
             return markdown
-        case .codeBlock(_, let code, _, _, _):
+        case .codeBlock(_, let code, _, _, _, _):
             return code
         case .table(let table):
             return table.plainText
@@ -328,17 +358,22 @@ struct PCodeTranscriptItem: Identifiable {
                     var activeCodeGroupID: String?
 
                     for (subIdx, mdBlock) in parsed.enumerated() {
+                        // A heading pulls the previous row of the same message further away.
+                        if subIdx > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(mdBlock), let prev = result.last {
+                            result[result.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
+                        }
                         switch mdBlock {
-                        case .prose(let proseMD, let refDefs):
+                        case .prose(let proseMD, let refDefs, let indent):
                             activeCodeGroupID = nil
                             result.append(PCodeTranscriptItem(
                                 id: "turn-\(turn.id)-md-\(blockID)-\(subIdx)",
                                 payload: .prose(
                                     markdown: proseMD,
                                     referenceDefinitions: refDefs,
-                                    copyMarkdown: text),
-                                spacingAfter: 8))
-                        case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks):
+                                    copyMarkdown: text,
+                                    indent: indent),
+                                spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(mdBlock)))
+                        case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
                             if chunkIdx == 0 {
                                 activeCodeGroupID = "turn-\(turn.id)-md-\(blockID)-code-\(codeGroupCounter)"
                                 codeGroupCounter += 1
@@ -351,7 +386,8 @@ struct PCodeTranscriptItem: Identifiable {
                                     code: code,
                                     fullCopyCode: fullCode,
                                     showHeader: chunkIdx == 0,
-                                    groupID: totalChunks > 1 ? activeCodeGroupID : nil),
+                                    groupID: totalChunks > 1 ? activeCodeGroupID : nil,
+                                    indent: indent),
                                 spacingAfter: isLastChunk ? 10 : 0))
                         case .table(let table):
                             activeCodeGroupID = nil
@@ -369,14 +405,15 @@ struct PCodeTranscriptItem: Identifiable {
                        turn.status != .running,
                        let last = result.last
                     {
-                        if case .prose(let md, let refDefs, let copyMD, _) = last.payload {
+                        if case .prose(let md, let refDefs, let copyMD, _, let indent) = last.payload {
                             result[result.count - 1] = PCodeTranscriptItem(
                                 id: last.id,
                                 payload: .prose(
                                     markdown: md,
                                     referenceDefinitions: refDefs,
                                     copyMarkdown: copyMD,
-                                    showCopyButton: true),
+                                    showCopyButton: true,
+                                    indent: indent),
                                 spacingAfter: last.spacingAfter,
                                 revision: last.revision,
                                 depth: last.depth,
@@ -440,15 +477,97 @@ private final class PCodeDisplayLinkProxy: NSObject {
 /// frame-coalesced streaming.
 final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     static let horizontalPadding: CGFloat = 24
+    /// Reference transcript width the dock and composer cards size against. The reading
+    /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
     static let maxContentWidth: CGFloat = 800
+    /// Prose measure, in average characters of real text (spaces included).
+    static let proseCharactersPerLine: CGFloat = 84
+    /// Code columns a wide row (code, table, diff, tool card) fits before wrapping or scrolling.
+    static let wideCodeColumns: CGFloat = 100
+    /// Horizontal padding inside a code card around its text.
+    static let wideCardChrome: CGFloat = 24
+    /// English-like sample for average advance (letter frequency and spaces of real prose).
+    private static let measureSample =
+        "When the cache misses, the loader reads the file from disk, parses each record, "
+        + "and stores the result so the next request returns quickly."
 
-    /// Horizontal reading column centered inside `availableWidth`, capped at `maxContentWidth`
-    /// so prose stays at a comfortable measure on wide windows.
-    static func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> (originX: CGFloat, contentWidth: CGFloat) {
+    /// Horizontal reading column. Prose rows are `proseWidth` wide; wide rows (code,
+    /// tables, diffs, tool cards) are `wideWidth`. Both start at `originX`, so the extra
+    /// width of a wide row goes to the right.
+    struct Column: Equatable {
+        let originX: CGFloat
+        let proseWidth: CGFloat
+        let wideWidth: CGFloat
+
+        func width(for item: PCodeTranscriptItem) -> CGFloat {
+            item.usesWideMeasure ? wideWidth : proseWidth
+        }
+    }
+
+    private static var measureCache: (typography: PCodeTypographySnapshot, prose: CGFloat, wide: CGFloat)?
+
+    /// Unclamped prose and wide measures for `typography`: average advance of real text in
+    /// the prose font times `proseCharactersPerLine`, and `wideCodeColumns` of the code-block
+    /// font plus card padding (never narrower than prose).
+    static func readingMeasures(for typography: PCodeTypographySnapshot) -> (prose: CGFloat, wide: CGFloat) {
+        if let cached = measureCache, cached.typography == typography {
+            return (cached.prose, cached.wide)
+        }
+        func averageAdvance(_ font: NSFont) -> CGFloat {
+            let width = (measureSample as NSString).size(withAttributes: [.font: font]).width
+            return width / CGFloat(measureSample.count)
+        }
+        let prose = ceil(averageAdvance(typography.proseNSFont()) * proseCharactersPerLine)
+        let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
+        let wide = max(prose, ceil(averageAdvance(codeFont) * wideCodeColumns + wideCardChrome))
+        measureCache = (typography, prose, wide)
+        return (prose, wide)
+    }
+
+    static func columnMetrics(forAvailableWidth availableWidth: CGFloat, typography: PCodeTypographySnapshot) -> Column {
+        let measures = readingMeasures(for: typography)
+        return columnMetrics(forAvailableWidth: availableWidth, proseMeasure: measures.prose, wideMeasure: measures.wide)
+    }
+
+    /// The wide column is centered, so code cards sit square under the composer, and prose
+    /// takes its left part: centering prose instead pushes every wide row off to the right.
+    /// Both clamp to the window and never start before `horizontalPadding`.
+    static func columnMetrics(forAvailableWidth availableWidth: CGFloat, proseMeasure: CGFloat, wideMeasure: CGFloat) -> Column {
         let usable = max(1, availableWidth - horizontalPadding * 2)
-        let contentWidth = min(usable, maxContentWidth)
-        let originX = max(horizontalPadding, floor((availableWidth - contentWidth) * 0.5))
-        return (originX, contentWidth)
+        let prose = min(usable, proseMeasure)
+        let wide = min(usable, max(prose, wideMeasure))
+        let originX = max(horizontalPadding, floor((availableWidth - wide) * 0.5))
+        return Column(originX: originX, proseWidth: prose, wideWidth: wide)
+    }
+
+    func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> Column {
+        Self.columnMetrics(forAvailableWidth: availableWidth, typography: typography)
+    }
+
+    /// A top-level prompt drawn as an edge-to-edge band (its text still sits in the column).
+    func isFullBleedBand(_ item: PCodeTranscriptItem) -> Bool {
+        item.kind == .prompt && promptStyle == .band && item.depth == 0
+    }
+
+    /// Document-space x and width of `item`'s row view. Mounting, selection and
+    /// accessibility frames all go through here so they agree.
+    func rowHorizontalSpan(
+        for item: PCodeTranscriptItem,
+        column: Column,
+        availableWidth: CGFloat
+    ) -> (x: CGFloat, width: CGFloat) {
+        if isFullBleedBand(item) { return (0, availableWidth) }
+        let indent = item.leadingIndent
+        return (column.originX + indent, max(1, column.width(for: item) - indent))
+    }
+
+    /// `rowHorizontalSpan` for the row at `index` at the current width, as `mountViews` places it.
+    func rowSpan(at index: Int) -> (x: CGFloat, width: CGFloat) {
+        let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
+        return rowHorizontalSpan(
+            for: items[index],
+            column: columnMetrics(forAvailableWidth: availableWidth),
+            availableWidth: availableWidth)
     }
 
     private struct AppliedRowState: Equatable {
@@ -1802,7 +1921,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             for blockIndex in 0..<finalStream.emittedBlockCount {
                 let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
                 if let rawIdx = rawItemIndexByID[itemID],
-                   case .prose(let md, let refDefs, _, let showCopy) = rawItems[rawIdx].payload
+                   case .prose(let md, let refDefs, _, let showCopy, let indent) = rawItems[rawIdx].payload
                 {
                     rawItems[rawIdx] = PCodeTranscriptItem(
                         id: itemID,
@@ -1810,13 +1929,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                             markdown: md,
                             referenceDefinitions: refDefs,
                             copyMarkdown: fullMarkdown,
-                            showCopyButton: showCopy),
+                            showCopyButton: showCopy,
+                            indent: indent),
                         spacingAfter: rawItems[rawIdx].spacingAfter,
                         revision: rawItems[rawIdx].revision &+ 1,
                         depth: rawItems[rawIdx].depth)
                 }
                 guard let idx = itemIndexByID[itemID],
-                      case .prose(let md, let refDefs, _, let showCopy) = items[idx].payload
+                      case .prose(let md, let refDefs, _, let showCopy, let indent) = items[idx].payload
                 else { continue }
                 items[idx] = PCodeTranscriptItem(
                     id: itemID,
@@ -1824,7 +1944,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                         markdown: md,
                         referenceDefinitions: refDefs,
                         copyMarkdown: fullMarkdown,
-                        showCopyButton: showCopy),
+                        showCopyButton: showCopy,
+                        indent: indent),
                     spacingAfter: items[idx].spacingAfter,
                     revision: items[idx].revision &+ 1,
                     depth: items[idx].depth)
@@ -1841,6 +1962,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         "\(messageID)-b\(blockIndex)"
     }
 
+    /// Raise a committed row's `spacingAfter` to at least `spacing` (raw item, visible item
+    /// and layout engine together).
+    private func raiseSpacingAfter(ofItemID id: String, to spacing: CGFloat) {
+        if let rawIdx = rawItemIndexByID[id], rawItems[rawIdx].spacingAfter < spacing {
+            rawItems[rawIdx] = rawItems[rawIdx].withSpacingAfter(spacing)
+        }
+        if let idx = itemIndexByID[id], items[idx].spacingAfter < spacing {
+            items[idx] = items[idx].withSpacingAfter(spacing)
+            layoutEngine.updateSpacingAfter(at: idx, spacingAfter: spacing)
+        }
+    }
+
     private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
         guard var stream = activeStream, !blocks.isEmpty else { return }
         var activeCodeGroupID: String?
@@ -1851,15 +1984,29 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             let subIdx = stream.emittedBlockCount
             stream.emittedBlockCount += 1
             let itemID = Self.streamingItemID(messageID: stream.id, blockIndex: subIdx)
+            // Mirrors `flatten`: a heading pulls the previous row of the message further away.
+            // Only rows below that row (the heading itself) move, so settled text never jumps.
+            if subIdx > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
+                if let prev = appended.last {
+                    appended[appended.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
+                } else {
+                    raiseSpacingAfter(
+                        ofItemID: Self.streamingItemID(messageID: stream.id, blockIndex: subIdx - 1), to: before)
+                }
+            }
 
             switch block {
-            case .prose(let proseMD, let refDefs):
+            case .prose(let proseMD, let refDefs, let indent):
                 activeCodeGroupID = nil
                 appended.append(PCodeTranscriptItem(
                     id: itemID,
-                    payload: .prose(markdown: proseMD, referenceDefinitions: refDefs, copyMarkdown: nil),
-                    spacingAfter: 8))
-            case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks):
+                    payload: .prose(
+                        markdown: proseMD,
+                        referenceDefinitions: refDefs,
+                        copyMarkdown: nil,
+                        indent: indent),
+                    spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(block)))
+            case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
                 if chunkIdx == 0 {
                     activeCodeGroupID = "\(stream.id)-code-\(stream.codeGroupCounter)"
                     stream.codeGroupCounter += 1
@@ -1872,7 +2019,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                         code: code,
                         fullCopyCode: fullCode,
                         showHeader: chunkIdx == 0,
-                        groupID: totalChunks > 1 ? activeCodeGroupID : nil),
+                        groupID: totalChunks > 1 ? activeCodeGroupID : nil,
+                        indent: indent),
                     spacingAfter: isLastChunk ? 10 : 0))
             case .table(let table):
                 activeCodeGroupID = nil
@@ -1956,7 +2104,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                let lastIdx = items.indices.last,
                items[lastIdx].id == answer.lastItemID
             {
-                if case .prose(let md, let refDefs, let copyMD, _) = items[lastIdx].payload {
+                if case .prose(let md, let refDefs, let copyMD, _, let indent) = items[lastIdx].payload {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
@@ -1964,7 +2112,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                                 markdown: md,
                                 referenceDefinitions: refDefs,
                                 copyMarkdown: copyMD ?? answer.fullMarkdown,
-                                showCopyButton: true),
+                                showCopyButton: true,
+                                indent: indent),
                             spacingAfter: 28,
                             revision: rawItems[lastRawIdx].revision &+ 1,
                             depth: rawItems[lastRawIdx].depth,
@@ -1976,7 +2125,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                             markdown: md,
                             referenceDefinitions: refDefs,
                             copyMarkdown: copyMD ?? answer.fullMarkdown,
-                            showCopyButton: true),
+                            showCopyButton: true,
+                            indent: indent),
                         spacingAfter: 28,
                         revision: items[lastIdx].revision &+ 1,
                         depth: items[lastIdx].depth,
@@ -2135,12 +2285,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             addSubview(divider, positioned: .above, relativeTo: nil)
         }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
-        let column = Self.columnMetrics(forAvailableWidth: availableWidth)
+        let column = columnMetrics(forAvailableWidth: availableWidth)
         divider.apply(theme: theme)
         let height = PCodeNewDividerView.height
         let frame = CGRect(
             x: column.originX, y: layoutEngine.roundToPixel(y - height / 2),
-            width: column.contentWidth, height: height)
+            width: column.proseWidth, height: height)
         if divider.frame != frame { divider.frame = frame }
         divider.isHidden = false
     }
@@ -2597,8 +2747,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
         let availableWidth = max(bounds.width, enclosingScrollView?.contentView.bounds.width ?? 0)
         guard availableWidth > Self.horizontalPadding * 2 + 1 else { return }
-        let column = Self.columnMetrics(forAvailableWidth: availableWidth)
-        let contentWidth = column.contentWidth
+        let column = columnMetrics(forAvailableWidth: availableWidth)
         let range = layoutEngine.visibleRange(in: rect)
         lastMountedRange = range
 
@@ -2643,9 +2792,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 isFreshMount = true
             }
 
-            let indent = CGFloat(item.depth) * 16
-            let isFullBleedBand = (item.kind == .prompt && promptStyle == .band && item.depth == 0)
-            let effectiveWidth = isFullBleedBand ? availableWidth : max(1, contentWidth - indent)
+            let isFullBleedBand = isFullBleedBand(item)
+            let span = rowHorizontalSpan(for: item, column: column, availableWidth: availableWidth)
+            let effectiveWidth = span.width
             let stackPos = toolStackPosition(at: idx)
             let targetState = AppliedRowState(
                 itemID: item.id,
@@ -2664,7 +2813,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     item: item,
                     index: idx,
                     width: effectiveWidth,
-                    contentInsetX: isFullBleedBand ? column.originX : 0,
+                    bandColumn: isFullBleedBand ? (column.originX, column.proseWidth) : nil,
                     stackPosition: stackPos)
                 appliedStates[item.id] = targetState
 
@@ -2701,7 +2850,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             // Position `rowView.frame` BEFORE applying curtain masks so `bounds` is final.
             let entry = layoutEngine.entries[idx]
             let targetFrame = CGRect(
-                x: isFullBleedBand ? 0 : (column.originX + indent),
+                x: span.x,
                 y: entry.yOffset,
                 width: effectiveWidth,
                 height: entry.height)
@@ -2824,7 +2973,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         item: PCodeTranscriptItem,
         index: Int,
         width: CGFloat,
-        contentInsetX: CGFloat = 0,
+        bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
         stackPosition: PCodeToolStackPosition = .standalone
     ) -> CGFloat {
         switch (rowView, item.payload) {
@@ -2838,11 +2987,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 width: width,
                 theme: theme,
                 selectedRange: localSel,
-                contentInsetX: contentInsetX)
+                bandColumn: bandColumn)
 
-        case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton)):
+        case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent)):
             view.pasteboard = pasteboard
-            let attr = cachedProseAttributedString(for: item.id, markdown: markdown, referenceDefinitions: refDefs)
+            let attr = cachedProseAttributedString(
+                for: item.id,
+                markdown: markdown,
+                referenceDefinitions: refDefs,
+                indent: indent)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             return view.configure(
                 attributedText: attr,
@@ -2859,7 +3012,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 width: width,
                 theme: theme)
 
-        case (let view as PCodeCodeBlockView, .codeBlock(let lang, let code, let fullCopy, let showHeader, _)):
+        case (let view as PCodeCodeBlockView, .codeBlock(let lang, let code, let fullCopy, let showHeader, _, _)):
             let localSel = selection?.localRange(forItem: index, utf16Length: (code as NSString).length)
             return view.configure(
                 code: code,
@@ -3634,13 +3787,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             if !out.isEmpty { return out }
         }
         let entry = layoutEngine.entries[index]
-        let indent = CGFloat(items[index].depth) * 16
-        let col = Self.columnMetrics(forAvailableWidth: bounds.width)
-        return [CGRect(
-            x: col.originX + indent,
-            y: entry.yOffset,
-            width: max(1, col.contentWidth - indent),
-            height: entry.height)]
+        let span = rowSpan(at: index)
+        return [CGRect(x: span.x, y: entry.yOffset, width: span.width, height: entry.height)]
     }
 
     /// Accessibility helper to toggle expandable `.tool`, `.toolGroup`, or `.diff` rows.
@@ -3765,7 +3913,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
               docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
         else { return nil }
         switch items[idx].payload {
-        case .prose(_, _, let copyMarkdown, _):
+        case .prose(_, _, let copyMarkdown, _, _):
             guard let copyMarkdown, !copyMarkdown.isEmpty else { return nil }
             return copyMarkdown
         case .answerActions(let copyMarkdown):
@@ -3793,11 +3941,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     func plainTextForCopy(at index: Int) -> String {
         let item = items[index]
         switch item.payload {
-        case .prose(let markdown, let refDefs, _, _):
-            return cachedProseAttributedString(for: item.id, markdown: markdown, referenceDefinitions: refDefs).string
+        case .prose(let markdown, let refDefs, _, _, let indent):
+            return cachedProseAttributedString(
+                for: item.id,
+                markdown: markdown,
+                referenceDefinitions: refDefs,
+                indent: indent).string
         case .prompt(let label, let text, let isSide):
             return cachedPromptAttributedString(for: item.id, label: label, text: text, isSide: isSide).string
-        case .codeBlock(_, let code, _, _, _):
+        case .codeBlock(_, let code, _, _, _, _):
             return code
         case .table(let table):
             return table.plainText
@@ -3913,10 +4065,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         case .prompt(let label, let text, _):
             let lines = max(1, min(12, text.count / 68 + 1))
             return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight()
-        case .prose(let markdown, _, _, _):
+        case .prose(let markdown, _, _, _, _):
             let lines = max(1, min(40, markdown.count / 72 + 1))
             return CGFloat(lines) * typography.lineHeight()
-        case .codeBlock(_, let code, _, let showHeader, _):
+        case .codeBlock(_, let code, _, let showHeader, _, _):
             let lineCount = max(1, code.split(separator: "\n", omittingEmptySubsequences: false).count)
             return (showHeader ? PCodeCodeBlockView.headerHeight : 0) + 20 + CGFloat(lineCount) * typography.lineHeight(scale: typography.codeBlockScale)
         case .table(let table):
@@ -3937,7 +4089,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private func cachedProseAttributedString(
         for id: String,
         markdown: String,
-        referenceDefinitions: String
+        referenceDefinitions: String,
+        indent: PCodeMarkdownIndent
     ) -> NSAttributedString {
         if let cached = attributedCache[id] {
             return cached
@@ -3945,6 +4098,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let built = PCodeTranscriptMarkdown.attributedString(
             forProse: markdown,
             referenceDefinitions: referenceDefinitions,
+            indent: indent,
             typography: typography,
             theme: theme)
         storeAttributedCache(built, for: id)

@@ -8,14 +8,110 @@ extension NSAttributedString.Key {
     static let pcodeBlockquoteDepth = NSAttributedString.Key("PCodeBlockquoteDepth")
     /// Horizontal rule color drawn by `PCodeTextLayoutFragment`.
     static let pcodeThematicBreak = NSAttributedString.Key("PCodeThematicBreak")
+    /// Block background color for a code paragraph inside prose, drawn by `PCodeTextLayoutFragment`
+    /// as one padded rounded rect from the text's left edge to the column's right edge.
+    static let pcodeCodeBlockFill = NSAttributedString.Key("PCodeCodeBlockFill")
+    /// Rule colour drawn under a nested table's header row by `PCodeTextLayoutFragment`,
+    /// from the paragraph's head indent across `.pcodeTableWidth` points.
+    static let pcodeTableHeaderRule = NSAttributedString.Key("PCodeTableHeaderRule")
+    /// Total width (`CGFloat`) of a nested table's tab-aligned grid.
+    static let pcodeTableWidth = NSAttributedString.Key("PCodeTableWidth")
 }
 
 /// Custom TextKit 2 layout fragment that draws inline-code pills, continuous blockquote
 /// left bars, and thematic breaks in CoreGraphics without text attachments.
 final class PCodeTextLayoutFragment: NSTextLayoutFragment {
+    /// Padding between a `.pcodeCodeBlockFill` background and its text (the paragraph's
+    /// indents and spacing must leave this much room).
+    static let codeBlockFillPadding = CGSize(width: 10, height: 6)
+    /// Vertical padding around an inline-code run's glyph box.
+    static let inlineCodePillPadding: CGFloat = 2
+    static let inlineCodePillCornerRadius: CGFloat = 3.5
+    /// How far an inline-code pill extends past its glyphs on each side.
+    static let inlineCodePillOutset: CGFloat = 3
+
+    /// Ink extent (above / below the baseline, as positive distances) of a representative
+    /// string for `font`, cached per font. `ascender`/`descender` overstate the visible
+    /// glyphs (JetBrains Mono's line box is ~1.32em against ~1.05em of ink).
+    private static let inkExtentCache = NSCache<NSFont, NSValue>()
+
+    static func inkExtent(of font: NSFont) -> (ascent: CGFloat, descent: CGFloat) {
+        if let cached = inkExtentCache.object(forKey: font)?.sizeValue {
+            return (cached.width, cached.height)
+        }
+        let line = CTLineCreateWithAttributedString(
+            NSAttributedString(string: "Hdgy()[]|", attributes: [.font: font]))
+        let ink = CTLineGetImageBounds(line, nil)
+        let ascent = ink.isNull ? font.capHeight : max(font.capHeight, ink.maxY)
+        let descent = ink.isNull ? -font.descender : max(0, -ink.minY)
+        inkExtentCache.setObject(NSValue(size: CGSize(width: ascent, height: descent)), forKey: font)
+        return (ascent, descent)
+    }
+
+    /// Vertical span (fragment-local) of an inline-code pill: the code font's glyph box plus
+    /// `inlineCodePillPadding`, centred on the glyphs and kept inside its line so pills on
+    /// consecutive lines never touch.
+    static func inlineCodePillSpan(font: NSFont?, baseline: CGFloat, lineBounds: CGRect) -> (minY: CGFloat, height: CGFloat) {
+        guard let font else {
+            return (lineBounds.minY + 1, max(1, lineBounds.height - 2))
+        }
+        let ink = inkExtent(of: font)
+        let top = max(lineBounds.minY, baseline - ink.ascent - inlineCodePillPadding)
+        let bottom = min(lineBounds.maxY, baseline + ink.descent + inlineCodePillPadding)
+        return (top, max(1, bottom - top))
+    }
+
     override var renderingSurfaceBounds: CGRect {
         // Expand slightly horizontally for inline-code pill padding and blockquote bars.
-        super.renderingSurfaceBounds.insetBy(dx: -6, dy: -2)
+        var base = super.renderingSurfaceBounds.insetBy(dx: -6, dy: -2)
+        if let rule = tableHeaderRuleRect() {
+            base = base.union(rule.rect)
+        }
+        // Quote bars sit left of the fragment's (indented) origin.
+        if let paragraph = (textElement as? NSTextParagraph)?.attributedString, paragraph.length > 0,
+           let depth = paragraph.attribute(.pcodeBlockquoteDepth, at: 0, effectiveRange: nil) as? Int, depth > 0
+        {
+            base = base.union(CGRect(
+                x: -layoutFragmentFrame.minX, y: 0,
+                width: CGFloat(depth) * 14, height: layoutFragmentFrame.height))
+        }
+        guard let fill = codeBlockFillRect() else { return base }
+        return base.union(fill.rect)
+    }
+
+    /// Fragment-local hairline under a nested table's header row, if any: midway through the
+    /// paragraph spacing below the row, spanning the grid's width.
+    private func tableHeaderRuleRect() -> (rect: CGRect, color: NSColor)? {
+        guard let paragraph = (textElement as? NSTextParagraph)?.attributedString, paragraph.length > 0,
+              let color = paragraph.attribute(.pcodeTableHeaderRule, at: 0, effectiveRange: nil) as? NSColor,
+              let width = paragraph.attribute(.pcodeTableWidth, at: 0, effectiveRange: nil) as? CGFloat,
+              let lastLine = textLineFragments.last
+        else { return nil }
+        let style = paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        let spacing = style?.paragraphSpacing ?? 0
+        let y = (lastLine.typographicBounds.maxY + spacing * 0.5).rounded(.down)
+        // Fragment-local: the fragment's frame already starts at the paragraph's indent.
+        let x = (style?.headIndent ?? 0) - layoutFragmentFrame.minX
+        return (CGRect(x: x, y: y, width: max(1, width), height: 1), color)
+    }
+
+    /// Fragment-local rect and color of a code paragraph's block background, if any.
+    private func codeBlockFillRect() -> (rect: CGRect, color: NSColor)? {
+        guard let paragraph = (textElement as? NSTextParagraph)?.attributedString, paragraph.length > 0,
+              let color = paragraph.attribute(.pcodeCodeBlockFill, at: 0, effectiveRange: nil) as? NSColor,
+              let firstLine = textLineFragments.first,
+              let lastLine = textLineFragments.last
+        else { return nil }
+        let pad = Self.codeBlockFillPadding
+        // The fragment frame may already start at the paragraph indent, so measure where the
+        // text actually begins rather than trusting `headIndent`.
+        let textLeft = firstLine.typographicBounds.minX + firstLine.locationForCharacter(at: 0).x
+        let minX = textLeft - pad.width
+        let columnWidth = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width
+        let maxX = max(minX + 1, columnWidth - layoutFragmentFrame.minX)
+        let minY = firstLine.typographicBounds.minY - pad.height
+        let maxY = lastLine.typographicBounds.maxY + pad.height
+        return (CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY), color)
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
@@ -39,12 +135,29 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
             return
         }
 
-        // 2. Blockquote vertical left bars (continuous across line spacing)
+        // 2. Code block background (one padded rounded rect, not a per-glyph highlight)
+        if let fill = codeBlockFillRect() {
+            let rect = fill.rect.offsetBy(dx: origin.x, dy: origin.y)
+            context.setFillColor(fill.color.cgColor)
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil))
+            context.fillPath()
+        }
+
+        // 2b. Nested-table header rule
+        if let rule = tableHeaderRuleRect() {
+            context.setFillColor(rule.color.cgColor)
+            context.fill(rule.rect.offsetBy(dx: origin.x, dy: origin.y))
+        }
+
+        // 3. Blockquote vertical left bars (continuous across line spacing)
         if let depth = paragraph.attribute(.pcodeBlockquoteDepth, at: 0, effectiveRange: nil) as? Int, depth > 0 {
             let barColor = NSColor.labelColor.withAlphaComponent(0.20)
             context.setFillColor(barColor.cgColor)
+            // `origin` is the fragment's origin, which TextKit 2 places at the paragraph's
+            // indent; bars sit at the column's left edge (container x = level * 14).
+            let columnX = origin.x - layoutFragmentFrame.minX
             for level in 0..<depth {
-                let x = origin.x + CGFloat(level) * 14
+                let x = columnX + CGFloat(level) * 14
                 let rect = CGRect(x: x, y: origin.y, width: 3, height: layoutFragmentFrame.height)
                 let path = CGPath(roundedRect: rect, cornerWidth: 1.5, cornerHeight: 1.5, transform: nil)
                 context.addPath(path)
@@ -52,7 +165,7 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
             }
         }
 
-        // 3. Inline code rounded background pills
+        // 4. Inline code rounded background pills
         // `NSTextLineFragment.locationForCharacter(at:)` expects paragraph-relative indices.
         for line in textLineFragments {
             let lineRange = line.characterRange
@@ -61,22 +174,42 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
                 guard let fill = value as? NSColor, runRange.length > 0 else { return }
                 let startPt = line.locationForCharacter(at: runRange.location)
                 let endPt = line.locationForCharacter(at: runRange.location + runRange.length)
+                // The run's last character carries a trailing kern (see `visitInlineCode`)
+                // that spaces the next word; it isn't part of the code.
+                let lastIndex = runRange.location + runRange.length - 1
+                let trailingKern = (paragraph.attribute(.kern, at: lastIndex, effectiveRange: nil) as? CGFloat) ?? 0
                 let minX = min(startPt.x, endPt.x)
-                let maxX = max(startPt.x, endPt.x)
+                let maxX = max(startPt.x, endPt.x) - max(0, trailingKern)
                 guard maxX > minX else { return }
 
                 let bounds = line.typographicBounds
+                let font = paragraph.attribute(.font, at: runRange.location, effectiveRange: nil) as? NSFont
+                let span = Self.inlineCodePillSpan(
+                    font: font, baseline: bounds.minY + line.glyphOrigin.y, lineBounds: bounds)
                 let pillRect = CGRect(
-                    x: origin.x + bounds.origin.x + minX - 3,
-                    y: origin.y + bounds.origin.y + 1,
-                    width: (maxX - minX) + 6,
-                    height: max(1, bounds.height - 2))
-                let path = CGPath(roundedRect: pillRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+                    x: origin.x + bounds.origin.x + minX - Self.inlineCodePillOutset,
+                    y: origin.y + span.minY,
+                    width: (maxX - minX) + Self.inlineCodePillOutset * 2,
+                    height: span.height)
+                let radius = Self.inlineCodePillCornerRadius
+                let path = CGPath(roundedRect: pillRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
                 context.setFillColor(fill.cgColor)
                 context.addPath(path)
                 context.fillPath()
             }
         }
+    }
+}
+
+/// Layout manager that leaves links styled by their own attributes (theme accent colour, no
+/// underline) instead of TextKit 2's default `linkRenderingAttributes` (system link blue and
+/// a single underline), which would otherwise override the renderer's colour.
+final class PCodeTextLayoutManager: NSTextLayoutManager {
+    override func renderingAttributes(
+        forLink link: Any,
+        at location: any NSTextLocation
+    ) -> [NSAttributedString.Key: Any] {
+        [:]
     }
 }
 
@@ -87,7 +220,7 @@ final class PCodeTextLayoutFragment: NSTextLayoutFragment {
 /// cross-item selection, exact measurement, and custom fragment drawing.
 final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     let textContentStorage = NSTextContentStorage()
-    let textLayoutManager = NSTextLayoutManager()
+    let textLayoutManager: NSTextLayoutManager = PCodeTextLayoutManager()
     let textContainer = NSTextContainer()
 
     private var lastAttributedString: NSAttributedString?
