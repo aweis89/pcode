@@ -78,99 +78,93 @@ struct PCodeSyntaxToken: Equatable, Hashable, Sendable {
     let kind: Kind
 }
 
-/// Native AppKit light/dark syntax highlighting color palette.
-struct PCodeSyntaxPalette: Equatable, Sendable {
-    let isDark: Bool
-    let plain: NSColor
-    let comment: NSColor
-    let keyword: NSColor
-    let string: NSColor
-    let number: NSColor
-    let type: NSColor
-    let function: NSColor
-    let property: NSColor
-    let `operator`: NSColor
-    let punctuation: NSColor
-    let tag: NSColor
-    let attribute: NSColor
-    let builtin: NSColor
-    let boolean: NSColor
-    let constant: NSColor
-    let variable: NSColor
-    let regex: NSColor
-    let inserted: NSColor
-    let deleted: NSColor
+/// Per-kind fonts for highlighted code: comments italic, keywords one weight
+/// step heavier. A variant is used only if it keeps the base font's advance
+/// and vertical metrics, so swapping highlighted text in for plain text (whose
+/// widths were measured with the base font) never shifts layout; otherwise
+/// that kind falls back to the base font.
+enum PCodeSyntaxFonts {
+    struct Variants: Sendable {
+        let comment: NSFont
+        let keyword: NSFont
+    }
 
-    func color(for kind: PCodeSyntaxToken.Kind) -> NSColor {
-        switch kind {
-        case .plain: return plain
-        case .comment: return comment
-        case .keyword: return keyword
-        case .string: return string
-        case .number: return number
-        case .type: return type
-        case .function: return function
-        case .property: return property
-        case .operator: return `operator`
-        case .punctuation: return punctuation
-        case .tag: return tag
-        case .attribute: return attribute
-        case .builtin: return builtin
-        case .boolean: return boolean
-        case .constant: return constant
-        case .variable: return variable
-        case .regex: return regex
-        case .inserted: return inserted
-        case .deleted: return deleted
+    private static let weightSteps: [NSFont.Weight] = [
+        .ultraLight, .thin, .light, .regular, .medium, .semibold, .bold, .heavy, .black,
+    ]
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [NSFont: Variants] = [:]
+
+        func variants(for font: NSFont, make: () -> Variants) -> Variants {
+            lock.lock()
+            if let hit = entries[font] {
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+            let made = make()
+            lock.lock()
+            if entries.count >= 32 { entries.removeAll() }
+            entries[font] = made
+            lock.unlock()
+            return made
         }
     }
 
-    static func make(isDark: Bool, foreground: NSColor) -> PCodeSyntaxPalette {
-        if isDark {
-            return PCodeSyntaxPalette(
-                isDark: true,
-                plain: foreground,
-                comment: NSColor(srgbRed: 0.54, green: 0.60, blue: 0.66, alpha: 1.0),
-                keyword: NSColor(srgbRed: 0.99, green: 0.48, blue: 0.64, alpha: 1.0),
-                string: NSColor(srgbRed: 0.65, green: 0.85, blue: 0.55, alpha: 1.0),
-                number: NSColor(srgbRed: 0.82, green: 0.72, blue: 0.98, alpha: 1.0),
-                type: NSColor(srgbRed: 0.45, green: 0.82, blue: 0.94, alpha: 1.0),
-                function: NSColor(srgbRed: 0.47, green: 0.72, blue: 0.99, alpha: 1.0),
-                property: NSColor(srgbRed: 0.55, green: 0.84, blue: 0.86, alpha: 1.0),
-                operator: NSColor(srgbRed: 0.78, green: 0.82, blue: 0.88, alpha: 1.0),
-                punctuation: foreground.withAlphaComponent(0.72),
-                tag: NSColor(srgbRed: 0.99, green: 0.48, blue: 0.64, alpha: 1.0),
-                attribute: NSColor(srgbRed: 0.96, green: 0.75, blue: 0.48, alpha: 1.0),
-                builtin: NSColor(srgbRed: 0.78, green: 0.66, blue: 0.98, alpha: 1.0),
-                boolean: NSColor(srgbRed: 0.96, green: 0.66, blue: 0.44, alpha: 1.0),
-                constant: NSColor(srgbRed: 0.96, green: 0.66, blue: 0.44, alpha: 1.0),
-                variable: foreground,
-                regex: NSColor(srgbRed: 0.95, green: 0.74, blue: 0.46, alpha: 1.0),
-                inserted: NSColor(srgbRed: 0.52, green: 0.87, blue: 0.56, alpha: 1.0),
-                deleted: NSColor(srgbRed: 0.98, green: 0.50, blue: 0.50, alpha: 1.0))
-        } else {
-            return PCodeSyntaxPalette(
-                isDark: false,
-                plain: foreground,
-                comment: NSColor(srgbRed: 0.42, green: 0.47, blue: 0.52, alpha: 1.0),
-                keyword: NSColor(srgbRed: 0.69, green: 0.11, blue: 0.46, alpha: 1.0),
-                string: NSColor(srgbRed: 0.14, green: 0.50, blue: 0.24, alpha: 1.0),
-                number: NSColor(srgbRed: 0.11, green: 0.35, blue: 0.78, alpha: 1.0),
-                type: NSColor(srgbRed: 0.08, green: 0.45, blue: 0.58, alpha: 1.0),
-                function: NSColor(srgbRed: 0.36, green: 0.20, blue: 0.72, alpha: 1.0),
-                property: NSColor(srgbRed: 0.14, green: 0.44, blue: 0.50, alpha: 1.0),
-                operator: NSColor(srgbRed: 0.28, green: 0.32, blue: 0.38, alpha: 1.0),
-                punctuation: foreground.withAlphaComponent(0.68),
-                tag: NSColor(srgbRed: 0.69, green: 0.11, blue: 0.46, alpha: 1.0),
-                attribute: NSColor(srgbRed: 0.64, green: 0.36, blue: 0.05, alpha: 1.0),
-                builtin: NSColor(srgbRed: 0.44, green: 0.22, blue: 0.72, alpha: 1.0),
-                boolean: NSColor(srgbRed: 0.68, green: 0.32, blue: 0.06, alpha: 1.0),
-                constant: NSColor(srgbRed: 0.68, green: 0.32, blue: 0.06, alpha: 1.0),
-                variable: foreground,
-                regex: NSColor(srgbRed: 0.72, green: 0.28, blue: 0.12, alpha: 1.0),
-                inserted: NSColor(srgbRed: 0.11, green: 0.50, blue: 0.22, alpha: 1.0),
-                deleted: NSColor(srgbRed: 0.76, green: 0.14, blue: 0.16, alpha: 1.0))
+    private static let cache = Cache()
+
+    static func variants(of font: NSFont) -> Variants {
+        cache.variants(for: font) {
+            Variants(
+                comment: italic(of: font).flatMap { sameMetrics($0, as: font) ? $0 : nil } ?? font,
+                keyword: heavier(than: font).flatMap { sameMetrics($0, as: font) ? $0 : nil } ?? font)
         }
+    }
+
+    static func isItalic(_ font: NSFont) -> Bool {
+        font.fontDescriptor.symbolicTraits.contains(.italic)
+    }
+
+    static func weight(of font: NSFont) -> NSFont.Weight {
+        let traits = font.fontDescriptor.object(forKey: .traits) as? [NSFontDescriptor.TraitKey: Any]
+        let raw = (traits?[.weight] as? NSNumber)?.doubleValue ?? 0
+        return NSFont.Weight(rawValue: CGFloat(raw))
+    }
+
+    private static func italic(of font: NSFont) -> NSFont? {
+        guard !isItalic(font) else { return nil }
+        let converted = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+        if isItalic(converted) { return converted }
+        let desc = font.fontDescriptor.withSymbolicTraits(font.fontDescriptor.symbolicTraits.union(.italic))
+        return NSFont(descriptor: desc, size: font.pointSize).flatMap { isItalic($0) ? $0 : nil }
+    }
+
+    private static func heavier(than font: NSFont) -> NSFont? {
+        let base = weight(of: font)
+        let index = weightSteps.lastIndex { $0.rawValue <= base.rawValue + 0.01 } ?? 3
+        guard index + 1 < weightSteps.count else { return nil }
+        let target = weightSteps[index + 1]
+        if font.familyName?.hasPrefix(".") ?? true {
+            // System UI families are hidden from NSFontManager; ask for the weight directly.
+            let candidate = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: target)
+            return weight(of: candidate).rawValue > base.rawValue + 0.01 ? candidate : nil
+        }
+        // The family's next heavier member, keeping its other traits (e.g. italic).
+        let manager = NSFontManager.shared
+        let candidate = manager.convertWeight(true, of: font)
+        return manager.weight(of: candidate) > manager.weight(of: font) ? candidate : nil
+    }
+
+    /// Same advance for a representative glyph and same line metrics.
+    private static func sameMetrics(_ variant: NSFont, as base: NSFont) -> Bool {
+        func advance(_ font: NSFont) -> CGFloat {
+            ("M" as NSString).size(withAttributes: [.font: font]).width
+        }
+        return abs(advance(variant) - advance(base)) < 0.01
+            && abs(variant.ascender - base.ascender) < 0.5
+            && abs(variant.descender - base.descender) < 0.5
     }
 }
 
@@ -223,11 +217,18 @@ extension PCodeSyntaxHighlighter {
         paragraph.maximumLineHeight = lineHeight
         paragraph.lineBreakMode = .byClipping
 
+        let variants = PCodeSyntaxFonts.variants(of: font)
         let out = NSMutableAttributedString()
         out.beginEditing()
         for token in tokens {
+            let tokenFont: NSFont
+            switch token.kind {
+            case .comment: tokenFont = variants.comment
+            case .keyword: tokenFont = variants.keyword
+            default: tokenFont = font
+            }
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
+                .font: tokenFont,
                 .foregroundColor: palette.color(for: token.kind),
                 .paragraphStyle: paragraph,
             ]

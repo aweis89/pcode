@@ -28,6 +28,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         var elapsedSeconds: Double?
         var lastActivityAt: Date
         var sequence: Int
+        /// The registry job (`j3`) this call left running, so its later output and exit land here.
+        var jobID: String? = nil
 
         func makeItem() -> PCodeInspectorCommandItem {
             PCodeInspectorCommandItem(
@@ -41,7 +43,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 startedAt: startedAt,
                 elapsedSeconds: elapsedSeconds,
                 lastActivityAt: lastActivityAt,
-                sequence: sequence
+                sequence: sequence,
+                jobID: jobID
             )
         }
     }
@@ -121,11 +124,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 rebuildCommands()
             }
 
-        case .commandOutput(let callID, let command, let output):
-            guard !callID.isEmpty else { return }
-            if callID.hasPrefix("shell_mode_") {
-                activeShellModeCallID = callID
+        case .commandOutput(let rawCallID, let command, let output):
+            guard !rawCallID.isEmpty else { return }
+            if rawCallID.hasPrefix("shell_mode_") {
+                activeShellModeCallID = rawCallID
             }
+            // A watched job's output belongs to the call that started it, not a row of its own.
+            let callID = recordID(forWatchedJob: rawCallID) ?? rawCallID
 
             sequence = sequencer.next()
             let existing = recordsByID[callID]
@@ -150,7 +155,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 startedAt: startedAt,
                 elapsedSeconds: existing?.elapsedSeconds,
                 lastActivityAt: now,
-                sequence: sequence
+                sequence: sequence,
+                jobID: existing?.jobID
             )
 
             if !replayingHistory {
@@ -178,6 +184,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let key: String
             if !callID.isEmpty {
                 key = callID
+            } else if isBackgroundJob, let matchedID = recordID(forFinishedJobIn: result) {
+                key = matchedID
             } else if isBackgroundJob,
                       let matchedID = matchingRunningBackgroundJobID(command: command, detail: detail)
             {
@@ -223,9 +231,19 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             }
 
             let resolvedExitCode = exitCode ?? existing?.exitCode
-            let resolvedStatus = Self.settledStatus(failed: failed, exitCode: resolvedExitCode)
+            // A call that handed back a still-running job (`background=true`, or a wait that
+            // ended first) stays running until the job's own `JobFinished` settles it.
+            // Only the call that launched the command: a `wait_for_job` that timed out reports
+            // the same marker, but its own row is done, and the job's row is elsewhere.
+            let launchesJob = ["shell", "start_command", "run_command"].contains(name.lowercased())
+            let leftRunningJobID = callID.isEmpty || failed || !launchesJob ? nil : Self.runningJobID(in: result)
+            let resolvedStatus = leftRunningJobID != nil
+                ? .running
+                : Self.settledStatus(failed: failed, exitCode: resolvedExitCode)
             let resolvedElapsed: Double?
-            if let elapsedSeconds {
+            if leftRunningJobID != nil {
+                resolvedElapsed = nil
+            } else if let elapsedSeconds {
                 resolvedElapsed = elapsedSeconds
             } else if let startedAt = existing?.startedAt, !replayingHistory {
                 resolvedElapsed = max(0, now.timeIntervalSince(startedAt))
@@ -240,13 +258,15 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 output: resolvedOutput,
                 status: resolvedStatus,
                 isBackgroundJob: isBackgroundJob
+                    || leftRunningJobID != nil
                     || (existing?.isBackgroundJob ?? false)
                     || Self.looksLikeBackgroundJob(name: name, callID: key),
-                exitCode: resolvedExitCode,
+                exitCode: leftRunningJobID != nil ? nil : resolvedExitCode,
                 startedAt: existing?.startedAt,
                 elapsedSeconds: resolvedElapsed,
                 lastActivityAt: now,
-                sequence: sequence
+                sequence: sequence,
+                jobID: leftRunningJobID ?? existing?.jobID
             )
 
             if !replayingHistory {
@@ -287,7 +307,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 rebuildCommands()
             }
 
-        case .dropOutput(let callID):
+        case .dropOutput(let rawCallID):
+            let callID = recordID(forWatchedJob: rawCallID) ?? rawCallID
             guard var record = recordsByID[callID], record.status == .running else { return }
             if callID.hasPrefix(Self.watchedJobPrefix) || record.isBackgroundJob {
                 // Unwatching a still-running background job also emits `drop_output`;
@@ -430,10 +451,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         guard !commandMatches.isEmpty else { return nil }
 
         if let exactJobMatch = commandMatches.first(where: { record in
-            let bareID = Self.registryJobID(for: record.id)
-            return record.id.hasPrefix(Self.watchedJobPrefix)
-                && !bareID.isEmpty
-                && Self.detail(detail, referencesJobID: bareID)
+            let bareID = record.jobID
+                ?? (record.id.hasPrefix(Self.watchedJobPrefix) ? Self.registryJobID(for: record.id) : "")
+            return !bareID.isEmpty && Self.detail(detail, referencesJobID: bareID)
         }) {
             return exactJobMatch.id
         }
@@ -444,6 +464,47 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             }
             return lhs.sequence > rhs.sequence
         }.first?.id
+    }
+
+    /// The record of the call that started a watched job (`job:j3`), if this store saw it.
+    /// Job ids restart with each host, so only a running record counts, the newest first.
+    private func recordID(forWatchedJob callID: String) -> String? {
+        guard callID.hasPrefix(Self.watchedJobPrefix) else { return nil }
+        return newestRecordID(forJob: Self.registryJobID(for: callID), runningOnly: true)
+    }
+
+    private func newestRecordID(forJob jobID: String, runningOnly: Bool) -> String? {
+        recordsByID.values
+            .filter { $0.jobID == jobID && (!runningOnly || $0.status == .running) }
+            .max { $0.sequence < $1.sequence }?
+            .id
+    }
+
+    /// The row a job's exit (`JobFinished`, which has no call id) belongs to: the call that
+    /// started that job, matched by job id even if a history replay already settled it.
+    private func recordID(forFinishedJobIn result: String?) -> String? {
+        guard let jobID = Self.lastJobMarker(in: result)?.id else { return nil }
+        return newestRecordID(forJob: jobID, runningOnly: true)
+            ?? newestRecordID(forJob: jobID, runningOnly: false)
+    }
+
+    nonisolated private static let jobMarker = try! NSRegularExpression(
+        pattern: #"\[(j\d+) · (running|stopped|exit -?\d+) · [^\]]*\]"#)
+
+    /// The job id when a command result's last `[jN · outcome · elapsed]` marker says the
+    /// job is still running (the host's `job_status` reads the same marker).
+    nonisolated static func runningJobID(in result: String?) -> String? {
+        guard let marker = lastJobMarker(in: result), marker.outcome == "running" else { return nil }
+        return marker.id
+    }
+
+    /// The job id and outcome (`running`, `stopped`, `exit 0`) of a result's last job marker.
+    nonisolated static func lastJobMarker(in result: String?) -> (id: String, outcome: String)? {
+        guard let result, !result.isEmpty else { return nil }
+        let ns = result as NSString
+        guard let last = jobMarker.matches(in: result, range: NSRange(location: 0, length: ns.length)).last
+        else { return nil }
+        return (ns.substring(with: last.range(at: 1)), ns.substring(with: last.range(at: 2)))
     }
 
     private static func detail(_ detail: String, referencesJobID jobID: String) -> Bool {
@@ -640,7 +701,7 @@ extension PCodeInspectorActivityView {
 
                     if item.isRunning && item.isBackgroundJob {
                         Button(role: .destructive) {
-                            actions.stopJob(PCodeInspectorCommandsStore.registryJobID(for: item.id))
+                            actions.stopJob(item.jobID ?? PCodeInspectorCommandsStore.registryJobID(for: item.id))
                         } label: {
                             Label("Kill", systemImage: "stop.circle.fill")
                                 .font(.system(size: 10.5, weight: .medium))

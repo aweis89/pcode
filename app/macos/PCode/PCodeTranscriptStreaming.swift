@@ -77,6 +77,8 @@ struct PCodeMarkdownSettler {
             // is a leaf block that cannot continue after a blank line (never a list or blockquote,
             // which can have loose items / continuation paragraphs after a blank line!).
             let inOpenFence = PCodeStreamingMessageDiffer.detectTrailingOpenFence(in: fullMarkdown) != nil
+                || (Self.endsWithNestedCode(allBlocks)
+                    && PCodeTranscriptMarkdown.endsInOpenNestedFence(fullMarkdown))
             if inOpenFence {
                 var tailCodeCount = 0
                 for block in allBlocks.reversed() {
@@ -105,6 +107,13 @@ struct PCodeMarkdownSettler {
         let newlySettled = Array(allBlocks[settledBlockCount..<targetSettledCount])
         settledBlockCount = targetSettledCount
         return newlySettled
+    }
+
+    /// Cheap pre-check before re-parsing for an open nested fence: only a code card split out
+    /// of a list or quote can be one.
+    private static func endsWithNestedCode(_ blocks: [PCodeMarkdownBlock]) -> Bool {
+        guard case .codeBlock(_, _, _, _, _, let indent) = blocks.last else { return false }
+        return indent != .none
     }
 }
 
@@ -529,8 +538,8 @@ struct PCodeStreamingMessageDiffer {
 
     private static func blocksMatchForDiff(_ lhs: PCodeMarkdownBlock, _ rhs: PCodeMarkdownBlock) -> Bool {
         switch (lhs, rhs) {
-        case (.codeBlock(let l1, let c1, _, let idx1, _), .codeBlock(let l2, let c2, _, let idx2, _)):
-            return l1 == l2 && c1 == c2 && idx1 == idx2
+        case (.codeBlock(let l1, let c1, _, let idx1, _, let in1), .codeBlock(let l2, let c2, _, let idx2, _, let in2)):
+            return l1 == l2 && c1 == c2 && idx1 == idx2 && in1 == in2
         default:
             return lhs == rhs
         }
@@ -634,7 +643,8 @@ struct PCodeStreamingMessageDiffer {
         language: String?,
         expectedFullCode: String
     ) -> Int? {
-        guard case .codeBlock(let tailLang, _, let fullCode, let chunkIdx, let totalChunks) = blocks.last,
+        guard case .codeBlock(let tailLang, _, let fullCode, let chunkIdx, let totalChunks, let tailIndent) = blocks.last,
+              tailIndent == .none,
               tailLang == language,
               fullCode == expectedFullCode,
               chunkIdx == totalChunks - 1,

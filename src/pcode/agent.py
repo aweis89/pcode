@@ -49,6 +49,7 @@ from pcode.repo_context import create_repo_context
 from pcode.shell_tools import JobShell
 from pcode.stream_timeout import FirstEventTimeout
 from pcode.strict_tools import create_strict_tools, provider_strict_off
+from pcode.tool_args import StringifiedArgs
 from pcode.tool_output_limits import create_tool_output_limits
 from pcode.worker_channel import ChildChannel
 from pcode.workspace import WorkspaceGuard
@@ -93,6 +94,10 @@ PCODE_CLIENT_INSTRUCTIONS = (
     "Use fenced code blocks with a language tag for multiline code or shell examples, "
     "and inline backticks for identifiers and short commands. Close all code fences. "
     "Write ordinary prose outside code blocks. "
+    # Heavy Markdown renders as visual noise in both the terminal and the app.
+    "Format for reading, not for show: skip headings in short replies, bold "
+    "only the few words a skimmer must not miss, prefer short paragraphs to "
+    "nested bullets, and use tables only to compare items across columns. "
     "Full URLs are clickable in the terminal, so use them liberally and "
     "prefer them over bare references like issue numbers or page titles. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
@@ -318,6 +323,7 @@ def _worker_capabilities(capabilities: Sequence) -> list:
         ToolOutputLimits,
         ModelOutputLimits,
         ImageGate,
+        StringifiedArgs,
         CacheBustReporting,
         TurnLimits,
     )
@@ -399,6 +405,7 @@ def _delegation(
             ModelOutputLimits(),
             FirstEventTimeout(),
             ImageGate(),
+            StringifiedArgs(),
             *([replace(cache_notices)] if cache_notices else []),
             ProviderCacheSettings(),
             replace(output_limits),
@@ -444,6 +451,7 @@ def create_coder(
         ModelOutputLimits(),
         FirstEventTimeout(),
         ImageGate(),
+        StringifiedArgs(),
         *turn_limits(),
     ]
     # Ahead of the worker copy below, so a delegate edits under the same schema.

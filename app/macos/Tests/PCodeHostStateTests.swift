@@ -322,9 +322,9 @@ struct PCodeHostStateTests {
     }
 
     @Test @MainActor func usageStorePersistsCacheAndTracksRecentProviders() throws {
-        let suiteName = "PCodeUsageStoreTest.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let scratch = PCodeScratchDefaults("usageStore")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
 
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
         let store1 = PCodeUsageStore(
@@ -486,9 +486,9 @@ struct PCodeHostStateTests {
     }
 
     @Test @MainActor func usageStoreEvictsOnLogoutAndHonorsHiddenProviders() throws {
-        let suiteName = "PCodeUsageStoreHideTest.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let scratch = PCodeScratchDefaults("usageStoreHide")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
 
         var fetches: [String] = []
         var codexError: String?

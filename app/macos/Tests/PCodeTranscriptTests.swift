@@ -342,19 +342,19 @@ struct PCodeTranscriptTests {
         // Per-top-level-block splitting: heading, intro paragraph, code block, table, closing paragraph.
         #expect(blocks.count == 5)
 
-        if case .prose(let p0, _) = blocks[0] {
+        if case .prose(let p0, _, _) = blocks[0] {
             #expect(p0.contains("# Title"))
         } else {
             Issue.record("Expected heading prose block at index 0")
         }
 
-        if case .prose(let p1, _) = blocks[1] {
+        if case .prose(let p1, _, _) = blocks[1] {
             #expect(p1.contains("Intro paragraph"))
         } else {
             Issue.record("Expected intro prose block at index 1")
         }
 
-        if case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let total) = blocks[2] {
+        if case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let total, _) = blocks[2] {
             #expect(lang == "swift")
             #expect(code == "let x = 42")
             #expect(fullCode == "let x = 42")
@@ -372,7 +372,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected table block at index 3")
         }
 
-        if case .prose(let p4, _) = blocks[4] {
+        if case .prose(let p4, _, _) = blocks[4] {
             #expect(p4.contains("Closing paragraph."))
         } else {
             Issue.record("Expected prose block at index 4")
@@ -384,14 +384,14 @@ struct PCodeTranscriptTests {
         let md = "```txt\n\(lines)\n```"
         let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
         #expect(blocks.count == 3)
-        if case .codeBlock(_, let chunk0, let full0, let idx0, let total0) = blocks[0] {
+        if case .codeBlock(_, let chunk0, let full0, let idx0, let total0, _) = blocks[0] {
             #expect(idx0 == 0 && total0 == 3)
             #expect(chunk0.split(separator: "\n").count == 200)
             #expect(full0 == lines)
         } else {
             Issue.record("Expected chunked code block 0")
         }
-        if case .codeBlock(_, _, let full2, let idx2, let total2) = blocks[2] {
+        if case .codeBlock(_, _, let full2, let idx2, let total2, _) = blocks[2] {
             #expect(idx2 == 2 && total2 == 3)
             #expect(full2 == lines)
         } else {
@@ -414,20 +414,16 @@ struct PCodeTranscriptTests {
         [ref1]: https://example.com/docs
         """
         let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
-        #expect(blocks.count == 2)
-        guard case .prose(let listMD, let listRefs) = blocks[0],
-              case .prose(let paraMD, let paraRefs) = blocks[1]
-        else {
-            Issue.record("Expected two prose blocks (list + paragraph)")
+        // The nested fence is split out of the list into its own indented code card.
+        #expect(nestedSplitSummary(blocks) == [
+            "prose(0,0):- Item with nested code:",
+            "code(1,0) swift:let nested = true",
+            "prose(0,0):See [docs][ref1] for details.",
+        ])
+        guard blocks.count == 3, case .prose(let paraMD, let paraRefs, _) = blocks[2] else {
+            Issue.record("Expected list, code card, paragraph")
             return
         }
-        let listAttr = PCodeTranscriptMarkdown.attributedString(
-            forProse: listMD,
-            referenceDefinitions: listRefs,
-            typography: snap,
-            theme: theme)
-        #expect(listAttr.string.contains("let nested = true"))
-
         let paraAttr = PCodeTranscriptMarkdown.attributedString(
             forProse: paraMD,
             referenceDefinitions: paraRefs,
@@ -437,6 +433,271 @@ struct PCodeTranscriptTests {
         let docsRange = str.range(of: "docs")
         #expect(docsRange.location != NSNotFound)
         #expect(paraAttr.attribute(.link, at: docsRange.location, effectiveRange: nil) as? URL == URL(string: "https://example.com/docs"))
+    }
+
+    @Test func markdownSplitsNestedFenceOutOfOrderedListAndKeepsNumbering() {
+        let md = """
+        1. Install:
+           ```bash
+           brew install x
+           ```
+        2. Run it
+        3. Done
+        """
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
+        #expect(nestedSplitSummary(blocks) == [
+            "prose(0,0):1. Install:",
+            "code(1,0) bash:brew install x",
+            "prose(0,0):2. Run it\n3. Done",
+        ])
+        guard blocks.count == 3, case .prose(let tail, let refs, let indent) = blocks[2] else { return }
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forProse: tail,
+            referenceDefinitions: refs,
+            indent: indent,
+            typography: nestedSplitTypography,
+            theme: nestedSplitTheme)
+        #expect(attr.string.hasPrefix("2."))
+        #expect(attr.string.contains("3."))
+        if case .codeBlock(_, _, _, _, _, let codeIndent) = blocks[1] {
+            #expect(codeIndent.leadingInset(typography: nestedSplitTypography) == PCodeMarkdownIndent.listMarkerWidth)
+        }
+    }
+
+    @Test func markdownSplitsNestedFenceInNestedListAndContinuationAlignsWithCard() {
+        let md = """
+        - Outer
+          - Inner:
+            ```sh
+            make
+            ```
+            Then more.
+          - Sibling
+        - Next
+        """
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
+        #expect(nestedSplitSummary(blocks) == [
+            "prose(0,0):- Outer",
+            "prose(1,0):- Inner:",
+            "code(2,0) sh:make",
+            "prose(2,0):Then more.",
+            "prose(1,0):- Sibling",
+            "prose(0,0):- Next",
+        ])
+        guard blocks.count == 6,
+              case .codeBlock(_, _, _, _, _, let codeIndent) = blocks[2],
+              case .prose(let continuation, _, let proseIndent) = blocks[3]
+        else { return }
+        #expect(codeIndent.leadingInset(typography: nestedSplitTypography) == PCodeMarkdownIndent.listStep + PCodeMarkdownIndent.listMarkerWidth)
+        // The continuation paragraph's text column is the code card's left edge.
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forProse: continuation,
+            indent: proseIndent,
+            typography: nestedSplitTypography,
+            theme: nestedSplitTheme)
+        let style = attr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.headIndent == codeIndent.leadingInset(typography: nestedSplitTypography))
+        #expect(style?.firstLineHeadIndent == codeIndent.leadingInset(typography: nestedSplitTypography))
+    }
+
+    @Test func markdownSplitOrderedListKeepsOneMarkerColumnAcrossSlicesAndCard() {
+        let words = ["alpha", "bravo", "Install", "delta", "echo", "fox", "golf", "hotel", "india", "juliet", "kilo", "lima"]
+        var lines: [String] = []
+        for (i, word) in words.enumerated() {
+            lines.append("\(i + 1). \(word)")
+            if i == 2 {
+                lines += ["   ```sh", "   x", "   ```"]
+            }
+        }
+        // Default 14pt with a 12-item list (wider "12." column), and a 3-item list at 18pt
+        // where even "3." plus the gap overflows the default 20pt column.
+        let large = PCodeTypographySnapshot(style: .sansAndMono, size: 18, weight: .medium, codeFamilyAvailable: false)
+        let cases: [(String, PCodeTypographySnapshot, [String])] = [
+            (lines.joined(separator: "\n"), nestedSplitTypography, ["alpha", "Install", "delta", "lima"]),
+            ("1. one\n2. two\n   ```sh\n   x\n   ```\n3. three", large, ["one", "two", "three"]),
+        ]
+        for (md, typography, needles) in cases {
+            let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
+            guard let codeIndent = blocks.lazy.compactMap({ block -> PCodeMarkdownIndent? in
+                if case .codeBlock(_, _, _, _, _, let indent) = block { return indent }
+                return nil
+            }).first else {
+                Issue.record("Expected a code card")
+                continue
+            }
+            let cardInset = codeIndent.leadingInset(typography: typography)
+            var textIndents: [String: CGFloat] = [:]
+            for case .prose(let markdown, let refs, let indent) in blocks {
+                let attr = PCodeTranscriptMarkdown.attributedString(
+                    forProse: markdown,
+                    referenceDefinitions: refs,
+                    indent: indent,
+                    typography: typography,
+                    theme: nestedSplitTheme)
+                let str = attr.string as NSString
+                for needle in needles where str.range(of: needle).location != NSNotFound {
+                    let style = attr.attribute(.paragraphStyle, at: str.range(of: needle).location, effectiveRange: nil)
+                        as? NSParagraphStyle
+                    textIndents[needle] = style?.headIndent
+                }
+            }
+            #expect(textIndents.count == needles.count)
+            // Every slice's item text and the card share one content column.
+            #expect(Set(textIndents.values).count == 1)
+            #expect(textIndents.values.allSatisfy { $0 == cardInset })
+            #expect(cardInset > PCodeMarkdownIndent.listMarkerWidth)
+        }
+    }
+
+    @Test func markdownSettlerHoldsOpenNestedFenceOver200LinesUntilItCloses() {
+        let body = (1...250).map { "line \($0)" }
+        let md = "1. Big:\n   ```txt\n" + body.map { "   \($0)\n" }.joined() + "   ```\n2. after\n\n"
+            + "> ```txt\n" + body.map { "> \($0)\n" }.joined() + "> ```\n\nDone."
+        let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(md)
+        var settler = PCodeMarkdownSettler()
+        var settled: [PCodeMarkdownBlock] = []
+        var rewrites = 0
+        // Line by line, each split mid-line, so partial lines are seen too.
+        for line in md.split(separator: "\n", omittingEmptySubsequences: false).map({ $0 + "\n" }) {
+            let mid = line.index(line.startIndex, offsetBy: line.count / 2)
+            for piece in [String(line[..<mid]), String(line[mid...])] {
+                settled += settler.append(piece)
+                if Array(finalBlocks.prefix(settled.count)) != settled {
+                    rewrites += 1
+                }
+            }
+        }
+        settled += settler.finish()
+        #expect(rewrites == 0)
+        let fullCode = body.joined(separator: "\n")
+        let codeChunks = settled.compactMap { block -> (String, Int)? in
+            if case .codeBlock(_, _, let full, _, let total, _) = block { return (full, total) }
+            return nil
+        }
+        #expect(codeChunks.count == 4)
+        #expect(codeChunks.allSatisfy { $0.0 == fullCode && $0.1 == 2 })
+        #expect(PCodeTranscriptMarkdown.endsInOpenNestedFence("- x\n  ```sh\n  ls"))
+        #expect(PCodeTranscriptMarkdown.endsInOpenNestedFence("> ```sh\n> ls"))
+        #expect(!PCodeTranscriptMarkdown.endsInOpenNestedFence("- x\n  ```sh\n  ls\n  ```"))
+        #expect(!PCodeTranscriptMarkdown.endsInOpenNestedFence("```sh\nls"))
+    }
+
+    @Test func markdownSplitterExpandsTabIndentation() {
+        #expect(nestedSplitSummary(PCodeTranscriptMarkdown.parseBlocks(
+            "1.\tInstall:\n\t```sh\n\tls\n\t```\n2.\tNext")) == [
+            "prose(0,0):1.\tInstall:",
+            "code(1,0) sh:ls",
+            "prose(0,0):2.\tNext",
+        ])
+        #expect(nestedSplitSummary(PCodeTranscriptMarkdown.parseBlocks(
+            "- a\n\t- b\n\t  ```sh\n\t  ls\n\t  ```\n\t  after")) == [
+            "prose(0,0):- a",
+            "prose(1,0):  - b",
+            "code(2,0) sh:ls",
+            "prose(2,0):after",
+        ])
+    }
+
+    @Test func markdownSplitsNestedFenceInBlockquoteAndListInsideQuote() {
+        let quote = """
+        > Note:
+        > ```js
+        > a()
+        > ```
+        > after
+        """
+        let quoteBlocks = PCodeTranscriptMarkdown.parseBlocks(quote)
+        #expect(nestedSplitSummary(quoteBlocks) == [
+            "prose(0,1):Note:",
+            "code(0,1) js:a()",
+            "prose(0,1):after",
+        ])
+        if quoteBlocks.count == 3, case .prose(let after, _, let indent) = quoteBlocks[2] {
+            let attr = PCodeTranscriptMarkdown.attributedString(
+                forProse: after,
+                indent: indent,
+                typography: nestedSplitTypography,
+                theme: nestedSplitTheme)
+            #expect(attr.attribute(.pcodeBlockquoteDepth, at: 0, effectiveRange: nil) as? Int == 1)
+        }
+
+        let listInQuote = """
+        > 1. First
+        >    ```py
+        >    p()
+        >    ```
+        > 2. Second
+        """
+        #expect(nestedSplitSummary(PCodeTranscriptMarkdown.parseBlocks(listInQuote)) == [
+            "prose(0,1):1. First",
+            "code(1,1) py:p()",
+            "prose(0,1):2. Second",
+        ])
+    }
+
+    @Test func markdownNestedFenceRightAfterMarkerKeepsMarkerAndIndentedCodeStaysInline() {
+        let md = "1. ```sh\n   ls\n   ```\n2. b"
+        #expect(nestedSplitSummary(PCodeTranscriptMarkdown.parseBlocks(md)) == [
+            "prose(0,0):1.",
+            "code(1,0) sh:ls",
+            "prose(0,0):2. b",
+        ])
+
+        // Indented (non-fenced) code keeps the prose fallback, now on one block background.
+        let indented = "- Item\n\n      indented code"
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(indented)
+        #expect(blocks.count == 1)
+        guard case .prose(let prose, let refs, let indent) = blocks.first else {
+            Issue.record("Expected a single prose block")
+            return
+        }
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forProse: prose,
+            referenceDefinitions: refs,
+            indent: indent,
+            typography: nestedSplitTypography,
+            theme: nestedSplitTheme)
+        let codeRange = (attr.string as NSString).range(of: "indented code")
+        #expect(codeRange.location != NSNotFound)
+        guard codeRange.location != NSNotFound else { return }
+        #expect(attr.attribute(.pcodeCodeBlockFill, at: codeRange.location, effectiveRange: nil) != nil)
+        #expect(attr.attribute(.backgroundColor, at: codeRange.location, effectiveRange: nil) == nil)
+    }
+
+    @Test func markdownSettlerStreamsSplitListBlocksWithoutRewritingSettledOnes() {
+        let md = """
+        Intro.
+
+        1. Install:
+           ```bash
+           brew install x
+           ```
+           Then:
+        2. Run
+           ```sh
+           x --go
+           ```
+        3. Done
+
+        > ```js
+        > a()
+        > ```
+        """
+        let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(md)
+        var settler = PCodeMarkdownSettler()
+        var settled: [PCodeMarkdownBlock] = []
+        var rewrites = 0
+        for ch in md {
+            settled += settler.append(String(ch))
+            // Every settled block must survive unchanged into the final parse.
+            if Array(finalBlocks.prefix(settled.count)) != settled {
+                rewrites += 1
+            }
+        }
+        #expect(rewrites == 0)
+        settled += settler.finish()
+        #expect(settled == PCodeTranscriptMarkdown.parseBlocks(md))
+        #expect(settled.filter { if case .codeBlock = $0 { return true } else { return false } }.count == 3)
     }
 
     @Test func markdownProseFiltersLinksRendersRawHTMLAndScalesHeadingInlineCode() {
@@ -478,7 +739,9 @@ struct PCodeTranscriptTests {
         #expect(attr.attribute(.link, at: localRange.location, effectiveRange: nil) as? URL == URL(string: "file:///repo/app.py#L10-L20"))
         #expect(attr.attribute(.link, at: localhostRange.location, effectiveRange: nil) as? URL == URL(string: "file://localhost/repo/b.py#L3"))
         #expect(attr.attribute(.link, at: codeLinkRange.location, effectiveRange: nil) as? URL == URL(string: "file:///repo/controller.py#L42"))
-        #expect(attr.attribute(.underlineStyle, at: localRange.location, effectiveRange: nil) as? Int == NSUnderlineStyle.single.rawValue)
+        // Links are marked by accent colour alone; no permanent underline.
+        #expect(attr.attribute(.underlineStyle, at: localRange.location, effectiveRange: nil) == nil)
+        #expect(attr.attribute(.foregroundColor, at: localRange.location, effectiveRange: nil) as? NSColor == theme.accent)
         #expect(attr.attribute(.link, at: remoteRange.location, effectiveRange: nil) == nil)
         #expect(attr.attribute(.link, at: relRange.location, effectiveRange: nil) == nil)
         #expect(attr.attribute(.link, at: badRange.location, effectiveRange: nil) == nil)
@@ -489,6 +752,133 @@ struct PCodeTranscriptTests {
 
         // Raw HTML is preserved as literal text.
         #expect(str.contains("<script>alert(\"x\")</script>"))
+    }
+
+    @Test func proseRhythmSpacesParagraphsAndBindsHeadingsToTheirSection() {
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let md = "Intro paragraph.\n\n## Section `code`\n\nBody text.\n\n##### Minor"
+        let attr = PCodeTranscriptMarkdown.attributedString(forProse: md, typography: snap, theme: theme)
+        let str = attr.string as NSString
+        func style(_ needle: String) -> NSParagraphStyle? {
+            attr.attribute(.paragraphStyle, at: str.range(of: needle).location, effectiveRange: nil) as? NSParagraphStyle
+        }
+
+        let body = style("Intro")
+        #expect(body?.paragraphSpacing == 11)
+        #expect(body?.lineBreakStrategy == .standard)
+        #expect(body?.hyphenationFactor == 0)
+        #expect(body?.minimumLineHeight == snap.lineHeight())
+
+        let heading = style("Section")
+        #expect(heading?.paragraphSpacingBefore == 20)
+        #expect(heading?.paragraphSpacing == 6)
+        // Tighter heading leading, still fixed (min == max) so inline code shares the baseline.
+        #expect((heading?.minimumLineHeight ?? 0) < snap.lineHeight(scale: 1.26))
+        #expect(heading?.minimumLineHeight == heading?.maximumLineHeight)
+
+        // H5 is never smaller than body text.
+        let minorFont = attr.attribute(.font, at: str.range(of: "Minor").location, effectiveRange: nil) as? NSFont
+        #expect(minorFont?.pointSize == 14)
+        #expect(style("Minor")?.paragraphSpacingBefore == 15)
+
+    }
+
+    @Test func withoutLigaturesKeepsCodeOperatorsLiteral() {
+        // Bundled JetBrains Mono ligates `->` through `calt`; with it off, the glyphs match
+        // the separate `-` and `>` glyphs.
+        guard let font = NSFont(name: "JetBrainsMono-Regular", size: 13) else { return }
+        func glyphs(_ text: String, _ font: NSFont) -> [CGGlyph] {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            return (CTLineGetGlyphRuns(line) as? [CTRun] ?? []).flatMap { run in
+                var out = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+                CTRunGetGlyphs(run, CFRange(), &out)
+                return out
+            }
+        }
+        let plain = PCodeTypographySnapshot.withoutLigatures(font)
+        let separate = glyphs("-", plain) + glyphs(">", plain)
+        #expect(glyphs("->", plain) == separate)
+        #expect(glyphs("->", font) != separate)
+    }
+
+    @Test func orderedListNumbersRightAlignAcrossDigitCounts() {
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let md = (1...10).map { "\($0). item \($0)" }.joined(separator: "\n")
+        let attr = PCodeTranscriptMarkdown.attributedString(forProse: md, typography: snap, theme: theme)
+        let str = attr.string as NSString
+        func rightEdge(_ marker: String) -> (edge: CGFloat, tab: CGFloat)? {
+            let range = str.range(of: marker + "\t")
+            guard range.location != NSNotFound,
+                  let style = attr.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle,
+                  let font = attr.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+            else { return nil }
+            let width = (marker as NSString).size(withAttributes: [.font: font]).width
+            return (style.firstLineHeadIndent + width, style.tabStops.first?.location ?? 0)
+        }
+        guard let nine = rightEdge("9."), let ten = rightEdge("10."), let one = rightEdge("1.") else {
+            Issue.record("Expected ordered markers followed by a tab")
+            return
+        }
+        #expect(abs(nine.edge - ten.edge) < 1)
+        #expect(abs(one.edge - ten.edge) < 1)
+        #expect(nine.tab == ten.tab)
+        // Two-digit lists widen the marker column past the default.
+        #expect(ten.tab > PCodeMarkdownIndent.listMarkerWidth)
+        // Bullets keep the default marker column at the head indent.
+        let bullets = PCodeTranscriptMarkdown.attributedString(forProse: "- a\n- b", typography: snap, theme: theme)
+        let bulletStyle = bullets.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(bulletStyle?.firstLineHeadIndent == 0)
+        #expect(bulletStyle?.tabStops.first?.location == PCodeMarkdownIndent.listMarkerWidth)
+    }
+
+    @Test func nestedTableRendersAsTabAlignedGridWithHeaderRule() {
+        let snap = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let md = "- Results:\n\n  | Name | Count |\n  | --- | ---: |\n  | alpha | 10 |\n  | b | 2 |"
+        let attr = PCodeTranscriptMarkdown.attributedString(forProse: md, typography: snap, theme: theme)
+        let str = attr.string as NSString
+        #expect(str.contains("Name\tCount"))
+        #expect(str.contains("alpha\t10"))
+        #expect(!str.contains("|"))
+        let header = str.range(of: "Name")
+        #expect(attr.attribute(.pcodeTableHeaderRule, at: header.location, effectiveRange: nil) != nil)
+        #expect(attr.attribute(.pcodeTableHeaderRule, at: str.range(of: "alpha").location, effectiveRange: nil) == nil)
+        let style = attr.attribute(.paragraphStyle, at: str.range(of: "alpha").location, effectiveRange: nil) as? NSParagraphStyle
+        // The right-aligned column anchors on a right tab past the first column.
+        #expect(style?.tabStops.count == 1)
+        #expect(style?.tabStops.first?.alignment == .right)
+        #expect((style?.tabStops.first?.location ?? 0) > (style?.headIndent ?? 0))
+    }
+
+    @Test func transcriptRowSpacingSeparatesParagraphsAndLiftsHeadings() {
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "## Title")) == 2)
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "Title\n===")) == 1)
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "#hashtag")) == nil)
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "Plain text")) == nil)
+        // A setext underline inside a list item makes a heading in the item, not the block.
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "- item\n  ---")) == nil)
+        #expect(PCodeTranscriptMarkdown.topLevelHeadingLevel(.prose(markdown: "> quote\n> ===")) == nil)
+
+        let turns = [
+            PCodePeekTurn(
+                id: 0, prompt: "q",
+                blocks: [.markdown(id: 0, text: "One.\n\nTwo.\n\n## Section\n\nThree.")],
+                status: .running, side: false),
+        ]
+        let items = PCodeTranscriptItem.flatten(turns: turns)
+        let prose = items.filter { if case .prose = $0.payload { return true } else { return false } }
+        #expect(prose.map(\.spacingAfter).prefix(3) == [11, 20, 6])
+    }
+
+    @Test func inlineCodePillHugsGlyphsInsideItsLine() {
+        let font = NSFont.monospacedSystemFont(ofSize: 12.88, weight: .regular)
+        let line = CGRect(x: 0, y: 40, width: 200, height: 20)
+        let span = PCodeTextLayoutFragment.inlineCodePillSpan(font: font, baseline: 56, lineBounds: line)
+        #expect(span.minY > line.minY)
+        #expect(span.minY + span.height <= line.maxY)
+        #expect(span.height < line.height - 2)
     }
 
     // MARK: - Syntax Highlighter
@@ -623,7 +1013,7 @@ struct PCodeTranscriptTests {
         let d3 = differ.update(markdown: "Intro paragraph.\n\n```swift\nlet a = 1\nlet b = 2\n")
         #expect(d3.usedOpenFenceFastPath)
         #expect(d3.commonPrefixCount == 1) // intro prose still unchanged
-        if case .codeBlock(let lang, let code, _, let idx, let total) = d3.newBlocks[1] {
+        if case .codeBlock(let lang, let code, _, let idx, let total, _) = d3.newBlocks[1] {
             #expect(lang == "swift")
             #expect(code == "let a = 1\nlet b = 2")
             #expect(idx == 0 && total == 1)
@@ -786,7 +1176,7 @@ struct PCodeTranscriptTests {
         // Blank line settles the paragraph with final bold Markdown intact
         let settled = settler.append("\n\n")
         #expect(settled.count == 1)
-        if case .prose(let md, _) = settled[0] {
+        if case .prose(let md, _, _) = settled[0] {
             #expect(md == "Hello **bold text** here.")
         } else {
             Issue.record("Expected settled prose block")
@@ -894,7 +1284,7 @@ struct PCodeTranscriptTests {
         // Nested fence inside a list item followed by a new unclosed fence must not corrupt body.
         let nested = "- ~~~\n  nested\n  ~~~\n\n```\nhello\n"
         let d1 = differ.update(markdown: nested)
-        if case .codeBlock(_, let code, _, _, _) = d1.newBlocks.last {
+        if case .codeBlock(_, let code, _, _, _, _) = d1.newBlocks.last {
             #expect(code == "hello")
         } else {
             Issue.record("Expected trailing codeBlock")
@@ -1040,6 +1430,70 @@ struct PCodeTranscriptTests {
         #expect(PCodeHostSocketClient.decodeWelcome([:]).showThinking == nil)
     }
 
+    /// A background worker re-announces its `delegate_task` (and streams nested calls) while
+    /// the parent model is mid-thought or mid-answer; neither may cut the stream, or the app
+    /// showed a stub ("I'm w") above a second card with the whole thought.
+    @Test @MainActor func backgroundWorkerEventsDoNotSplitStreamingThinkingOrText() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        func workerProgress(_ child: String) {
+            reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker · busy", command: "", purpose: ""), reveal: false)
+            reducer.apply(.toolStarted(callID: child, parentCallID: "w1", name: "shell", detail: "ls", command: "ls", purpose: ""), reveal: false)
+            reducer.apply(.toolSummary(callID: child, parentCallID: "w1", name: "shell", detail: "ls", command: "ls", failed: false, elapsedSeconds: 0.1, error: "", result: "", isBackgroundJob: false), reveal: false)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: ""), reveal: false)
+        reducer.apply(.thinkingDelta("I'm w"), reveal: false)
+        workerProgress("w1:s1")
+        reducer.apply(.thinkingDelta("ondering."), reveal: false)
+        reducer.apply(.thinking(text: "I'm wondering.", elapsedSeconds: 1), reveal: false)
+        let thoughts = doc.items.compactMap { item -> String? in
+            if case .thinking(let payload) = item.payload { return payload.text }
+            return nil
+        }
+        #expect(thoughts == ["I'm wondering."])
+
+        reducer.apply(.textDelta("Waiting on "), reveal: false)
+        // A fresh nested row lands inside the worker's window, not under the text.
+        workerProgress("w1:s2")
+        reducer.apply(.textDelta("the "), reveal: false)
+        // The worker finishing settles its existing row in place.
+        reducer.apply(.toolSummary(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", failed: false, elapsedSeconds: 3, error: "", result: "done", isBackgroundJob: false), reveal: false)
+        reducer.apply(.textDelta("others now."), reveal: false)
+        reducer.apply(.message(markdown: "Waiting on the others now."), reveal: false)
+        let prose = doc.items.filter { $0.kind == .prose }
+        #expect(prose.count == 1)
+        if let index = doc.items.firstIndex(where: { $0.kind == .prose }) {
+            #expect(doc.plainTextForCopy(at: index) == "Waiting on the others now.")
+        }
+        let rawIDs = doc.rawItems.map(\.id)
+        let worker = rawIDs.firstIndex(of: "call-w1") ?? -1
+        #expect(rawIDs.firstIndex(of: "call-w1:s1") == worker + 1)
+        #expect(rawIDs.firstIndex(of: "call-w1:s2") == worker + 2)
+        #expect(doc.rawItems.last?.kind == .prose)
+
+        // A genuinely new top-level call still ends the thought and the paragraph.
+        reducer.apply(.thinkingDelta("Next"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "a.py", command: "", purpose: ""), reveal: false)
+        let settled = doc.items.compactMap { item -> PCodeThinkingPayload? in
+            if case .thinking(let payload) = item.payload { return payload }
+            return nil
+        }
+        #expect(settled.last?.text == "Next" && settled.last?.isStreaming == false)
+        reducer.apply(.textDelta("Before. "), reveal: false)
+        reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "b.py", command: "", purpose: ""), reveal: false)
+        reducer.apply(.textDelta("After."), reveal: false)
+        reducer.apply(.message(markdown: "After."), reveal: false)
+        #expect(doc.items.filter { $0.kind == .prose }.count == 3)
+    }
+
     @Test @MainActor func eventReducerHandlesUpsertsParentNestingDiffsAndThinking() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
@@ -1113,7 +1567,7 @@ struct PCodeTranscriptTests {
         #expect(settler.append("- item 2\n").isEmpty)
         let settled = settler.finish()
         #expect(settled.count == 1)
-        if case .prose(let md, _) = settled[0] {
+        if case .prose(let md, _, _) = settled[0] {
             #expect(md.contains("item 1"))
             #expect(md.contains("item 2"))
         } else {
@@ -1504,7 +1958,7 @@ struct PCodeTranscriptTests {
         }
         func proseIndex(_ text: String) -> Int? {
             doc.items.firstIndex {
-                if case .prose(let markdown, _, _, _) = $0.payload { return markdown.contains(text) }
+                if case .prose(let markdown, _, _, _, _) = $0.payload { return markdown.contains(text) }
                 return false
             }
         }
@@ -1544,11 +1998,11 @@ struct PCodeTranscriptTests {
             return false
         }!
         let firstMsgIdx = items.firstIndex {
-            if case .prose(let md, _, _, _) = $0.payload { return md.contains("First step.") }
+            if case .prose(let md, _, _, _, _) = $0.payload { return md.contains("First step.") }
             return false
         }!
         let secondMsgIdx = items.firstIndex {
-            if case .prose(let md, _, _, _) = $0.payload { return md.contains("Checked docs too.") }
+            if case .prose(let md, _, _, _, _) = $0.payload { return md.contains("Checked docs too.") }
             return false
         }!
         #expect(firstMsgIdx < steerIdx && steerIdx < secondMsgIdx)
@@ -1741,7 +2195,7 @@ struct PCodeTranscriptTests {
                 side: false),
         ])
         let proseFlags = flattened.compactMap { item -> Bool? in
-            guard case .prose(_, _, _, let showCopy) = item.payload else { return nil }
+            guard case .prose(_, _, _, let showCopy, _) = item.payload else { return nil }
             return showCopy
         }
         #expect(proseFlags == [false, false, true])
@@ -1835,9 +2289,9 @@ struct PCodeTranscriptTests {
     // MARK: - Tool Grouping (Collapsed Summary Above Active Tools)
 
     @Test func transcriptPreferencesDefaultsToGroupedAndPersists() {
-        let suiteName = "com.pcode.test.prefs.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let scratch = PCodeScratchDefaults("prefs")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
 
         let prefs = PCodeTranscriptPreferences(defaults: defaults)
         #expect(prefs.groupTools == true)
@@ -1848,9 +2302,9 @@ struct PCodeTranscriptTests {
     }
 
     @Test func promptStyleDefaultsToBandAndPersists() {
-        let suiteName = "com.pcode.test.prefs.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let scratch = PCodeScratchDefaults("prefs")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
 
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
         PCodeTranscriptPreferences(defaults: defaults).promptStyle = .leftWash
@@ -1884,14 +2338,103 @@ struct PCodeTranscriptTests {
         #expect(!barRow.hasVisibleSurface)
     }
 
-    @Test @MainActor func columnMetricsCentersWideWindowsAndClampsNarrowOnes() {
-        let wide = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 1200)
-        #expect(wide.contentWidth == PCodeTranscriptDocumentView.maxContentWidth)
-        #expect(wide.originX == 200)
+    @Test @MainActor func columnMetricsCentersTheWideColumnAndClampsNarrowWindows() {
+        typealias Doc = PCodeTranscriptDocumentView
+        let pad = Doc.horizontalPadding
 
-        let narrow = PCodeTranscriptDocumentView.columnMetrics(forAvailableWidth: 500)
-        #expect(narrow.originX == PCodeTranscriptDocumentView.horizontalPadding)
-        #expect(narrow.contentWidth == 500 - PCodeTranscriptDocumentView.horizontalPadding * 2)
+        // Roomy window: the wide column is centered; prose shares its left edge.
+        let roomy = Doc.columnMetrics(forAvailableWidth: 1600, proseMeasure: 540, wideMeasure: 800)
+        #expect(roomy.proseWidth == 540)
+        #expect(roomy.wideWidth == 800)
+        #expect(roomy.originX == 400)
+
+        // Medium window: still centered, and wide rows stay inside the padding.
+        let medium = Doc.columnMetrics(forAvailableWidth: 1000, proseMeasure: 540, wideMeasure: 800)
+        #expect(medium.wideWidth == 800)
+        #expect(medium.originX == 100)
+        #expect(medium.originX + medium.wideWidth <= 1000 - pad)
+
+        // Window narrower than the prose measure: both clamp to the usable width.
+        let narrow = Doc.columnMetrics(forAvailableWidth: 500, proseMeasure: 540, wideMeasure: 800)
+        #expect(narrow.originX == pad)
+        #expect(narrow.proseWidth == 500 - pad * 2)
+        #expect(narrow.wideWidth == narrow.proseWidth)
+
+        // Wide is never narrower than prose.
+        let inverted = Doc.columnMetrics(forAvailableWidth: 1600, proseMeasure: 700, wideMeasure: 500)
+        #expect(inverted.wideWidth == 700)
+    }
+
+    @Test @MainActor func readingMeasureScalesWithFontSizeAndStyle() {
+        func measures(_ style: PCodeTypography.Style, _ size: Double) -> (prose: CGFloat, wide: CGFloat) {
+            PCodeTranscriptDocumentView.readingMeasures(for: PCodeTypographySnapshot(
+                style: style, size: size, weight: .regular, codeFamilyAvailable: false))
+        }
+        let sans12 = measures(.sansAndMono, 12), sans14 = measures(.sansAndMono, 14), sans18 = measures(.sansAndMono, 18)
+        #expect(sans12.prose < sans14.prose && sans14.prose < sans18.prose)
+        #expect(sans12.wide < sans14.wide && sans14.wide < sans18.wide)
+        // ~84 average characters of SF at 14pt is roughly 480–600pt, well under the old 800pt cap.
+        #expect(sans14.prose > 480 && sans14.prose < 600)
+        #expect(sans14.wide > sans14.prose)
+        // Mono glyphs are wider, so the same character count needs a wider column.
+        let mono14 = measures(.mono, 14)
+        #expect(mono14.prose > sans14.prose)
+        #expect(mono14.wide >= mono14.prose)
+    }
+
+    @Test @MainActor func proseAndCodeRowsShareLeftEdgeAndRelayoutOnFontAndResize() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let small = PCodeTypographySnapshot(style: .sansAndMono, size: 12, weight: .regular, codeFamilyAvailable: false)
+        let large = PCodeTypographySnapshot(style: .sansAndMono, size: 18, weight: .regular, codeFamilyAvailable: false)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 1800, height: 900)
+        let doc = scrollView.transcriptDocumentView
+        doc.updateAppearance(typography: small, theme: theme)
+        scrollView.layoutSubtreeIfNeeded()
+        doc.setItems([
+            PCodeTranscriptItem(id: "p", payload: .prose(markdown: "Some prose to read.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 10),
+            PCodeTranscriptItem(id: "c", payload: .codeBlock(language: "swift", code: "let x = 1", fullCopyCode: "let x = 1", showHeader: true, groupID: nil), spacingAfter: 10),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+
+        func frames() -> (prose: CGRect, code: CGRect)? {
+            guard let prose = doc.subviews.first(where: { $0 is PCodeProseRowView }),
+                  let code = doc.subviews.first(where: { $0 is PCodeCodeBlockView })
+            else { return nil }
+            return (prose.frame, code.frame)
+        }
+        guard let before = frames() else {
+            Issue.record("Expected mounted prose and code rows")
+            return
+        }
+        let smallColumn = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(before.prose.minX == before.code.minX)
+        #expect(before.code.width > before.prose.width)
+        #expect(before.prose.width == smallColumn.proseWidth)
+        #expect(doc.rowSpan(at: 0).width == before.prose.width)
+        #expect(doc.rowSpan(at: 1).width == before.code.width)
+
+        doc.updateAppearance(typography: large, theme: theme)
+        scrollView.layoutSubtreeIfNeeded()
+        guard let grown = frames() else {
+            Issue.record("Expected rows after font change")
+            return
+        }
+        #expect(grown.prose.width > before.prose.width)
+        #expect(grown.code.width > before.code.width)
+        #expect(grown.prose.minX == grown.code.minX)
+
+        // Narrow window: everything clamps to the usable width.
+        scrollView.frame = CGRect(x: 0, y: 0, width: 600, height: 900)
+        scrollView.layoutSubtreeIfNeeded()
+        guard let narrow = frames() else {
+            Issue.record("Expected rows after resize")
+            return
+        }
+        let usable = doc.bounds.width - PCodeTranscriptDocumentView.horizontalPadding * 2
+        #expect(narrow.prose.width == usable)
+        #expect(narrow.code.width == usable)
+        #expect(narrow.prose.minX == PCodeTranscriptDocumentView.horizontalPadding)
     }
 
     @Test @MainActor func stackedSettledToolsCollapseGapsAndRestoreOnExpand() {
@@ -3199,5 +3742,25 @@ struct PCodeTranscriptTests {
         doc.setItems([], pinToBottom: false)
         #expect(tuckLayers().isEmpty)
         window.contentView = nil
+    }
+}
+
+// MARK: - Nested fenced code splitting helpers
+
+private let nestedSplitTypography = PCodeTypographySnapshot(
+    style: .sansAndMono, size: 14, weight: .medium, codeFamilyAvailable: false)
+private let nestedSplitTheme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+
+/// `prose(listDepth,quoteDepth):markdown` / `code(listDepth,quoteDepth) lang:code` per block.
+private func nestedSplitSummary(_ blocks: [PCodeMarkdownBlock]) -> [String] {
+    blocks.map { block in
+        switch block {
+        case .prose(let markdown, _, let indent):
+            return "prose(\(indent.listDepth),\(indent.quoteDepth)):\(markdown)"
+        case .codeBlock(let language, let code, _, _, _, let indent):
+            return "code(\(indent.listDepth),\(indent.quoteDepth)) \(language ?? "-"):\(code)"
+        case .table:
+            return "table"
+        }
     }
 }

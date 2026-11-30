@@ -61,10 +61,43 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
         return resolveCodeNSFont(pt: pt, weight: weight.nsFontWeight, italic: false)
     }
 
+    /// Line-height ratio for body prose and code.
+    static let bodyLineHeightRatio: CGFloat = 1.42
+    /// Tighter ratio for headings so wrapped H1/H2 lines don't read as double-spaced.
+    static let headingLineHeightRatio: CGFloat = 1.22
+
     /// Fixed line height for a given font scale so mixed sans + mono inline runs
     /// never shift baselines.
-    func lineHeight(scale: CGFloat = 1) -> CGFloat {
-        ceil(CGFloat(size) * scale * 1.42)
+    func lineHeight(scale: CGFloat = 1, ratio: CGFloat = Self.bodyLineHeightRatio) -> CGFloat {
+        ceil(CGFloat(size) * scale * ratio)
+    }
+
+    /// `font` with tabular (fixed-width) digits so list numbers and table columns align.
+    static func monospacedDigits(_ font: NSFont) -> NSFont {
+        withFeatures(font, [
+            (kNumberSpacingType, kMonospacedNumbersSelector),
+        ])
+    }
+
+    /// `font` with ligatures and contextual alternates off, so code such as `->`, `!=` or
+    /// `==` in prose shows its literal characters (JetBrains Mono ligates via `calt`).
+    static func withoutLigatures(_ font: NSFont) -> NSFont {
+        withFeatures(font, [
+            (kLigaturesType, kCommonLigaturesOffSelector),
+            (kContextualAlternatesType, kContextualAlternatesOffSelector),
+        ])
+    }
+
+    private static func withFeatures(_ font: NSFont, _ features: [(Int, Int)]) -> NSFont {
+        // Merge with the descriptor's own settings rather than replacing them, so features
+        // already on the font (stylistic sets, earlier calls here) survive.
+        let existing = font.fontDescriptor.object(forKey: .featureSettings)
+            as? [[NSFontDescriptor.FeatureKey: Int]] ?? []
+        let added = Set(features.map(\.0))
+        let settings = existing.filter { !added.contains($0[.typeIdentifier] ?? -1) }
+            + features.map { [.typeIdentifier: $0.0, .selectorIdentifier: $0.1] }
+        let desc = font.fontDescriptor.addingAttributes([.featureSettings: settings])
+        return NSFont(descriptor: desc, size: font.pointSize) ?? font
     }
 
     /// AppKit prose/body font according to the selected style preset.

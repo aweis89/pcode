@@ -102,7 +102,7 @@ struct PCodeBtwDrawerTests {
         #expect(isSide)
         // Only a thread's first question says where it runs.
         if case .prompt(let followUp, _, _) = items[2].payload { #expect(followUp == "/btw") }
-        guard case .prose(let markdown, _, _, let showCopy) = items[1].payload else {
+        guard case .prose(let markdown, _, _, let showCopy, _) = items[1].payload else {
             Issue.record("not prose")
             return
         }

@@ -227,7 +227,7 @@ class DisplayFileSystemToolset(FileSystemToolset):
             )
         return result
 
-    async def _read_file(self, scope, ctx, path, *, offset=0, limit=None):
+    async def _read_file(self, scope, ctx, path, *, offset=1, limit=None):
         result = await super()._read_file(scope, ctx, path, offset=offset, limit=limit)
         if isinstance(result, list):
             return viewable(result)
