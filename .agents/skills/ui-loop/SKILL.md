@@ -96,6 +96,17 @@ launch. `--json` prints the raw reply.
   one, so clicks and drags on them are faithful. A control that does (buttons,
   split dividers, scrollers, a right-click menu) may stay pressed or open; check
   with `snap`, and press `escape` or click elsewhere to clear it.
+- **A synthetic click on an `NSTextView` hangs the app.** Its `mouseDown:` runs a
+  selection-tracking loop that waits for a mouse-up the harness never sends, so
+  the main thread blocks and every socket call times out (clicking the native
+  composer does this). Don't click text views: a new pane's composer already
+  has focus (check `responder=` in `dump`); `type` then `key enter`.
+- **`type` is one key at a time and times out on long text.** Send a long
+  prompt in chunks of a sentence or so.
+- **Never `pkill -f 'pcode --host'` (or any broad pattern) to clean up.** It
+  matches the user's own session hosts and kills their running turns. Kill the
+  test app by its bundle path and its hosts by pattern-matching the throwaway
+  workspace (`pgrep -f 'pcode.host .*--workspace /private/tmp/<yours>'`).
 - **Keys assume a US layout.** Key codes are US ANSI; characters without a key
   are inserted as text.
 - **The Ghostty build has its own traps.** A release tag on `HEAD` fails the
