@@ -96,7 +96,7 @@ def test_jobs_footer_watch_and_wake_keep_the_prompt_compact(pane):
         assert input_rows(screen) == 1
 
     pane("send-keys", "-t", "preview:0.0", "/jobs stop all", "Enter")
-    screen = capture(pane, "Stopped [j2]")
+    screen = capture(pane, "j2 · stopped")
     footer = screen.splitlines()[-1]
     assert "job" not in footer
     assert "⟳ j2" not in screen
