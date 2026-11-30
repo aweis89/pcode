@@ -951,7 +951,8 @@ struct PCodeInspectorTabsTests {
 
         let three = height("a\nb\nc")
         #expect(three < maxHeight)
-        #expect(height("a\nb\nc\n") == three) // a trailing newline adds no visible line
+        #expect(height(PCodeInspectorActivityView.trimmingTrailingNewlines("a\nb\nc\n\n")) == three)
+        #expect(PCodeInspectorActivityView.trimmingTrailingNewlines("\n\n") == "")
         #expect(height("a") < three)
         #expect(height("a") == height(""))
 
