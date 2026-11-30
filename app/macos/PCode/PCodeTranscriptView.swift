@@ -840,6 +840,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
             clearActiveFoldGhostLayers()
+            completeAllReveals()
             stopDisplayLink()
             stopLiveRunningTimer()
             cancelResumingDwellTimer()
@@ -2934,6 +2935,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 mountViews(in: visibleRect, pass: pass + 1)
             }
         }
+        // Evaluate against the post-applyDocumentHeight visibleRect so a queued reveal that
+        // entered view via resize, inset change, or height shrink wakes a paused display link.
+        wakeRevealIfVisible()
     }
 
     private static func isSettledStackableTool(_ item: PCodeTranscriptItem) -> Bool {
@@ -3472,6 +3476,28 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         lastDisplayLinkTargetTimestamp = nil
     }
 
+    /// Wake a paused display link if any queued reveal has entered the current viewport
+    /// (e.g. after an unpinned vertical resize, inset change, or height shrink).
+    func wakeRevealIfVisible() {
+        guard !revealQueue.isEmpty, displayLink == nil, window != nil, isPaneActive else { return }
+        let visMaxY = visibleRect.maxY
+        let hasVisible = revealQueue.entries.contains { entry in
+            guard let idx = itemIndexByID[entry.itemID],
+                  layoutEngine.entries.indices.contains(idx)
+            else { return true }
+            return layoutEngine.entries[idx].yOffset < visMaxY - 2
+        }
+        if hasVisible {
+            ensureDisplayLinkRunning()
+        }
+    }
+
+    var isDisplayLinkRunningForTesting: Bool { displayLink != nil }
+
+    func stepDisplayLinkForTesting(dt: TimeInterval) {
+        stepDisplayLink(dt: dt)
+    }
+
     fileprivate func handleDisplayLinkTick(_ sender: CADisplayLink) {
         let targetNow = sender.targetTimestamp
         let dt: TimeInterval
@@ -3481,7 +3507,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             dt = 1.0 / 120.0
         }
         lastDisplayLinkTargetTimestamp = targetNow
+        stepDisplayLink(dt: dt)
+    }
 
+    private func stepDisplayLink(dt: TimeInterval) {
         // 1. Step the 120Hz backlog-paced conveyor smooth-scroll glide while pinned.
         if smoothGlide.isActive {
             if stickyBottom.shouldProgrammaticallyPin, let scrollView = enclosingScrollView {
@@ -3519,10 +3548,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
         // 2. Step the visibility-gated visual reveal queue (ink-sweep / curtain).
         var revealMadeProgress = false
+        let visMinY = visibleRect.minY
+        let visMaxY = visibleRect.maxY
         if !revealQueue.isEmpty {
-            let visMinY = visibleRect.minY
-            let visMaxY = visibleRect.maxY
-
             // Fast-forward items that are already completely above the viewport (e.g. after Jump to bottom).
             let skippedAbove = revealQueue.completeEntries { [weak self] itemID in
                 guard let self,
@@ -3563,6 +3591,50 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // Pause the display link when idle OR when scrolled up with only offscreen reveals queued
         // (avoids spinning at 120Hz while scrolled up; resumes on scroll/Jump to bottom).
         if !smoothGlide.isActive && (revealQueue.isEmpty || !revealMadeProgress) {
+            if !revealQueue.isEmpty {
+                // Never leave an already-visible or partially-revealed row stranded with a mask
+                // when the display link pauses.
+                var visibleStallDetails: [String] = []
+                let completed = revealQueue.completeEntriesMatching { entry in
+                    let isPartial = entry.progress > 0
+                    let yOffset: CGFloat?
+                    let kindName: String
+                    if let idx = self.itemIndexByID[entry.itemID],
+                       self.layoutEngine.entries.indices.contains(idx)
+                    {
+                        yOffset = self.layoutEngine.entries[idx].yOffset
+                        kindName = "\(self.items[idx].kind)"
+                    } else {
+                        yOffset = nil
+                        kindName = "missing"
+                    }
+                    let isVisible = yOffset.map { $0 < visMaxY - 2 } ?? true
+                    if isPartial || isVisible {
+                        if isVisible {
+                            let yDesc = yOffset.map { String(format: "%.1f", $0) } ?? "nil"
+                            visibleStallDetails.append(
+                                "\(entry.itemID)(\(kindName), \(entry.style), "
+                                + "\(String(format: "%.1f/%.1f", entry.progress, entry.targetExtent)), y=\(yDesc))")
+                        }
+                        return true
+                    }
+                    return false
+                }
+                for update in completed {
+                    guard let rowView = mountedViews[update.itemID] else { continue }
+                    rowView.primaryTextView?.inkSweepFrontier = nil
+                    rowView.setCurtainRevealProgress(nil)
+                }
+                if !visibleStallDetails.isEmpty {
+                    NSLog(
+                        "PCodeTranscript: reveal stalled on display-link pause "
+                        + "(visMaxY=%.1f, sticky=%@, remaining=%ld); force-completed: %@",
+                        visMaxY,
+                        "\(stickyBottom.mode)",
+                        revealQueue.entries.count,
+                        visibleStallDetails.joined(separator: ", "))
+                }
+            }
             stopDisplayLink()
         }
     }
@@ -4456,6 +4528,8 @@ final class PCodeTranscriptScrollView: NSScrollView {
         needsLayout = true
         if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
             transcriptDocumentView.repinToBottomForInsetChange()
+        } else {
+            transcriptDocumentView.wakeRevealIfVisible()
         }
     }
 
@@ -4710,6 +4784,8 @@ final class PCodeTranscriptScrollView: NSScrollView {
             lastClipHeight = clipHeight
             if transcriptDocumentView.stickyBottom.shouldProgrammaticallyPin {
                 transcriptDocumentView.repinToBottomForInsetChange()
+            } else {
+                transcriptDocumentView.wakeRevealIfVisible()
             }
         }
         let dissolveH: CGFloat = 28

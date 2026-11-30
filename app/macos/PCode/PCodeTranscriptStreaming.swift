@@ -197,9 +197,15 @@ struct PCodeRevealQueue {
     /// Immediately complete and return updates for any queued entries satisfying `predicate`
     /// (e.g. offscreen items above the viewport after clicking "Jump to bottom").
     mutating func completeEntries(where predicate: (String) -> Bool) -> [StepUpdate] {
+        completeEntriesMatching { predicate($0.itemID) }
+    }
+
+    /// Immediately complete and return updates for any queued entries satisfying `predicate`
+    /// on the full entry state (e.g. partially revealed entries when the display link pauses).
+    mutating func completeEntriesMatching(where predicate: (Entry) -> Bool) -> [StepUpdate] {
         var updates: [StepUpdate] = []
         entries.removeAll { entry in
-            if predicate(entry.itemID) {
+            if predicate(entry) {
                 updates.append(StepUpdate(
                     itemID: entry.itemID,
                     style: entry.style,
