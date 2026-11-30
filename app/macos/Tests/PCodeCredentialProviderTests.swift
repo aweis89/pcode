@@ -33,6 +33,28 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
+    func bitwardenTouchIDSavedRoundTripsThroughKeychain() {
+        let saved = PCodeBitwardenTouchID.Saved(session: "sess-key", domainState: Data([1, 2, 3]))
+        #expect(PCodeBitwardenTouchID.decode(PCodeBitwardenTouchID.encode(saved)!) == saved)
+        #expect(PCodeBitwardenTouchID.decode(Data(#"{"session":""}"#.utf8)) == nil)
+        #expect(PCodeBitwardenTouchID.decode(Data("junk".utf8)) == nil)
+
+        // A throwaway service name so the user's real saved unlock is never touched.
+        let service = "com.pcode.bitwarden-unlock.test.\(UUID().uuidString)"
+        defer { PCodeBitwardenTouchID.forget(service: service) }
+        #expect(!PCodeBitwardenTouchID.hasSaved(service: service))
+        #expect(PCodeBitwardenTouchID.save(saved, service: service))
+        #expect(PCodeBitwardenTouchID.hasSaved(service: service))
+        #expect(PCodeBitwardenTouchID.read(service: service) == saved)
+        // Saving again replaces rather than failing on a duplicate.
+        let newer = PCodeBitwardenTouchID.Saved(session: "sess-2", domainState: nil)
+        #expect(PCodeBitwardenTouchID.save(newer, service: service))
+        #expect(PCodeBitwardenTouchID.read(service: service) == newer)
+        PCodeBitwardenTouchID.forget(service: service)
+        #expect(!PCodeBitwardenTouchID.hasSaved(service: service))
+    }
+
+    @Test
     func bitwardenLookupSendsOnlySchemeAndHost() {
         let site = PCodeCredentialService.siteOnly(url("https://user:pw@github.com:8443/login?code=secret#frag"))
         #expect(site == "https://github.com:8443")
