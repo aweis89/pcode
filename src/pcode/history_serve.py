@@ -16,9 +16,9 @@ is 0, so a cold index fills in over a few replies instead of one long wait.
 
 import json
 import os
-import sqlite3
 import sys
 import time
+import traceback
 from pathlib import Path
 
 from pcode.diagnostics import redact
@@ -29,8 +29,6 @@ REFRESH_SECONDS = 2.0
 REFRESH_INTERVAL = 5.0
 SESSION_LIMIT = 40
 TURNS_PER_SESSION = 3
-# A shorter last word matches too much of the index as a prefix.
-MIN_PREFIX = 3
 # Characters of context before and after the match a snippet shows.
 SNIPPET_BEFORE = 60
 SNIPPET_AFTER = 240
@@ -106,10 +104,7 @@ class Searcher:
             history = self.histories[workspace] = History(
                 workspace, self.root, refresh_seconds=REFRESH_SECONDS, lister=self.listing
             )
-        last_word = query.split()[-1]
-        chunks, coverage = history.search(
-            scope, [query], prefix=len(last_word) >= MIN_PREFIX, refresh=refresh
-        )
+        chunks, coverage = history.search(scope, [query], prefix=True, refresh=refresh)
         if refresh:
             # Without a refresh every changed session counts as pending, but that
             # is only news once a refresh has tried them.
@@ -154,7 +149,9 @@ def serve(stdin=sys.stdin, stdout=sys.stdout, root: Path | None = None) -> int:
             request = json.loads(line)
             identity = request.get("id")
             reply = searcher.search(request)
-        except (ValueError, AttributeError, OSError, sqlite3.Error) as error:
+        except Exception as error:
+            # Any failure answers this request and keeps serving; the app logs stderr.
+            traceback.print_exc()
             reply = {"error": f"{type(error).__name__}: {error}"}
         stdout.write(json.dumps({"id": identity, **reply}) + "\n")
         stdout.flush()

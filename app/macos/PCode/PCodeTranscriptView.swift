@@ -2425,6 +2425,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         cancelResumingDwellTimer()
         resetSmoothGlide()
         unpinFromBottom()
+        // An explicit jump outranks the "New" divider's one-shot scroll still waiting on layout.
+        newDividerScrollPending = false
+        newDividerWantsScroll = false
 
         let idx = match.index
         let scrollToY: (CGFloat) -> Void = { targetY in

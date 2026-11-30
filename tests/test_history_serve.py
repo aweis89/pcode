@@ -29,9 +29,11 @@ def ask(root, *requests) -> list[dict]:
 
 
 def test_last_word_matches_as_a_prefix_only_while_typing():
-    assert match_expression("ghostty lo", prefix=True) == '"ghostty" OR "lo"*'
-    assert match_expression("ghostty lo ", prefix=True) == '"ghostty" OR "lo"'
-    assert match_expression("ghostty lo") == '"ghostty" OR "lo"'
+    assert match_expression("ghostty loc", prefix=True) == '"ghostty" OR "loc"*'
+    assert match_expression("ghostty loc ", prefix=True) == '"ghostty" OR "loc"'
+    assert match_expression("ghostty loc") == '"ghostty" OR "loc"'
+    # Too short a last token stays exact, however long the word it came from.
+    assert match_expression("foo-ab", prefix=True) == '"foo" OR "ab"'
 
 
 def test_search_groups_turns_by_session_with_a_snippet_at_the_match(tmp_path, root):

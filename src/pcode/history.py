@@ -53,6 +53,8 @@ MIN_PREFIX = 8
 # Why a failed turn or tool failed, as much as a search needs to find it.
 ERROR_CHARS = 500
 PHRASE_BONUS = 1.0
+# Shortest last word a search as you type matches as a prefix.
+PREFIX_CHARS = 3
 _TOKEN = re.compile(r"\w+")
 
 
@@ -425,10 +427,12 @@ def _tokens(text: str) -> list[str]:
 def match_expression(query: str, *, prefix: bool = False) -> str:
     """Any query word, as FTS5 terms: BM25 then favors rare words and short chunks.
 
-    `prefix` lets the last word match as a prefix, for search as you type.
+    `prefix` lets the last word match as a prefix, for search as you type, once it
+    is `PREFIX_CHARS` long: a shorter one matches too much of the index.
     """
-    terms = [f'"{token}"' for token in _tokens(query)]
-    if prefix and terms and query[-1:].isalnum():
+    tokens = _tokens(query)
+    terms = [f'"{token}"' for token in tokens]
+    if prefix and terms and query[-1:].isalnum() and len(tokens[-1]) >= PREFIX_CHARS:
         terms[-1] += "*"
     return " OR ".join(terms)
 

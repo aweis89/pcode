@@ -38,11 +38,10 @@ struct PCodeHistorySearchReply: Decodable, Equatable, Sendable {
 /// reply per line out, in order. Started on the first search, and again on the next
 /// one after it exits. When the app quits its stdin closes and it exits too.
 final class PCodeHistorySearchClient: @unchecked Sendable {
-    // Process state is touched only on `queue`; `buffer` only by the read handler.
+    // Process state is touched only on `queue`.
     private let queue = DispatchQueue(label: "com.pcode.history-search")
     private var process: Process?
     private var input: FileHandle?
-    private var buffer = Data()
     private let onReply: @Sendable (PCodeHistorySearchReply) -> Void
     private let onExit: @Sendable () -> Void
 
@@ -56,6 +55,15 @@ final class PCodeHistorySearchClient: @unchecked Sendable {
 
     deinit {
         process?.terminate()
+    }
+
+    /// Stop a helper that stopped answering; the next `send` starts a fresh one.
+    func terminate() {
+        queue.async { [self] in
+            process?.terminate()
+            process = nil
+            input = nil
+        }
     }
 
     func send(_ request: [String: Any]) {
@@ -88,16 +96,21 @@ final class PCodeHistorySearchClient: @unchecked Sendable {
         let stdout = Pipe()
         proc.standardInput = stdin
         proc.standardOutput = stdout
-        proc.standardError = FileHandle.nullDevice
+        proc.standardError = Self.logHandle() ?? FileHandle.nullDevice
         // A write after the helper died fails with EPIPE rather than killing the app.
         _ = fcntl(stdin.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
-        stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        // Each process its own buffer, touched only by its read handler: a restart
+        // can't splice the old helper's partial line into the new one's replies.
+        let buffer = LineBuffer()
+        let onReply = onReply
+        stdout.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty {
                 handle.readabilityHandler = nil
                 return
             }
-            self?.consume(data)
+            buffer.data.append(data)
+            for reply in Self.replies(consuming: &buffer.data) { onReply(reply) }
         }
         proc.terminationHandler = { [weak self] ended in
             self?.queue.async {
@@ -113,20 +126,39 @@ final class PCodeHistorySearchClient: @unchecked Sendable {
             stdout.fileHandleForReading.readabilityHandler = nil
             return
         }
-        buffer = Data()
         process = proc
         input = stdin.fileHandleForWriting
     }
 
-    private func consume(_ data: Data) {
-        buffer.append(data)
+    /// The helper's stderr (tracebacks of failed searches): `<state>/pcode/history-search.log`,
+    /// started afresh with each helper.
+    private static func logHandle() -> FileHandle? {
+        let env = ProcessInfo.processInfo.environment
+        let state = env["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/state")
+        let directory = (state as NSString).appendingPathComponent("pcode")
+        let path = (directory as NSString).appendingPathComponent("history-search.log")
+        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: path, contents: nil) else { return nil }
+        return FileHandle(forWritingAtPath: path)
+    }
+
+    /// One process's unread output; only its read handler touches it, one call at a time.
+    private final class LineBuffer: @unchecked Sendable {
+        var data = Data()
+    }
+
+    /// The complete lines at the front of `buffer` as replies, leaving any partial line.
+    static func replies(consuming buffer: inout Data) -> [PCodeHistorySearchReply] {
+        var replies: [PCodeHistorySearchReply] = []
         while let newline = buffer.firstIndex(of: 0x0A) {
             let line = buffer[buffer.startIndex..<newline]
             buffer.removeSubrange(buffer.startIndex...newline)
             if let reply = try? JSONDecoder().decode(PCodeHistorySearchReply.self, from: line) {
-                onReply(reply)
+                replies.append(reply)
             }
         }
+        return replies
     }
 }
 
@@ -186,6 +218,10 @@ final class PCodeSessionSearchModel: ObservableObject {
     /// The query changed while a search ran: search again when it answers.
     private var stale = false
     private var debounce: Task<Void, Never>?
+    /// Gives up on a search the helper hasn't answered (stuck on a locked index, say).
+    private var timeout: Task<Void, Never>?
+    /// A search's whole budget, a cold start included (the helper refreshes for 2s at most).
+    static let replyTimeout: UInt64 = 10_000_000_000
 
     /// Made by the (not main-actor) workspace; touched only from the main thread.
     nonisolated init() {}
@@ -242,11 +278,20 @@ final class PCodeSessionSearchModel: ObservableObject {
         var request: [String: Any] = ["id": nextID, "query": query, "scope": scope == .all ? "all" : "project"]
         if let projectPath { request["workspace"] = projectPath }
         client.send(request)
+        let id = nextID
+        timeout?.cancel()
+        timeout = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.replyTimeout)
+            guard !Task.isCancelled, let self, self.inFlight?.id == id else { return }
+            self.client.terminate()
+            self.helperExited()
+        }
     }
 
     private func received(_ reply: PCodeHistorySearchReply) {
         guard let asked = inFlight, reply.id == asked.id else { return }
         inFlight = nil
+        timeout?.cancel()
         let current = asked.query == trimmedQuery && (asked.scope == scope || projectPath == nil)
         if current {
             failed = reply.error != nil
@@ -273,6 +318,7 @@ final class PCodeSessionSearchModel: ObservableObject {
     private func helperExited() {
         guard inFlight != nil else { return }
         inFlight = nil
+        timeout?.cancel()
         stale = false
         searching = false
         failed = true

@@ -994,19 +994,26 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var onScrollToTurn: ((String) -> Bool)?
     /// A turn to scroll to once the transcript's history arrives: a sidebar search
     /// result opened in a pane that hasn't loaded yet.
-    private var pendingRevealTurnID: String?
+    private var pendingRevealTurnID: (id: String, until: Date)?
+    /// How long a pending reveal waits for history: past that, a later redraw (a relaunch,
+    /// a reconnect) must not jump to an old search hit, nor must a turn this pane never
+    /// shows (another branch).
+    static let revealTurnPatience: TimeInterval = 10
 
-    /// Scroll to `turnID` now, or once the history holding it loads.
+    /// Scroll to `turnID` now, or once the history holding it loads (soon).
     func revealTurn(_ turnID: String) {
-        pendingRevealTurnID = onScrollToTurn?(turnID) == true ? nil : turnID
+        pendingRevealTurnID = onScrollToTurn?(turnID) == true
+            ? nil : (turnID, Date().addingTimeInterval(Self.revealTurnPatience))
     }
 
     @MainActor
     func applyInspectorEvent(_ event: PCodeHostEvent) {
-        if case .history = event, let turnID = pendingRevealTurnID {
+        if case .history = event, let pending = pendingRevealTurnID {
             // Only this history: a later reload must not yank the view back here.
             pendingRevealTurnID = nil
-            DispatchQueue.main.async { [weak self] in _ = self?.onScrollToTurn?(turnID) }
+            if pending.until > Date() {
+                DispatchQueue.main.async { [weak self] in _ = self?.onScrollToTurn?(pending.id) }
+            }
         }
         if case .sessionMetadata(let model, let effort, let context) = event {
             if modelName != model { modelName = model }
@@ -2669,6 +2676,8 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func toggleSidebarAutoHide() {
+        // Hiding the sidebar puts its search away too, rather than strand it out of sight.
+        if !sidebarAutoHide { MainActor.assumeIsolated { endSessionSearch() } }
         cancelSidebarReveal()
         cancelSidebarHide()
         isResizingSidebar = false
@@ -3846,13 +3855,13 @@ final class PCodeWorkspace: ObservableObject {
     /// scoped to the selected session's project. Again while open, it just refocuses the field.
     @MainActor
     func beginSessionSearch() {
-        guard !sessionSearchActive else { return sessionSearch.focus() }
-        sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
-        sessionSearchActive = true
         if sidebarAutoHide {
             cancelSidebarHide()
             sidebarRevealed = true
         }
+        guard !sessionSearchActive else { return sessionSearch.focus() }
+        sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
+        sessionSearchActive = true
     }
 
     @MainActor

@@ -81,6 +81,13 @@ struct PCodeSessionSearchTests {
         #expect(failed.error == "boom" && failed.sessions == nil)
     }
 
+    @Test func repliesSplitOnNewlinesAndKeepAPartialLine() {
+        var buffer = Data("{\"id\": 1}\nnot json\n{\"id\": 2}\n{\"id\"".utf8)
+        let replies = PCodeHistorySearchClient.replies(consuming: &buffer)
+        #expect(replies.map(\.id) == [1, 2])
+        #expect(String(decoding: buffer, as: UTF8.self) == "{\"id\"")
+    }
+
     @Test func searchWidensTheSidebarButLeavesSomeSessionShowing() {
         #expect(PCodeSidebarLayout.searchWidth(250, totalWidth: 1400) == 480)
         #expect(PCodeSidebarLayout.searchWidth(500, totalWidth: 1400) == 500)
