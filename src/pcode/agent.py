@@ -43,6 +43,7 @@ from pcode.jobs import isolated_registry
 from pcode.mcp import configured_servers
 from pcode.mcp_notice import MCPServers
 from pcode.output_limits import ModelOutputLimits
+from pcode.pcode_docs import PcodeDocs
 from pcode.planning import IdentifiedPlanning
 from pcode.preferences import SETTINGS, load_preferences, subagent_models
 from pcode.repo_context import create_repo_context
@@ -452,6 +453,7 @@ def create_coder(
         FirstEventTimeout(),
         ImageGate(),
         StringifiedArgs(),
+        PcodeDocs(),
         *turn_limits(),
     ]
     # Ahead of the worker copy below, so a delegate edits under the same schema.

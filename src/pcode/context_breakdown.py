@@ -30,8 +30,10 @@ REPO_CONTEXT = "repo_context"
 SOURCE_LABELS = {
     REPO_CONTEXT: "Repository context",
     "coding_guidance": "Coding guidance",
+    "deferred_capabilities": "Deferred capabilities",
     "file_tools": "File tools",
     "mcp_servers": "MCP servers",
+    "pcode_docs": "pcode docs",
     "planning": "Planning tool",
     "sub_agents": "Sub-agents",
     "tool_output_limits": "Tool output limits",
