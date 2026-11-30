@@ -29,7 +29,11 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
         fatalError("init(coder:) is not supported")
     }
 
-    func show() {
+    func show(tab: String? = nil) {
+        if let tab {
+            UserDefaults.standard.set(tab, forKey: "PCodeSettingsTab")
+        }
+        PCodeProfileStore.shared.reload()
         guard let window else { return }
         if !window.isVisible {
             window.center()
@@ -89,7 +93,10 @@ struct PCodeSettingsView: View {
             generalTab
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag("general")
-            PCodeBrowserSettingsPane()
+            PCodeProfilesSettingsPane()
+                .tabItem { Label("Profiles", systemImage: "person.crop.circle") }
+                .tag("profiles")
+            PCodeBrowserSettingsPane(onManageProfiles: { selectedTab = "profiles" })
                 .tabItem { Label("Browser", systemImage: "globe") }
                 .tag("browser")
         }
@@ -343,48 +350,63 @@ private struct PCodeSettingRow<Content: View>: View {
     }
 }
 
-// MARK: - Browser
+// MARK: - Profiles
 
-/// The side-pane browser's settings: profiles, which sites the agent may
-/// open, and the address bar's search engine (`PCodeBrowserSettingsStore`).
-private struct PCodeBrowserSettingsPane: View {
-    @ObservedObject var store: PCodeBrowserSettingsStore = .shared
+/// Unified profiles: folders, AI provider logins, and browser data stores (`PCodeProfileStore`).
+private struct PCodeProfilesSettingsPane: View {
+    @ObservedObject var store: PCodeProfileStore = .shared
 
-    @State private var renaming: PCodeBrowserProfile?
-    @State private var renameText = ""
-    @State private var pendingDelete: PCodeBrowserProfile?
-    @State private var pendingClear: PCodeBrowserProfile?
-    @State private var newTrusted = ""
-    @State private var newBlocked = ""
+    @State private var selectedID: UUID = PCodeProfile.defaultID
+    @State private var nameDraft = ""
+    @State private var pendingDelete: PCodeProfile?
+    @State private var pendingClearHistory: PCodeProfile?
+    @State private var antigravityCodeDraft = ""
+
+    private var selectedProfile: PCodeProfile {
+        store.profile(id: selectedID) ?? store.profiles.first ?? .defaultProfile
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            PCodeSettingRow(label: "Profiles") { profiles }
+        HStack(alignment: .top, spacing: 0) {
+            profileList
+                .frame(width: 165)
+
             Divider()
-            PCodeSettingRow(label: "Agent Sites") { trust }
-            Divider()
-            PCodeSettingRow(label: "Search") { search }
+
+            profileDetail
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(20)
-        .frame(width: 480)
-        .alert("Rename Profile", isPresented: isPresent($renaming), presenting: renaming) { profile in
-            TextField("Name", text: $renameText)
-            Button("Rename") { store.renameProfile(profile.id, to: renameText) }
-            Button("Cancel", role: .cancel) {}
+        .frame(width: 560, height: 430)
+        .onAppear {
+            store.reload()
+            syncSelection(to: selectedProfile)
+            store.refreshAuthStatus(for: selectedProfile.id)
+        }
+        .onChange(of: selectedID) { newID in
+            if let profile = store.profile(id: newID) {
+                nameDraft = profile.name
+                antigravityCodeDraft = ""
+                store.clearSignInError()
+                store.refreshAuthStatus(for: profile.id)
+            }
         }
         .confirmationDialog(
             "Delete “\(pendingDelete?.name ?? "")”?",
             isPresented: isPresent($pendingDelete),
             presenting: pendingDelete
         ) { profile in
-            Button("Delete Profile", role: .destructive) { store.deleteProfile(profile.id) }
+            Button("Delete Profile", role: .destructive) {
+                store.deleteProfile(profile.id)
+                selectedID = PCodeProfile.defaultID
+                syncSelection(to: selectedProfile)
+            }
         } message: { _ in
-            Text("Its cookies, site data and browsing history are deleted.")
+            Text("Its stored AI logins, browser cookies, site data and browsing history are deleted.")
         }
         .confirmationDialog(
-            "Clear browsing history for “\(pendingClear?.name ?? "")”?",
-            isPresented: isPresent($pendingClear),
-            presenting: pendingClear
+            "Clear browsing history for “\(pendingClearHistory?.name ?? "")”?",
+            isPresented: isPresent($pendingClearHistory),
+            presenting: pendingClearHistory
         ) { profile in
             Button("Clear History", role: .destructive) {
                 PCodeBrowserHistory.shared.clear(profileID: profile.id)
@@ -394,78 +416,373 @@ private struct PCodeBrowserSettingsPane: View {
         }
     }
 
-    // MARK: Profiles
-
-    private var profiles: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(spacing: 0) {
-                ForEach(Array(store.profiles.enumerated()), id: \.element.id) { index, profile in
-                    if index > 0 { Divider() }
-                    profileRow(profile)
+    private var profileList: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(store.profiles) { profile in
+                        let isSelected = profile.id == selectedProfile.id
+                        Button {
+                            selectedID = profile.id
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(profile.name)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 4)
+                                if profile.isDefault {
+                                    Text("Default")
+                                        .font(.caption2)
+                                        .foregroundStyle(isSelected ? Color.primary.opacity(0.75) : Color.secondary)
+                                } else if !profile.directories.isEmpty {
+                                    Text("\(profile.directories.count)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(isSelected ? Color.primary.opacity(0.75) : Color.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? Color.accentColor.opacity(0.18) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(8)
             }
-            .frame(width: 330)
-            .background(listBackground)
 
-            Button("Add Profile") {
-                if let profile = store.addProfile(name: "") {
-                    startRename(profile)
+            Divider()
+
+            HStack(spacing: 4) {
+                Button {
+                    let created = store.addProfile(name: "")
+                    selectedID = created.id
+                    nameDraft = created.name
+                    store.refreshAuthStatus(for: created.id)
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 22, height: 20)
                 }
-            }
-            .controlSize(.small)
-            .disabled(!store.canCreateProfiles)
+                .buttonStyle(.borderless)
+                .help("Add profile")
 
-            Text(store.canCreateProfiles
-                ? "Each profile keeps its own cookies, logins and history. Turn off Agent to keep the agent out of a profile's tabs."
-                : "Extra profiles need macOS 14 or later.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    if !selectedProfile.isDefault {
+                        pendingDelete = selectedProfile
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                        .frame(width: 22, height: 20)
+                }
+                .buttonStyle(.borderless)
+                .disabled(selectedProfile.isDefault)
+                .help("Delete selected profile")
+
+                Spacer()
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
         }
     }
 
-    private func profileRow(_ profile: PCodeBrowserProfile) -> some View {
-        HStack(spacing: 8) {
-            Text(profile.name)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if profile.isDefault {
-                Text("Built-in")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer(minLength: 4)
-            Toggle(
-                "Agent",
-                isOn: Binding(
-                    get: { store.profile(id: profile.id)?.allowAgent ?? true },
-                    set: { store.setAllowAgent($0, forProfile: profile.id) }
-                )
-            )
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .help("Let the agent control this profile's tabs")
-            Menu {
-                Button("Rename…") { startRename(profile) }
-                Button("Clear Browsing History…") { pendingClear = profile }
-                if !profile.isDefault {
-                    Divider()
-                    Button("Delete…", role: .destructive) { pendingDelete = profile }
+    private var profileDetail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Name
+                HStack(spacing: 8) {
+                    Text("Name")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 56, alignment: .trailing)
+                    TextField("Profile name", text: $nameDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { commitName() }
+                    if nameDraft.trimmingCharacters(in: .whitespacesAndNewlines) != selectedProfile.name,
+                       !nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        Button("Save") { commitName() }
+                            .controlSize(.small)
+                    }
                 }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+
+                Divider()
+
+                // Folders
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Folders")
+                            .font(.callout.weight(.semibold))
+                        Spacer()
+                        if !selectedProfile.isDefault {
+                            Button("Add Folder…") {
+                                pickFolder(for: selectedProfile.id)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    if selectedProfile.isDefault {
+                        Text("Used for projects that don't match any other profile's folders or overrides.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if selectedProfile.directories.isEmpty {
+                        Text("No folders attached. Add a root directory (e.g. ~/work) so repos inside it automatically use this profile.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(selectedProfile.directories.enumerated()), id: \.element) { idx, dir in
+                                if idx > 0 { Divider() }
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(dir)
+                                        .font(.callout.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        store.removeDirectory(dir, from: selectedProfile.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Remove folder")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                            }
+                        }
+                        .background(listBackground)
+                        Text("Deepest matching folder wins. Per-project overrides can be set from a project's right-click menu.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Divider()
+
+                // AI Logins
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("AI Logins")
+                            .font(.callout.weight(.semibold))
+                        Spacer()
+                        if store.loadingStatusProfiles.contains(selectedProfile.id) {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Button {
+                                store.refreshAuthStatus(for: selectedProfile.id)
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Refresh login status")
+                        }
+                    }
+
+                    VStack(spacing: 0) {
+                        ForEach(Array(PCodeProfileStore.orderedAuthProviders.enumerated()), id: \.element.id) { idx, item in
+                            if idx > 0 { Divider() }
+                            providerLoginRow(providerID: item.id, label: item.label)
+                        }
+                    }
+                    .background(listBackground)
+
+                    if store.pendingAntigravityCode, store.activeSignIn?.profileID == selectedProfile.id {
+                        HStack(spacing: 6) {
+                            TextField("Paste authorization code or callback URL", text: $antigravityCodeDraft)
+                                .textFieldStyle(.roundedBorder)
+                                .controlSize(.small)
+                                .onSubmit { submitAntigravityCode() }
+                            Button("Submit") { submitAntigravityCode() }
+                                .controlSize(.small)
+                                .disabled(antigravityCodeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+
+                    if let msg = store.signInMessage, store.activeSignIn?.profileID == selectedProfile.id {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else if let err = store.signInError, store.signInErrorProfileID == selectedProfile.id {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                }
+
+                Divider()
+
+                // Browser
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Browser")
+                        .font(.callout.weight(.semibold))
+
+                    Toggle(
+                        "Allow agent to control this profile's browser tabs",
+                        isOn: Binding(
+                            get: { store.profile(id: selectedProfile.id)?.allowAgent ?? true },
+                            set: { store.setAllowAgent($0, forProfile: selectedProfile.id) }
+                        )
+                    )
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+
+                    HStack {
+                        Button("Clear Browsing History…") {
+                            pendingClearHistory = selectedProfile
+                        }
+                        .controlSize(.small)
+                        Spacer()
+                    }
+
+                    Text("Each profile keeps its own cookies, logins and history, and is used by default for new browser tabs in matching projects.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .padding(18)
+        }
+    }
+
+    private func providerLoginRow(providerID: String, label: String) -> some View {
+        let status = store.authStatusByProfile[selectedProfile.id]?[providerID]
+        let isSigningInThis = store.activeSignIn?.profileID == selectedProfile.id
+            && store.activeSignIn?.provider == providerID
+        let isAnySigningIn = store.activeSignIn != nil
+
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(label)
+                    .font(.callout)
+                Text(status?.detail ?? (store.loadingStatusProfiles.contains(selectedProfile.id) ? "Checking…" : "Unknown"))
+                    .font(.caption)
+                    .foregroundStyle(status?.signedIn == true ? .secondary : .tertiary)
+            }
+            Spacer(minLength: 8)
+            if isSigningInThis {
+                ProgressView()
+                    .controlSize(.small)
+                Button("Cancel") {
+                    antigravityCodeDraft = ""
+                    store.cancelSignIn()
+                }
+                .controlSize(.small)
+            } else {
+                if status?.canSignOut == true {
+                    Button("Sign Out") {
+                        store.signOut(provider: providerID, profileID: selectedProfile.id)
+                    }
+                    .controlSize(.small)
+                    .disabled(isAnySigningIn)
+                }
+                Button(status?.signedIn == true ? "Re-authenticate" : "Sign In") {
+                    store.signIn(provider: providerID, profileID: selectedProfile.id)
+                }
+                .controlSize(.small)
+                .disabled(isAnySigningIn)
+            }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.vertical, 6)
     }
 
-    private func startRename(_ profile: PCodeBrowserProfile) {
-        renameText = profile.name
-        renaming = profile
+    private func syncSelection(to profile: PCodeProfile) {
+        selectedID = profile.id
+        nameDraft = profile.name
+    }
+
+    private func commitName() {
+        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            nameDraft = selectedProfile.name
+        } else {
+            store.renameProfile(selectedProfile.id, to: trimmed)
+        }
+    }
+
+    private func submitAntigravityCode() {
+        store.submitAntigravityCode(antigravityCodeDraft)
+        antigravityCodeDraft = ""
+    }
+
+    private func pickFolder(for profileID: UUID) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Attach Folder"
+        panel.message = "Repos inside this folder will automatically use this profile."
+        if panel.runModal() == .OK, let url = panel.url {
+            store.addDirectory(url.path, to: profileID)
+        }
+    }
+
+    private var listBackground: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color.primary.opacity(0.035))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+            )
+    }
+
+    private func isPresent<T>(_ binding: Binding<T?>) -> Binding<Bool> {
+        Binding(
+            get: { binding.wrappedValue != nil },
+            set: { if !$0 { binding.wrappedValue = nil } }
+        )
+    }
+}
+
+// MARK: - Browser
+
+/// The side-pane browser's settings: which sites the agent may open, and the
+/// address bar's search engine (`PCodeBrowserSettingsStore`). Profiles are
+/// managed in the unified Profiles tab.
+private struct PCodeBrowserSettingsPane: View {
+    @ObservedObject var store: PCodeBrowserSettingsStore = .shared
+    var onManageProfiles: () -> Void = {}
+
+    @State private var newTrusted = ""
+    @State private var newBlocked = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PCodeSettingRow(label: "Profiles") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Browser profiles are unified with account profiles. New tabs in a project default to that project's profile.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Manage Profiles…") {
+                        onManageProfiles()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            Divider()
+            PCodeSettingRow(label: "Agent Sites") { trust }
+            Divider()
+            PCodeSettingRow(label: "Search") { search }
+        }
+        .padding(20)
+        .frame(width: 480)
     }
 
     // MARK: Trusted sites

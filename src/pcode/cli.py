@@ -73,6 +73,11 @@ def main() -> None:
         from pcode.usage import print_usage_json
 
         sys.exit(print_usage_json(sys.argv[2:]))
+    if sys.argv[1:2] == ["--profile-auth"]:
+        # Native Settings profile auth status/login/logout: skip the frontend import.
+        from pcode.profiles import run_profile_auth_cli
+
+        sys.exit(run_profile_auth_cli(sys.argv[2:]))
     if sys.argv[1:2] == ["app-ui"]:
         # A script or another agent looking at Pcode.app: no frontend needed.
         from pcode.app_ui import main as app_ui

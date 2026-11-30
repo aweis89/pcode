@@ -460,6 +460,7 @@ class Policy:
                 *DEFAULT_DENY_READ,
                 str(home / "credentials.json"),
                 str(home / "mcp-credentials.json"),
+                str(home / "profiles"),
                 str(codex_login.credentials_path()),
             ]
         services: list[str] = []
@@ -470,7 +471,7 @@ class Policy:
             from pcode.host_protocol import host_dir
 
             hosts = str(host_dir())
-            deny = [*deny, *profile.deny_read, hosts, "~/Library/Keychains"]
+            deny = [*deny, *profile.deny_read, hosts, str(home / "profiles"), "~/Library/Keychains"]
             services = list(remote_profile.KEYCHAIN_SERVICES)
             from pcode.app_ui import socket_paths as app_sockets
 

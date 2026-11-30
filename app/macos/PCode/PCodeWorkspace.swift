@@ -148,7 +148,9 @@ enum PCodeWorkspaceMode {
         "TERM_PROGRAM_VERSION", "COLORTERM", "TERM_SESSION_ID",
         "TERMINFO", "XDG_DATA_DIRS", "MANPATH", "VTE_VERSION", "LANGUAGE",
         "PCODE_DOCK", "PCODE_EDITOR_ONLY", "PCODE_NATIVE_TRANSCRIPT", "PCODE_HUSH_LOGIN",
-        "PCODE_HOST_ID",
+        "PCODE_HOST_ID", "PCODE_PROFILE_ID", "PCODE_PROFILE_NAME",
+        "CLAUDE_CONFIG_DIR", "PCODE_CODEX_CREDENTIALS_FILE", "CODEX_HOME",
+        "PCODE_ANTIGRAVITY_APP_DATA_DIR",
     ]
 
     private static let envSentinel = "__PCODE_ENV_START__"
@@ -4225,7 +4227,13 @@ final class PCodeWorkspace: ObservableObject {
         var config = Ghostty.SurfaceConfiguration()
         let launch = PCodeWorkspaceMode.launchConfig(args, directory: resolvedDir)
         config.command = launch.command
-        for (key, value) in launch.env {
+        for (key, value) in launch.env where !PCodeProfileStore.credentialEnvKeys.contains(key) {
+            config.environmentVariables[key] = value
+        }
+        for key in PCodeProfileStore.credentialEnvKeys {
+            config.environmentVariables.removeValue(forKey: key)
+        }
+        for (key, value) in PCodeProfileStore.resolvedEnvironment(forProject: resolvedProject) {
             config.environmentVariables[key] = value
         }
         config.workingDirectory = resolvedDir
@@ -4483,6 +4491,7 @@ struct PCodeWorkspaceView: View {
     /// Keeps the sidebar mounted for the 0.2s slide-out animation, then unmounts it
     /// so hidden controls stay out of the Tab loop and background timers stop.
     @State private var sidebarMounted = false
+    @State private var projectSettingsGroup: PCodeProjectGroup?
     @State private var sidebarUnmountWork: DispatchWorkItem?
     private static let sidebarAnimationDuration: TimeInterval = 0.2
 
@@ -4670,6 +4679,13 @@ struct PCodeWorkspaceView: View {
         .onDisappear {
             workspace.peek.stopMonitoring()
             workspace.stopSidebarMonitoring()
+        }
+        .sheet(item: $projectSettingsGroup) { group in
+            PCodeProjectSettingsSheet(
+                projectName: group.name,
+                projectPath: group.path,
+                onDismiss: { projectSettingsGroup = nil }
+            )
         }
     }
 
@@ -4870,6 +4886,7 @@ struct PCodeWorkspaceView: View {
 
     @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
+        Button("Project Settings…") { projectSettingsGroup = group }
         if workspace.folderHeights[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
         }
@@ -5499,12 +5516,18 @@ struct PCodeResizeHandle: NSViewRepresentable {
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
 /// unread count, and hover + button.
 private struct PCodeFolderHeader: View {
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
     let isCollapsed: Bool
     let unreadCount: Int
     let onToggle: () -> Void
     let onNewSession: () -> Void
     @State private var hovering = false
+
+    private var nonDefaultProfileName: String? {
+        let profile = profileStore.profile(forProject: group.path)
+        return profile.isDefault ? nil : profile.name
+    }
 
     var body: some View {
         HStack(spacing: 5) {
@@ -5523,6 +5546,19 @@ private struct PCodeFolderHeader: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if let profileName = nonDefaultProfileName {
+                        Text(profileName)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(0.08))
+                            )
+                            .help("Profile: \(profileName)")
+                    }
                     Spacer(minLength: 4)
                 }
                 .contentShape(Rectangle())
@@ -5569,6 +5605,95 @@ private struct PCodeFolderHeader: View {
         .padding(.vertical, 4)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+    }
+}
+
+/// Optional per-project settings sheet (currently unified Profile override).
+private struct PCodeProjectSettingsSheet: View {
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
+    let projectName: String
+    let projectPath: String
+    let onDismiss: () -> Void
+
+    private var inherited: PCodeResolvedProfile {
+        profileStore.inheritedProfile(forProject: projectPath)
+    }
+
+    private var inheritLabel: String {
+        switch inherited.source {
+        case .directory(let dir):
+            return "Inherit (\(inherited.profile.name) — \(dir))"
+        case .default, .override:
+            return "Inherit (\(inherited.profile.name))"
+        }
+    }
+
+    private var selectionBinding: Binding<UUID?> {
+        Binding(
+            get: { profileStore.overrideID(forProject: projectPath) },
+            set: { profileStore.setProjectOverride($0, forProject: projectPath) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(projectName)
+                    .font(.headline)
+                Text(PCodeProfilesConfig.abbreviatedPath(projectPath))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("Profile")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 60, alignment: .trailing)
+
+                    Picker("", selection: selectionBinding) {
+                        Text(inheritLabel).tag(UUID?.none)
+                        Divider()
+                        ForEach(profileStore.profiles) { profile in
+                            Text(profile.name).tag(Optional(profile.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Text("Sets the AI logins (/login, model turns, /usage) and default browser profile for new sessions and tabs in this project. Running sessions adopt changes on restart.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 70)
+            }
+
+            Divider()
+
+            HStack {
+                Button("Manage Profiles…") {
+                    onDismiss()
+                    PCodeSettingsController.shared.show(tab: "profiles")
+                }
+                .controlSize(.small)
+                Spacer()
+                Button("Done") {
+                    onDismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear {
+            profileStore.reload()
+        }
     }
 }
 
@@ -6698,7 +6823,7 @@ private struct PCodeActivePaneUsageCard: View {
         PCodeUsageCard(
             usageStore: workspace.usageStore,
             activeModel: pane.modelName,
-            directory: pane.directory,
+            directory: pane.projectPath,
             maxBodyHeight: maxBodyHeight,
             dismiss: { workspace.usagePopoverShown = false })
     }
@@ -6947,20 +7072,20 @@ private struct PCodeActiveSessionTitleContent: View {
             syncWindowTitle()
             wasRunning = pane.activity == .running
             usageClock = Date()
-            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
         }
         .onChange(of: title) { _ in syncWindowTitle() }
         .onChange(of: projectName) { _ in syncWindowTitle() }
         .onChange(of: pane.modelName) { model in
             usageClock = Date()
-            usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.projectPath)
         }
         .onChange(of: pane.activity) { activity in
             if wasRunning, activity != .running {
                 usageClock = Date()
                 usageStore.refreshRecentIfNeeded(
                     activeModel: pane.modelName,
-                    directory: pane.directory,
+                    directory: pane.projectPath,
                     afterTurn: true)
             }
             wasRunning = activity == .running
@@ -6968,7 +7093,7 @@ private struct PCodeActiveSessionTitleContent: View {
         .onChange(of: controlActiveState) { state in
             if state != .inactive {
                 usageClock = Date()
-                usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
+                usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
             }
         }
         .onReceive(usageStore.$usageByProvider) { _ in
@@ -6977,7 +7102,7 @@ private struct PCodeActiveSessionTitleContent: View {
         .onReceive(Self.usageRefreshTimer) { _ in
             guard workspace.windowVisible() else { return }
             usageClock = Date()
-            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
         }
     }
 

@@ -229,6 +229,17 @@ final class PCodeUsageStore: ObservableObject {
     static let defaultRecentWindowDays: Int = 14
     static let defaultCacheKey = "PCodeUsageStoreCache"
 
+    private struct ProfileBucket {
+        var usageByProvider: [String: PCodeProviderUsage] = [:]
+        var lastUpdatedByProvider: [String: Date] = [:]
+        var errorByProvider: [String: String] = [:]
+        var lastAttempt: [String: Date] = [:]
+    }
+
+    @Published private(set) var activeProfileID: UUID = PCodeProfile.defaultID
+    private var bucketsByProfile: [UUID: ProfileBucket] = [:]
+    private var loadingKeys: Set<String> = []
+
     private var lastModelByProvider: [String: String]
     private var lastAttempt: [String: Date] = [:]
     private let ttl: TimeInterval
@@ -237,7 +248,7 @@ final class PCodeUsageStore: ObservableObject {
     private let recentWindowSeconds: TimeInterval
     private let cacheDefaults: UserDefaults?
     private let cacheKey: String
-    private let fetcher: (String, String, @escaping @Sendable (FetchResult) -> Void) -> Void
+    private let fetcher: (String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void
 
     nonisolated init(
         ttl: TimeInterval = 180,
@@ -254,7 +265,13 @@ final class PCodeUsageStore: ObservableObject {
         self.recentWindowSeconds = TimeInterval(max(1, recentWindowDays)) * 86_400
         self.cacheDefaults = cacheDefaults
         self.cacheKey = cacheKey
-        self.fetcher = fetcher ?? Self.fetchFromCLI
+        if let fetcher {
+            self.fetcher = { provider, directory, _, completion in
+                fetcher(provider, directory, completion)
+            }
+        } else {
+            self.fetcher = Self.fetchFromCLI
+        }
         let decoded = Self.loadPersistedCache(defaults: cacheDefaults, key: cacheKey)
         self._usageByProvider = Published(initialValue: decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
         self._lastUpdatedByProvider = Published(initialValue: decoded?.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
@@ -392,6 +409,27 @@ final class PCodeUsageStore: ObservableObject {
         !loadingProviders.isEmpty
     }
 
+    /// Switch the displayed usage state to the profile for `directory` if it changed.
+    func switchProfileIfNeeded(forDirectory directory: String) {
+        let targetID = PCodeProfileStore.shared.profile(forProject: directory).id
+        guard targetID != activeProfileID else { return }
+        bucketsByProfile[activeProfileID] = ProfileBucket(
+            usageByProvider: usageByProvider,
+            lastUpdatedByProvider: lastUpdatedByProvider,
+            errorByProvider: errorByProvider,
+            lastAttempt: lastAttempt
+        )
+        activeProfileID = targetID
+        let bucket = bucketsByProfile[targetID] ?? ProfileBucket()
+        usageByProvider = bucket.usageByProvider
+        lastUpdatedByProvider = bucket.lastUpdatedByProvider
+        errorByProvider = bucket.errorByProvider
+        lastAttempt = bucket.lastAttempt
+        loadingProviders = Set(
+            Self.orderedProviders.filter { loadingKeys.contains("\(targetID.uuidString):\($0)") }
+        )
+    }
+
     /// Refresh the active model's provider in the background when the cache is missing or stale.
     func refreshIfNeeded(
         forModel model: String,
@@ -399,6 +437,7 @@ final class PCodeUsageStore: ObservableObject {
         afterTurn: Bool = false,
         now: Date = Date()
     ) {
+        switchProfileIfNeeded(forDirectory: directory)
         recordUsage(forModel: model, now: now)
         guard let provider = Self.provider(forModel: model) else { return }
         refreshProvider(provider, directory: directory, afterTurn: afterTurn, force: false, now: now)
@@ -411,6 +450,7 @@ final class PCodeUsageStore: ObservableObject {
         afterTurn: Bool = false,
         now: Date = Date()
     ) {
+        switchProfileIfNeeded(forDirectory: directory)
         recordUsage(forModel: activeModel, now: now)
         let activeProvider = Self.provider(forModel: activeModel)
         for provider in recentProviders(activeModel: activeModel, now: now) {
@@ -425,6 +465,7 @@ final class PCodeUsageStore: ObservableObject {
 
     /// Refresh all supported providers (used when opening the popover or clicking Refresh).
     func refreshAll(directory: String, force: Bool = false, now: Date = Date()) {
+        switchProfileIfNeeded(forDirectory: directory)
         for provider in Self.orderedProviders {
             refreshProvider(provider, directory: directory, afterTurn: false, force: force, now: now)
         }
@@ -438,7 +479,9 @@ final class PCodeUsageStore: ObservableObject {
         now: Date
     ) {
         guard Self.supportedProviders.contains(provider) else { return }
-        guard !loadingProviders.contains(provider) else { return }
+        let requestProfileID = activeProfileID
+        let loadKey = "\(requestProfileID.uuidString):\(provider)"
+        guard !loadingKeys.contains(loadKey) else { return }
         if !force {
             if let attempt = lastAttempt[provider],
                lastUpdatedByProvider[provider].map({ attempt > $0 }) ?? true {
@@ -449,31 +492,66 @@ final class PCodeUsageStore: ObservableObject {
             }
         }
 
+        loadingKeys.insert(loadKey)
         loadingProviders.insert(provider)
         lastAttempt[provider] = now
-        fetcher(provider, directory) { [weak self] result in
+        fetcher(provider, directory, requestProfileID) { [weak self] result in
             let apply: @MainActor () -> Void = {
                 guard let self else { return }
-                self.loadingProviders.remove(provider)
+                self.loadingKeys.remove(loadKey)
+                let isCurrent = self.activeProfileID == requestProfileID
+                if isCurrent {
+                    self.loadingProviders.remove(provider)
+                }
                 switch result {
                 case .success(let usage):
                     if usage.hasLimits {
-                        self.usageByProvider[provider] = usage
-                        self.lastUpdatedByProvider[provider] = now
-                        self.errorByProvider.removeValue(forKey: provider)
-                        self.saveCache()
-                    } else {
+                        if isCurrent {
+                            self.usageByProvider[provider] = usage
+                            self.lastUpdatedByProvider[provider] = now
+                            self.errorByProvider.removeValue(forKey: provider)
+                            if requestProfileID == PCodeProfile.defaultID {
+                                self.saveCache()
+                            }
+                        } else {
+                            var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                            bucket.usageByProvider[provider] = usage
+                            bucket.lastUpdatedByProvider[provider] = now
+                            bucket.errorByProvider.removeValue(forKey: provider)
+                            self.bucketsByProfile[requestProfileID] = bucket
+                        }
+                    } else if isCurrent {
                         self.evictProvider(provider, ifUsedAtOrBefore: now)
                         self.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
+                    } else {
+                        var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                        bucket.usageByProvider.removeValue(forKey: provider)
+                        bucket.lastUpdatedByProvider.removeValue(forKey: provider)
+                        bucket.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
+                        self.bucketsByProfile[requestProfileID] = bucket
                     }
                 case .failure(let message):
-                    if Self.isLoggedOutError(message) {
-                        self.evictProvider(provider, ifUsedAtOrBefore: now)
-                    }
-                    if let message, !message.isEmpty {
-                        self.errorByProvider[provider] = message
-                    } else if self.usageByProvider[provider] == nil {
-                        self.errorByProvider[provider] = "Unavailable"
+                    if isCurrent {
+                        if Self.isLoggedOutError(message) {
+                            self.evictProvider(provider, ifUsedAtOrBefore: now)
+                        }
+                        if let message, !message.isEmpty {
+                            self.errorByProvider[provider] = message
+                        } else if self.usageByProvider[provider] == nil {
+                            self.errorByProvider[provider] = "Unavailable"
+                        }
+                    } else {
+                        var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                        if Self.isLoggedOutError(message) {
+                            bucket.usageByProvider.removeValue(forKey: provider)
+                            bucket.lastUpdatedByProvider.removeValue(forKey: provider)
+                        }
+                        if let message, !message.isEmpty {
+                            bucket.errorByProvider[provider] = message
+                        } else if bucket.usageByProvider[provider] == nil {
+                            bucket.errorByProvider[provider] = "Unavailable"
+                        }
+                        self.bucketsByProfile[requestProfileID] = bucket
                     }
                 }
             }
@@ -507,9 +585,19 @@ final class PCodeUsageStore: ObservableObject {
 
     private func saveCache() {
         guard let defaults = cacheDefaults else { return }
+        let defaultUsage: [String: PCodeProviderUsage]
+        let defaultUpdated: [String: Date]
+        if activeProfileID == PCodeProfile.defaultID {
+            defaultUsage = usageByProvider
+            defaultUpdated = lastUpdatedByProvider
+        } else {
+            let bucket = bucketsByProfile[PCodeProfile.defaultID]
+            defaultUsage = bucket?.usageByProvider ?? [:]
+            defaultUpdated = bucket?.lastUpdatedByProvider ?? [:]
+        }
         let payload = PersistedCache(
-            usageByProvider: usageByProvider,
-            lastUpdatedByProvider: lastUpdatedByProvider,
+            usageByProvider: defaultUsage,
+            lastUpdatedByProvider: defaultUpdated,
             lastUsedByProvider: lastUsedByProvider,
             lastModelByProvider: lastModelByProvider,
             hiddenProviders: hiddenProviders)
@@ -523,6 +611,7 @@ final class PCodeUsageStore: ObservableObject {
     nonisolated private static func fetchFromCLI(
         provider: String,
         directory: String,
+        profileID: UUID,
         completion: @escaping @Sendable (FetchResult) -> Void
     ) {
         DispatchQueue.global(qos: .utility).async {
@@ -531,12 +620,19 @@ final class PCodeUsageStore: ObservableObject {
                 ? directory
                 : NSHomeDirectory()
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 2.0)
-            let launch = PCodeWorkspaceMode.launchConfig(["--usage-json", provider], directory: dir)
+            let launch = PCodeWorkspaceMode.launchConfig(
+                ["--usage-json", provider, "--profile", profileID.uuidString],
+                directory: dir
+            )
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
             proc.arguments = ["-c", "exec \(launch.command)"]
             proc.currentDirectoryURL = URL(fileURLWithPath: dir)
-            proc.environment = ProcessInfo.processInfo.environment.merging(launch.env) { _, new in new }
+            var env = ProcessInfo.processInfo.environment.filter { key, _ in
+                !PCodeProfileStore.credentialEnvKeys.contains(key)
+            }
+            env.merge(launch.env) { _, new in new }
+            proc.environment = env
             let stdout = Pipe()
             let stderr = Pipe()
             proc.standardOutput = stdout

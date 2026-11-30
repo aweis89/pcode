@@ -1902,6 +1902,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     entry.workspace = str(workspace)
     write_entry(entry, touch=saved is None)
     move_into(workspace)
+    from pcode.profiles import apply_profile_env
+
+    apply_profile_env(workspace)
 
     host = SessionHost(entry)
     host.carried = read_carry(args.carry)

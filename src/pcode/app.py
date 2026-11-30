@@ -5026,8 +5026,10 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
             raise SessionError(f"Workspace {workspace} is not an existing directory.")
         from pcode.preferences import rejected_project_keys, set_project_root
+        from pcode.profiles import apply_profile_env
 
         set_project_root(workspace)
+        apply_profile_env(workspace)
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "

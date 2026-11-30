@@ -74,24 +74,33 @@ class Logins:
 
     async def login_claude(self, cancel: str = "Ctrl+C cancels") -> None:
         """Run Claude Code's own sign-in for `claude:` models, with the CLI they run."""
+        import os
+        from pathlib import Path
+
         from pcode.auth import LoginError
         from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
         from pcode.claude_sdk.login import claude_login
         from pcode.models import claude_sdk_installed
+        from pcode.profiles import active_profile_name, ensure_private_dir
 
         if not claude_sdk_installed():
             self.view.error(MISSING_SDK)
             return
+        profile_name = active_profile_name()
+        profile_tag = f" (profile: {profile_name})" if profile_name else ""
+        cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+        if cfg_dir:
+            ensure_private_dir(Path(cfg_dir))
         try:
             self.view.note(
-                "Signing in to Claude Code with `claude auth login`. "
+                f"Signing in to Claude Code{profile_tag} with `claude auth login`. "
                 f"Finish in the browser ({cancel})."
             )
             # Scrubbed as the requests are, so an API key cannot pass for the login.
             status = await claude_login(self.view.note, cli_path(), extra_env=LOGIN_ENV)
             plan = status.get("subscriptionType")
             self.view.note(
-                "Signed in to Claude Code"
+                f"Signed in to Claude Code{profile_tag}"
                 + (f" ({plan} plan)" if plan else "")
                 + ". claude: models switch to it within about 30 seconds, mid-turn included; "
                 "pcode stores nothing."
@@ -108,10 +117,13 @@ class Logins:
         from pcode.agent import codex_model
         from pcode.auth import LoginError
         from pcode.codex_login import credentials_path, login
+        from pcode.profiles import active_profile_name
 
         controller = self.controller
+        profile_name = active_profile_name()
+        profile_tag = f" (profile: {profile_name})" if profile_name else ""
         self.view.note(
-            "Sign in with your ChatGPT account in the browser. "
+            f"Sign in with your ChatGPT account{profile_tag} in the browser. "
             f"If no browser opens, visit this URL ({cancel}):"
         )
         try:
@@ -139,9 +151,23 @@ class Logins:
 
     async def login_antigravity(self, cancel: str = "Ctrl+C cancels") -> None:
         """Run `agy acp --login` and feed the pasted authorization code to it."""
+        import os
+        from pathlib import Path
+
         from pcode.antigravity import AntigravityModel
         from pcode.antigravity_login import antigravity_login
         from pcode.auth import LoginError
+        from pcode.profiles import (
+            ANTIGRAVITY_APP_DATA_DIR_ENV,
+            active_profile_name,
+            ensure_private_dir,
+        )
+
+        profile_name = active_profile_name()
+        profile_tag = f" (profile: {profile_name})" if profile_name else ""
+        app_dir = os.environ.get(ANTIGRAVITY_APP_DATA_DIR_ENV, "").strip()
+        if app_dir:
+            ensure_private_dir(Path(app_dir))
 
         seen_url = ""
 
@@ -161,7 +187,7 @@ class Logins:
             return await self.view.read_secret("Antigravity sign-in", "Code: ", detail)
 
         self.view.note(
-            "Signing in to Antigravity with `agy acp --login`. "
+            f"Signing in to Antigravity{profile_tag} with `agy acp --login`. "
             f"Open the link in your browser ({cancel}):"
         )
         try:
