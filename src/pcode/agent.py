@@ -91,7 +91,7 @@ Servers may remain running once readiness is verified; shut them down when no
 longer needed.
 """
 
-PCODE_CLIENT_INSTRUCTIONS = (
+_TERMINAL_FORMAT_INSTRUCTIONS = (
     "Responses are displayed in a terminal with Markdown rendering "
     "and syntax highlighting. "
     "Use fenced code blocks with a language tag for multiline code or shell examples, "
@@ -105,16 +105,24 @@ PCODE_CLIENT_INSTRUCTIONS = (
     "prefer them over bare references like issue numbers or page titles. "
     # /copy offers quotes as their own choice, since the rendered rail and wrap
     # make them hard to select by hand.
-    "Put text meant for the user to paste elsewhere in a > blockquote. "
+    "Put text meant for the user to paste elsewhere in a > blockquote."
+)
+
+# Sent to ACP clients (such as `antigravity:`) that run their own agent loop
+# and do not load pcode's deferred `PcodeDocs` capability.
+PCODE_CLIENT_INSTRUCTIONS = (
+    _TERMINAL_FORMAT_INSTRUCTIONS
     # The model is the intended extension author, so it needs to know the
     # mechanism exists without the reference text sitting in every prompt.
-    "pcode itself is extensible with small Python files (new slash commands, "
+    + " pcode itself is extensible with small Python files (new slash commands, "
     "tools, guardrails on tool calls, extra instructions). When asked to change "
     f"how pcode behaves, first read {EXTENSION_GUIDE} and follow it."
 )
 
+# Used by pcode's own Pydantic AI agents (including `claude:` and workers),
+# which wire `PcodeDocs` (deferred) to advertise `extension_guide.md` on demand.
 AGENT_INSTRUCTIONS = (
-    PCODE_CLIENT_INSTRUCTIONS
+    _TERMINAL_FORMAT_INSTRUCTIONS
     # GPT-6 tends to edit through shell commands, bypassing captured edit diffs.
     + " Prefer edit_file and write_file for file changes over shell tools."
 )

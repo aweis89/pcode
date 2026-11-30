@@ -224,7 +224,10 @@ def test_hooks_reach_a_live_agent(tmp_path, monkeypatch):
     assert notices == [("blocked", "warning")]
 
 
-def test_agent_instructions_point_at_the_guide(tmp_path, monkeypatch):
+def test_agent_instructions_defer_extension_guide_to_pcode_docs(tmp_path, monkeypatch):
+    from pcode.agent import AGENT_INSTRUCTIONS, PCODE_CLIENT_INSTRUCTIONS
+    from pcode.pcode_docs import PCODE_DOCS_ID
+
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     seen = []
 
@@ -233,7 +236,14 @@ def test_agent_instructions_point_at_the_guide(tmp_path, monkeypatch):
         yield "ok"
 
     create_agent("test", tmp_path).run_sync("hi", model=FunctionModel(stream_function=respond))
-    assert str(EXTENSION_GUIDE) in seen[0]
+    # Agents with `PcodeDocs` advertise extensions through the deferred catalog
+    # instead of duplicating the literal guide path in `AGENT_INSTRUCTIONS`.
+    assert str(EXTENSION_GUIDE) not in AGENT_INSTRUCTIONS
+    assert str(EXTENSION_GUIDE) not in seen[0]
+    assert PCODE_DOCS_ID in seen[0]
+    assert "extensions" in seen[0]
+    # ACP clients without `PcodeDocs` (such as `antigravity:`) keep the pointer.
+    assert str(EXTENSION_GUIDE) in PCODE_CLIENT_INSTRUCTIONS
 
 
 def test_registry_unregister_removes_aliases():
