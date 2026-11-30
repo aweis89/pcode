@@ -7,9 +7,13 @@ clicks and menu items. The app renders its own windows in-process, so none of
 this needs macOS Screen Recording or Accessibility permission, and the model
 sees Pcode's windows and nothing else on screen.
 
-The tools are listed to the model only while that socket exists, so a session
-outside Pcode.app, or with the setting off, pays nothing for them. The protocol
-is the one `scripts/gdbg.py` speaks: one JSON object per line each way.
+Every pcode session on the machine (in Pcode.app or not) gets the tools once
+the app answers on that socket, and keeps them for the rest of the session
+even if the setting goes off again: changing the tool list mid-session throws
+away the prompt cache. Before then they cost nothing. View Only still gives
+read access to every terminal's text in the app, scrollback included.
+
+The protocol is the one `scripts/gdbg.py` speaks: one JSON object per line.
 """
 
 from __future__ import annotations
@@ -18,7 +22,6 @@ import asyncio
 import json
 import os
 import socket
-import stat
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +29,7 @@ TOOLS = ("pcode_app_snapshot", "pcode_app_command")
 TIMEOUT_SECONDS = 30.0
 MAX_REPLY_CHARS = 16_000
 MAX_DUMP_CHARS = 4_000
+MAX_WAIT_SECONDS = 120.0  # The app caps `wait` there too.
 
 
 def socket_path() -> Path:
@@ -34,9 +38,13 @@ def socket_path() -> Path:
 
 
 def available() -> bool:
-    """Whether Pcode.app has its socket open (cheap: no connection, no app round trip)."""
+    """Whether Pcode.app is listening: a bare connect, which the app accepts and
+    drops without a trip to its main thread. A socket file left by a crash fails."""
     try:
-        return stat.S_ISSOCK(socket_path().lstat().st_mode)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(1)
+            conn.connect(str(socket_path()))
+        return True
     except OSError:
         return False
 
@@ -61,6 +69,8 @@ def request(cmd: str, args: dict[str, Any] | None = None, timeout: float = TIMEO
         return {"ok": False, "error": f"Pcode.app did not answer {cmd} within {timeout:.0f}s"}
     except OSError as error:
         return {"ok": False, "error": f"cannot reach Pcode.app: {error}"}
+    if not data:
+        return {"ok": False, "error": OFF_MESSAGE}
     try:
         reply = json.loads(data)
     except ValueError:
@@ -115,7 +125,9 @@ def setup(pcode) -> None:
         snap = await call("snap", args)
         if not snap.get("ok"):
             return f"Error: {snap.get('error', 'snapshot failed')}"
-        path = Path(str(snap.get("path", "")))
+        if not snap.get("path"):
+            return "Error: Pcode.app did not say where it wrote the snapshot."
+        path = Path(str(snap["path"]))
         try:
             png = path.read_bytes()
         except OSError as error:
@@ -167,14 +179,23 @@ def setup(pcode) -> None:
         args = dict(args or {})
         if cmd in ("snap", "record"):
             return "Use pcode_app_snapshot for images."
-        wait = args.get("timeout")
-        timeout = TIMEOUT_SECONDS + (float(wait) if isinstance(wait, int | float) else 0)
-        reply = await call(cmd, args, timeout)
-        return _head(json.dumps(reply, indent=1, sort_keys=True), MAX_REPLY_CHARS)
+        wait = 0.0
+        if isinstance(args.get("timeout"), int | float):
+            wait = min(max(float(args["timeout"]), 0.0), MAX_WAIT_SECONDS)
+            args["timeout"] = wait
+        reply = await call(cmd, args, TIMEOUT_SECONDS + wait)
+        return _head(json.dumps(reply, separators=(",", ":"), sort_keys=True), MAX_REPLY_CHARS)
+
+    # Once listed, stay listed: a tool list that changes mid-session costs
+    # every later request its prompt cache. A call after Off says so instead.
+    listed = False
 
     @pcode.hooks.on.prepare_tools
-    async def only_while_open(ctx, tool_defs):
-        if available():
+    async def once_open(ctx, tool_defs):
+        nonlocal listed
+        if not listed:
+            listed = await asyncio.to_thread(available)
+        if listed:
             return tool_defs
         return [tool_def for tool_def in tool_defs if tool_def.name not in TOOLS]
 

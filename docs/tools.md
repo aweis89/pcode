@@ -501,7 +501,7 @@ instructions, or leave its `setup` empty to remove the tools.
 
 Pcode Settings > Model Access lets models in your pcode sessions look at the
 app itself. The app renders its own windows, so this needs no macOS Screen
-Recording or Accessibility permission, and the model sees Pcode's windows and
+Recording or Accessibility permission, and snapshots show Pcode's windows and
 nothing else on your screen.
 
 | Mode | The model can |
@@ -510,9 +510,15 @@ nothing else on your screen.
 | View Only | `pcode_app_snapshot()` for a PNG of a window plus its layout, and `pcode_app_command()` to read terminal text, view trees and hit-tests |
 | Full Control | Also type, click, drag, scroll and choose menu items in the app, for debugging Pcode's own UI |
 
+View Only still lets the model read every terminal's text in the app,
+scrollback included, and the access applies to every pcode session on your
+machine, in Pcode.app or not. It is a limit on what the app answers, not a
+sandbox: a model that can run shell commands already has your permissions.
+
 The setting applies at once and is remembered across restarts. The tools come
-from the bundled `app_ui` extension and are only listed while the app has its
-socket open, so they cost nothing otherwise.
+from the bundled `app_ui` extension and cost nothing until the app first
+answers; a session then keeps them (so its prompt cache survives), and they
+report that access is off if you turn it off again.
 
 ## Browser (per conversation)
 

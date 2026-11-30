@@ -106,10 +106,12 @@ def test_tools_hidden_until_the_app_opens_its_socket(tmp_path, state):
     assert app_ui.request("ping")["error"] == app_ui.OFF_MESSAGE
 
     fake = FakeApp(app_ui.socket_path(), state)
-    try:
-        assert visible(hooks) == [*app_ui.TOOLS, "read_file"]
-    finally:
-        fake.close()
+    assert visible(hooks) == [*app_ui.TOOLS, "read_file"]
+    fake.close()
+    # A socket file nobody answers on reads as off...
+    assert not app_ui.available()
+    # ...but a session that has listed the tools keeps them, for its prompt cache.
+    assert visible(hooks) == [*app_ui.TOOLS, "read_file"]
 
 
 def test_snapshot_returns_the_png_and_layout_and_removes_the_file(tmp_path, app, state):
@@ -132,3 +134,6 @@ def test_command_passes_through_and_reports_refusals(tmp_path, app):
     assert refused["ok"] is False and "view-only" in refused["error"]
     assert app.requests[-1] == {"cmd": "key", "keys": "cmd+q"}
     assert "pcode_app_snapshot" in asyncio.run(command(cmd="snap"))
+
+    asyncio.run(command(cmd="wait", args={"pattern": "x", "timeout": 1e9}))
+    assert app.requests[-1]["timeout"] == app_ui.MAX_WAIT_SECONDS

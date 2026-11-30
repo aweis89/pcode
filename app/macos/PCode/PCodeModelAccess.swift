@@ -69,7 +69,8 @@ final class PCodeModelAccess: ObservableObject {
         }
         try? FileManager.default.createDirectory(
             atPath: (path as NSString).deletingLastPathComponent,
-            withIntermediateDirectories: true)
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
         let access: DebugSocket.Access = mode == .full ? .full : .viewOnly(extra: Self.viewCommands)
         problem = DebugSocket.start(path: path, access: access)
             ? nil
