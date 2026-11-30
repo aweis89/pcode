@@ -910,17 +910,10 @@ struct PCodeNativeSessionPaneContent: View {
     /// Startup states the terminal used to print: trust, a failed start, a failed agent.
     @ViewBuilder private var cards: some View {
         if let approval = session.pendingApproval {
-            let body = [approval.message, approval.detail]
-                .filter { !$0.isEmpty }
-                .joined(separator: "\n")
-            PCodeComposerNotice(
-                title: approval.title,
-                detail: body,
-                isError: false,
-                actions: [
-                    (approval.allowLabel, { session.resolveApproval(true) }),
-                    (approval.denyLabel, { session.resolveApproval(false) }),
-                ])
+            PCodeApprovalCard(
+                approval: approval,
+                onApprove: { session.resolveApproval(true) },
+                onDeny: { session.resolveApproval(false) })
         }
         switch session.connection {
         case .needsTrust(let key, let code):
@@ -1221,12 +1214,75 @@ private struct PCodeComposerNotice: View {
     }
 }
 
+/// Inline approval card above the composer with a scrollable, non-truncated command view.
+private struct PCodeApprovalCard: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    let approval: PCodePendingApproval
+    let onApprove: () -> Void
+    let onDeny: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
+                Text(approval.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.92))
+                Spacer(minLength: 8)
+                Button(approval.denyLabel, action: onDeny)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button(approval.allowLabel, action: onApprove)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+            }
+
+            if !approval.message.isEmpty {
+                ScrollView {
+                    Text(approval.message)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.9))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.06)))
+            }
+
+            if !approval.detail.isEmpty {
+                Text(approval.detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 9)
+                .fill(ghostty.config.backgroundColor)
+                .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 3))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9)
+                .strokeBorder(Color.orange.opacity(0.45), lineWidth: 1))
+    }
+}
+
 /// Popover anchored to the composer toolbar's sandbox pill.
 private struct PCodeSandboxPopover: View {
     @ObservedObject var session: PCodeComposerSession
     let colorScheme: ColorScheme
     @State private var grantPath = ""
     @State private var grantScope: PCodeSandboxGrantScope = .session
+    @State private var cachedSuggestions: [String] = []
 
     private var sandbox: PCodeSandboxState { session.sandboxState }
 
@@ -1251,21 +1307,27 @@ private struct PCodeSandboxPopover: View {
         return path
     }
 
-    private var pathSuggestions: [String] {
-        let trimmed = grantPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+    private func refreshSuggestions(for raw: String) {
+        let noNewlines = raw.replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+        guard let firstNonSpace = noNewlines.firstIndex(where: { !$0.isWhitespace }) else {
+            cachedSuggestions = []
+            return
+        }
+        // Preserve trailing spaces so directories with spaces complete accurately.
+        let cleaned = String(noNewlines[firstNonSpace...])
+        let preserveTilde = cleaned.hasPrefix("~")
         let query: String
-        let preserveTilde = trimmed.hasPrefix("~")
-        if PCodePathCompleter.isPathQuery(trimmed) {
-            query = trimmed
+        if PCodePathCompleter.isPathQuery(cleaned) {
+            query = cleaned
         } else {
             let base = session.state.workspace.isEmpty ? session.directory : session.state.workspace
             let prefix = base.hasSuffix("/") ? base : base + "/"
-            query = prefix + trimmed
+            query = prefix + cleaned
         }
         let matches = PCodePathCompleter.directorySuggestions(for: query, limit: 6)
-        return matches.map {
-            PCodePathCompleter.formatPath($0, preserveTilde: preserveTilde || trimmed.hasPrefix("~"))
+        cachedSuggestions = matches.map {
+            PCodePathCompleter.formatPath($0, preserveTilde: preserveTilde)
         }
     }
 
@@ -1408,16 +1470,18 @@ private struct PCodeSandboxPopover: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11))
                             .onSubmit(submitGrant)
+                            .onChange(of: grantPath) { newValue in
+                                refreshSuggestions(for: newValue)
+                            }
                         Button("Allow", action: submitGrant)
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .disabled(grantPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
-                    let suggestions = pathSuggestions
-                    if !suggestions.isEmpty {
+                    if !cachedSuggestions.isEmpty {
                         VStack(alignment: .leading, spacing: 1) {
-                            ForEach(suggestions, id: \.self) { suggestion in
+                            ForEach(cachedSuggestions, id: \.self) { suggestion in
                                 Button {
                                     grantPath = suggestion.hasSuffix("/") ? suggestion : suggestion + "/"
                                 } label: {

@@ -12,9 +12,11 @@ beside preferences.json), and `/allow-writes` alone shows the policy.
 """
 
 import asyncio
+import os
+import signal
 from pathlib import Path
 
-from pydantic_ai import ModelRetry
+from pydantic_ai import ModelRetry, RunContext
 
 from pcode import remote_profile, sandbox
 from pcode.jobs import COMMAND_SANDBOX
@@ -137,7 +139,38 @@ def setup(pcode) -> None:
             where = "this session"
         pcode.ui.notify(f"Writable for {where}: {path}")
 
+    confirm_lock = asyncio.Lock()
+
+    def _kill_process_group(process: asyncio.subprocess.Process) -> None:
+        if process.returncode is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError:
+            process.kill()
+
+    async def _read_capped(stream: asyncio.StreamReader, limit: int) -> tuple[bytes, bool]:
+        chunks: list[bytes] = []
+        total = 0
+        truncated = False
+        while True:
+            chunk = await stream.read(4096)
+            if not chunk:
+                break
+            if total < limit:
+                take = min(len(chunk), limit - total)
+                chunks.append(chunk[:take])
+                total += take
+                if take < len(chunk):
+                    truncated = True
+            else:
+                truncated = True
+        return b"".join(chunks), truncated
+
     async def run_unsandboxed(
+        ctx: RunContext,
         command: str,
         reason: str,
         cwd: str | None = None,
@@ -151,18 +184,23 @@ def setup(pcode) -> None:
         """
         if sandbox.is_locked():
             raise ModelRetry("Unsandboxed commands are disabled in remote sessions.")
+        if getattr(getattr(ctx, "agent", None), "name", None) == "worker":
+            raise ModelRetry(
+                "Sub-agents cannot request unsandboxed commands; ask the parent agent."
+            )
         if not sandbox.is_enabled():
             return "Sandbox is off for this session; run this command with the regular shell tool."
         directory = sandbox.real(cwd, workspace) if cwd else workspace
         if not directory.is_dir():
             raise ModelRetry(f"Working directory does not exist: {directory}")
-        approved = await pcode.ui.confirm(
-            title="Run command outside sandbox?",
-            message=command,
-            detail=f"Directory: {directory}\nReason: {reason}",
-            allow_label="Run once",
-            deny_label="Deny",
-        )
+        async with confirm_lock:
+            approved = await pcode.ui.confirm(
+                title="Run command outside sandbox?",
+                message=command,
+                detail=f"Directory: {directory}\nReason: {reason}",
+                allow_label="Run once",
+                deny_label="Deny",
+            )
         if not approved:
             raise ModelRetry(
                 "The user declined running this command outside the sandbox. "
@@ -175,17 +213,27 @@ def setup(pcode) -> None:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
         )
         capped = max(1, min(int(timeout), 600))
         try:
-            raw, _ = await asyncio.wait_for(process.communicate(), timeout=capped)
+            assert process.stdout is not None
+            raw, truncated = await asyncio.wait_for(
+                _read_capped(process.stdout, MAX_UNSANDBOXED_OUTPUT),
+                timeout=capped,
+            )
+            await asyncio.wait_for(process.wait(), timeout=5)
         except TimeoutError:
-            process.kill()
+            _kill_process_group(process)
             await process.wait()
             return f"Command timed out after {capped}s."
+        except BaseException:
+            _kill_process_group(process)
+            await process.wait()
+            raise
         output = raw.decode("utf-8", errors="replace")
-        if len(output) > MAX_UNSANDBOXED_OUTPUT:
-            output = output[:MAX_UNSANDBOXED_OUTPUT] + "\n… (output truncated)"
+        if truncated:
+            output += "\n… (output truncated)"
         code = process.returncode
         return f"Exit code: {code}\n{output}" if output else f"Exit code: {code}"
 
@@ -211,7 +259,8 @@ def setup(pcode) -> None:
 
     if sandbox.is_enabled():
         pcode.instructions(INSTRUCTIONS)
-    pcode.tool(run_unsandboxed)
+    if not pcode.is_worker and not sandbox.is_locked():
+        pcode.tool(run_unsandboxed)
     pcode.register_command(
         "/allow-writes",
         "Allow writes to a path: this session, --project for this repo, or --global for all",

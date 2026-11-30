@@ -164,12 +164,18 @@ struct PCodeSettingsView: View {
 
                 settingRow("Sandbox") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Toggle("Sandbox new sessions by default", isOn: $sandboxDefaultOn)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .onChange(of: sandboxDefaultOn) { newValue in
-                                PCodePreferences.set("sandbox", value: newValue ? "on" : "off")
-                            }
+                        Toggle(
+                            "Sandbox new sessions by default",
+                            isOn: Binding(
+                                get: { sandboxDefaultOn },
+                                set: { newValue in
+                                    sandboxDefaultOn = newValue
+                                    PCodePreferences.set("sandbox", value: newValue ? "on" : "off")
+                                }
+                            )
+                        )
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                         Text("Limits writes to the repo, caches & temp and hides credential files. Toggleable per session in the composer toolbar.")
                             .font(.caption)
                             .foregroundStyle(.secondary)

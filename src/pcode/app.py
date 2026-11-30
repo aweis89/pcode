@@ -936,15 +936,16 @@ class PreviewApp:
         deny_label: str = "Deny",
     ) -> bool:
         """Two-choice confirmation sheet; returns False when dismissed or non-interactive."""
-        from pcode.popup_ui import Item
-
         output, session = self.output, self.prompt_session
         if output is None or session is None:
             return False
+        from pcode.pick_ui import PickItem
+
         header = "\n".join(part for part in (message, detail) if part)
+        # Put Deny first so an accidental Enter never approves an unsandboxed command.
         items = [
-            Item(id="allow", label=allow_label),
-            Item(id="deny", label=deny_label),
+            PickItem(id="deny", label=deny_label),
+            PickItem(id="allow", label=allow_label),
         ]
         try:
             async with self.popup(

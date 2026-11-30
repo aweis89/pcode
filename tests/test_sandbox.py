@@ -522,25 +522,13 @@ def test_run_unsandboxed_blocked_under_remote_profile(repo, monkeypatch):
     from pcode import remote_profile
 
     monkeypatch.delenv("EXA_API_KEY", raising=False)
-    prompted = False
-
-    async def fake_confirm(*args):
-        nonlocal prompted
-        prompted = True
-        return True
-
     monkeypatch.setattr(sandbox, "base_roots", lambda workspace: [sandbox.real(workspace)])
-    api = ExtensionAPI("sandbox", repo, ExtensionUI(confirm=fake_confirm))
-    sandbox_ext.setup(api)
 
     remote_profile.activate(remote_profile.RemoteProfile(base="master", deny_read=()))
     try:
-        results = run(
-            repo,
-            api.capabilities(),
-            [("run_unsandboxed", {"command": "echo no", "reason": "test"})],
-        )
-        assert "disabled in remote sessions" in results[0]
-        assert not prompted
+        api = ExtensionAPI("sandbox", repo, ExtensionUI())
+        sandbox_ext.setup(api)
+        tool_names = [tool.__name__ for tool in api._tools]
+        assert "run_unsandboxed" not in tool_names
     finally:
         remote_profile.activate(None)
