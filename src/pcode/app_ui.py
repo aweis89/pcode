@@ -20,9 +20,12 @@ from typing import Any
 TIMEOUT_SECONDS = 30.0
 MAX_WAIT_SECONDS = 120.0  # The app caps `wait` there too.
 # Commands that play out over time in the app (typing, gaps, drag steps, a
-# recording): give them the longest wait, so the client never gives up while
-# the app is still acting and invites a retry that types it all twice.
-SLOW_COMMANDS = frozenset({"key", "type", "drag", "record"})
+# recording) or queue behind other agents' input (every driving command): give
+# them the longest wait. The app drops a queued command whose client has gone.
+SLOW_COMMANDS = frozenset(
+    {"record", "key", "type", "click", "drag", "move", "scroll", "activate", "focus"}
+    | {"menu", "press", "settings", "sidebar", "peek"}
+)
 OFF_EXIT = 3  # argparse already exits 2 for a usage error.
 
 OFF_MESSAGE = (
@@ -82,7 +85,9 @@ parallel. Pass "window" or "surface" (ids from dump) rather than relying on
 the key window and focused terminal, which another agent can change. Driving
 commands run one at a time in arrival order, so one command's input is never
 mixed with another's, but another agent's command can still land between two
-of yours: after a click-then-type, check the result with text or snap.
+of yours: after a click-then-type, check the result with text or snap. A
+driving command may wait behind others; if you stop waiting, the app drops it.
+Snapshots in parallel are fine; never pass two of them the same "path".
 
 Points are [x, y] in points from the top-left of a window's content view.
 Instead of "at"/"from"/"to", "cell"/"from_cell"/"to_cell" take [col, row] of
