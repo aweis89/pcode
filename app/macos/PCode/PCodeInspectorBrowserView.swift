@@ -11,7 +11,7 @@ struct PCodeInspectorBrowserView: View {
     var body: some View {
         HStack(spacing: 0) {
             if !sidebarCollapsed {
-                PCodeBrowserTabSidebar(store: store)
+                PCodeBrowserTabSidebar(store: store, settings: store.settings)
                 Divider()
             }
             PCodeBrowserPageView(store: store, tab: store.activeTab, sidebarCollapsed: $sidebarCollapsed)
@@ -349,6 +349,8 @@ private struct PCodeBrowserPageView: View {
 /// the tab the agent is driving. Tabs are mouse-driven; no ⌘T / ⌘W (those are the terminal's).
 private struct PCodeBrowserTabSidebar: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
+    /// Observed so renamed profiles and a changed project default redraw at once.
+    @ObservedObject var settings: PCodeBrowserSettingsStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -357,6 +359,7 @@ private struct PCodeBrowserTabSidebar: View {
                     ForEach(store.tabs) { tab in
                         PCodeBrowserTabRow(
                             tab: tab,
+                            profile: store.profile(for: tab),
                             isActive: tab.id == store.activeTabID,
                             select: { store.selectTab(tab.id) },
                             close: { store.closeTab(tab.id) }
@@ -368,31 +371,96 @@ private struct PCodeBrowserTabSidebar: View {
 
             Divider()
 
-            Button {
-                store.newTab()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("New Tab")
-                        .font(.system(size: 11))
-                    Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                Button {
+                    store.newTab()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("New Tab")
+                            .font(.system(size: 11))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Open a new tab in \(store.profileForNewTab().name)")
+
+                if settings.profiles.count > 1 {
+                    profileMenu
+                }
             }
-            .buttonStyle(.plain)
-            .help("Open a new browser tab")
         }
         .frame(width: 124)
         .background(Color.primary.opacity(0.025))
+    }
+
+    /// New Tab in a chosen profile, and the project's default profile for new tabs.
+    private var profileMenu: some View {
+        let current = store.profileForNewTab()
+        return Menu {
+            Section("New Tab In") {
+                ForEach(settings.profiles) { profile in
+                    Button(profile.name) {
+                        store.newTab(profileID: profile.id)
+                    }
+                }
+            }
+            if let project = store.projectPath {
+                Section("Default for This Project") {
+                    ForEach(settings.profiles) { profile in
+                        Toggle(
+                            "Use \(profile.name) by default for this project",
+                            isOn: Binding(
+                                get: { profile.id == current.id },
+                                set: { on in if on { settings.setDefaultProfile(profile.id, forProject: project) } }
+                            )
+                        )
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .help("New tab in another profile, or this project's default profile")
+    }
+}
+
+/// A non-Default profile's mark on a tab row: its initial on a color fixed by the profile id.
+struct PCodeBrowserProfileBadge: View {
+    let profile: PCodeBrowserProfile
+
+    private static let palette: [Color] = [.blue, .purple, .pink, .orange, .green, .teal, .indigo, .brown]
+
+    /// Same id, same color, on every launch (unlike `hashValue`, which is seeded per process).
+    static func colorIndex(for id: UUID) -> Int {
+        let bytes = withUnsafeBytes(of: id.uuid) { Array($0) }
+        return bytes.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xFFFF } % palette.count
+    }
+
+    var body: some View {
+        Text(profile.name.first.map { String($0).uppercased() } ?? "?")
+            .font(.system(size: 8.5, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 14, height: 14)
+            .background(Circle().fill(Self.palette[Self.colorIndex(for: profile.id)]))
+            .help(profile.allowAgent ? "\(profile.name) profile" : "\(profile.name) profile (agent control off)")
     }
 }
 
 private struct PCodeBrowserTabRow: View {
     @ObservedObject var tab: PCodeBrowserTab
+    let profile: PCodeBrowserProfile
     let isActive: Bool
     let select: () -> Void
     let close: () -> Void
@@ -400,6 +468,9 @@ private struct PCodeBrowserTabRow: View {
 
     var body: some View {
         HStack(spacing: 5) {
+            if !profile.isDefault {
+                PCodeBrowserProfileBadge(profile: profile)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(tab.displayTitle)
                     .font(.system(size: 11, weight: isActive ? .semibold : .regular))

@@ -901,7 +901,11 @@ PANE_BROWSER_INSTRUCTIONS = (
     "don't try to read or re-enter them.\n"
     "The pane has tabs. Every tool acts on the active tab. `browser_tabs` lists them; "
     "`browser_new_tab`, `browser_switch_tab`, and `browser_close_tab` manage them. Open a "
-    "new tab rather than navigating away from a page the user is working in."
+    "new tab rather than navigating away from a page the user is working in.\n"
+    "Each tab belongs to a browser profile, and a profile can turn off agent control; "
+    "`browser_tabs` marks those tabs and every tool refuses them. Opening a site the user "
+    "hasn't trusted asks them first. If a profile refuses you or the user blocks a site, "
+    "don't retry or work around it: tell the user what you needed and let them decide."
 )
 
 
@@ -921,11 +925,17 @@ def _auth_wall_note(result: dict[str, Any]) -> str:
 
 
 def _format_tab(tab: dict[str, Any]) -> str:
-    """One line per side-pane tab: id, active marker, title, URL."""
+    """One line per side-pane tab: id, active marker, title, URL, and its profile."""
     marker = " (active)" if tab.get("active") else ""
     title = tab.get("title") or "(untitled)"
     url = tab.get("url") or "about:blank"
-    return f"{tab.get('id', '?')}{marker}: {title} — {url}"
+    line = f"{tab.get('id', '?')}{marker}: {title} — {url}"
+    profile = tab.get("profile")
+    if tab.get("agent_allowed") is False:
+        line += f" [profile: {profile or '?'}; agent control off]"
+    elif profile and profile != "Default":
+        line += f" [profile: {profile}]"
+    return line
 
 
 def _pane_error(result: dict[str, Any]) -> str:
@@ -1087,7 +1097,10 @@ def pane_browser_capability(pcode: Any):
         return f"Human handoff {status}. Current page: {url} — {title}"
 
     async def browser_tabs() -> str:
-        """List the side-pane browser's tabs with their ids, titles, and URLs."""
+        """List the side-pane browser's tabs: ids, titles, URLs, and their profiles.
+
+        Tabs marked `agent control off` belong to a profile the user keeps from you.
+        """
         result = await _call("tabs")
         if not result.get("ok"):
             return _format_error(result)
