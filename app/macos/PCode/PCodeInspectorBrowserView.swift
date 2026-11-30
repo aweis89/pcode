@@ -215,7 +215,7 @@ struct PCodeInspectorBrowserView: View {
             .frame(width: 22, height: 22)
         }
         .buttonStyle(.plain)
-        .disabled(store.isFetchingCredentials || store.currentURLString.isEmpty)
+        .disabled(!store.canFill)
         .help(fillLabel + " (pauses the agent; it never sees the filled values)")
         .popover(
             isPresented: Binding(

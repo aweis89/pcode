@@ -196,7 +196,7 @@ def test_pane_browser_tools_report_auth_wall_pauses():
 
     async def scenario():
         nav = await tools["browser_navigate"].function("https://github.com/login")
-        assert "user signed in" in nav
+        assert "has resumed you" in nav
         assert "https://github.com/dashboard" in nav
         assert "browser_request_human" not in nav
 

@@ -911,8 +911,9 @@ def _auth_wall_note(result: dict[str, Any]) -> str:
     url = result.get("url") or ""
     title = result.get("title") or "(untitled)"
     return (
-        f"\nA sign-in page on {host} paused the browser and the user signed in. "
-        f"Current page: {url} — {title}. Take a fresh `browser_snapshot` before acting."
+        f"\nA sign-in page on {host} paused the browser for the user, who has resumed you. "
+        f"Current page: {url} — {title}. Take a fresh `browser_snapshot` before acting"
+        " (check whether sign-in actually succeeded)."
     )
 
 

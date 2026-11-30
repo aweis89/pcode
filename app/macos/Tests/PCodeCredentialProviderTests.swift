@@ -28,6 +28,14 @@ struct PCodeCredentialProviderTests {
         #expect(!PCodeCredentialMatcher.matches(itemURL: "androidapp://com.github", pageURL: url("https://github.com/")))
         #expect(!PCodeCredentialMatcher.matches(itemURL: "https://github.com", pageURL: url("about:blank")))
         #expect(!PCodeCredentialMatcher.matches(itemURL: "", pageURL: url("https://github.com/")))
+        // No scheme on the item means https: it must not fill a plain-http page.
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "github.com", pageURL: url("http://github.com/login")))
+    }
+
+    @Test
+    func bitwardenLookupSendsOnlySchemeAndHost() {
+        let site = PCodeCredentialService.siteOnly(url("https://user:pw@github.com:8443/login?code=secret#frag"))
+        #expect(site == "https://github.com:8443")
     }
 
     @Test
@@ -213,6 +221,54 @@ struct PCodeCredentialProviderTests {
             ["origin": "https://example.com"]
         )
         #expect(try await pageValue(signup, "pw") == "")
+    }
+
+    @Test @MainActor
+    func bridgeIgnoresCheckoutSearchAndSignupLookalikes() async throws {
+        let checkout = try await loadPage("""
+        <input id="q" type="text" name="q">
+        <input id="fp" type="text" name="footprint">
+        <input id="cvv" type="text" name="security_code" maxlength="4">
+        <input id="pass" type="password">
+        """)
+        let shape = try await bridge(checkout, "window.__pcodeBrowser.describeLoginForm()")
+        #expect(shape["otp"] as? Bool == false)
+        #expect(shape["username"] as? Bool == false)
+        #expect(shape["href"] as? String == "https://example.com/login")
+
+        let signup = try await loadPage("""
+        <form><input id="email" type="email"><input type="password"><input type="password"></form>
+        """)
+        let signupShape = try await bridge(signup, "window.__pcodeBrowser.describeLoginForm()")
+        #expect(signupShape["password"] as? Bool == false)
+        #expect(signupShape["username"] as? Bool == false)
+    }
+
+    @Test @MainActor
+    func bridgeRedactsPageCopiesOfFilledValues() async throws {
+        let store = try await loadPage("""
+        <form><input id="user" autocomplete="username"><input id="pass" type="password"></form>
+        <input id="shown" type="text" placeholder="Shown password"><p id="chip"></p>
+        """)
+        _ = try await bridge(
+            store,
+            "window.__pcodeBrowser.fillCredentials(origin, 'octocat', 'hunter2-long', '')",
+            ["origin": "https://example.com"]
+        )
+        // The page copies the secret into an untainted field and the username into text.
+        _ = try await store.webView.callAsyncJavaScript(
+            "document.getElementById('shown').value = document.getElementById('pass').value;"
+                + "document.getElementById('chip').textContent = 'Signed in as ' + document.getElementById('user').value;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let elements = (snapshot["elements"] as? String) ?? ""
+        let text = (snapshot["text"] as? String) ?? ""
+        #expect(!elements.contains("hunter2-long"))
+        #expect(!text.contains("octocat"))
+        #expect(text.contains("Signed in as [REDACTED]"))
     }
 
     @Test @MainActor

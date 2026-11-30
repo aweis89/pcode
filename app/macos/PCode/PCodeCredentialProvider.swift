@@ -84,11 +84,11 @@ enum PCodeCredentialMatcher {
               !itemHost.isEmpty
         else { return false }
 
-        if hasScheme {
-            let itemScheme = itemURL.scheme?.lowercased() ?? ""
-            guard itemScheme == "http" || itemScheme == "https" else { return false }
-            if itemScheme == "https" && pageScheme != "https" { return false }
-        }
+        // A saved URL without a scheme counts as https: only an explicit `http://` item may
+        // fill a plain-http page.
+        let itemScheme = itemURL.scheme?.lowercased() ?? ""
+        guard itemScheme == "http" || itemScheme == "https" else { return false }
+        if itemScheme == "https" && pageScheme != "https" { return false }
         if let itemPort = itemURL.port, itemPort != effectivePort(pageURL) {
             return false
         }
@@ -209,6 +209,8 @@ actor PCodeCredentialService {
         "/opt/homebrew/bin",
         "/usr/local/bin",
         "~/.local/bin",
+        "~/.local/share/mise/shims",
+        "~/.asdf/shims",
         "/usr/bin",
     ]
     /// `op` may wait on a Touch ID prompt, so it gets longer than `bw`.
@@ -229,7 +231,9 @@ actor PCodeCredentialService {
             return try PCodeCredentialParser.onePasswordList(output, pageURL: pageURL)
         case .bitwarden:
             try await requireUnlockedBitwarden()
-            let output = try await run(.bitwarden, ["list", "items", "--url", pageURL.absoluteString])
+            // Scheme and host only: a full URL can carry OAuth codes or reset tokens, and
+            // argv is visible to `ps`.
+            let output = try await run(.bitwarden, ["list", "items", "--url", Self.siteOnly(pageURL)])
             return try PCodeCredentialParser.bitwardenList(output, pageURL: pageURL)
         }
     }
@@ -328,6 +332,14 @@ actor PCodeCredentialService {
         return result.stdout
     }
 
+    nonisolated static func siteOnly(_ url: URL) -> String {
+        var components = URLComponents()
+        components.scheme = url.scheme
+        components.host = url.host
+        components.port = url.port
+        return components.string ?? ""
+    }
+
     nonisolated static func executableURL(for provider: PCodeCredentialProviderKind) -> URL? {
         let pathDirs = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
         for dir in searchDirectories + pathDirs {
@@ -363,11 +375,22 @@ enum PCodeCredentialProcess {
         let timedOut: Bool
     }
 
-    private final class Flag: @unchecked Sendable {
+    /// Resumes the caller exactly once, from whichever of the exit or timeout paths gets there first.
+    private final class Once: @unchecked Sendable {
         private let lock = NSLock()
-        private var value = false
-        func set() { lock.lock(); value = true; lock.unlock() }
-        var isSet: Bool { lock.lock(); defer { lock.unlock() }; return value }
+        private var continuation: CheckedContinuation<Result, Error>?
+
+        init(_ continuation: CheckedContinuation<Result, Error>) {
+            self.continuation = continuation
+        }
+
+        func finish(_ outcome: Swift.Result<Result, Error>) {
+            lock.lock()
+            let pending = continuation
+            continuation = nil
+            lock.unlock()
+            pending?.resume(with: outcome)
+        }
     }
 
     private final class DataBox: @unchecked Sendable {
@@ -381,6 +404,7 @@ enum PCodeCredentialProcess {
         timeout: TimeInterval
     ) async throws -> Result {
         try await withCheckedThrowingContinuation { continuation in
+            let once = Once(continuation)
             DispatchQueue.global(qos: .userInitiated).async {
                 let process = Process()
                 process.executableURL = executable
@@ -394,15 +418,19 @@ enum PCodeCredentialProcess {
                 do {
                     try process.run()
                 } catch {
-                    continuation.resume(throwing: error)
+                    once.finish(.failure(error))
                     return
                 }
 
-                let timedOut = Flag()
+                // On timeout, answer the caller right away: a child that ignores SIGTERM, or a
+                // grandchild holding the pipes open, must not leave Fill stuck. SIGKILL follows.
+                let pid = process.processIdentifier
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                    if process.isRunning {
-                        timedOut.set()
-                        process.terminate()
+                    guard process.isRunning else { return }
+                    process.terminate()
+                    once.finish(.success(Result(status: -1, stdout: Data(), stderr: "", timedOut: true)))
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                        if process.isRunning { kill(pid, SIGKILL) }
                     }
                 }
 
@@ -417,12 +445,12 @@ enum PCodeCredentialProcess {
                 let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
                 process.waitUntilExit()
                 group.wait()
-                continuation.resume(returning: Result(
+                once.finish(.success(Result(
                     status: process.terminationStatus,
                     stdout: outData,
                     stderr: String(decoding: errBox.data, as: UTF8.self),
-                    timedOut: timedOut.isSet
-                ))
+                    timedOut: false
+                )))
             }
         }
     }

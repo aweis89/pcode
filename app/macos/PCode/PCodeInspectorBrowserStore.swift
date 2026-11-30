@@ -146,6 +146,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         fillStatus = nil
         pendingFill = nil
         lastFilledItemByHost.removeAll()
+        authWallHandledPages.removeAll()
         isWaitingForHuman = false
         isPausedByUser = false
         isAgentDriving = false
@@ -468,13 +469,24 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     /// Which sign-in fields the page currently shows. Booleans only; never field values.
     struct LoginFormShape: Equatable {
+        /// `location.origin` / `location.href` as the loaded document reports them. Unlike
+        /// `webView.url`, these don't jump ahead to a navigation that has only started.
         var origin: String = ""
+        var href: String = ""
         var username = false
         var password = false
         var otp = false
 
         var isAuthWall: Bool { password || otp }
         var hasFillableFields: Bool { username || password || otp }
+
+        /// The document's own URL, when it is a real http(s) page.
+        var pageURL: URL? {
+            guard origin != "null", !origin.isEmpty, let url = URL(string: href),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+            else { return nil }
+            return url
+        }
     }
 
     private func describeLoginForm() async -> LoginFormShape {
@@ -485,6 +497,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard (raw["ok"] as? Bool) == true else { return LoginFormShape() }
         return LoginFormShape(
             origin: (raw["origin"] as? String) ?? "",
+            href: (raw["href"] as? String) ?? "",
             username: (raw["username"] as? Bool) ?? false,
             password: (raw["password"] as? Bool) ?? false,
             otp: (raw["otp"] as? Bool) ?? false
@@ -515,23 +528,37 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             await waitForPageToSettle()
         }
         let form = await describeLoginForm()
-        guard form.isAuthWall, let url = webView.url else { return result }
+        guard form.isAuthWall, let url = form.pageURL else { return result }
         let key = Self.authWallKey(for: url)
         guard !authWallHandledPages.contains(key) else { return result }
-        authWallHandledPages.insert(key)
         pageHasLoginForm = true
 
         let host = url.host ?? "this page"
-        let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
-        let handoff = await requestHumanHandoff(
-            reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent."
-        )
-        let status = (handoff["status"] as? String) ?? "cancelled"
+        let status: String
+        if isPausedByUser || isWaitingForHuman {
+            // The user already has the page (Take Control, Fill, or another handoff): wait for
+            // that pause to end instead of replacing its banner.
+            let resumed = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                pauseWaiters.append(cont)
+            }
+            status = resumed ? "resumed" : "cancelled"
+        } else {
+            let fillHint = credentialProviders.isEmpty ? "" : " (or click Fill)"
+            let handoff = await requestHumanHandoff(
+                reason: "Sign-in required on \(host). Sign in here\(fillHint), then click Resume Agent."
+            )
+            status = (handoff["status"] as? String) ?? "cancelled"
+        }
+        // Only a completed handoff counts; after a cancel the agent is paused again next time.
+        if status == "resumed" {
+            authWallHandledPages.insert(key)
+        }
+        syncNavigationState(from: webView)
         var merged = result
         merged["auth_wall"] = ["status": status, "host": host]
-        merged["url"] = handoff["url"] ?? currentURLString
-        merged["title"] = handoff["title"] ?? pageTitle
-        merged["has_password_field"] = false
+        merged["url"] = currentURLString
+        merged["title"] = pageTitle
+        merged["has_password_field"] = await describeLoginForm().isAuthWall
         if status != "resumed" {
             merged["ok"] = false
             merged["error"] = "The user did not complete sign-in on \(host) (handoff \(status))."
@@ -542,21 +569,23 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     // MARK: - Password Manager Fill (user-initiated only)
 
     /// Toolbar / banner "Fill" button. Pauses the agent, then lists matching logins.
+    /// Fill only makes sense on a loaded http(s) page; the toolbar button is disabled otherwise.
+    var canFill: Bool {
+        let lower = currentURLString.lowercased()
+        return !isFetchingCredentials && (lower.hasPrefix("http://") || lower.hasPrefix("https://"))
+    }
+
     func beginFill() {
-        guard !isFetchingCredentials else { return }
-        guard let pageURL = webView.url, ["http", "https"].contains(pageURL.scheme?.lowercased() ?? "") else {
-            fillStatus = "Open a sign-in page first."
-            return
-        }
+        guard canFill else { return }
         if !isPausedByUser && !isWaitingForHuman {
             takeControl()
             humanHandoffReason = "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
         }
         credentialChoices = []
         isFetchingCredentials = true
-        fillStatus = "Looking up logins for \(pageURL.host ?? "this site")…"
+        fillStatus = "Looking up logins…"
         Task { @MainActor [weak self] in
-            await self?.lookUpCredentials(for: pageURL)
+            await self?.lookUpCredentials()
             self?.isFetchingCredentials = false
         }
     }
@@ -584,12 +613,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         pendingFill = nil
     }
 
-    private func lookUpCredentials(for pageURL: URL) async {
+    private func lookUpCredentials() async {
+        // Match against the document actually loaded, never `webView.url`: a page can start a
+        // navigation to another site and cancel it, leaving `webView.url` pointing elsewhere.
         let form = await describeLoginForm()
-        guard form.hasFillableFields, !form.origin.isEmpty else {
+        guard let pageURL = form.pageURL else {
+            fillStatus = "Open a sign-in page first."
+            return
+        }
+        guard form.hasFillableFields else {
             fillStatus = "No sign-in fields found on this page."
             return
         }
+        pageHasLoginForm = true
         let pending = (url: pageURL, origin: form.origin)
         pendingFill = pending
         let host = pageURL.host?.lowercased() ?? ""
@@ -636,15 +672,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func fill(_ item: PCodeCredentialItem, pending: (url: URL, origin: String)) async {
-        // The page may have redirected since the user clicked Fill; re-check against the live URL.
-        guard let current = webView.url,
+        // The page may have redirected since the user clicked Fill; re-check against the
+        // document that is loaded now (see lookUpCredentials for why not `webView.url`).
+        let form = await describeLoginForm()
+        guard let current = form.pageURL,
+              form.origin == pending.origin,
               PCodeCredentialMatcher.matchesAny(item.urls, pageURL: current)
         else {
-            fillStatus = "The page changed before filling. Click Fill again."
-            return
-        }
-        let form = await describeLoginForm()
-        guard form.origin == pending.origin else {
             fillStatus = "The page changed before filling. Click Fill again."
             return
         }
@@ -1027,6 +1061,11 @@ extension PCodeInspectorBrowserStore {
         var tag = (el.tagName || '').toLowerCase();
         var isEditable = tag === 'input' || tag === 'textarea' || el.isContentEditable;
         if (!isEditable) return false;
+        var copied = filledValues();
+        if (copied.length && copied.indexOf(String(el.value || el.textContent || '')) !== -1) {
+          tainted.add(el);
+          return true;
+        }
         var type = (el.getAttribute('type') || '').toLowerCase();
         if (type === 'password') {
           tainted.add(el);
@@ -1128,8 +1167,31 @@ extension PCodeInspectorBrowserStore {
       }
 
       // ---- Sign-in form detection and password-manager fill ----
-      var otpHintRe = /(otp|totp|2fa|mfa|one.?time|verification.?code|security.?code|auth.?code|passcode)/i;
+      // Letter boundaries rather than \b so `otp_code` matches but `footprint` / `hotpot` don't.
+      // No `security code`: that is a card's CVV, not a sign-in code.
+      var otpHintRe = /(^|[^a-z])(otp|totp|2fa|mfa|passcode)([^a-z]|$)|one.?time|verification.?code|auth.?code/i;
+      var cardHintRe = /(card|cvv|cvc|ccv|expir)/i;
       var userHintRe = /(user|email|e-mail|login|account|identifier)/i;
+      var filledRefs = [];
+
+      // Values the password manager wrote, read live from the filled elements so nothing is
+      // kept here. Used to redact copies a page makes ("show password" swaps, username chips).
+      function filledValues() {
+        var out = [];
+        filledRefs = filledRefs.filter(function(ref) { return !!ref.deref(); });
+        filledRefs.forEach(function(ref) {
+          var v = String(ref.deref().value || '');
+          if (v.length >= 3 && out.indexOf(v) === -1) out.push(v);
+        });
+        return out;
+      }
+      function isSearchLike(el) {
+        var name = (el.getAttribute('name') || '').toLowerCase();
+        return name === 'q' || (el.getAttribute('role') || '') === 'searchbox' || /search/i.test(hintsOf(el));
+      }
+      function isCardField(el) {
+        return autocompleteOf(el).indexOf('cc-') !== -1 || cardHintRe.test(hintsOf(el));
+      }
       var textLikeTypes = { text: 1, email: 1, tel: 1, number: 1 };
 
       function inputType(el) {
@@ -1165,18 +1227,24 @@ extension PCodeInspectorBrowserStore {
         var currentPasswords = inputs.filter(function(el) {
           return inputType(el) === 'password' && autocompleteOf(el).indexOf('new-password') === -1;
         });
-        var password = currentPasswords.filter(function(el) {
+        var explicitCurrent = currentPasswords.filter(function(el) {
           return autocompleteOf(el).indexOf('current-password') !== -1;
-        })[0] || currentPasswords[0] || null;
+        })[0] || null;
+        // Password + confirm without autocomplete hints is a signup, not a sign-in.
+        if (!explicitCurrent && currentPasswords.length >= 2) {
+          hasNewPassword = true;
+          currentPasswords = [];
+        }
+        var password = explicitCurrent || currentPasswords[0] || null;
 
         var otp = null;
         var otpBoxes = [];
         for (var i = 0; i < inputs.length && !otp; i++) {
           var el = inputs[i];
-          if (el === password || !isTextLike(el)) continue;
+          if (el === password || !isTextLike(el) || isCardField(el)) continue;
           if (autocompleteOf(el).indexOf('one-time-code') !== -1 || otpHintRe.test(hintsOf(el))) otp = el;
         }
-        var singles = inputs.filter(function(el) { return isTextLike(el) && el.maxLength === 1; });
+        var singles = inputs.filter(function(el) { return isTextLike(el) && el.maxLength === 1 && !isCardField(el); });
         if (otp && otp.maxLength === 1) {
           otpBoxes = singles.filter(function(el) {
             return el.parentElement === otp.parentElement
@@ -1191,18 +1259,20 @@ extension PCodeInspectorBrowserStore {
         var candidates = inputs.filter(function(el) {
           var t = inputType(el);
           return (t === 'text' || t === 'email' || t === 'tel') && el !== otp && otpBoxes.indexOf(el) === -1
-            && !otpHintRe.test(hintsOf(el)) && autocompleteOf(el).indexOf('one-time-code') === -1;
+            && !otpHintRe.test(hintsOf(el)) && autocompleteOf(el).indexOf('one-time-code') === -1
+            && !isSearchLike(el) && !isCardField(el);
         });
         function looksLikeUsername(el) {
           var ac = autocompleteOf(el);
           return ac.indexOf('username') !== -1 || ac.indexOf('email') !== -1 || inputType(el) === 'email'
-            || (userHintRe.test(hintsOf(el)) && !/search/i.test(hintsOf(el)));
+            || userHintRe.test(hintsOf(el));
         }
         if (password) {
           var before = candidates.filter(function(el) {
             return isBefore(el, password) && (!password.form || el.form === password.form);
           });
-          username = before.filter(looksLikeUsername).pop() || before.pop() || null;
+          // Without a <form> to scope it, the nearest text box is too often unrelated.
+          username = before.filter(looksLikeUsername).pop() || (password.form ? before.pop() : null) || null;
         } else if (!otp && !hasNewPassword) {
           // Username-first flows (Google, Microsoft, Okta): only an explicit username/email field.
           username = candidates.filter(looksLikeUsername)[0] || null;
@@ -1220,6 +1290,7 @@ extension PCodeInspectorBrowserStore {
           return {
             ok: true,
             origin: window.location.origin,
+            href: window.location.href,
             username: !!f.username,
             password: !!f.password,
             otp: !!f.otp
@@ -1235,11 +1306,13 @@ extension PCodeInspectorBrowserStore {
           var filled = [];
           if (f.username && username) {
             tainted.add(f.username);
+            filledRefs.push(new WeakRef(f.username));
             setNativeValue(f.username, String(username));
             filled.push('username');
           }
           if (f.password && password) {
             tainted.add(f.password);
+            filledRefs.push(new WeakRef(f.password));
             setNativeValue(f.password, String(password));
             filled.push('password');
           }
@@ -1337,8 +1410,12 @@ extension PCodeInspectorBrowserStore {
           try {
             bodyText = (document.body && document.body.innerText ? document.body.innerText : '')
               .replace(/\n{3,}/g, '\n\n')
-              .trim()
-              .slice(0, 4000);
+              .trim();
+            // Redact before truncating so a value cut at the boundary can't leak a prefix.
+            filledValues().forEach(function(v) {
+              bodyText = bodyText.split(v).join('[REDACTED]');
+            });
+            bodyText = bodyText.slice(0, 4000);
           } finally {
             for (var k = 0; k < hiddenEditables.length; k++) {
               hiddenEditables[k].el.style.visibility = hiddenEditables[k].vis;
