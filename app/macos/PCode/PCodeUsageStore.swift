@@ -366,7 +366,6 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
-
     func windows(forModel model: String) -> [PCodeUsageWindow] {
         guard let provider = Self.provider(forModel: model) else { return [] }
         return windows(forProvider: provider, activeModel: model)

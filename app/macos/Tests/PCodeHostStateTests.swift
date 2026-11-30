@@ -514,6 +514,8 @@ struct PCodeHostStateTests {
         #expect(store.recentProviders(activeModel: "claude:claude-sonnet", now: t0) == ["claude", "openai-codex"])
         // Order is canonical, not active-first, so pills don't jump when switching panes.
         #expect(store.recentProviders(activeModel: "openai-codex:gpt-5.4", now: t0) == ["claude", "openai-codex"])
+        // A never-used active provider still shows, slotted into canonical order.
+        #expect(store.recentProviders(activeModel: "antigravity:claude-opus", now: t0) == ["claude", "openai-codex", "antigravity"])
 
         // Transient timeout keeps cached usage intact.
         codexError = "Timed out"
