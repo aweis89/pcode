@@ -2402,9 +2402,10 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.updateAppearance(typography: small, theme: theme)
         scrollView.layoutSubtreeIfNeeded()
+        let longLine = "let x = " + String(repeating: "a", count: 200)
         doc.setItems([
             PCodeTranscriptItem(id: "p", payload: .prose(markdown: "Some prose to read.", referenceDefinitions: "", copyMarkdown: nil), spacingAfter: 10),
-            PCodeTranscriptItem(id: "c", payload: .codeBlock(language: "swift", code: "let x = 1", fullCopyCode: "let x = 1", showHeader: true, groupID: nil), spacingAfter: 10),
+            PCodeTranscriptItem(id: "c", payload: .codeBlock(language: "swift", code: longLine, fullCopyCode: longLine, showHeader: true, groupID: nil), spacingAfter: 10),
         ], pinToBottom: true)
         scrollView.layoutSubtreeIfNeeded()
 
@@ -2421,6 +2422,7 @@ struct PCodeTranscriptTests {
         let smallColumn = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
         #expect(before.prose.minX == before.code.minX)
         #expect(before.code.width > before.prose.width)
+        #expect(before.code.width == smallColumn.wideWidth)
         #expect(before.prose.width == smallColumn.proseWidth)
         #expect(doc.rowSpan(at: 0).width == before.prose.width)
         #expect(doc.rowSpan(at: 1).width == before.code.width)
@@ -2446,6 +2448,56 @@ struct PCodeTranscriptTests {
         #expect(narrow.prose.width == usable)
         #expect(narrow.code.width == usable)
         #expect(narrow.prose.minX == PCodeTranscriptDocumentView.horizontalPadding)
+    }
+
+    @Test @MainActor func wideRowsFitTheirContentAndToolsKeepTheProseMeasure() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 1800, height: 900)
+        let doc = scrollView.transcriptDocumentView
+        doc.updateAppearance(typography: typography, theme: theme)
+        doc.groupTools = false
+        scrollView.layoutSubtreeIfNeeded()
+
+        let column = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
+        let advance = PCodeCodeBlockView.widestLineWidth(in: "M", font: codeFont)
+        // A line a bit past the prose measure, but well inside the wide one.
+        let midCount = Int(ceil(column.proseWidth / advance)) + 4
+        let mid = String(repeating: "m", count: midCount)
+        let long = String(repeating: "w", count: 400)
+        func code(_ id: String, _ text: String, group: String? = nil) -> PCodeTranscriptItem {
+            PCodeTranscriptItem(id: id, payload: .codeBlock(language: nil, code: text, fullCopyCode: text, showHeader: false, groupID: group), spacingAfter: 10)
+        }
+        let call = PCodePeekToolCall(id: 1, name: "shell", detail: "ls", failed: false, elapsedSeconds: 0.1, command: "ls", output: long)
+        let table = PCodeMarkdownTable(
+            headers: [PCodeMarkdownTableCell(markdown: "a", plainText: "a")],
+            alignments: [.left],
+            rows: [[PCodeMarkdownTableCell(markdown: "b", plainText: "b")]])
+        doc.setItems([
+            code("short", "let x = 1"),
+            code("mid", mid),
+            code("long", long),
+            code("chunk1", "short", group: "g"),
+            code("chunk2", mid, group: "g"),
+            PCodeTranscriptItem(id: "tool", payload: .tool(call, isExpanded: true), spacingAfter: 10),
+            PCodeTranscriptItem(id: "table", payload: .table(table), spacingAfter: 10),
+        ], pinToBottom: true)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let midWidth = PCodeCodeBlockView.naturalWidth(code: mid, typography: typography)
+        #expect(midWidth > column.proseWidth && midWidth < column.wideWidth)
+        #expect(doc.rowSpan(at: 0).width == column.proseWidth)
+        #expect(doc.rowSpan(at: 1).width == midWidth)
+        #expect(doc.rowSpan(at: 2).width == column.wideWidth)
+        // Chunks of one code block share the widest chunk's width.
+        #expect(doc.rowSpan(at: 3).width == midWidth)
+        #expect(doc.rowSpan(at: 4).width == midWidth)
+        // Tool cards stay on the prose measure even with long output.
+        #expect(doc.rowSpan(at: 5).width == column.proseWidth)
+        #expect(doc.rowSpan(at: 6).width == column.proseWidth)
+        #expect(Set((0..<7).map { doc.rowSpan(at: $0).x }).count == 1)
     }
 
     @Test @MainActor func stackedSettledToolsCollapseGapsAndRestoreOnExpand() {

@@ -1032,11 +1032,11 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
             isStreamingExtension = false
         }
 
-        let horizontalPad: CGFloat = 12
+        let horizontalPad = Self.textInsetX
         let verticalPad: CGFloat = 10
         let contentWidth = max(1, width - horizontalPad * 2)
         let maxLineWidth = Self.widestLineWidth(in: code, font: codeFont)
-        let layoutWidth = max(contentWidth, ceil(maxLineWidth) + 12)
+        let layoutWidth = max(contentWidth, ceil(maxLineWidth) + Self.lineSlack)
         let textHeight = textView.configure(attributedText: initialAttr, width: layoutWidth)
         textView.selectedRange = selectedRange
         textView.frame = CGRect(x: 0, y: 0, width: layoutWidth, height: textHeight)
@@ -1113,6 +1113,18 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
             layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
             dividerLayer.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.10).cgColor
         }
+    }
+
+    /// Horizontal padding inside a code card around its text.
+    static let textInsetX: CGFloat = 12
+    /// Room past the widest line, so the last glyph never sits on the card's scroll edge.
+    static let lineSlack: CGFloat = 12
+
+    /// Card width that shows every line of `code` without scrolling sideways. Diff cards
+    /// share the same insets, so they size their patch text with this too.
+    static func naturalWidth(code: String, typography: PCodeTypographySnapshot) -> CGFloat {
+        let font = typography.codeNSFont(scale: typography.codeBlockScale)
+        return ceil(widestLineWidth(in: code, font: font)) + lineSlack + textInsetX * 2
     }
 
     /// Measure the widest line accurately (ASCII fast path for pure printable ASCII without tabs,
@@ -1284,38 +1296,9 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
         guard colCount > 0 else { return 0 }
 
-        var allRows: [[PCodeTableGridView.CellLayout]] = []
         let hasHeader = !table.headers.isEmpty
-        if hasHeader {
-            allRows.append(buildRow(
-                table.headers,
-                alignments: table.alignments,
-                colCount: colCount,
-                isHeader: true,
-                typography: typography,
-                theme: theme))
-        }
-        for row in table.rows {
-            allRows.append(buildRow(
-                row,
-                alignments: table.alignments,
-                colCount: colCount,
-                isHeader: false,
-                typography: typography,
-                theme: theme))
-        }
-
-        var colWidths = Array(repeating: CGFloat(68), count: colCount)
-        for row in allRows {
-            for (c, cell) in row.enumerated() {
-                let measured = cell.attributed.boundingRect(
-                    with: CGSize(width: 320 - PCodeTableGridView.cellPadX * 2, height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]).width
-                let w = min(320, max(68, ceil(measured) + PCodeTableGridView.cellPadX * 2 + 4))
-                if w > colWidths[c] { colWidths[c] = w }
-            }
-        }
-
+        let allRows = Self.cellRows(table, colCount: colCount, typography: typography, theme: theme)
+        var colWidths = Self.naturalColumnWidths(allRows, colCount: colCount)
         let naturalTotal = colWidths.reduce(0, +)
         if naturalTotal < width && naturalTotal > 0 {
             let scale = width / naturalTotal
@@ -1355,6 +1338,51 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         return totalH
     }
 
+    /// Width the table takes before stretching to fill its row: each column fits its
+    /// widest cell, between 68pt and 320pt (longer cells wrap).
+    static func naturalWidth(
+        table: PCodeMarkdownTable,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> CGFloat {
+        let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
+        guard colCount > 0 else { return 0 }
+        let rows = cellRows(table, colCount: colCount, typography: typography, theme: theme)
+        return naturalColumnWidths(rows, colCount: colCount).reduce(0, +)
+    }
+
+    /// The header row (if any) and body rows, each padded to `colCount` cells.
+    private static func cellRows(
+        _ table: PCodeMarkdownTable,
+        colCount: Int,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> [[PCodeTableGridView.CellLayout]] {
+        let header = table.headers.isEmpty ? [] : [(table.headers, true)]
+        return (header + table.rows.map { ($0, false) }).map { cells, isHeader in
+            buildRow(
+                cells, alignments: table.alignments, colCount: colCount,
+                isHeader: isHeader, typography: typography, theme: theme)
+        }
+    }
+
+    private static func naturalColumnWidths(
+        _ rows: [[PCodeTableGridView.CellLayout]],
+        colCount: Int
+    ) -> [CGFloat] {
+        var colWidths = Array(repeating: CGFloat(68), count: colCount)
+        for row in rows {
+            for (c, cell) in row.enumerated() {
+                let measured = cell.attributed.boundingRect(
+                    with: CGSize(width: 320 - PCodeTableGridView.cellPadX * 2, height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading]).width
+                let w = min(320, max(68, ceil(measured) + PCodeTableGridView.cellPadX * 2 + 4))
+                if w > colWidths[c] { colWidths[c] = w }
+            }
+        }
+        return colWidths
+    }
+
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -1368,7 +1396,7 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         }
     }
 
-    private func buildRow(
+    private static func buildRow(
         _ cells: [PCodeMarkdownTableCell],
         alignments: [PCodeMarkdownTable.Alignment],
         colCount: Int,
