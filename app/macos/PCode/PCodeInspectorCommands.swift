@@ -43,7 +43,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 startedAt: startedAt,
                 elapsedSeconds: elapsedSeconds,
                 lastActivityAt: lastActivityAt,
-                sequence: sequence
+                sequence: sequence,
+                jobID: jobID
             )
         }
     }
@@ -183,6 +184,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let key: String
             if !callID.isEmpty {
                 key = callID
+            } else if isBackgroundJob, let matchedID = recordID(forFinishedJobIn: result) {
+                key = matchedID
             } else if isBackgroundJob,
                       let matchedID = matchingRunningBackgroundJobID(command: command, detail: detail)
             {
@@ -464,10 +467,25 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     }
 
     /// The record of the call that started a watched job (`job:j3`), if this store saw it.
+    /// Job ids restart with each host, so only a running record counts, the newest first.
     private func recordID(forWatchedJob callID: String) -> String? {
         guard callID.hasPrefix(Self.watchedJobPrefix) else { return nil }
-        let jobID = Self.registryJobID(for: callID)
-        return recordsByID.values.first { $0.jobID == jobID }?.id
+        return newestRecordID(forJob: Self.registryJobID(for: callID), runningOnly: true)
+    }
+
+    private func newestRecordID(forJob jobID: String, runningOnly: Bool) -> String? {
+        recordsByID.values
+            .filter { $0.jobID == jobID && (!runningOnly || $0.status == .running) }
+            .max { $0.sequence < $1.sequence }?
+            .id
+    }
+
+    /// The row a job's exit (`JobFinished`, which has no call id) belongs to: the call that
+    /// started that job, matched by job id even if a history replay already settled it.
+    private func recordID(forFinishedJobIn result: String?) -> String? {
+        guard let jobID = Self.lastJobMarker(in: result)?.id else { return nil }
+        return newestRecordID(forJob: jobID, runningOnly: true)
+            ?? newestRecordID(forJob: jobID, runningOnly: false)
     }
 
     nonisolated private static let jobMarker = try! NSRegularExpression(
@@ -476,12 +494,17 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     /// The job id when a command result's last `[jN · outcome · elapsed]` marker says the
     /// job is still running (the host's `job_status` reads the same marker).
     nonisolated static func runningJobID(in result: String?) -> String? {
+        guard let marker = lastJobMarker(in: result), marker.outcome == "running" else { return nil }
+        return marker.id
+    }
+
+    /// The job id and outcome (`running`, `stopped`, `exit 0`) of a result's last job marker.
+    nonisolated static func lastJobMarker(in result: String?) -> (id: String, outcome: String)? {
         guard let result, !result.isEmpty else { return nil }
         let ns = result as NSString
-        guard let last = jobMarker.matches(in: result, range: NSRange(location: 0, length: ns.length)).last,
-              ns.substring(with: last.range(at: 2)) == "running"
+        guard let last = jobMarker.matches(in: result, range: NSRange(location: 0, length: ns.length)).last
         else { return nil }
-        return ns.substring(with: last.range(at: 1))
+        return (ns.substring(with: last.range(at: 1)), ns.substring(with: last.range(at: 2)))
     }
 
     private static func detail(_ detail: String, referencesJobID jobID: String) -> Bool {
@@ -678,7 +701,7 @@ extension PCodeInspectorActivityView {
 
                     if item.isRunning && item.isBackgroundJob {
                         Button(role: .destructive) {
-                            actions.stopJob(PCodeInspectorCommandsStore.registryJobID(for: item.id))
+                            actions.stopJob(item.jobID ?? PCodeInspectorCommandsStore.registryJobID(for: item.id))
                         } label: {
                             Label("Kill", systemImage: "stop.circle.fill")
                                 .font(.system(size: 10.5, weight: .medium))

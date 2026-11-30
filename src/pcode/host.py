@@ -1030,9 +1030,11 @@ class SessionHost:
 
         history = self._read_settled_history()
         calls = [
-            [name, encode(list(args)), encode(kwargs)]
+            # A job's exit goes to terminals as `tool_result` and to observers as
+            # a `turn_event` (`HostView.tool_result`); catch-up does the same.
+            ["turn_event" if name == "tool_result" else name, encode(list(args)), encode(kwargs)]
             for name, args, kwargs in self.buffer
-            if name in TRANSCRIPT_OBSERVER_CALLS
+            if name in TRANSCRIPT_OBSERVER_CALLS or name == "tool_result"
         ]
         paced = load_preferences().get("paced_scrollback", "rows")
         welcome = {

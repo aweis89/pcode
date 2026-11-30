@@ -3217,6 +3217,7 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
             host.entry.unseen = True
             # Buffer a data call and a terminal-only call before the observer connects.
             host.emit("turn_event", (Message("buffered prose"),), {})
+            host.emit("tool_result", (JobFinished("shell", "sleep 1 → j7 · exit 0"),), {})
             host.emit("redraw", (), {})
 
             # Version mismatch returns an error cleanly.
@@ -3242,6 +3243,10 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
             methods = [c[0] for c in ready["calls"]]
             assert "turn_event" in methods
             assert "redraw" not in methods
+            # A job exit from this turn catches up as the `turn_event` live ones arrive as.
+            assert "tool_result" not in methods
+            kinds = [c[1][0]["$event"]["kind"] for c in ready["calls"] if c[0] == "turn_event"]
+            assert kinds == ["Message", "JobFinished"]
             assert host.entry.attached == 0
             assert host.entry.unseen is True
 
