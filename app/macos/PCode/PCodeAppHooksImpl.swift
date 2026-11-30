@@ -113,7 +113,11 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
             guard let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surface) else {
                 return false
             }
-            pane.openFileInInspector(path: target.path, line: target.startLine, endLine: target.endLine)
+            // The core calls this with the renderer mutex held (see `UntrustedURLAlert`):
+            // open on the next main-loop turn so the layout change can't reenter it.
+            DispatchQueue.main.async {
+                pane.openFileInInspector(path: target.path, line: target.startLine, endLine: target.endLine)
+            }
             return true
         }
     }
