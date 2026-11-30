@@ -544,7 +544,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Applies the trusted-sites rules to the page the tab shows now, before the agent reads or
     /// acts on it. Returns the blocked host, or nil to go ahead.
     private func checkCurrentPageTrust(_ tab: PCodeBrowserTab) async -> String? {
-        guard let url = URL(string: tab.currentURLString), url.scheme != nil else { return nil }
+        // WebKit's live URL: `currentURLString` is synced from delegate callbacks a beat later,
+        // and a stale empty value would skip the check right after a page loads.
+        guard !tab.isClosed, let url = tab.webView.url ?? URL(string: tab.currentURLString),
+              url.scheme != nil
+        else { return nil }
         let key = Self.trustKey(for: url)
         if agentPageApproved[tab.id] == key { return nil }
         guard let check = agentNavigationCheck(for: url, tabID: tab.id) else { return nil }
@@ -859,12 +863,16 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let frame: PCodeBrowserTab.EmbeddedLoginFrame?
         /// Host of the top document the frame is embedded in (the page's own host otherwise).
         var topHost: String = ""
+        /// The top document's URL, for comparing scheme and port as well as host.
+        var topURL: URL?
 
         var host: String { url.host?.lowercased() ?? "" }
-        /// An embedded frame from another site than the top page. Never filled without the
-        /// user confirming in the picker.
+        /// An embedded frame from another origin than the top page (scheme, host ignoring
+        /// `www.`, and port). Never filled without the user confirming in the picker.
         var isCrossSite: Bool {
-            frame != nil && !PCodeCredentialMatcher.isSameSite(host, topHost)
+            guard frame != nil else { return false }
+            guard let topURL else { return !PCodeCredentialMatcher.isSameSite(host, topHost) }
+            return !PCodeCredentialMatcher.isSameSite(frame: url, top: topURL)
         }
         /// Names the host in status text and the picker.
         var label: String {
@@ -986,7 +994,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard let frame = await tab.bestEmbeddedLoginFrame(isCurrent: isCurrent) else {
             return (nil, nil, "No sign-in fields found on this page.")
         }
-        let target = FillTarget(tabID: tab.id, url: frame.pageURL, origin: frame.origin, frame: frame, topHost: topHost)
+        let target = FillTarget(
+            tabID: tab.id, url: frame.pageURL, origin: frame.origin, frame: frame,
+            topHost: topHost, topURL: pageURL
+        )
         return (target, frame.shape, nil)
     }
 

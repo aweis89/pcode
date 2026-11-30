@@ -127,6 +127,16 @@ enum PCodeCredentialMatcher {
         return !frame.isEmpty && frame == strippingWWW(topHost)
     }
 
+    /// `isSameSite` on hosts, plus the same scheme and port: `https://example.com:8443` framed
+    /// in `https://example.com` is another origin, so it needs the user's confirmation too.
+    static func isSameSite(frame: URL, top: URL) -> Bool {
+        guard let frameHost = frame.host, let topHost = top.host,
+              frame.scheme?.lowercased() == top.scheme?.lowercased(),
+              effectivePort(frame) == effectivePort(top)
+        else { return false }
+        return isSameSite(frameHost, topHost)
+    }
+
     /// Lowercased host of a URL saved on a vault item (scheme optional).
     static func savedHost(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)

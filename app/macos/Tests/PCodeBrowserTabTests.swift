@@ -483,6 +483,12 @@ struct PCodeBrowserTabTests {
         // No public-suffix list: a subdomain frame counts as another site (asks, never fills silently).
         #expect(!PCodeCredentialMatcher.isSameSite("auth.example.com", "example.com"))
         #expect(!PCodeCredentialMatcher.isSameSite("", ""))
+        // Origins, not just hosts: another port or scheme is another site for fills.
+        let top = URL(string: "https://example.com/login")!
+        #expect(PCodeCredentialMatcher.isSameSite(frame: URL(string: "https://www.example.com")!, top: top))
+        #expect(PCodeCredentialMatcher.isSameSite(frame: URL(string: "https://example.com:443")!, top: top))
+        #expect(!PCodeCredentialMatcher.isSameSite(frame: URL(string: "https://example.com:8443")!, top: top))
+        #expect(!PCodeCredentialMatcher.isSameSite(frame: URL(string: "http://example.com")!, top: top))
     }
 
     @Test
