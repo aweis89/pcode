@@ -648,7 +648,7 @@ final class PCodeTranscriptEventReducer {
                 reveal: reveal)
 
         case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _):
-            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID) {
+            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 // A retried request can skip the `Thinking` marker; never leave a block pulsing.
                 settleActiveThinking(in: doc, reveal: reveal)
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
@@ -682,7 +682,7 @@ final class PCodeTranscriptEventReducer {
             flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
 
         case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode):
-            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID) {
+            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             }
             toolCounter += 1
@@ -819,7 +819,7 @@ final class PCodeTranscriptEventReducer {
             doc.upsertItem(item, reveal: reveal)
 
         case .editCompleted(let callID, let parentCallID, let path, let operation, let patch, let added, let removed, let truncated):
-            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID) {
+            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             }
             toolCounter += 1
@@ -1067,9 +1067,9 @@ final class PCodeTranscriptEventReducer {
     /// a row already shown (a background worker re-announcing its `delegate_task` as its
     /// activity changes, a call settling) change rows in place, and often land mid-word:
     /// cutting the stream there split one thought into a stub and a full copy.
-    private func appendsTopLevelRow(callID: String, parentCallID: String) -> Bool {
+    private func appendsTopLevelRow(callID: String, parentCallID: String, in doc: PCodeTranscriptDocumentView) -> Bool {
         guard parentCallID.isEmpty else { return false }
-        return callID.isEmpty || (toolCallsByID[callID] == nil && diffsByCallID[callID] == nil)
+        return callID.isEmpty || doc.indexOfRawItem(id: "call-\(callID)") == nil
     }
 
     private func finishActiveStreamIfNeeded(in doc: PCodeTranscriptDocumentView, reveal: Bool) {

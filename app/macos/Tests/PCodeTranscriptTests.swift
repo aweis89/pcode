@@ -1052,16 +1052,16 @@ struct PCodeTranscriptTests {
         doc.showThinking = true
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
-        func workerProgress() {
+        func workerProgress(_ child: String) {
             reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker · busy", command: "", purpose: ""), reveal: false)
-            reducer.apply(.toolStarted(callID: "w1:s1", parentCallID: "w1", name: "shell", detail: "ls", command: "ls", purpose: ""), reveal: false)
-            reducer.apply(.toolSummary(callID: "w1:s1", parentCallID: "w1", name: "shell", detail: "ls", command: "ls", failed: false, elapsedSeconds: 0.1, error: "", result: "", isBackgroundJob: false), reveal: false)
+            reducer.apply(.toolStarted(callID: child, parentCallID: "w1", name: "shell", detail: "ls", command: "ls", purpose: ""), reveal: false)
+            reducer.apply(.toolSummary(callID: child, parentCallID: "w1", name: "shell", detail: "ls", command: "ls", failed: false, elapsedSeconds: 0.1, error: "", result: "", isBackgroundJob: false), reveal: false)
         }
 
         reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: ""), reveal: false)
         reducer.apply(.thinkingDelta("I'm w"), reveal: false)
-        workerProgress()
+        workerProgress("w1:s1")
         reducer.apply(.thinkingDelta("ondering."), reveal: false)
         reducer.apply(.thinking(text: "I'm wondering.", elapsedSeconds: 1), reveal: false)
         let thoughts = doc.items.compactMap { item -> String? in
@@ -1070,8 +1070,12 @@ struct PCodeTranscriptTests {
         }
         #expect(thoughts == ["I'm wondering."])
 
-        reducer.apply(.textDelta("Waiting on the "), reveal: false)
-        workerProgress()
+        reducer.apply(.textDelta("Waiting on "), reveal: false)
+        // A fresh nested row lands inside the worker's window, not under the text.
+        workerProgress("w1:s2")
+        reducer.apply(.textDelta("the "), reveal: false)
+        // The worker finishing settles its existing row in place.
+        reducer.apply(.toolSummary(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", failed: false, elapsedSeconds: 3, error: "", result: "done", isBackgroundJob: false), reveal: false)
         reducer.apply(.textDelta("others now."), reveal: false)
         reducer.apply(.message(markdown: "Waiting on the others now."), reveal: false)
         let prose = doc.items.filter { $0.kind == .prose }
@@ -1079,6 +1083,25 @@ struct PCodeTranscriptTests {
         if let index = doc.items.firstIndex(where: { $0.kind == .prose }) {
             #expect(doc.plainTextForCopy(at: index) == "Waiting on the others now.")
         }
+        let rawIDs = doc.rawItems.map(\.id)
+        let worker = rawIDs.firstIndex(of: "call-w1") ?? -1
+        #expect(rawIDs.firstIndex(of: "call-w1:s1") == worker + 1)
+        #expect(rawIDs.firstIndex(of: "call-w1:s2") == worker + 2)
+        #expect(doc.rawItems.last?.kind == .prose)
+
+        // A genuinely new top-level call still ends the thought and the paragraph.
+        reducer.apply(.thinkingDelta("Next"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "a.py", command: "", purpose: ""), reveal: false)
+        let settled = doc.items.compactMap { item -> PCodeThinkingPayload? in
+            if case .thinking(let payload) = item.payload { return payload }
+            return nil
+        }
+        #expect(settled.last?.text == "Next" && settled.last?.isStreaming == false)
+        reducer.apply(.textDelta("Before. "), reveal: false)
+        reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "b.py", command: "", purpose: ""), reveal: false)
+        reducer.apply(.textDelta("After."), reveal: false)
+        reducer.apply(.message(markdown: "After."), reveal: false)
+        #expect(doc.items.filter { $0.kind == .prose }.count == 3)
     }
 
     @Test @MainActor func eventReducerHandlesUpsertsParentNestingDiffsAndThinking() {
