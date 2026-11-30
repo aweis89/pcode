@@ -8,6 +8,7 @@ from contextlib import aclosing, asynccontextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from pydantic_ai import (
@@ -36,7 +37,6 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.usage import RunUsage, UsageLimits
-from pydantic_ai.workspaces import LocalWorkspaceBackend
 from pydantic_ai_harness.file_system import FileSystem
 from pydantic_ai_harness.planning import InMemoryPlanStore, Planning
 from pydantic_ai_harness.shell import Shell
@@ -977,16 +977,20 @@ class AgentRuntime:
         return _local_workspace(self.agent) or Path.cwd()
 
     @staticmethod
-    def _run_workspace(agent) -> LocalWorkspaceBackend | None:
-        """The run's workspace, named explicitly rather than taken from history.
+    def _run_workspace(agent) -> Literal["new"] | None:
+        """Ask the agent's own `LocalWorkspace` capability for a fresh workspace.
 
         Pydantic AI records each run's workspace on its responses and, left to
         choose, refuses history recorded in another directory. pcode continues
         sessions elsewhere on purpose (a removed worktree's session moves to the
         mainline, `-C DIR --continue`), and the history stays byte-identical.
+
+        Passing `'new'` (rather than an explicit bare `LocalWorkspaceBackend`)
+        still ignores the historical ref while letting `LocalWorkspace` wrap
+        the backend with its configured `authority` (e.g. `'none'` in untrusted
+        folders) and `path_authority`.
         """
-        directory = _local_workspace(agent)
-        return None if directory is None else LocalWorkspaceBackend(directory)
+        return "new" if _local_workspace(agent) is not None else None
 
     async def record_shell(self, run: ShellRun) -> str | ToolReturn:
         """Queue a finished `!command` as a shell tool exchange for the next request.

@@ -76,6 +76,7 @@ def make_app(width=80, workspace=None):
                 "/theme-preview",
                 "/redraw",
                 "/sandbox",
+                "/trust",
                 "/usage",
             ],
         ),

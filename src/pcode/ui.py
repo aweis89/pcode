@@ -425,6 +425,7 @@ class Palette:
                 "bottom-toolbar.context": self.muted,
                 "bottom-toolbar.context-value": self.accent,
                 "bottom-toolbar.activity": f"{self.task_heading} bold",
+                "bottom-toolbar.untrusted": "nodim ansiyellow bold",
                 "bottom-toolbar.cache": self.muted,
                 "completion-menu": f"bg:{menu.surface} {menu.foreground}",
                 "completion-menu.completion": f"bg:{menu.surface} {menu.foreground}",

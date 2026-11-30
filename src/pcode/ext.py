@@ -84,10 +84,11 @@ def user_extension_dir() -> Path:
 def extension_dirs(workspace: Path) -> list[tuple[Path, str]]:
     """Resolve the searched directories with their scope, first match winning."""
     from pcode.project_trust import is_trusted
+    from pcode.trust import is_folder_trusted
 
     preferences = load_preferences()
     directories: list[tuple[Path, str]] = []
-    if is_trusted(workspace):
+    if is_trusted(workspace) and is_folder_trusted(workspace):
         directories.append((workspace / PROJECT_DIR, "project"))
     directories.append((user_extension_dir(), "user"))
     configured = preferences.get("extension_dirs", SETTINGS["extension_dirs"].default) or ""
