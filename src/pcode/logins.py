@@ -81,7 +81,7 @@ class Logins:
         from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
         from pcode.claude_sdk.login import claude_login
         from pcode.models import claude_sdk_installed
-        from pcode.profiles import active_profile_name
+        from pcode.profiles import active_profile_name, ensure_private_dir
 
         if not claude_sdk_installed():
             self.view.error(MISSING_SDK)
@@ -90,7 +90,7 @@ class Logins:
         profile_tag = f" (profile: {profile_name})" if profile_name else ""
         cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
         if cfg_dir:
-            Path(cfg_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+            ensure_private_dir(Path(cfg_dir))
         try:
             self.view.note(
                 f"Signing in to Claude Code{profile_tag} with `claude auth login`. "
@@ -157,13 +157,17 @@ class Logins:
         from pcode.antigravity import AntigravityModel
         from pcode.antigravity_login import antigravity_login
         from pcode.auth import LoginError
-        from pcode.profiles import ANTIGRAVITY_APP_DATA_DIR_ENV, active_profile_name
+        from pcode.profiles import (
+            ANTIGRAVITY_APP_DATA_DIR_ENV,
+            active_profile_name,
+            ensure_private_dir,
+        )
 
         profile_name = active_profile_name()
         profile_tag = f" (profile: {profile_name})" if profile_name else ""
         app_dir = os.environ.get(ANTIGRAVITY_APP_DATA_DIR_ENV, "").strip()
         if app_dir:
-            Path(app_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+            ensure_private_dir(Path(app_dir))
 
         seen_url = ""
 

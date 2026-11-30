@@ -148,7 +148,9 @@ enum PCodeWorkspaceMode {
         "TERM_PROGRAM_VERSION", "COLORTERM", "TERM_SESSION_ID",
         "TERMINFO", "XDG_DATA_DIRS", "MANPATH", "VTE_VERSION", "LANGUAGE",
         "PCODE_DOCK", "PCODE_EDITOR_ONLY", "PCODE_NATIVE_TRANSCRIPT", "PCODE_HUSH_LOGIN",
-        "PCODE_HOST_ID",
+        "PCODE_HOST_ID", "PCODE_PROFILE_ID", "PCODE_PROFILE_NAME",
+        "CLAUDE_CONFIG_DIR", "PCODE_CODEX_CREDENTIALS_FILE", "CODEX_HOME",
+        "PCODE_ANTIGRAVITY_APP_DATA_DIR",
     ]
 
     private static let envSentinel = "__PCODE_ENV_START__"
@@ -3992,8 +3994,11 @@ final class PCodeWorkspace: ObservableObject {
         var config = Ghostty.SurfaceConfiguration()
         let launch = PCodeWorkspaceMode.launchConfig(args, directory: resolvedDir)
         config.command = launch.command
-        for (key, value) in launch.env {
+        for (key, value) in launch.env where !PCodeProfileStore.credentialEnvKeys.contains(key) {
             config.environmentVariables[key] = value
+        }
+        for key in PCodeProfileStore.credentialEnvKeys {
+            config.environmentVariables.removeValue(forKey: key)
         }
         for (key, value) in PCodeProfileStore.resolvedEnvironment(forProject: resolvedProject) {
             config.environmentVariables[key] = value
@@ -6538,7 +6543,7 @@ private struct PCodeActivePaneUsageCard: View {
         PCodeUsageCard(
             usageStore: workspace.usageStore,
             activeModel: pane.modelName,
-            directory: pane.directory,
+            directory: pane.projectPath,
             maxBodyHeight: maxBodyHeight,
             dismiss: { workspace.usagePopoverShown = false })
     }
@@ -6787,20 +6792,20 @@ private struct PCodeActiveSessionTitleContent: View {
             syncWindowTitle()
             wasRunning = pane.activity == .running
             usageClock = Date()
-            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
         }
         .onChange(of: title) { _ in syncWindowTitle() }
         .onChange(of: projectName) { _ in syncWindowTitle() }
         .onChange(of: pane.modelName) { model in
             usageClock = Date()
-            usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: model, directory: pane.projectPath)
         }
         .onChange(of: pane.activity) { activity in
             if wasRunning, activity != .running {
                 usageClock = Date()
                 usageStore.refreshRecentIfNeeded(
                     activeModel: pane.modelName,
-                    directory: pane.directory,
+                    directory: pane.projectPath,
                     afterTurn: true)
             }
             wasRunning = activity == .running
@@ -6808,7 +6813,7 @@ private struct PCodeActiveSessionTitleContent: View {
         .onChange(of: controlActiveState) { state in
             if state != .inactive {
                 usageClock = Date()
-                usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
+                usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
             }
         }
         .onReceive(usageStore.$usageByProvider) { _ in
@@ -6817,7 +6822,7 @@ private struct PCodeActiveSessionTitleContent: View {
         .onReceive(Self.usageRefreshTimer) { _ in
             guard workspace.windowVisible() else { return }
             usageClock = Date()
-            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.directory)
+            usageStore.refreshRecentIfNeeded(activeModel: pane.modelName, directory: pane.projectPath)
         }
     }
 

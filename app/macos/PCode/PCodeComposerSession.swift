@@ -449,13 +449,13 @@ final class PCodeComposerSession: ObservableObject {
         onSessionReported?(resumeSessionID, hostID)
         let args = Self.spawnArguments(resume: resumeSessionID, trust: trust)
         let directory = self.directory
-        let profileEnv = PCodeProfileStore.resolvedEnvironment(forProject: directory)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
             // Panes made right after launch take the direct command, not a login shell each.
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
             let launch = PCodeWorkspaceMode.launchConfig(args, directory: directory)
-            var mergedEnv = launch.env
+            var mergedEnv = launch.env.filter { !PCodeProfileStore.credentialEnvKeys.contains($0.key) }
+            let profileEnv = PCodeProfileStore.resolvedEnvironment(forProject: directory)
             mergedEnv.merge(profileEnv) { _, new in new }
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {

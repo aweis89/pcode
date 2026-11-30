@@ -672,7 +672,7 @@ def usage_summary(provider: str) -> dict:
 
 def print_usage_json(argv: list[str]) -> int:
     """Fast-path CLI entry for `pcode --usage-json <provider> [--profile <id>]`."""
-    from pcode.profiles import _parse_profile_flag, apply_profile_env
+    from pcode.profiles import ProfileNotFoundError, _parse_profile_flag, apply_profile_env
 
     profile_id, rest = _parse_profile_flag(argv)
     provider = rest[0].strip() if len(rest) == 1 else ""
@@ -682,7 +682,11 @@ def print_usage_json(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 2
-    apply_profile_env(profile_id=profile_id)
+    try:
+        apply_profile_env(profile_id=profile_id, strict=profile_id is not None)
+    except ProfileNotFoundError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     try:
         payload = usage_summary(provider)
     except UsageUnavailable as error:

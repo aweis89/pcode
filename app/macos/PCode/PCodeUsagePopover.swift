@@ -211,6 +211,7 @@ struct PCodeUsageCard: View {
 /// Native view displaying plan usage across all subscription providers.
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     let activeModel: String
     let directory: String
     var maxBodyHeight: CGFloat? = nil
@@ -272,7 +273,7 @@ struct PCodeUsagePopoverView: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
 
-            let profile = PCodeProfileStore.shared.profile(forProject: directory)
+            let profile = profileStore.profile(forProject: directory)
             if !profile.isDefault {
                 Text(profile.name)
                     .font(.system(size: 10, weight: .medium))

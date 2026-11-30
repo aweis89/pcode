@@ -155,3 +155,25 @@ def test_profile_auth_cli_status(tmp_path: Path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["profile_id"] == profiles.DEFAULT_PROFILE_ID
     assert payload["providers"]["openai-codex"]["signed_in"] is True
+
+    # Explicit unknown --profile fails rather than falling back to Default.
+    bad_code = profiles.run_profile_auth_cli(
+        ["logout", "claude", "--profile", "99999999-9999-9999-9999-999999999999"]
+    )
+    assert bad_code == 2
+
+
+def test_apply_profile_env_scrubs_leaked_profile_dir_even_with_default_id(
+    tmp_path: Path, monkeypatch
+):
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(cfg_dir))
+    personal_dir = tmp_path / "personal"
+    personal_dir.mkdir()
+    leaked_claude = str(cfg_dir / "profiles" / "11111111-1111-1111-1111-111111111111" / "claude")
+    env = {
+        "PCODE_PROFILE_ID": profiles.DEFAULT_PROFILE_ID,
+        "CLAUDE_CONFIG_DIR": leaked_claude,
+    }
+    profiles.apply_profile_env(personal_dir, config=profiles.ProfilesConfig(), env=env)
+    assert "CLAUDE_CONFIG_DIR" not in env

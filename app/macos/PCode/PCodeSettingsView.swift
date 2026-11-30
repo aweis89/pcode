@@ -33,6 +33,7 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
         if let tab {
             UserDefaults.standard.set(tab, forKey: "PCodeSettingsTab")
         }
+        PCodeProfileStore.shared.reload()
         guard let window else { return }
         if !window.isVisible {
             window.center()
@@ -384,6 +385,8 @@ private struct PCodeProfilesSettingsPane: View {
         .onChange(of: selectedID) { newID in
             if let profile = store.profile(id: newID) {
                 nameDraft = profile.name
+                antigravityCodeDraft = ""
+                store.clearSignInError()
                 store.refreshAuthStatus(for: profile.id)
             }
         }
@@ -499,12 +502,12 @@ private struct PCodeProfilesSettingsPane: View {
                     TextField("Profile name", text: $nameDraft)
                         .textFieldStyle(.roundedBorder)
                         .onSubmit { commitName() }
-                        .onChange(of: nameDraft) { newValue in
-                            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty, trimmed != selectedProfile.name {
-                                store.renameProfile(selectedProfile.id, to: trimmed)
-                            }
-                        }
+                    if nameDraft.trimmingCharacters(in: .whitespacesAndNewlines) != selectedProfile.name,
+                       !nameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    {
+                        Button("Save") { commitName() }
+                            .controlSize(.small)
+                    }
                 }
 
                 Divider()
@@ -614,7 +617,7 @@ private struct PCodeProfilesSettingsPane: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
-                    } else if let err = store.signInError {
+                    } else if let err = store.signInError, store.signInErrorProfileID == selectedProfile.id {
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(.red)
@@ -676,11 +679,12 @@ private struct PCodeProfilesSettingsPane: View {
                 ProgressView()
                     .controlSize(.small)
                 Button("Cancel") {
+                    antigravityCodeDraft = ""
                     store.cancelSignIn()
                 }
                 .controlSize(.small)
             } else {
-                if status?.signedIn == true {
+                if status?.canSignOut == true {
                     Button("Sign Out") {
                         store.signOut(provider: providerID, profileID: selectedProfile.id)
                     }

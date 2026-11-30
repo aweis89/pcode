@@ -102,7 +102,11 @@ struct PCodeProfilesConfig: Codable, Equatable, Sendable {
     mutating func normalize() {
         var seen: Set<UUID> = []
         var cleaned: [PCodeProfile] = []
-        for profile in profiles where seen.insert(profile.id).inserted {
+        for var profile in profiles where seen.insert(profile.id).inserted {
+            var seenDirs: Set<String> = []
+            profile.directories = profile.directories.filter { dir in
+                seenDirs.insert(Self.normalizedPath(dir)).inserted
+            }
             cleaned.append(profile)
         }
         if let index = cleaned.firstIndex(where: \.isDefault) {
@@ -208,6 +212,7 @@ struct PCodeProfilesConfig: Codable, Equatable, Sendable {
 struct PCodeProviderAuthStatus: Equatable, Sendable {
     let signedIn: Bool
     let detail: String
+    let canSignOut: Bool
 }
 
 /// App-wide observable unified profile store, backed by `<config_dir>/profiles.json`.
@@ -237,6 +242,7 @@ final class PCodeProfileStore: ObservableObject {
     @Published private(set) var activeSignIn: (profileID: UUID, provider: String)?
     @Published private(set) var signInMessage: String?
     @Published private(set) var signInError: String?
+    @Published private(set) var signInErrorProfileID: UUID?
     @Published var pendingAntigravityCode = false
 
     var profiles: [PCodeProfile] { config.profiles }
@@ -244,6 +250,7 @@ final class PCodeProfileStore: ObservableObject {
     private let fileURL: URL?
     private let configDirURL: URL
     private let onDelete: @MainActor (UUID) -> Void
+    private var signInGeneration = 0
     private var signInProcess: Process?
     private var signInStdinPipe: Pipe?
 
@@ -256,8 +263,9 @@ final class PCodeProfileStore: ObservableObject {
         self.configDirURL = configDirURL
         self.onDelete = onDelete ?? { id in
             PCodeProfileStore.removeProfileCredentials(id, configDirURL: configDirURL)
+            PCodeBrowserSettingsStore.removeProfileData(id)
         }
-        self.config = fileURL.map(Self.load(from:)) ?? PCodeProfilesConfig()
+        self.config = fileURL.flatMap(Self.loadIfReadable(from:)) ?? PCodeProfilesConfig()
     }
 
     nonisolated static func defaultConfigDirURL(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
@@ -276,14 +284,23 @@ final class PCodeProfileStore: ObservableObject {
         defaultConfigDirURL().appendingPathComponent("profiles.json")
     }
 
+    nonisolated static func loadIfReadable(from url: URL) -> PCodeProfilesConfig? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(PCodeProfilesConfig.self, from: data)
+    }
+
     nonisolated static func load(from url: URL) -> PCodeProfilesConfig {
-        guard let data = try? Data(contentsOf: url) else { return PCodeProfilesConfig() }
-        return (try? JSONDecoder().decode(PCodeProfilesConfig.self, from: data)) ?? PCodeProfilesConfig()
+        loadIfReadable(from: url) ?? PCodeProfilesConfig()
     }
 
     func reload() {
         guard let fileURL else { return }
-        let loaded = Self.load(from: fileURL)
+        if !FileManager.default.fileExists(atPath: fileURL.path) {
+            let empty = PCodeProfilesConfig()
+            if config != empty { config = empty }
+            return
+        }
+        guard let loaded = Self.loadIfReadable(from: fileURL) else { return }
         if loaded != config {
             config = loaded
         }
@@ -306,6 +323,7 @@ final class PCodeProfileStore: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(value) else { return }
         try? data.write(to: fileURL, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     }
 
     // MARK: - CRUD
@@ -349,6 +367,12 @@ final class PCodeProfileStore: ObservableObject {
 
     func deleteProfile(_ id: UUID) {
         guard id != PCodeProfile.defaultID, config.profile(id: id) != nil else { return }
+        if activeSignIn?.profileID == id {
+            cancelSignIn()
+        }
+        if signInErrorProfileID == id {
+            clearSignInError()
+        }
         NotificationCenter.default.post(
             name: Self.profileWillBeDeletedNotification, object: self, userInfo: ["profileID": id])
         update { cfg in
@@ -462,6 +486,11 @@ final class PCodeProfileStore: ObservableObject {
 
     // MARK: - Provider auth status & sign-in / sign-out
 
+    func clearSignInError() {
+        signInError = nil
+        signInErrorProfileID = nil
+    }
+
     func refreshAuthStatus(for profileID: UUID) {
         guard !loadingStatusProfiles.contains(profileID) else { return }
         loadingStatusProfiles.insert(profileID)
@@ -472,12 +501,12 @@ final class PCodeProfileStore: ObservableObject {
                 ["--profile-auth", "status", "--profile", idString],
                 directory: NSHomeDirectory()
             )
-            let output = Self.runSubprocess(command: launch.command, env: launch.env)
+            let output = Self.runSubprocess(command: launch.command, env: launch.env, timeout: 20)
             let parsed = Self.parseAuthStatusJSON(output.stdout)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.loadingStatusProfiles.remove(profileID)
-                if let parsed {
+                if let parsed, self.profile(id: profileID) != nil {
                     self.authStatusByProfile[profileID] = parsed
                 }
             }
@@ -486,9 +515,11 @@ final class PCodeProfileStore: ObservableObject {
 
     func signIn(provider: String, profileID: UUID) {
         cancelSignIn()
+        signInGeneration += 1
+        let generation = signInGeneration
         activeSignIn = (profileID, provider)
         signInMessage = "Opening browser sign-in…"
-        signInError = nil
+        clearSignInError()
         pendingAntigravityCode = false
 
         let idString = profileID.uuidString
@@ -500,8 +531,10 @@ final class PCodeProfileStore: ObservableObject {
             )
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
-            process.arguments = ["-c", launch.command]
-            var env = ProcessInfo.processInfo.environment
+            process.arguments = ["-c", "exec \(launch.command)"]
+            var env = ProcessInfo.processInfo.environment.filter { key, _ in
+                !Self.credentialEnvKeys.contains(key)
+            }
             env.merge(launch.env) { _, new in new }
             process.environment = env
 
@@ -512,68 +545,110 @@ final class PCodeProfileStore: ObservableObject {
             process.standardError = stderrPipe
             process.standardInput = stdinPipe
 
-            DispatchQueue.main.async {
-                self?.signInProcess = process
-                self?.signInStdinPipe = stdinPipe
+            let shouldLaunch: Bool = DispatchQueue.main.sync {
+                guard let self, self.signInGeneration == generation else { return false }
+                self.signInProcess = process
+                self.signInStdinPipe = stdinPipe
+                return true
             }
+            guard shouldLaunch else { return }
+
+            let ioLock = NSLock()
+            var stdoutBuffer = Data()
+            var errData = Data()
 
             stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
-                guard !data.isEmpty, let chunk = String(data: data, encoding: .utf8) else { return }
-                for rawLine in chunk.components(separatedBy: .newlines) {
-                    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !line.isEmpty else { continue }
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    return
+                }
+                var completedLines: [String] = []
+                ioLock.lock()
+                stdoutBuffer.append(data)
+                while let newlineIndex = stdoutBuffer.firstIndex(of: 0x0A) {
+                    let lineData = stdoutBuffer[stdoutBuffer.startIndex..<newlineIndex]
+                    stdoutBuffer.removeSubrange(stdoutBuffer.startIndex...newlineIndex)
+                    if let line = String(data: lineData, encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines),
+                       !line.isEmpty
+                    {
+                        completedLines.append(line)
+                    }
+                }
+                ioLock.unlock()
+
+                if !completedLines.isEmpty {
                     DispatchQueue.main.async {
-                        if line == "PCODE_NEEDS_CODE" {
-                            self?.pendingAntigravityCode = true
-                            self?.signInMessage = "Paste the authorization code from your browser."
-                        } else {
-                            self?.signInMessage = line
+                        guard let self, self.signInGeneration == generation else { return }
+                        for line in completedLines {
+                            if line == "PCODE_NEEDS_CODE" {
+                                self.pendingAntigravityCode = true
+                                self.signInMessage = "Paste the authorization code from your browser."
+                            } else {
+                                self.signInMessage = line
+                            }
                         }
                     }
                 }
             }
 
-            var errData = Data()
             stderrPipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
-                if !data.isEmpty { errData.append(data) }
+                if data.isEmpty {
+                    handle.readabilityHandler = nil
+                    return
+                }
+                ioLock.lock()
+                errData.append(data)
+                ioLock.unlock()
             }
 
             do {
                 try process.run()
                 process.waitUntilExit()
             } catch {
+                stdoutPipe.fileHandleForReading.readabilityHandler = nil
+                stderrPipe.fileHandleForReading.readabilityHandler = nil
                 DispatchQueue.main.async {
-                    self?.activeSignIn = nil
-                    self?.signInProcess = nil
-                    self?.signInStdinPipe = nil
-                    self?.pendingAntigravityCode = false
-                    self?.signInError = "Could not start sign-in."
+                    guard let self, self.signInGeneration == generation else { return }
+                    self.activeSignIn = nil
+                    self.signInProcess = nil
+                    self.signInStdinPipe = nil
+                    self.pendingAntigravityCode = false
+                    self.signInError = "Could not start sign-in."
+                    self.signInErrorProfileID = profileID
                 }
                 return
             }
 
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
-            let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let trailingErr = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+            ioLock.lock()
+            errData.append(trailingErr)
+            let errText = String(data: errData, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            ioLock.unlock()
             let status = process.terminationStatus
 
             DispatchQueue.main.async {
                 guard let self else { return }
-                let wasActive = self.activeSignIn?.profileID == profileID && self.activeSignIn?.provider == provider
-                if wasActive {
+                if self.signInGeneration == generation {
                     self.activeSignIn = nil
                     self.signInProcess = nil
                     self.signInStdinPipe = nil
                     self.pendingAntigravityCode = false
                     if status != 0 {
                         self.signInError = errText.isEmpty ? "Sign-in did not complete." : errText
+                        self.signInErrorProfileID = profileID
                     } else {
                         self.signInMessage = nil
                     }
                 }
-                self.refreshAuthStatus(for: profileID)
+                if self.profile(id: profileID) != nil {
+                    self.refreshAuthStatus(for: profileID)
+                }
             }
         }
     }
@@ -590,6 +665,7 @@ final class PCodeProfileStore: ObservableObject {
     }
 
     func cancelSignIn() {
+        signInGeneration += 1
         if let process = signInProcess, process.isRunning {
             process.terminate()
         }
@@ -601,6 +677,9 @@ final class PCodeProfileStore: ObservableObject {
     }
 
     func signOut(provider: String, profileID: UUID) {
+        if signInErrorProfileID == profileID {
+            clearSignInError()
+        }
         let idString = profileID.uuidString
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
@@ -608,18 +687,25 @@ final class PCodeProfileStore: ObservableObject {
                 ["--profile-auth", "logout", provider, "--profile", idString],
                 directory: NSHomeDirectory()
             )
-            _ = Self.runSubprocess(command: launch.command, env: launch.env)
+            _ = Self.runSubprocess(command: launch.command, env: launch.env, timeout: 20)
             DispatchQueue.main.async {
-                self?.refreshAuthStatus(for: profileID)
+                guard let self, self.profile(id: profileID) != nil else { return }
+                self.refreshAuthStatus(for: profileID)
             }
         }
     }
 
-    private static func runSubprocess(command: String, env: [String: String]) -> (stdout: String, stderr: String, status: Int32) {
+    private static func runSubprocess(
+        command: String,
+        env: [String: String],
+        timeout: TimeInterval = 20
+    ) -> (stdout: String, stderr: String, status: Int32) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", command]
-        var merged = ProcessInfo.processInfo.environment
+        process.arguments = ["-c", "exec \(command)"]
+        var merged = ProcessInfo.processInfo.environment.filter { key, _ in
+            !Self.credentialEnvKeys.contains(key)
+        }
         merged.merge(env) { _, new in new }
         process.environment = merged
         let outPipe = Pipe()
@@ -632,9 +718,30 @@ final class PCodeProfileStore: ObservableObject {
         } catch {
             return ("", "", -1)
         }
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+
+        let killer = DispatchWorkItem {
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: killer)
+        defer { killer.cancel() }
+
+        let group = DispatchGroup()
+        var outData = Data()
+        var errData = Data()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
         process.waitUntilExit()
+        group.wait()
         return (
             String(data: outData, encoding: .utf8) ?? "",
             String(data: errData, encoding: .utf8) ?? "",
@@ -653,7 +760,8 @@ final class PCodeProfileStore: ObservableObject {
             for (key, value) in providers {
                 let signedIn = value["signed_in"] as? Bool ?? false
                 let detail = value["detail"] as? String ?? (signedIn ? "Signed in" : "Not signed in")
-                result[key] = PCodeProviderAuthStatus(signedIn: signedIn, detail: detail)
+                let canSignOut = value["can_sign_out"] as? Bool ?? signedIn
+                result[key] = PCodeProviderAuthStatus(signedIn: signedIn, detail: detail, canSignOut: canSignOut)
             }
             return result
         }

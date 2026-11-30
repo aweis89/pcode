@@ -121,6 +121,14 @@ class ProfilesConfig:
                 continue
             seen.add(pid)
             profile.id = pid
+            deduped_dirs: list[str] = []
+            seen_dirs: set[Path] = set()
+            for raw_dir in profile.directories:
+                norm = _norm_path(raw_dir)
+                if norm not in seen_dirs:
+                    seen_dirs.add(norm)
+                    deduped_dirs.append(raw_dir)
+            profile.directories = deduped_dirs
             cleaned.append(profile)
         default_idx = next((i for i, p in enumerate(cleaned) if p.is_default), None)
         if default_idx is not None:
@@ -287,6 +295,34 @@ def profile_dir(profile_id: str) -> Path:
     return config_dir() / "profiles" / profile_id.strip().lower()
 
 
+def ensure_private_dir(path: Path) -> None:
+    """Create `path` and any missing parents under `<config_dir>/profiles` with 0o700."""
+    profiles_root = config_dir() / "profiles"
+    if _is_within(path, profiles_root):
+        profiles_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(profiles_root, 0o700)
+        rel_parts = path.relative_to(profiles_root).parts
+        cursor = profiles_root
+        for part in rel_parts:
+            cursor = cursor / part
+            cursor.mkdir(exist_ok=True, mode=0o700)
+            os.chmod(cursor, 0o700)
+    else:
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(path, 0o700)
+
+
+def _points_into_profiles_dir(raw_value: str) -> bool:
+    if not raw_value.strip():
+        return False
+    profiles_root = _norm_path(config_dir() / "profiles")
+    return _is_within(_norm_path(raw_value), profiles_root)
+
+
+class ProfileNotFoundError(ValueError):
+    """Raised when an explicitly requested profile ID does not exist."""
+
+
 def profile_env(profile: Profile) -> dict[str, str]:
     """Environment variables that scope provider logins to `profile`."""
     env = {
@@ -306,32 +342,36 @@ def apply_profile_env(
     workspace: Path | str | None = None,
     *,
     profile_id: str | None = None,
+    strict: bool = False,
     config: ProfilesConfig | None = None,
     env: MutableMapping[str, str] | None = None,
 ) -> ResolvedProfile:
     """Resolve and apply profile environment variables to `env` (default `os.environ`).
 
     Scrubs inherited credential env vars when switching from a non-default
-    parent profile back to Default, so a child session never leaks another
-    profile's login.
+    parent profile back to Default, or whenever a credential env var still
+    points into `<config_dir>/profiles/`, so a child session never leaks
+    another profile's login.
     """
     target_env = os.environ if env is None else env
     cfg = load_profiles() if config is None else config
 
     if profile_id is not None:
         found = cfg.profile(profile_id)
-        resolved = (
-            ResolvedProfile(profile=found, source="explicit")
-            if found is not None
-            else ResolvedProfile(profile=cfg.default, source="default")
-        )
+        if found is None:
+            if strict:
+                raise ProfileNotFoundError(f"Unknown profile: {profile_id}")
+            resolved = ResolvedProfile(profile=cfg.default, source="default")
+        else:
+            resolved = ResolvedProfile(profile=found, source="explicit")
     else:
         resolved = resolve_profile(workspace, config=cfg)
 
     previous_id = target_env.get(PROFILE_ID_ENV, "").strip().upper()
     if resolved.profile.is_default:
-        if previous_id and previous_id != DEFAULT_PROFILE_ID:
-            for key in CREDENTIAL_ENV_VARS:
+        from_non_default = bool(previous_id and previous_id != DEFAULT_PROFILE_ID)
+        for key in CREDENTIAL_ENV_VARS:
+            if from_non_default or _points_into_profiles_dir(target_env.get(key, "")):
                 target_env.pop(key, None)
         target_env[PROFILE_ID_ENV] = resolved.profile.id
         target_env[PROFILE_NAME_ENV] = resolved.profile.name
@@ -368,51 +408,57 @@ def _claude_status() -> dict:
     from pcode.models import claude_sdk_installed
 
     if not claude_sdk_installed():
-        return {"signed_in": False, "detail": "Claude CLI not installed"}
+        return {"signed_in": False, "detail": "Claude CLI not installed", "can_sign_out": False}
     executable = cli_path()
     if executable is None:
-        return {"signed_in": False, "detail": "Claude CLI not found"}
+        return {"signed_in": False, "detail": "Claude CLI not found", "can_sign_out": False}
     env = {**os.environ, **LOGIN_ENV}
     status = auth_status(executable, env)
     if status.get("loggedIn") is True:
         plan = status.get("subscriptionType")
         detail = f"{plan} plan" if plan else "Signed in"
-        return {"signed_in": True, "detail": detail}
-    return {"signed_in": False, "detail": "Not signed in"}
+        return {"signed_in": True, "detail": detail, "can_sign_out": True}
+    return {"signed_in": False, "detail": "Not signed in", "can_sign_out": False}
 
 
 def _codex_status(is_default: bool) -> dict:
     from pcode.codex_login import credentials_path, have_credentials
 
     if have_credentials(credentials_path()):
-        return {"signed_in": True, "detail": "Signed in"}
+        return {"signed_in": True, "detail": "Signed in", "can_sign_out": True}
     if is_default:
         codex_home = Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
         if (codex_home / "auth.json").is_file():
-            return {"signed_in": True, "detail": "Signed in (CLI)"}
-    return {"signed_in": False, "detail": "Not signed in"}
+            return {"signed_in": True, "detail": "Signed in (CLI)", "can_sign_out": False}
+    return {"signed_in": False, "detail": "Not signed in", "can_sign_out": False}
 
 
 def _antigravity_status(is_default: bool) -> dict:
     from pcode.antigravity import COMMAND
 
     if shutil.which(COMMAND) is None:
-        return {"signed_in": False, "detail": "Antigravity CLI not installed"}
+        return {
+            "signed_in": False,
+            "detail": "Antigravity CLI not installed",
+            "can_sign_out": False,
+        }
     if not is_default:
         app_dir = os.environ.get(ANTIGRAVITY_APP_DATA_DIR_ENV, "").strip()
         if not app_dir:
-            return {"signed_in": False, "detail": "Not signed in"}
+            return {"signed_in": False, "detail": "Not signed in", "can_sign_out": False}
         path = Path(app_dir)
         has_files = path.is_dir() and any(path.iterdir())
         return {
             "signed_in": has_files,
             "detail": "Signed in" if has_files else "Not signed in",
+            "can_sign_out": has_files,
         }
     default_dir = Path.home() / ".gemini" / "antigravity-cli"
     has_files = default_dir.is_dir() and any(default_dir.iterdir())
     return {
         "signed_in": has_files,
         "detail": "Signed in" if has_files else "Not signed in",
+        "can_sign_out": False,
     }
 
 
@@ -451,13 +497,17 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
 
     try:
         if provider == "claude":
-            from pcode.claude_sdk import LOGIN_ENV, cli_path
+            from pcode.claude_sdk import LOGIN_ENV, MISSING_SDK, cli_path
             from pcode.claude_sdk.login import claude_login
+            from pcode.models import claude_sdk_installed
 
+            if not claude_sdk_installed():
+                print(MISSING_SDK, file=sys.stderr, flush=True)
+                return 1
             if not is_default:
                 cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
                 if cfg_dir:
-                    Path(cfg_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+                    ensure_private_dir(Path(cfg_dir))
             status = await claude_login(notify, cli_path(), extra_env=LOGIN_ENV)
             plan = status.get("subscriptionType")
             message = (
@@ -468,6 +518,8 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
         if provider == "openai-codex":
             from pcode.codex_login import login as codex_login
 
+            if not is_default:
+                ensure_private_dir(profile_dir(os.environ.get(PROFILE_ID_ENV, "")))
             await codex_login(notify=notify)
             notify("Signed in to OpenAI Codex.")
             return 0
@@ -477,7 +529,7 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
             if not is_default:
                 app_dir = os.environ.get(ANTIGRAVITY_APP_DATA_DIR_ENV, "").strip()
                 if app_dir:
-                    Path(app_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
+                    ensure_private_dir(Path(app_dir))
 
             async def read_code() -> str | None:
                 notify("PCODE_NEEDS_CODE")
@@ -500,17 +552,20 @@ async def _run_profile_login(provider: str, is_default: bool) -> int:
 
 def _run_profile_logout(provider: str, is_default: bool) -> int:
     if provider == "claude":
-        from pcode.claude_sdk import LOGIN_ENV, cli_path
+        from pcode.models import claude_sdk_installed
 
-        executable = cli_path()
-        if executable is not None:
-            subprocess.run(
-                [executable, "auth", "logout"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                env={**os.environ, **LOGIN_ENV},
-            )
+        if claude_sdk_installed():
+            from pcode.claude_sdk import LOGIN_ENV, cli_path
+
+            executable = cli_path()
+            if executable is not None:
+                subprocess.run(
+                    [executable, "auth", "logout"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    env={**os.environ, **LOGIN_ENV},
+                )
         if not is_default:
             cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
             if cfg_dir:
@@ -538,7 +593,11 @@ def _run_profile_logout(provider: str, is_default: bool) -> int:
 def run_profile_auth_cli(argv: list[str]) -> int:
     """Fast-path CLI entry for `pcode --profile-auth <status|login|logout> ...`."""
     profile_id, args = _parse_profile_flag(argv)
-    resolved = apply_profile_env(profile_id=profile_id)
+    try:
+        resolved = apply_profile_env(profile_id=profile_id, strict=profile_id is not None)
+    except ProfileNotFoundError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     action = args[0] if args else ""
     if action == "status":
         payload = {

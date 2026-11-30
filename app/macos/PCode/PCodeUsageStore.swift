@@ -248,7 +248,7 @@ final class PCodeUsageStore: ObservableObject {
     private let recentWindowSeconds: TimeInterval
     private let cacheDefaults: UserDefaults?
     private let cacheKey: String
-    private let fetcher: (String, String, @escaping @Sendable (FetchResult) -> Void) -> Void
+    private let fetcher: (String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void
 
     nonisolated init(
         ttl: TimeInterval = 180,
@@ -265,7 +265,13 @@ final class PCodeUsageStore: ObservableObject {
         self.recentWindowSeconds = TimeInterval(max(1, recentWindowDays)) * 86_400
         self.cacheDefaults = cacheDefaults
         self.cacheKey = cacheKey
-        self.fetcher = fetcher ?? Self.fetchFromCLI
+        if let fetcher {
+            self.fetcher = { provider, directory, _, completion in
+                fetcher(provider, directory, completion)
+            }
+        } else {
+            self.fetcher = Self.fetchFromCLI
+        }
         let decoded = Self.loadPersistedCache(defaults: cacheDefaults, key: cacheKey)
         self._usageByProvider = Published(initialValue: decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
         self._lastUpdatedByProvider = Published(initialValue: decoded?.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
@@ -489,7 +495,7 @@ final class PCodeUsageStore: ObservableObject {
         loadingKeys.insert(loadKey)
         loadingProviders.insert(provider)
         lastAttempt[provider] = now
-        fetcher(provider, directory) { [weak self] result in
+        fetcher(provider, directory, requestProfileID) { [weak self] result in
             let apply: @MainActor () -> Void = {
                 guard let self else { return }
                 self.loadingKeys.remove(loadKey)
@@ -579,9 +585,19 @@ final class PCodeUsageStore: ObservableObject {
 
     private func saveCache() {
         guard let defaults = cacheDefaults else { return }
+        let defaultUsage: [String: PCodeProviderUsage]
+        let defaultUpdated: [String: Date]
+        if activeProfileID == PCodeProfile.defaultID {
+            defaultUsage = usageByProvider
+            defaultUpdated = lastUpdatedByProvider
+        } else {
+            let bucket = bucketsByProfile[PCodeProfile.defaultID]
+            defaultUsage = bucket?.usageByProvider ?? [:]
+            defaultUpdated = bucket?.lastUpdatedByProvider ?? [:]
+        }
         let payload = PersistedCache(
-            usageByProvider: usageByProvider,
-            lastUpdatedByProvider: lastUpdatedByProvider,
+            usageByProvider: defaultUsage,
+            lastUpdatedByProvider: defaultUpdated,
             lastUsedByProvider: lastUsedByProvider,
             lastModelByProvider: lastModelByProvider,
             hiddenProviders: hiddenProviders)
@@ -595,6 +611,7 @@ final class PCodeUsageStore: ObservableObject {
     nonisolated private static func fetchFromCLI(
         provider: String,
         directory: String,
+        profileID: UUID,
         completion: @escaping @Sendable (FetchResult) -> Void
     ) {
         DispatchQueue.global(qos: .utility).async {
@@ -603,12 +620,19 @@ final class PCodeUsageStore: ObservableObject {
                 ? directory
                 : NSHomeDirectory()
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 2.0)
-            let launch = PCodeWorkspaceMode.launchConfig(["--usage-json", provider], directory: dir)
+            let launch = PCodeWorkspaceMode.launchConfig(
+                ["--usage-json", provider, "--profile", profileID.uuidString],
+                directory: dir
+            )
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
             proc.arguments = ["-c", "exec \(launch.command)"]
             proc.currentDirectoryURL = URL(fileURLWithPath: dir)
-            proc.environment = ProcessInfo.processInfo.environment.merging(launch.env) { _, new in new }
+            var env = ProcessInfo.processInfo.environment.filter { key, _ in
+                !PCodeProfileStore.credentialEnvKeys.contains(key)
+            }
+            env.merge(launch.env) { _, new in new }
+            proc.environment = env
             let stdout = Pipe()
             let stderr = Pipe()
             proc.standardOutput = stdout
