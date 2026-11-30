@@ -1229,11 +1229,13 @@ struct PCodeMainWindowTranscriptView: View {
     }
 }
 
-/// Floating bubbles pinned just above the docked editor for pending steering and queued
-/// messages, aligned with the transcript's right-hand user-bubble column. They rise up
-/// from the editor when submitted and lift upward into scrollback when delivered.
+/// Pending steering and queued messages, pinned just above the docked editor. Each is
+/// framed like a sent prompt in the transcript's prompt style (`PCodePromptRowView`), so
+/// it reads as the message it will become: it rises from the editor when submitted and
+/// lifts upward into scrollback when delivered.
 struct PCodePendingPromptsOverlay: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject private var preferences = PCodeTranscriptPreferences.shared
     let prompts: [PCodePendingPrompt]
     let theme: PCodeTranscriptTheme
     @ObservedObject var typography: PCodeTypography
@@ -1241,59 +1243,96 @@ struct PCodePendingPromptsOverlay: View {
     private static let maxVisibleBubbles = 3
 
     var body: some View {
+        let style = preferences.promptStyle
         let visible = Array(prompts.prefix(Self.maxVisibleBubbles))
         let overflow = max(0, prompts.count - visible.count)
+        let alignment: HorizontalAlignment = style == .rightPill ? .trailing : .leading
 
-        VStack(alignment: .trailing, spacing: 8) {
+        VStack(alignment: alignment, spacing: style == .band ? 0 : 8) {
             ForEach(visible) { item in
                 PCodePendingPromptBubble(
                     prompt: item,
+                    style: style,
                     theme: theme,
                     bodyFont: Font(typography.snapshot.proseNSFont()))
-                    .transition(Self.bubbleTransition)
+                    .transition(Self.transition(for: style))
             }
 
             if overflow > 0 {
-                Text("+\(overflow) more waiting")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.62))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(
-                        Capsule()
-                            .fill(ghostty.config.backgroundColor)
-                            .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.08), radius: 6, x: 0, y: 2)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(ghostty.config.foregroundColor.opacity(theme.isDark ? 0.14 : 0.10), lineWidth: 1)
-                    )
-                    .transition(Self.bubbleTransition)
+                overflowLabel(count: overflow)
+                    .padding(.top, style == .band ? 6 : 0)
+                    .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
+                                                    enabled: style == .band))
+                    .transition(Self.transition(for: style))
             }
         }
-        .frame(maxWidth: PCodeTranscriptDocumentView.maxContentWidth, alignment: .trailing)
-        .padding(.horizontal, PCodeTranscriptDocumentView.horizontalPadding)
-        .frame(maxWidth: .infinity, alignment: .center)
+        // A band spans the pane like the transcript's; the rest sit in its text column.
+        .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
+                                        enabled: style != .band))
     }
 
-    private static var bubbleTransition: AnyTransition {
-        .asymmetric(
+    private func overflowLabel(count: Int) -> some View {
+        Text("+\(count) more waiting")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(ghostty.config.foregroundColor.opacity(0.62))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(ghostty.config.backgroundColor)
+                    .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.08), radius: 6, x: 0, y: 2)
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(ghostty.config.foregroundColor.opacity(theme.isDark ? 0.14 : 0.10), lineWidth: 1)
+            )
+    }
+
+    private static func transition(for style: PCodePromptStyle) -> AnyTransition {
+        // Scaling a full-width band reads as a wobble; it only slides and fades.
+        guard style != .band else {
+            return .asymmetric(
+                insertion: .offset(y: 16).combined(with: .opacity),
+                removal: .offset(y: -14).combined(with: .opacity))
+        }
+        let anchorIn: UnitPoint = style == .rightPill ? .bottomTrailing : .bottomLeading
+        let anchorOut: UnitPoint = style == .rightPill ? .topTrailing : .topLeading
+        return .asymmetric(
             insertion: .offset(y: 16)
                 .combined(with: .opacity)
-                .combined(with: .scale(scale: 0.96, anchor: .bottomTrailing)),
+                .combined(with: .scale(scale: 0.96, anchor: anchorIn)),
             removal: .offset(y: -14)
                 .combined(with: .opacity)
-                .combined(with: .scale(scale: 0.97, anchor: .topTrailing))
+                .combined(with: .scale(scale: 0.97, anchor: anchorOut))
         )
     }
 }
 
-/// One floating pending user-message bubble: accent styling with a subtle live pulse for
-/// steering messages, calm neutral styling for queued next-turn messages.
+/// Confines content to the transcript's centred text column, as its rows are laid out.
+private struct PCodeTranscriptColumn: ViewModifier {
+    let alignment: Alignment
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .frame(maxWidth: PCodeTranscriptDocumentView.maxContentWidth, alignment: alignment)
+                .padding(.horizontal, PCodeTranscriptDocumentView.horizontalPadding)
+                .frame(maxWidth: .infinity, alignment: .center)
+        } else {
+            content
+        }
+    }
+}
+
+/// One pending user message, framed for `style`. Steering ones carry the accent and a
+/// subtle live pulse; queued next-turn ones stay neutral. Every frame is opaque, since
+/// it floats over scrolling transcript text.
 private struct PCodePendingPromptBubble: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let prompt: PCodePendingPrompt
+    let style: PCodePromptStyle
     let theme: PCodeTranscriptTheme
     let bodyFont: Font
 
@@ -1305,70 +1344,136 @@ private struct PCodePendingPromptBubble: View {
         Color(nsColor: theme.accent)
     }
 
+    private var foreground: Color { ghostty.config.foregroundColor }
+
+    /// The tint over the opaque backing; a band's matches the transcript band's wash.
     private var surfaceFill: Color {
-        if isSteering {
-            return accentColor.opacity(theme.isDark ? 0.16 : 0.11)
+        switch (style, isSteering) {
+        case (.band, true): return accentColor.opacity(theme.isDark ? 0.10 : 0.07)
+        case (.band, false): return foreground.opacity(theme.isDark ? 0.045 : 0.036)
+        case (_, true): return accentColor.opacity(theme.isDark ? 0.16 : 0.11)
+        case (_, false): return foreground.opacity(theme.isDark ? 0.085 : 0.055)
         }
-        return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.085 : 0.055)
     }
 
     private var borderColor: Color {
         if isSteering {
             return accentColor.opacity(theme.isDark ? 0.42 : 0.34)
         }
-        return ghostty.config.foregroundColor.opacity(theme.isDark ? 0.16 : 0.12)
+        return foreground.opacity(theme.isDark ? 0.16 : 0.12)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 5) {
-                if isSteering {
-                    Image(systemName: "arrow.turn.up.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(accentColor)
-                        .opacity(pulse ? 0.45 : 1.0)
-                        .onAppear {
-                            guard !reduceMotion else { return }
-                            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                                pulse = true
-                            }
-                        }
-                    Text("Steering")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(accentColor)
-                } else {
-                    Image(systemName: "clock")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.56))
-                    Text("Queued")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.62))
-                }
-            }
+    /// The transcript band's hairline, accented while steering.
+    private var hairlineColor: Color {
+        isSteering
+            ? accentColor.opacity(theme.isDark ? 0.36 : 0.28)
+            : foreground.opacity(theme.isDark ? 0.09 : 0.08)
+    }
 
+    private var shadowColor: Color { .black.opacity(theme.isDark ? 0.28 : 0.08) }
+
+    var body: some View {
+        switch style {
+        case .band: band
+        case .bar: bar
+        case .rightPill: rounded(cornerRadius: 14, alignment: .trailing)
+        case .leftWash: rounded(cornerRadius: 11, alignment: .leading)
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            label
             Text(prompt.text)
                 .font(bodyFont)
-                .foregroundStyle(ghostty.config.foregroundColor.opacity(0.92))
+                .foregroundStyle(foreground.opacity(0.92))
                 .lineLimit(3)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(ghostty.config.backgroundColor)
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(surfaceFill)
+    }
+
+    @ViewBuilder private var label: some View {
+        HStack(spacing: 5) {
+            if isSteering {
+                Image(systemName: "arrow.turn.up.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .opacity(pulse ? 0.45 : 1.0)
+                    .onAppear {
+                        guard !reduceMotion else { return }
+                        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                            pulse = true
+                        }
+                    }
+                Text("Steering")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(accentColor)
+            } else {
+                Image(systemName: "clock")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(foreground.opacity(0.56))
+                Text("Queued")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(foreground.opacity(0.62))
             }
-            .shadow(color: .black.opacity(theme.isDark ? 0.28 : 0.08), radius: 6, x: 0, y: 2)
+        }
+    }
+
+    /// Edge to edge with top and bottom hairlines, text in the transcript's column.
+    private var band: some View {
+        content
+            .padding(.vertical, 10)
+            .modifier(PCodeTranscriptColumn(alignment: .leading, enabled: true))
+            .background(
+                ZStack {
+                    ghostty.config.backgroundColor
+                    surfaceFill
+                }
+            )
+            .overlay(alignment: .top) { hairlineColor.frame(height: 1) }
+            .overlay(alignment: .bottom) { hairlineColor.frame(height: 1) }
+    }
+
+    /// A slim accent rail beside the text, as the transcript's bar style draws it.
+    private var bar: some View {
+        HStack(alignment: .top, spacing: 10) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(isSteering ? accentColor : foreground.opacity(0.3))
+                .frame(width: 3)
+            content
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 6)
+        .padding(.trailing, 14)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ghostty.config.backgroundColor)
+                .shadow(color: shadowColor, radius: 6, x: 0, y: 2)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        )
-        .frame(maxWidth: 540, alignment: .trailing)
+        .frame(maxWidth: 540, alignment: .leading)
+    }
+
+    /// The soft pill and wash: a content-hugging rounded surface.
+    private func rounded(cornerRadius: CGFloat, alignment: Alignment) -> some View {
+        content
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(ghostty.config.backgroundColor)
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(surfaceFill)
+                }
+                .shadow(color: shadowColor, radius: 6, x: 0, y: 2)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 1)
+            )
+            .frame(maxWidth: 540, alignment: alignment)
     }
 }
 
