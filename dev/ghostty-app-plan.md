@@ -32,6 +32,32 @@ tool calls and diff widgets are not possible on a cell grid.
 
 ## Building Ghostty from source
 
+`app/scripts/build.sh` builds upstream Ghostty at `app/ghostty.lock` with the
+series in `app/ghostty/patches` applied and `app/macos` copied in (its header
+says what goes where). The fork it used to build, `aweis89/ghostty-smooth`
+(`~/p/ghostty-smooth`), is retired: don't build from or push to it.
+
+- **What's a patch.** Only what can't live in `app/macos`: the `pcode;` APC
+  handed to the app as `GHOSTTY_ACTION_PCODE_EVENT`, `PCODE_HUSH_LOGIN`, the
+  shared SYMROOT Swift packages need, a key-table fix, the app's package
+  dependency and macOS 15 target, and upstream Swift call sites into
+  `PCodeHooks` (`app/macos/PCode/Ghostty/`). New app behavior goes behind a
+  hook there, so the Swift patch stays one-line call sites.
+- **Editing a patch.** `make app-patches-checkout` clones upstream at the lock
+  into `tmp/ghostty-patches-<checkout>` with the series as commits on branch
+  `pcode`. Commit (or `git rebase -i`) there, try it with
+  `GHOSTTY_SRC=<that dir> make app-build`, then `make app-patches-export` and
+  commit `app/ghostty/patches`. A `GHOSTTY_SRC` build copies pcode's
+  `Package.resolved` over the checkout's; keep that file out of patch commits.
+- **Bumping upstream.** In the patches checkout,
+  `git fetch origin <ref> && git rebase --onto FETCH_HEAD <old lock>` and
+  resolve; then here `make app-lock REF=<new sha>`, `make app-patches-export`,
+  build, and commit the lock and patches together.
+- **Adding a Swift library.** Add it to `app/macos/Deps/Package.swift` (and
+  `PCodeDeps.swift`), build, and copy the pins back as build.sh's note says.
+  The pbxproj patch links only the local `PCodeDeps` package, so it never
+  changes for a new library.
+
 Trap: Xcode 26 and later ship without the Metal compiler. `zig build` then
 fails at `metal Ghostty (Ghostty.ir)`, and the follow-on `xcodebuild` error
 (no `GhosttyKit.xcframework`) hides the cause. Fix it with
@@ -86,13 +112,13 @@ native Swift pre-PTY launcher and per-action surface defaults
 
 - Developer ID signing and notarization.
 - `.dmg`, and a Homebrew cask that depends on the pcode formula.
-- A release workflow that builds from a pinned fork commit.
+- A release workflow that builds from a pinned upstream commit plus our patches.
 
 ## Risks
 
-- **Fork upkeep, if we patch.** A Zig and Swift terminal emulator, in languages
-  this repo does not use, rebased against a fast-moving upstream. A small
-  patch series is the only thing that keeps this cheap.
+- **Patch upkeep.** A Zig and Swift terminal emulator, in languages this repo
+  does not use, rebased against a fast-moving upstream. Keeping the series
+  small (everything else in `app/macos`) is what keeps this cheap.
 
 ## Alternatives
 

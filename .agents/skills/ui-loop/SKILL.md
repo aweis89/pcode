@@ -1,13 +1,13 @@
 ---
 name: ui-loop
-description: See and drive the Pcode macOS app (app/macos on the Ghostty fork, including the Swift workspace) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer, docked editor or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
+description: See and drive the Pcode macOS app (app/macos on patched upstream Ghostty, including the Swift workspace) while changing its UI. Use when working on the app's Swift code, popups, drawer, native composer, docked editor or any pcode rendering inside the app, to snapshot windows, send keys and clicks, check selection and focus, and catch one-frame flicker yourself instead of asking the user to look.
 ---
 
 # UI loop
 
-The Pcode app (pcode's Swift in `app/macos`, built onto the Ghostty fork
-[aweis89/ghostty-smooth](https://github.com/aweis89/ghostty-smooth) at
-`app/ghostty.lock` by `app/scripts/build.sh`) has a debug socket. Start
+The Pcode app (pcode's Swift in `app/macos`, built onto upstream Ghostty at
+`app/ghostty.lock` plus `app/ghostty/patches` by `app/scripts/build.sh`) has
+a debug socket (`app/macos/PCode/Ghostty/DebugSocket.swift`). Start
 the app with `GHOSTTY_DEBUG_SOCKET=<path>` and `scripts/gdbg.py` can then read
 and drive it:
 - **What it gives you:** every terminal's frame, grid size, focus and text, plus
@@ -31,7 +31,8 @@ look at it with `read_file`, then drive the interaction that broke.
 
 ```sh
 # From the pcode repo (any worktree). A separate bundle ID keeps the user's
-# Pcode.app untouched. Add GHOSTTY_SRC=<fork checkout> to try unmerged Zig work.
+# Pcode.app untouched. Add GHOSTTY_SRC=<checkout> to try patch work in
+# progress (make app-patches-checkout).
 APP_NAME=PcodeMytest BUNDLE_ID=com.pcode.terminal.mytest app/scripts/build.sh --out /tmp/mytest/PcodeMytest.app
 
 # Replaces whatever app was on the socket, waits for a terminal.

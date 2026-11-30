@@ -22,8 +22,11 @@ The native composer (step 3b) replaces the terminal editor in the app. Whether
 the app then drops Ghostty altogether (its own container, step 4) is still an
 open decision. Keeping Ghostty for the shell split is a valid end state.
 
-The Ghostty fork (`aweis89/ghostty-smooth`) stays as the standalone terminal
-for people who use pcode's terminal UI either way. pcode's terminal mode must
+The Ghostty fork (`aweis89/ghostty-smooth`) was retired on 2026-11-30: the
+app now builds from upstream Ghostty plus a small patch series in
+`app/ghostty/patches`, and the debug socket and `PCodeHooks` moved into
+`app/macos`. Where this plan says "the fork" below, read "upstream plus our
+patches". Any terminal works for people who use pcode's terminal UI. pcode's terminal mode must
 keep working unchanged through every step: these changes are for the Swift app
 only.
 
@@ -217,8 +220,8 @@ two-surface path stays the default until piece 6.
    surface laid out as the card; delete the dock handoff, `presizeHidden`'s
    dock branch and the spike hooks; repoint Peek; update the `ui-loop` skill.
    The Python handoff code stays for the standalone fork until that drops it.
-7. Not part of 3a: removing the dead seam hooks in the fork (and
-   `make app-lock`). Raise it with the owner once 3a is done; it depends on
+7. Not part of 3a: removing the dead seam hooks (`PCodeHooks` and their call
+   sites in the Swift patch). Raise it with the owner once 3a is done; it depends on
    3b and step 4.
 
 ### 3b. Native composer (done, 2026-11-28; on by default)
@@ -496,13 +499,13 @@ Still not native, or not verified natively:
 
 Once nothing draws through a terminal, the app gets its own Xcode project. The
 APC protocol, `dock.py` and the popup bridge go away, and so do the Zig
-toolchain, `app/ghostty.lock` and the copy-into-the-fork build.
+toolchain, `app/ghostty.lock`, the patch series and the copy-into-Ghostty build.
 
 Things the fork provides today that would need rebuilding:
 
 - Theme and fonts. The transcript theme reads `ghostty.config` colors.
-- The debug socket, about 1,400 lines of Swift that live in the fork and would
-  move into `app/macos`.
+- The debug socket (`app/macos/PCode/Ghostty/Debug*.swift`), which already
+  lives here but builds on Ghostty's surface views.
 - App basics: menu, keybindings and window restoration.
 
 ## The shell split: libghostty or something else
