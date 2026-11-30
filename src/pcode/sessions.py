@@ -806,6 +806,7 @@ class SessionJournal:
                 "JobFinished",
                 "EditCompleted",
                 "CacheBust",
+                "RunWarning",
                 "steering",
                 "turn_started",
                 "turn_completed",

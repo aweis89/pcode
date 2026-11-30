@@ -421,6 +421,10 @@ enum PCodeHostEventDecoder {
         case "Message":
             guard let markdown = fields["markdown"] as? String else { return nil }
             return .message(markdown: markdown)
+        case "RunWarning":
+            // Journaled, unlike the host's `warning` view call, so a replay keeps it.
+            guard let text = fields["text"] as? String, !text.isEmpty else { return nil }
+            return .warning(text)
         case "ThinkingDelta":
             guard let text = fields["text"] as? String else { return nil }
             return .thinkingDelta(text)

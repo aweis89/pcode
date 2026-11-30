@@ -194,12 +194,13 @@ struct PCodeTranscriptItem: Identifiable {
         return nil
     }
 
-    /// Whether the row takes the wide column (code, tables, diffs, tool cards) rather than
-    /// the prose measure. Prompts, thinking and notes are prose and keep the reading measure.
+    /// Whether the row may grow past the prose measure into the wide column when its
+    /// content needs the room (code, tables, diffs). Everything else, tool cards
+    /// included, keeps the reading measure so the column's right edge stays even.
     var usesWideMeasure: Bool {
         switch kind {
-        case .codeBlock, .table, .diff, .tool, .toolGroup: return true
-        case .prompt, .prose, .thinking, .note, .status, .answerActions: return false
+        case .codeBlock, .table, .diff: return true
+        case .prompt, .prose, .thinking, .note, .status, .answerActions, .tool, .toolGroup: return false
         }
     }
 
@@ -490,25 +491,34 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     static let maxContentWidth: CGFloat = 800
     /// Prose measure, in average characters of real text (spaces included).
     static let proseCharactersPerLine: CGFloat = 84
-    /// Code columns a wide row (code, table, diff, tool card) fits before wrapping or scrolling.
+    /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
     static let wideCodeColumns: CGFloat = 100
-    /// Horizontal padding inside a code card around its text.
-    static let wideCardChrome: CGFloat = 24
+    /// A code card's width beyond its text: insets on both sides plus the line slack.
+    static let wideCardChrome: CGFloat = PCodeCodeBlockView.textInsetX * 2 + PCodeCodeBlockView.lineSlack
     /// English-like sample for average advance (letter frequency and spaces of real prose).
     private static let measureSample =
         "When the cache misses, the loader reads the file from disk, parses each record, "
         + "and stores the result so the next request returns quickly."
 
-    /// Horizontal reading column. Prose rows are `proseWidth` wide; wide rows (code,
-    /// tables, diffs, tool cards) are `wideWidth`. Both start at `originX`, so the extra
-    /// width of a wide row goes to the right.
+    /// Horizontal reading column. Rows are `proseWidth` wide; code, tables and diffs grow
+    /// to fit their content up to `wideWidth`. All start at `originX`, so a wider row's
+    /// extra width goes to the right, until it would pass `maxX` (`minX(forWidth:)`).
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat
         let wideWidth: CGFloat
+        /// Right edge rows stay inside: the window less `horizontalPadding`.
+        let maxX: CGFloat
 
-        func width(for item: PCodeTranscriptItem) -> CGFloat {
-            item.usesWideMeasure ? wideWidth : proseWidth
+        /// Width for a row whose content asks for `natural` points.
+        func width(fitting natural: CGFloat) -> CGFloat {
+            min(wideWidth, max(proseWidth, natural))
+        }
+
+        /// Left edge of a row `width` wide: the column's, unless that would run the row
+        /// past `maxX`, in which case it slides left just enough to fit.
+        func minX(forWidth width: CGFloat) -> CGFloat {
+            max(PCodeTranscriptDocumentView.horizontalPadding, min(originX, maxX - width))
         }
     }
 
@@ -537,15 +547,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         return columnMetrics(forAvailableWidth: availableWidth, proseMeasure: measures.prose, wideMeasure: measures.wide)
     }
 
-    /// The wide column is centered, so code cards sit square under the composer, and prose
-    /// takes its left part: centering prose instead pushes every wide row off to the right.
-    /// Both clamp to the window and never start before `horizontalPadding`.
+    /// The prose column is centered, so replies and tool cards sit square under the
+    /// composer; wider rows share its left edge and grow right (see `Column.minX`). Both
+    /// clamp to the window and never start before `horizontalPadding`.
     static func columnMetrics(forAvailableWidth availableWidth: CGFloat, proseMeasure: CGFloat, wideMeasure: CGFloat) -> Column {
         let usable = max(1, availableWidth - horizontalPadding * 2)
         let prose = min(usable, proseMeasure)
         let wide = min(usable, max(prose, wideMeasure))
-        let originX = max(horizontalPadding, floor((availableWidth - wide) * 0.5))
-        return Column(originX: originX, proseWidth: prose, wideWidth: wide)
+        let originX = max(horizontalPadding, floor((availableWidth - prose) * 0.5))
+        return Column(originX: originX, proseWidth: prose, wideWidth: wide, maxX: horizontalPadding + usable)
     }
 
     func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> Column {
@@ -566,7 +576,55 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
         let indent = item.leadingIndent(typography: typography)
-        return (column.originX + indent, max(1, column.width(for: item) - indent))
+        guard item.usesWideMeasure else {
+            return (column.originX + indent, max(1, column.proseWidth - indent))
+        }
+        let width = column.width(fitting: naturalWidth(for: item) + indent)
+        if indent > 0 {
+            // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
+            // indent and quote bars line up with the prose around them; they scroll instead.
+            return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
+        }
+        return (column.minX(forWidth: width), width)
+    }
+
+    /// Width a code, table or diff row needs to show its content without scrolling
+    /// sideways (0 when the prose measure will do). The chunks of one long code block
+    /// share the widest chunk's width, so they stack as one card.
+    func naturalWidth(for item: PCodeTranscriptItem) -> CGFloat {
+        if case .diff(_, let isExpanded) = item.payload, !isExpanded { return 0 }
+        guard let groupID = item.codeBlockGroupID, let index = itemIndexByID[item.id] else {
+            return ownNaturalWidth(for: item)
+        }
+        var widest = ownNaturalWidth(for: item)
+        for step in [-1, 1] {
+            var i = index + step
+            while items.indices.contains(i), items[i].codeBlockGroupID == groupID {
+                widest = max(widest, ownNaturalWidth(for: items[i]))
+                i += step
+            }
+        }
+        return widest
+    }
+
+    private func ownNaturalWidth(for item: PCodeTranscriptItem) -> CGFloat {
+        if let cached = naturalWidthCache[item.id], cached.revision == item.revision {
+            return cached.width
+        }
+        let width: CGFloat
+        switch item.payload {
+        case .codeBlock(_, let code, _, _, _, _):
+            width = PCodeCodeBlockView.naturalWidth(code: code, typography: typography)
+        case .table(let table):
+            width = PCodeTableBlockView.naturalWidth(table: table, typography: typography, theme: theme)
+        case .diff(let payload, _):
+            let patch = cachedDiffAttributedString(for: item.id, payload: payload).string
+            width = PCodeCodeBlockView.naturalWidth(code: patch, typography: typography)
+        default:
+            width = 0
+        }
+        naturalWidthCache[item.id] = (item.revision, width)
+        return width
     }
 
     /// Draw quote bars beside a code card split out of a blockquote, aligned with the prose
@@ -697,6 +755,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
     private var attributedCache: [String: NSAttributedString] = [:]
     private var attributedCacheOrder: [String] = []
+    /// `ownNaturalWidth` per item ID, valid for that revision; invalidated with the attributed cache.
+    private var naturalWidthCache: [String: (revision: UInt64, width: CGFloat)] = [:]
     private static let maxAttributedCacheEntries = 256
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -4153,6 +4213,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     private func removeAttributedCache(for id: String) {
+        naturalWidthCache.removeValue(forKey: id)
         if attributedCache.removeValue(forKey: id) != nil {
             attributedCacheOrder.removeAll { $0 == id }
         }
@@ -4161,6 +4222,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private func clearAttributedCache() {
         attributedCache.removeAll(keepingCapacity: true)
         attributedCacheOrder.removeAll(keepingCapacity: true)
+        naturalWidthCache.removeAll(keepingCapacity: true)
     }
 
     private func estimatedHeight(for item: PCodeTranscriptItem) -> CGFloat {

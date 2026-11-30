@@ -85,6 +85,7 @@ from pcode.runtime import (
     Message,
     PlanUpdated,
     PreviewRuntime,
+    RunWarning,
     ToolSummary,
 )
 from pcode.shell_mode import shell_command
@@ -3164,6 +3165,8 @@ class PreviewApp:
                     self.transcript.thinking(strip_controls(record["text"]).rstrip("\n") + "\n\n")
                 elif kind == "CacheBust":
                     continue  # Kept in the journal; live runs show it in the footer.
+                elif kind == "RunWarning":
+                    self.transcript.events((RunWarning(strip_controls(record["text"])),))
                 elif kind == "EditCompleted":
                     from pcode.edits import change_from_record
 

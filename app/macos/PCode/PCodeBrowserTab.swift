@@ -62,9 +62,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private(set) var pendingNavigationChecks = 0
 
     var errorCount: Int {
-        consoleEntries.reduce(0) { count, entry in
-            count + ((entry.level == "error" || entry.level == "network") ? 1 : 0)
-        }
+        consoleEntries.reduce(0) { $0 + ($1.isError ? 1 : 0) }
     }
 
     /// Sidebar title: the page title, else the host, else "New Tab".
