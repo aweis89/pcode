@@ -321,11 +321,140 @@ def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
     asyncio.run(scenario())
 
 
+def _pinning_tools(responses):
+    fake_action = AsyncMock(side_effect=responses)
+    ui = ExtensionUI(browser_action=fake_action)
+    tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
+    return tools, fake_action
+
+
+def test_pane_browser_pins_the_first_tab_it_acts_on():
+    tools, fake_action = _pinning_tools(
+        [
+            {"ok": True, "tab_id": "A", "url": "https://a.test/", "elements": "@e1 [button]"},
+            {"ok": True, "tab_id": "A", "message": "Clicked @e1."},
+            {"ok": True, "tab_id": "A", "message": "Typed."},
+            {"ok": True, "tab_id": "A", "url": "https://a.test/next", "title": "Next"},
+            {"ok": True, "tab_id": "A", "status": "resumed", "url": "", "title": ""},
+            {"ok": True, "tab_id": "A", "entries": []},
+            {"ok": True, "tab_id": "A", "message": "Scrolled down."},
+            {"ok": True, "tab_id": "A", "png_base64": base64.b64encode(b"png").decode()},
+            {
+                "ok": True,
+                "tabs": [
+                    {"id": "A", "title": "A", "url": "https://a.test/", "active": False},
+                    {"id": "B", "title": "B", "url": "https://b.test/", "active": True},
+                ],
+            },
+        ]
+    )
+
+    async def scenario():
+        await tools["browser_snapshot"].function()
+        # The user switches the pane to another tab here: the agent's refs stay on A.
+        await tools["browser_click"].function("@e1")
+        await tools["browser_type"].function("@e1", "hi")
+        await tools["browser_navigate"].function("https://a.test/next")
+        await tools["browser_request_human"].function("help")
+        await tools["browser_console_logs"].function()
+        await tools["browser_scroll"].function()
+        await tools["browser_screenshot"].function()
+        return await tools["browser_tabs"].function()
+
+    listing = asyncio.run(scenario())
+    calls = [c.args for c in fake_action.await_args_list]
+    # Nothing is pinned before the first result, so the first call uses the active tab.
+    assert calls[0] == ("snapshot", {})
+    assert all(params.get("tab_id") == "A" for _, params in calls[1:8])
+    assert calls[8] == ("tabs", {})
+    assert listing.splitlines()[0] == "A (your tab): A — https://a.test/"
+    assert listing.splitlines()[1] == "B (active): B — https://b.test/"
+
+
+def test_pane_browser_new_and_switched_tabs_become_the_pinned_tab():
+    tools, fake_action = _pinning_tools(
+        [
+            {"ok": True, "tab_id": "A", "elements": ""},
+            {"ok": True, "tab": {"id": "B", "title": "", "url": "", "active": True}, "tab_id": "B"},
+            {"ok": True, "tab_id": "B", "elements": ""},
+            {"ok": False, "error": "Page load timed out.", "tab_id": "C"},
+            {"ok": True, "tab_id": "C", "elements": ""},
+            {"ok": True, "tab": {"id": "A", "title": "A", "url": "", "active": True}},
+            {"ok": True, "tab_id": "A", "elements": ""},
+            {"ok": False, "error": "No browser tab with id nope."},
+            {"ok": True, "tab_id": "A", "elements": ""},
+            {"ok": True, "closed": "A", "active_tab": {"id": "C", "active": True}},
+            {"ok": True, "tab_id": "C", "elements": ""},
+            {"ok": True, "tab_id": "C", "elements": ""},
+        ]
+    )
+
+    async def scenario():
+        await tools["browser_snapshot"].function()
+        await tools["browser_new_tab"].function()
+        await tools["browser_snapshot"].function()
+        # A tab whose page failed to load is still open and becomes the agent's.
+        await tools["browser_new_tab"].function("slow.example")
+        await tools["browser_snapshot"].function()
+        await tools["browser_switch_tab"].function("A")
+        await tools["browser_snapshot"].function()
+        # A failed switch keeps the pinned tab.
+        await tools["browser_switch_tab"].function("nope")
+        await tools["browser_snapshot"].function()
+        # Closing the agent's own tab unpins it: the next tool uses (and pins) the active tab.
+        await tools["browser_close_tab"].function("A")
+        await tools["browser_snapshot"].function()
+        await tools["browser_snapshot"].function()
+
+    asyncio.run(scenario())
+    assert [c.args for c in fake_action.await_args_list] == [
+        ("snapshot", {}),
+        ("new_tab", {}),
+        ("snapshot", {"tab_id": "B"}),
+        ("new_tab", {"url": "slow.example"}),
+        ("snapshot", {"tab_id": "C"}),
+        ("switch_tab", {"tab_id": "A"}),
+        ("snapshot", {"tab_id": "A"}),
+        ("switch_tab", {"tab_id": "nope"}),
+        ("snapshot", {"tab_id": "A"}),
+        ("close_tab", {"tab_id": "A"}),
+        ("snapshot", {}),
+        ("snapshot", {"tab_id": "C"}),
+    ]
+
+
+def test_pane_browser_closed_pinned_tab_tells_the_agent_to_list_tabs():
+    tools, fake_action = _pinning_tools(
+        [
+            {"ok": True, "tab_id": "A", "elements": ""},
+            {"ok": False, "error": "Browser tab A was closed.", "tab_closed": True},
+            {"ok": True, "tab_id": "B", "elements": ""},
+        ]
+    )
+
+    async def scenario():
+        await tools["browser_snapshot"].function()
+        clicked = await tools["browser_click"].function("@e1")
+        assert clicked.startswith("Error: Browser tab A was closed.")
+        assert "`browser_tabs`" in clicked
+        # Unpinned: the next tool falls back to the active tab and pins it.
+        await tools["browser_snapshot"].function()
+
+    asyncio.run(scenario())
+    assert [c.args for c in fake_action.await_args_list] == [
+        ("snapshot", {}),
+        ("click", {"ref": "@e1", "tab_id": "A"}),
+        ("snapshot", {}),
+    ]
+
+
 def test_pane_browser_instructions_cover_profiles_and_trust():
     text = browser_state.PANE_BROWSER_INSTRUCTIONS
     assert "agent control" in text
     assert "trusted" in text
     assert "don't retry" in text
+    assert "even if the user switches tabs" in text
+    assert "your tab is closed" in text
 
 
 def test_pane_browser_tools_report_auth_wall_pauses():

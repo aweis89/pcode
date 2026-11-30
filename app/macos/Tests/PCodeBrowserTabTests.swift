@@ -116,6 +116,106 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
+    func aClosedTabNeverRebuildsItsWebView() {
+        let store = Self.makeStore()
+        let tab = store.newTab()
+        _ = tab.webView
+        store.closeTab(tab.id)
+        #expect(!tab.hasWebView)
+        // The chrome's controls do nothing on a closed tab (its profile's data may be gone).
+        tab.open(URL(string: "https://example.com/")!)
+        #expect(tab.loadAddressBar("example.com") == nil)
+        tab.goBack()
+        tab.goForward()
+        tab.reloadOrStop()
+        #expect(!tab.hasWebView)
+        // A stray read gets a throwaway web view, never one on the profile's data store.
+        #expect(!tab.webView.configuration.websiteDataStore.isPersistent)
+        #expect(!tab.hasWebView)
+    }
+
+    @Test @MainActor
+    func tabListingsShowURLsWithoutSecrets() {
+        typealias Store = PCodeInspectorBrowserStore
+        #expect(Store.agentFacingURL("https://user:pw@example.com/cb?code=abc&page=2#access_token=x")
+            == "https://example.com/cb?page=2")
+        #expect(Store.agentFacingURL("file:///Users/me/a.html#frag") == "file:///Users/me/a.html")
+        #expect(Store.agentFacingURL("") == "")
+    }
+
+    @Test @MainActor
+    func signInPagesPauseOncePerProfile() async throws {
+        let server = try await LocalHTTPServer(pages: [
+            "/login": #"<title>Sign in</title><form><input name="username"><input type="password" name="password"></form>"#,
+        ])
+        defer { server.stop() }
+        let store = Self.makeStore()
+        let work = try #require(store.settings.addProfile(name: "Work")).id
+        let login = "http://localhost:\(server.port)/login"
+
+        // Navigates `tab` to the sign-in page, resuming the pause if one comes.
+        func visit(_ tab: PCodeBrowserTab) async -> [String: Any] {
+            tab.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+            let resumer = Task { @MainActor in
+                for _ in 0..<200 {
+                    if store.isWaitingForHuman {
+                        store.resumeAgent()
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            defer { resumer.cancel() }
+            return await store.performRPCAction("navigate", params: ["tab_id": tab.id.uuidString, "url": login])
+        }
+
+        let personal = store.activeTab
+        let first = await visit(personal)
+        #expect((first["auth_wall"] as? [String: Any])?["status"] as? String == "resumed")
+        let again = await visit(personal)
+        #expect(again["auth_wall"] == nil)
+        // The same page in another profile (another account) pauses again.
+        let other = await visit(store.newTab(profileID: work))
+        #expect((other["auth_wall"] as? [String: Any])?["status"] as? String == "resumed")
+
+        typealias Store = PCodeInspectorBrowserStore
+        let url = URL(string: login)!
+        #expect(Store.authWallKey(for: url, profileID: work) != Store.authWallKey(for: url, profileID: personal.historyProfileID))
+        #expect(Store.fillMemoryKey(host: "example.com", profileID: work)
+            != Store.fillMemoryKey(host: "example.com", profileID: personal.historyProfileID))
+    }
+
+
+    @Test @MainActor
+    func agentResultsNameTheirTabAndAClosedTabSaysSo() async throws {
+        let store = Self.makeStore()
+        let docs = store.activeTab
+        try await load(docs, "<h1>Docs page</h1>")
+
+        // Every page action names the tab it ran on, so the agent can stay there.
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        #expect(snapshot["tab_id"] as? String == docs.id.uuidString)
+        let logs = await store.performRPCAction("console_logs", params: ["tab_id": docs.id.uuidString])
+        #expect(logs["tab_id"] as? String == docs.id.uuidString)
+        let failedClick = await store.performRPCAction("click", params: ["ref": "@e999"])
+        #expect(failedClick["tab_id"] as? String == docs.id.uuidString)
+        let blank = await store.performRPCAction("new_tab", params: [:])
+        #expect(blank["tab_id"] as? String == store.activeTab.id.uuidString)
+        let switched = await store.performRPCAction("switch_tab", params: ["tab_id": docs.id.uuidString])
+        #expect(switched["tab_id"] as? String == docs.id.uuidString)
+
+        // The agent's tab closes (say, the user closed it): its next action says so.
+        store.closeTab(docs.id)
+        let after = await store.performRPCAction("click", params: ["tab_id": docs.id.uuidString, "ref": "@e1"])
+        #expect(after["ok"] as? Bool == false)
+        #expect(after["tab_closed"] as? Bool == true)
+        #expect(after["error"] as? String == "Browser tab \(docs.id.uuidString) was closed.")
+        // An id that never was a tab here is a plain miss.
+        let unknown = await store.performRPCAction("click", params: ["tab_id": UUID().uuidString, "ref": "@e1"])
+        #expect(unknown["tab_closed"] == nil)
+    }
+
+    @Test @MainActor
     func pauseGateHoldsTabActionsPaneWide() async {
         let store = Self.makeStore()
         store.takeControl()
@@ -887,7 +987,22 @@ final class LocalHTTPServer: @unchecked Sendable {
                 return
             }
             let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
-            let target = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+            let requestLine = head.split(separator: " ")
+            // Used as an HTTP proxy (see `PCodeBrowserProfileTrustTests.proxiedTab`): a CONNECT
+            // opens a tunnel and the real request follows on the same connection.
+            if requestLine.first == "CONNECT" {
+                let rest = Data(buffer[end.upperBound...])
+                connection.send(
+                    content: Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8),
+                    completion: .contentProcessed { _ in self.receive(on: connection, buffer: rest) }
+                )
+                return
+            }
+            var target = requestLine.dropFirst().first.map(String.init) ?? "/"
+            // An absolute-form target (`http://host/path`) from a plain proxy request.
+            if let absolute = URL(string: target), absolute.scheme != nil {
+                target = absolute.path.isEmpty ? "/" : absolute.path
+            }
             let path = String(target.split(separator: "?").first ?? "/")
             let page = self.page(path)
             let body = Data((page?.html ?? "not found").utf8)

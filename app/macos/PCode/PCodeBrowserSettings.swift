@@ -104,12 +104,34 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
     /// Schemes that load in-page content with no host and no local file access.
     static let hostlessSchemes: Set<String> = ["about", "data", "blob"]
 
-    /// `decision(forHost:)` for a URL. `about:`, `data:` and `blob:` are
-    /// allowed; `file:` and any other scheme (app links like `vscode:`)
-    /// prompt, since they read local files or leave the browser. Check
-    /// WebKit's canonical `navigationAction.request.url`, not the agent's raw
-    /// string, so parsing quirks (`\`, numeric IPs) can't diverge.
+    /// The URL whose host a document is judged by. A `blob:` URL carries the
+    /// origin that made it (`blob:https://example.com/<uuid>`), and an
+    /// `about:blank` / `about:srcdoc` document inherits its creator's origin,
+    /// passed as `origin` when known. Anything else is judged as itself, as
+    /// is a blob or about document with an opaque origin.
+    static func trustURL(for url: URL, origin: URL? = nil) -> URL {
+        switch url.scheme?.lowercased() {
+        case "blob":
+            let inner = String(url.absoluteString.dropFirst("blob:".count))
+            if let innerURL = URL(string: inner), innerURL.host?.isEmpty == false { return innerURL }
+            return url
+        case "about":
+            if let origin, origin.host?.isEmpty == false { return origin }
+            return url
+        default:
+            return url
+        }
+    }
+
+    /// `decision(forHost:)` for a URL. `about:`, `data:` and opaque `blob:`
+    /// documents are allowed; a `blob:` URL with an origin is judged by that
+    /// origin's host (see `trustURL`). `file:` and any other scheme (app links
+    /// like `vscode:`) prompt, since they read local files or leave the
+    /// browser. Check WebKit's canonical `navigationAction.request.url`, not
+    /// the agent's raw string, so parsing quirks (`\`, numeric IPs) can't
+    /// diverge.
     func decision(for url: URL) -> Decision {
+        let url = Self.trustURL(for: url)
         guard let scheme = url.scheme?.lowercased() else { return .prompt }
         if Self.hostlessSchemes.contains(scheme) { return .allowed }
         guard scheme == "http" || scheme == "https" else { return .prompt }

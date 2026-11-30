@@ -899,9 +899,13 @@ PANE_BROWSER_INSTRUCTIONS = (
     "hands the page to the user, who signs in (often with their password manager) "
     "and resumes you. Fields they filled stay `[REDACTED]`; that is expected, so "
     "don't try to read or re-enter them.\n"
-    "The pane has tabs. Every tool acts on the active tab. `browser_tabs` lists them; "
-    "`browser_new_tab`, `browser_switch_tab`, and `browser_close_tab` manage them. Open a "
-    "new tab rather than navigating away from a page the user is working in.\n"
+    "The pane has tabs. The tools stay on your tab: the one your first browser tool used "
+    "(the active tab then), or the one you last opened with `browser_new_tab` or picked "
+    "with `browser_switch_tab`, even if the user switches tabs in the pane meanwhile. "
+    "`browser_tabs` lists the tabs and marks yours; `browser_close_tab` closes one. If "
+    "your tab is closed, the next tool says so: call `browser_tabs` and pick a tab before "
+    "going on. Open a new tab rather than navigating away from a page the user is working "
+    "in.\n"
     "Each tab belongs to a browser profile, and a profile can turn off agent control; "
     "`browser_tabs` marks those tabs and every tool refuses them. Opening a site the user "
     "hasn't trusted asks them first. If a profile refuses you or the user blocks a site, "
@@ -924,9 +928,11 @@ def _auth_wall_note(result: dict[str, Any]) -> str:
     )
 
 
-def _format_tab(tab: dict[str, Any]) -> str:
-    """One line per side-pane tab: id, active marker, title, URL, and its profile."""
+def _format_tab(tab: dict[str, Any], pinned: str | None = None) -> str:
+    """One line per side-pane tab: id, active/yours markers, title, URL, and its profile."""
     marker = " (active)" if tab.get("active") else ""
+    if pinned is not None and tab.get("id") == pinned:
+        marker += " (your tab)"
     profile = tab.get("profile")
     if tab.get("agent_allowed") is False:
         # The app withholds the page of a tab the agent may not use.
@@ -941,6 +947,12 @@ def _format_tab(tab: dict[str, Any]) -> str:
 
 
 def _pane_error(result: dict[str, Any]) -> str:
+    if result.get("tab_closed"):
+        return (
+            f"Error: {result.get('error') or 'The browser tab you were using was closed.'} "
+            "Call `browser_tabs` to see the open tabs, then `browser_switch_tab` to one "
+            "or `browser_new_tab`."
+        )
     return f"Error: {result.get('error') or 'Side-pane browser action failed.'}"
 
 
@@ -958,7 +970,26 @@ def pane_browser_capability(pcode: Any):
     from pydantic_ai import BinaryContent, ToolReturn
     from pydantic_ai.capabilities import Capability
 
+    # The tab the agent works in. Every page action names it, so a user switching tabs in
+    # the pane between a snapshot and a click can't send `@eN` refs to another page. Unset
+    # until the first result names a tab (the active one then), or after the tab closed.
+    pinned: str | None = None
+
     async def _call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A page action on the pinned tab (the active tab while nothing is pinned)."""
+        nonlocal pinned
+        params = dict(params or {})
+        if pinned is not None:
+            params["tab_id"] = pinned
+        result = await pcode.ui.browser_action(action, params)
+        if result.get("tab_closed"):
+            pinned = None
+        elif pinned is None and isinstance(result.get("tab_id"), str):
+            pinned = result["tab_id"]
+        return result
+
+    async def _tab_call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A tab-management action, which names its own tab (or none)."""
         return await pcode.ui.browser_action(action, params or {})
 
     _format_error = _pane_error
@@ -1103,13 +1134,13 @@ def pane_browser_capability(pcode: Any):
 
         Tabs marked `agent control off` belong to a profile the user keeps from you.
         """
-        result = await _call("tabs")
+        result = await _tab_call("tabs")
         if not result.get("ok"):
             return _format_error(result)
         tabs = [t for t in result.get("tabs") or [] if isinstance(t, dict)]
         if not tabs:
             return "No tabs open."
-        return "\n".join(_format_tab(t) for t in tabs)
+        return "\n".join(_format_tab(t, pinned) for t in tabs)
 
     async def browser_new_tab(url: str = "") -> str:
         """Open a new tab in the side-pane browser and make it active.
@@ -1117,8 +1148,12 @@ def pane_browser_capability(pcode: Any):
         Args:
             url: Optional URL to load in the new tab (waits for it to load).
         """
-        result = await _call("new_tab", {"url": url} if url else {})
-        tab_id = result.get("tab_id")
+        nonlocal pinned
+        result = await _tab_call("new_tab", {"url": url} if url else {})
+        tab_id = result.get("tab_id") or (result.get("tab") or {}).get("id")
+        if isinstance(tab_id, str):
+            # The tab is open (and active) even when its page failed to load.
+            pinned = tab_id
         if not result.get("ok"):
             # The tab opens (and becomes active) before the page loads, so say so on failure.
             opened = f" (tab {tab_id} is open and active)" if tab_id else ""
@@ -1142,9 +1177,11 @@ def pane_browser_capability(pcode: Any):
         Args:
             tab_id: Tab id from `browser_tabs`.
         """
-        result = await _call("switch_tab", {"tab_id": tab_id})
+        nonlocal pinned
+        result = await _tab_call("switch_tab", {"tab_id": tab_id})
         if not result.get("ok"):
             return _format_error(result)
+        pinned = tab_id
         return f"Switched to {_format_tab(result.get('tab') or {})}"
 
     async def browser_close_tab(tab_id: str) -> str:
@@ -1153,10 +1190,15 @@ def pane_browser_capability(pcode: Any):
         Args:
             tab_id: Tab id from `browser_tabs`.
         """
-        result = await _call("close_tab", {"tab_id": tab_id})
+        nonlocal pinned
+        result = await _tab_call("close_tab", {"tab_id": tab_id})
         if not result.get("ok"):
             return _format_error(result)
-        return f"Closed tab {tab_id}. Active tab: {_format_tab(result.get('active_tab') or {})}"
+        if pinned == tab_id:
+            # Later tools use the active tab (and stay on it) until you pick another.
+            pinned = None
+        active = _format_tab(result.get("active_tab") or {}, pinned)
+        return f"Closed tab {tab_id}. Active tab: {active}"
 
     return Capability(
         id="browser",
