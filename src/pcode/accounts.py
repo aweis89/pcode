@@ -180,6 +180,8 @@ def accounts_dir() -> Path:
 def profile_credentials_path(provider: str, profile: str) -> Path:
     """Credential file path for `(provider, profile)`."""
     bucket = account_provider(provider)
+    if not supports_named_profiles(bucket):
+        raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     if profile == DEFAULT_PROFILE and bucket == "openai-codex":
         from pcode.codex_login import credentials_path
 
@@ -190,7 +192,12 @@ def profile_credentials_path(provider: str, profile: str) -> Path:
 
 def _write_owner_json(path: Path, payload: dict) -> None:
     """Atomically write JSON with owner-only (`0600`) permissions."""
+    root = accounts_dir()
+    if root in path.parents:
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(root, 0o700)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)
     name = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
@@ -266,6 +273,8 @@ def has_default_credential(provider: str) -> bool:
 def stored_profiles(provider: str) -> list[str]:
     """Sorted named profiles stored on disk for `provider`."""
     bucket = account_provider(provider)
+    if not supports_named_profiles(bucket):
+        raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     directory = accounts_dir() / bucket
     try:
         if not directory.is_dir():
@@ -286,7 +295,7 @@ def stored_profiles(provider: str) -> list[str]:
 def configured_profiles(provider: str) -> list[str]:
     """Profiles available for `provider` in priority order (default + stored named)."""
     bucket = account_provider(provider)
-    stored = stored_profiles(bucket)
+    stored = stored_profiles(bucket) if supports_named_profiles(bucket) else []
     has_default = has_default_credential(bucket)
     available = set(stored)
     if has_default:
@@ -299,12 +308,7 @@ def configured_profiles(provider: str) -> list[str]:
         if name in available and name not in ordered:
             ordered.append(name)
     if has_default and DEFAULT_PROFILE not in ordered:
-        # When no explicit priority order exists yet, default stays first;
-        # once named profiles were explicitly ordered without default, append it.
-        if not ordered:
-            ordered.append(DEFAULT_PROFILE)
-        else:
-            ordered.append(DEFAULT_PROFILE)
+        ordered.append(DEFAULT_PROFILE)
     for name in stored:
         if name not in ordered:
             ordered.append(name)
@@ -313,12 +317,14 @@ def configured_profiles(provider: str) -> list[str]:
 
 def all_configured_accounts() -> dict[str, list[str]]:
     """Every provider with at least one stored named profile (or indexed order)."""
-    providers: set[str] = set(_read_index().keys())
+    providers: set[str] = {
+        name for name in _read_index() if supports_named_profiles(account_provider(name))
+    }
     root = accounts_dir()
     try:
         if root.is_dir():
             for entry in root.iterdir():
-                if entry.is_dir():
+                if entry.is_dir() and supports_named_profiles(account_provider(entry.name)):
                     providers.add(entry.name)
     except OSError:
         pass
@@ -336,6 +342,8 @@ def all_configured_accounts() -> dict[str, list[str]]:
 def register_profile(provider: str, profile: str) -> None:
     """Record `profile` in `accounts.json` priority order for `provider`."""
     bucket = account_provider(provider)
+    if not supports_named_profiles(bucket):
+        raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     validate_profile_name(profile, allow_default=True)
     index_path = accounts_index_path()
     index_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -397,6 +405,8 @@ def read_api_key_profile(provider: str, profile: str) -> str:
 def remove_profile(provider: str, profile: str) -> bool:
     """Remove a stored profile and drop it from `accounts.json`."""
     bucket = account_provider(provider)
+    if not supports_named_profiles(bucket):
+        raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     validate_profile_name(profile, allow_default=True)
     if profile == DEFAULT_PROFILE:
         if bucket == "openai-codex":
@@ -431,6 +441,8 @@ def remove_profile(provider: str, profile: str) -> bool:
 def rename_profile(provider: str, old_name: str, new_name: str) -> None:
     """Rename a stored named profile while preserving its priority position."""
     bucket = account_provider(provider)
+    if not supports_named_profiles(bucket):
+        raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     validate_profile_name(old_name)
     validate_profile_name(new_name)
     if old_name == new_name:
@@ -462,6 +474,8 @@ def reorder_profiles(provider: str, requested: Sequence[str]) -> list[str]:
     their previous order.
     """
     bucket = account_provider(provider)
+    if not supports_named_profiles(bucket):
+        raise ValueError(f"Provider '{provider}' does not support named account profiles.")
     available = configured_profiles(bucket)
     if not available:
         raise ValueError(f"No configured accounts for '{bucket}'.")

@@ -185,7 +185,13 @@ class TurnModel:
         if self.model is None and settings is None:
             yield
             return
-        with agent.override(model_settings=settings):
+        overrides = {"model_settings": settings}
+        if self.model is not None:
+            # Override `agent.model` before `async with agent:` so entering the
+            # agent enters only the active candidate rather than every model in
+            # a `FailoverModel` chain.
+            overrides["model"] = self.model.model
+        with agent.override(**overrides):
             yield
 
 
@@ -607,9 +613,23 @@ class AgentRuntime:
             agent = agent if after.agent is None else after.agent
             model = after.model
             settings = after.settings
+        from pcode.fallback_chains import FailoverModel
+
         target_model = model.model if model is not None else agent.model
         created_side_model = None
-        if getattr(target_model, "system", None) == "antigravity":
+        if isinstance(target_model, FailoverModel) and target_model.has_non_side_antigravity():
+            # Rebuild any `antigravity:` candidate inside the chain with `side=True`
+            # so `/btw` never shares the main conversation's `agy` session or lock.
+            created_side_model = target_model.side_copy()
+            if model is None:
+                model = SideModel(
+                    target_model.spec,
+                    created_side_model,
+                    settings if settings is not None else agent.model_settings,
+                )
+            else:
+                model = SideModel(model.name, created_side_model, model.settings)
+        elif getattr(target_model, "system", None) == "antigravity":
             from pcode.antigravity import AntigravityModel, unwrap
 
             native = unwrap(target_model)
@@ -644,7 +664,7 @@ class AgentRuntime:
         other: dict = {}
         if model is not None:
             other = {"model": model.model}
-            override = agent.override(model_settings=model.settings)
+            override = agent.override(model=model.model, model_settings=model.settings)
         elif settings is not None:
             override = agent.override(model_settings=settings)
         else:
@@ -1186,7 +1206,7 @@ class AgentRuntime:
                         not provider_continuation
                         and (
                             nxt := next_failover_index(
-                                failover.candidates, candidate_index, resolve_error
+                                failover.candidates, candidate_index, resolve_error, resolving=True
                             )
                         )
                         is not None
@@ -1349,6 +1369,7 @@ class AgentRuntime:
         else:
             candidate_model = resolve_candidate_model(candidate.spec, side=borrowed)
             failover.prebound_models[index] = candidate_model
+        failover.active_index = index
         if index in failover.candidate_settings:
             candidate_settings = failover.candidate_settings[index]
         else:
@@ -1614,8 +1635,10 @@ class AgentRuntime:
         return attached.content
 
     def _report_images(self, attached, model) -> None:
+        from pcode.fallback_chains import unwrap_failover
         from pcode.images import image_support
 
+        model = unwrap_failover(model)
         if attached.names:
             count = len(attached.names)
             self.notice(f"Attached {count} image{'s' * (count != 1)}: {', '.join(attached.names)}")
@@ -1682,7 +1705,7 @@ class AgentRuntime:
                     ),
                     lambda: self.has_steering(),
                     # A message naming images brings them, as a prompt does.
-                    prepare=lambda text: self._with_images(text, self.agent.model),
+                    prepare=lambda text: self._with_images(text, context.model or self.agent.model),
                     reminder=STEERING_REMINDER,
                     commit_messages=lambda messages: self._commit_steering(run_id, messages),
                 ),

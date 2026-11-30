@@ -14,7 +14,7 @@ from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UsageLimitExce
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from rich.console import Console
 
-from pcode.agent import SideModel, resolve_model, side_model
+from pcode.agent import SideModel, build_failover_model, resolve_model, side_model
 from pcode.app import PreviewApp
 from pcode.aside import SideTarget, prompt_target
 from pcode.commands import SlashCompleter
@@ -535,3 +535,292 @@ def test_model_command_switches_directly_to_chain(tmp_path, monkeypatch):
     monkeypatch.setattr(app.controller, "switch_model", fake_switch)
     asyncio.run(app.controller.run_command("/model chain:work"))
     assert switched == ["chain:work"]
+
+
+# --- Regression tests for failover resolution, lifecycle, unwrapping & live refresh ---
+
+
+def _ok_model(reply: str) -> FunctionModel:
+    async def stream(_messages, _info):
+        yield reply
+
+    return FunctionModel(stream_function=stream)
+
+
+def test_chain_failover_advances_past_unconfigured_or_import_error_candidates(
+    tmp_path, monkeypatch
+):
+    from pcode.agent import resolve_candidate_model
+    from pcode.auth import LoginError
+    from pcode.fallback_chains import FailoverCandidate
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    # 1. Missing Anthropic credentials raise LoginError in resolve_candidate_model and
+    #    stream() fails over to candidate 1 cleanly.
+    with pytest.raises(LoginError, match="no Anthropic credentials"):
+        resolve_candidate_model("anthropic:claude-sonnet-4-6")
+    working = _ok_model("from backup")
+    failover = FailoverModel(
+        "chain:ant-fallback",
+        [
+            FailoverCandidate("anthropic:claude-sonnet-4-6", group=0),
+            FailoverCandidate("openai:gpt-5", group=1),
+        ],
+        [working],
+        prebound_models={1: working},
+    )
+    agent = Agent(failover)
+    runtime = AgentRuntime(agent)
+    notices: list[str] = []
+    runtime.retry_notice = notices.append
+
+    async def collect():
+        return [event async for event in runtime.stream("hi")]
+
+    events = asyncio.run(collect())
+    assert any("from backup" in getattr(e, "text", getattr(e, "markdown", "")) for e in events)
+    assert len(notices) == 1
+    assert "Falling back to openai:gpt-5" in notices[0]
+
+    # 2. Candidate 0 raising ValueError or ImportError during resolution also fails over.
+    for exc in (ValueError("missing provider key"), ImportError("missing extra")):
+        working2 = _ok_model("recovered")
+        failover2 = FailoverModel(
+            "chain:err-fallback",
+            [
+                FailoverCandidate("groq:llama", group=0),
+                FailoverCandidate("openai:gpt-5", group=1),
+            ],
+            [working2],
+            prebound_models={1: working2},
+        )
+        agent2 = Agent(failover2)
+        runtime2 = AgentRuntime(agent2)
+        notices2: list[str] = []
+        runtime2.retry_notice = notices2.append
+
+        def _fail_resolve(_spec, *, side=False, _exc=exc):
+            raise _exc
+
+        monkeypatch.setattr("pcode.agent.resolve_candidate_model", _fail_resolve)
+        events2 = asyncio.run(collect_runtime(runtime2))
+        assert any("recovered" in getattr(e, "text", getattr(e, "markdown", "")) for e in events2)
+        assert len(notices2) == 1
+        assert "Falling back to openai:gpt-5" in notices2[0]
+
+
+async def collect_runtime(runtime: AgentRuntime):
+    return [event async for event in runtime.stream("hi")]
+
+
+def test_failover_model_retire_and_lazy_entry_and_aside_isolation(monkeypatch):
+    from pcode.antigravity import AntigravityModel
+
+    # 1. FailoverModel.retire() retires all unique inner models (models + prebound_models).
+    retired: list[str] = []
+
+    class RetirableModel(FunctionModel):
+        def __init__(self, tag: str):
+            super().__init__(stream_function=self._stream)
+            self._tag = tag
+            self.enter_count = 0
+
+        async def _stream(self, _messages, _info):
+            yield f"ok:{self._tag}"
+
+        async def __aenter__(self):
+            self.enter_count += 1
+            return self
+
+        def retire(self) -> None:
+            retired.append(self._tag)
+
+    m0 = RetirableModel("primary")
+    m1 = RetirableModel("backup")
+    failover = FailoverModel.from_models(
+        "chain:lazy",
+        [("openai:primary", m0), ("anthropic:backup", m1)],
+    )
+
+    # 2. Lazy model entry: when primary succeeds, backup's __aenter__ is NEVER called.
+    runtime = AgentRuntime(Agent(failover))
+    events = asyncio.run(collect_runtime(runtime))
+    assert any("ok:primary" in getattr(e, "text", getattr(e, "markdown", "")) for e in events)
+    assert m0.enter_count >= 1
+    assert m1.enter_count == 0
+
+    # Retiring on close/replace_agent retires both unique inner models once each.
+    runtime.close()
+    assert retired == ["primary", "backup"]
+
+    # 3. AgentRuntime.aside isolates non-side AntigravityModel inside FailoverModel.
+    main_ag = AntigravityModel("gemini-4-neon", side=False)
+    backup_ok = _ok_model("fallback")
+    ag_failover = FailoverModel.from_models(
+        "chain:ag",
+        [("antigravity:gemini-4-neon", main_ag), ("openai:gpt-5", backup_ok)],
+    )
+    assert ag_failover.has_non_side_antigravity() is True
+    side_clone = ag_failover.side_copy()
+    assert side_clone is not ag_failover
+    assert isinstance(side_clone.models[0], AntigravityModel)
+    assert side_clone.models[0] is not main_ag
+    assert side_clone.models[0]._side is True
+    assert side_clone.models[1] is backup_ok
+
+    # Verify AgentRuntime.aside uses the side-safe clone rather than main_ag.
+    from contextlib import asynccontextmanager
+
+    seen_models: list = []
+
+    @asynccontextmanager
+    async def fake_side_stream(
+        self, messages, model_settings, model_request_parameters, run_context=None
+    ):
+        seen_models.append(self)
+        raise RuntimeError("stop-after-capture")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(AntigravityModel, "request_stream", fake_side_stream)
+    ag_runtime = AgentRuntime(Agent(ag_failover))
+    with pytest.raises(RuntimeError, match="stop-after-capture"):
+        asyncio.run(ag_runtime.aside("quick question"))
+    assert len(seen_models) == 1
+    assert seen_models[0] is not main_ag
+    assert seen_models[0]._side is True
+
+
+def test_failover_model_unwrapped_for_metadata_cache_settings_and_images(tmp_path):
+    from types import SimpleNamespace
+
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+
+    from pcode import images, model_metadata
+    from pcode.cache_settings import ANTHROPIC_CACHE_SETTINGS, ProviderCacheSettings
+
+    class FakeAnthropicModel(FunctionModel):
+        @property
+        def model_name(self) -> str:
+            return "claude-sonnet-4-6"
+
+        @property
+        def system(self) -> str:
+            return "anthropic"
+
+        @property
+        def provider(self):
+            return SimpleNamespace(name="anthropic", client=None)
+
+    inner = FakeAnthropicModel(stream_function=_ok_model("ok").stream_function)
+    failover = FailoverModel.from_models("chain:ant", [("anthropic:claude-sonnet-4-6", inner)])
+
+    # 1. model_metadata unwraps FailoverModel to the active underlying model.
+    cat = model_metadata.ContextCatalog(cache_path=tmp_path / "meta.json")
+    cat.public["anthropic:claude-sonnet-4-6"] = model_metadata.ModelLimits(
+        context=200_000, source="models.dev", inputs=("text", "image")
+    )
+    assert model_metadata.catalog_key(failover) == "anthropic:claude-sonnet-4-6"
+    assert cat.window(failover) == 200_000
+    assert cat.inputs(failover) == ("text", "image")
+
+    # 2. ProviderCacheSettings attaches Anthropic cache settings when wrapped in FailoverModel.
+    cap = ProviderCacheSettings()
+    req_ctx = ModelRequestContext(
+        model=failover,
+        messages=[],
+        model_settings={},
+        model_request_parameters=ModelRequestParameters(),
+    )
+    updated = asyncio.run(cap.before_model_request(SimpleNamespace(), req_ctx))
+    for key, value in ANTHROPIC_CACHE_SETTINGS.items():
+        assert updated.model_settings[key] == value
+
+    # 3. image_support and AgentRuntime._report_images unwrap FailoverModel.
+    orig_public = model_metadata.catalog.public
+    try:
+        model_metadata.catalog.public = {
+            **orig_public,
+            "anthropic:claude-sonnet-4-6": model_metadata.ModelLimits(
+                context=200_000, source="models.dev", inputs=("text", "image")
+            ),
+        }
+        assert images.image_support(failover) is True
+        runtime = AgentRuntime(Agent(failover))
+        warnings: list[str] = []
+        runtime.warning_notice = warnings.append
+        runtime._report_images(SimpleNamespace(names=["shot.png"], problems=[]), failover)
+        assert warnings == []
+    finally:
+        model_metadata.catalog.public = orig_public
+
+
+def test_live_failover_model_refreshes_after_accounts_and_login_logout(tmp_path, monkeypatch):
+    from pcode.accounts import save_api_key_profile
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    save_api_key_profile("openai", "work", "sk-work-111111")
+    save_api_key_profile("openai", "personal", "sk-pers-222222")
+
+    app, _ = _make_app("openai@*:gpt-5")
+    app.controller.runtime = AgentRuntime(Agent(build_failover_model("openai@*:gpt-5")))
+    assert [c.spec for c in app.controller.runtime.agent.model.candidates] == [
+        "openai@work:gpt-5",
+        "openai@personal:gpt-5",
+    ]
+
+    # /accounts order refreshes live FailoverModel immediately.
+    app.handle("/accounts order openai personal work")
+    assert [c.spec for c in app.controller.runtime.agent.model.candidates] == [
+        "openai@personal:gpt-5",
+        "openai@work:gpt-5",
+    ]
+
+    # /accounts rename refreshes live FailoverModel immediately.
+    app.handle("/accounts rename openai work backup")
+    assert [c.spec for c in app.controller.runtime.agent.model.candidates] == [
+        "openai@personal:gpt-5",
+        "openai@backup:gpt-5",
+    ]
+
+    # /login API key profile refreshes live FailoverModel to include the new account.
+    async def fake_read_secret(_title, _label, _detail):
+        return "sk-third-333333"
+
+    monkeypatch.setattr(app.controller.view, "read_secret", fake_read_secret)
+    asyncio.run(app.controller.logins.login_api_key("openai", "third"))
+    assert [c.spec for c in app.controller.runtime.agent.model.candidates] == [
+        "openai@personal:gpt-5",
+        "openai@backup:gpt-5",
+        "openai@third:gpt-5",
+    ]
+
+    # /logout PROVIDER@PROFILE refreshes live FailoverModel to drop the removed account.
+    app.controller.logout_requested = "openai@third"
+    asyncio.run(app.controller.logins.perform_logout())
+    assert [c.spec for c in app.controller.runtime.agent.model.candidates] == [
+        "openai@personal:gpt-5",
+        "openai@backup:gpt-5",
+    ]
+
+    # /accounts remove refreshes live FailoverModel (down to single concrete model).
+    app.handle("/accounts remove openai@backup")
+    assert not isinstance(app.controller.runtime.agent.model, FailoverModel)
+
+
+def test_expand_failover_plan_dedups_bare_provider_and_default_profile(tmp_path, monkeypatch):
+    from pcode.accounts import save_api_key_profile
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-default")
+    save_api_key_profile("openai", "work", "sk-work-111111")
+
+    chains = {"combo": ["openai:gpt-5", "openai@*:gpt-5"]}
+    plan = expand_failover_plan("chain:combo", chains=chains)
+    assert [c.spec for c in plan] == ["openai:gpt-5", "openai@work:gpt-5"]
+
+    chains_rev = {"rev": ["openai@*:gpt-5", "openai:gpt-5", "openai@default:gpt-5"]}
+    plan_rev = expand_failover_plan("chain:rev", chains=chains_rev)
+    assert [c.spec for c in plan_rev] == ["openai@default:gpt-5", "openai@work:gpt-5"]

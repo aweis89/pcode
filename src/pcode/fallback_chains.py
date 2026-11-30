@@ -31,6 +31,7 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.fallback import FallbackModel
 
 from pcode.accounts import (
+    DEFAULT_PROFILE,
     _is_mcp_error,
     expand_wildcard_profiles,
     parse_model_spec,
@@ -211,6 +212,15 @@ class FailoverCandidate:
     is_account_rotation: bool = False
 
 
+def _dedup_spec_key(spec: str) -> str:
+    """Canonical dedup key equating `provider:model` and `provider@default:model`."""
+    parsed = parse_model_spec(spec)
+    if parsed.provider:
+        profile = DEFAULT_PROFILE if parsed.profile in (None, DEFAULT_PROFILE) else parsed.profile
+        return f"{parsed.provider}@{profile}:{parsed.model_id}"
+    return spec
+
+
 def expand_failover_plan(
     spec: str,
     *,
@@ -241,14 +251,16 @@ def expand_failover_plan(
             next_group += 1
             rotating = len(expanded) > 1
             for concrete in expanded:
-                if concrete not in seen_specs:
-                    seen_specs.add(concrete)
+                key = _dedup_spec_key(concrete)
+                if key not in seen_specs:
+                    seen_specs.add(key)
                     candidates.append(
                         FailoverCandidate(concrete, group=group, is_account_rotation=rotating)
                     )
             return
-        if entry not in seen_specs:
-            seen_specs.add(entry)
+        key = _dedup_spec_key(entry)
+        if key not in seen_specs:
+            seen_specs.add(key)
             candidates.append(FailoverCandidate(entry, group=next_group, is_account_rotation=False))
             next_group += 1
 
@@ -315,10 +327,16 @@ def should_failover_chain(error: BaseException) -> bool:
     if isinstance(error, (ModelAPIError, LoginError)):
         return True
     if isinstance(error, UserError):
-        text = str(error)
+        text = str(error).lower()
         if any(
             marker in text
-            for marker in ("ANTHROPIC_API_KEY", "Codex CLI credentials", "api_key", "API key")
+            for marker in (
+                "anthropic_api_key",
+                "codex cli credentials",
+                "api_key",
+                "api key",
+                "credentials",
+            )
         ):
             return True
     return False
@@ -328,8 +346,14 @@ def next_failover_index(
     candidates: Sequence[FailoverCandidate],
     current_index: int,
     error: BaseException,
+    *,
+    resolving: bool = False,
 ) -> tuple[int, str] | None:
-    """Choose the next candidate index and failover kind (`"account"` or `"chain"`), or `None`."""
+    """Choose the next candidate index and failover kind (`"account"` or `"chain"`), or `None`.
+
+    When `resolving=True`, candidate-resolution errors (`LoginError`, `UserError`,
+    `ValueError`, `ImportError`) are failover-eligible, matching `build_failover_model`.
+    """
     if current_index + 1 >= len(candidates):
         return None
     current = candidates[current_index]
@@ -337,7 +361,15 @@ def next_failover_index(
         nxt = candidates[current_index + 1]
         kind = "account" if nxt.group == current.group else "chain"
         return current_index + 1, kind
-    if should_failover_chain(error):
+    if should_failover_chain(error) or (
+        resolving and isinstance(error, (LoginError, UserError, ValueError, ImportError))
+    ):
+        if resolving and isinstance(error, (UserError, ValueError)):
+            # A credential/config failure on one profile (e.g. missing env var on
+            # `default`) may not affect a saved named profile in the same group.
+            nxt = candidates[current_index + 1]
+            kind = "account" if nxt.group == current.group else "chain"
+            return current_index + 1, kind
         for idx in range(current_index + 1, len(candidates)):
             if candidates[idx].group != current.group:
                 return idx, "chain"
@@ -387,6 +419,78 @@ class FailoverModel(FallbackModel):
         self.candidates = tuple(candidates)
         self.prebound_models: dict[int, Model] = dict(prebound_models or {})
         self.candidate_settings: dict[int, dict | None] = dict(candidate_settings or {})
+        self.active_index: int = min(self.prebound_models) if self.prebound_models else 0
+
+    @property
+    def active_model(self) -> Model:
+        """The currently active inner model (for metadata, cache settings, and image checks)."""
+        if self.active_index in self.prebound_models:
+            return self.prebound_models[self.active_index]
+        if 0 <= self.active_index < len(self.models):
+            return self.models[self.active_index]
+        return self.models[0]
+
+    def _unique_inner_models(self) -> list[Model]:
+        seen: set[int] = set()
+        unique: list[Model] = []
+        for model in (*self.models, *self.prebound_models.values()):
+            if id(model) not in seen:
+                seen.add(id(model))
+                unique.append(model)
+        return unique
+
+    def retire(self) -> None:
+        """Retire every instantiated inner model (e.g. `AntigravityModel` subprocesses)."""
+        for model in self._unique_inner_models():
+            retire = getattr(model, "retire", None)
+            if callable(retire):
+                retire()
+
+    def reset(self) -> None:
+        """Reset every instantiated inner model (e.g. on `/new`)."""
+        for model in self._unique_inner_models():
+            reset = getattr(model, "reset", None)
+            if callable(reset):
+                reset()
+
+    def has_non_side_antigravity(self) -> bool:
+        """Whether any inner model is a main-conversation (`side=False`) `AntigravityModel`."""
+        from pcode.antigravity import unwrap
+
+        return any(
+            (native := unwrap(model)) is not None and not native._side
+            for model in self._unique_inner_models()
+        )
+
+    def side_copy(self) -> FailoverModel:
+        """Clone with fresh `side=True` `AntigravityModel` instances for `/btw` isolation."""
+        from pcode.antigravity import AntigravityModel, unwrap
+
+        rebuilt: dict[int, Model] = {}
+
+        def _for_side(model: Model) -> Model:
+            key = id(model)
+            if key in rebuilt:
+                return rebuilt[key]
+            native = unwrap(model)
+            if native is not None and not native._side:
+                clone = AntigravityModel(native.model_name, side=True)
+                rebuilt[key] = clone
+                return clone
+            rebuilt[key] = model
+            return model
+
+        new_models = [_for_side(model) for model in self.models]
+        new_prebound = {idx: _for_side(model) for idx, model in self.prebound_models.items()}
+        clone = FailoverModel(
+            self.spec,
+            self.candidates,
+            new_models,
+            prebound_models=new_prebound,
+            candidate_settings=self.candidate_settings,
+        )
+        clone.active_index = self.active_index
+        return clone
 
     @classmethod
     def from_models(
@@ -424,3 +528,10 @@ class FailoverModel(FallbackModel):
             prebound_models=prebound,
             candidate_settings=settings_map,
         )
+
+
+def unwrap_failover(model):
+    """Return the active inner model for a `FailoverModel`, else `model` unchanged."""
+    while isinstance(model, FailoverModel):
+        model = model.active_model
+    return model

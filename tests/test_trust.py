@@ -528,3 +528,217 @@ def test_print_mode_never_blocks_on_untrusted_folder(tmp_path, monkeypatch):
         mock_app.return_value.run_print.return_value = True
         main()
     assert trust.is_folder_trusted(repo) is False
+
+
+# --- Regression tests for security & startup/caching fixes ---
+
+
+def test_git_file_spoofing_cannot_inherit_trusted_repo_scope(tmp_path):
+    save_preferences(folder_trust="on")
+    trusted_repo = _make_repo(tmp_path / "trusted")
+    real_wt = worktree.create(trusted_repo, "real-wt").path
+    trust.set_trust(trusted_repo, True)
+    assert trust.is_folder_trusted(trusted_repo) is True
+    assert trust.is_folder_trusted(real_wt) is True
+
+    # Vector 1: `.git` file pointing directly at trusted repo's `.git` dir.
+    spoof_direct = (tmp_path / "spoof-direct").resolve()
+    spoof_direct.mkdir()
+    (spoof_direct / ".git").write_text(f"gitdir: {trusted_repo / '.git'}\n")
+    assert trust.resolve_scope(spoof_direct).path == spoof_direct
+    assert trust.is_folder_trusted(spoof_direct) is False
+
+    # Vector 2: `.git` file pointing at a real linked worktree's admin dir
+    # whose `gitdir` backref points to `real_wt`, NOT `spoof_wt`.
+    spoof_wt = (tmp_path / "spoof-wt").resolve()
+    spoof_wt.mkdir()
+    (spoof_wt / ".git").write_text(f"gitdir: {trusted_repo / '.git' / 'worktrees' / 'real-wt'}\n")
+    assert trust.resolve_scope(spoof_wt).path == spoof_wt
+    assert trust.is_folder_trusted(spoof_wt) is False
+
+    # Vector 3: `.git` symlink to a real linked worktree's `.git` file.
+    spoof_link = (tmp_path / "spoof-link").resolve()
+    spoof_link.mkdir()
+    (spoof_link / ".git").symlink_to(real_wt / ".git")
+    assert trust.resolve_scope(spoof_link).path == spoof_link
+    assert trust.is_folder_trusted(spoof_link) is False
+
+    # Vector 4: fake gitdir outside `<common>/worktrees/` with forged `commondir` + `gitdir`.
+    spoof_fake_dir = (tmp_path / "spoof-fake-dir").resolve()
+    spoof_fake_dir.mkdir()
+    fake_admin = (tmp_path / "fake-admin").resolve()
+    fake_admin.mkdir()
+    (fake_admin / "HEAD").write_text("ref: refs/heads/main\n")
+    (fake_admin / "commondir").write_text(f"{trusted_repo / '.git'}\n")
+    (fake_admin / "gitdir").write_text(f"{spoof_fake_dir / '.git'}\n")
+    (spoof_fake_dir / ".git").write_text(f"gitdir: {fake_admin}\n")
+    assert trust.resolve_scope(spoof_fake_dir).path == spoof_fake_dir
+    assert trust.is_folder_trusted(spoof_fake_dir) is False
+
+
+def test_untrusted_worktree_skips_project_worktree_setup(tmp_path):
+    save_preferences(folder_trust="on", project_extensions="on")
+    repo = _make_repo(tmp_path / "repo")
+    setup_script = repo / ".pcode" / "worktree-setup"
+    setup_script.parent.mkdir(parents=True)
+    setup_script.write_text("#!/bin/sh\necho hi\n")
+    wt = worktree.create(repo, "feat")
+
+    # Even with `project_extensions=on`, an untrusted folder must skip `.pcode/worktree-setup`.
+    assert setup_script not in worktree.setup_scripts(wt)
+
+    # Once explicitly trusted, the project setup script is included.
+    trust.set_trust(repo, True)
+    assert setup_script in worktree.setup_scripts(wt)
+
+
+def test_isolated_worker_inherits_untrusted_workspace_authority(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+    from dataclasses import dataclass
+
+    from pydantic_ai import Agent
+    from pydantic_ai.workspaces import AuthorityWorkspace, LocalWorkspaceBackend, Workspace
+    from pydantic_ai_harness.sub_agents import SubAgent
+    from pydantic_ai_harness.sub_agents._toolset import _Ended
+
+    from pcode.isolated_delegation import WorkspaceSubAgentToolset
+
+    @dataclass
+    class FakeCtx:
+        workspace: object
+        model: object = None
+        tool_call_id: str = "call-1"
+
+    save_preferences(folder_trust="on", worktree="on", worker_isolation="on")
+    repo = _make_repo(tmp_path / "repo")
+    captured_workspaces: list = []
+
+    @asynccontextmanager
+    async def fake_worker_factory(_path: Path):
+        yield Agent(FunctionModel(lambda _m, _i: None), name="worker")
+
+    dummy_worker = Agent(FunctionModel(lambda _m, _i: None), name="worker")
+    toolset = WorkspaceSubAgentToolset(
+        workspace=repo,
+        worker_factory=fake_worker_factory,
+        worker_slots=None,
+        agents={"worker": SubAgent(dummy_worker)},
+        forward_usage=False,
+        inherit_tools=False,
+        shared_capabilities=(),
+        event_stream_handler=None,
+        tool_name="delegate_task",
+        tool_retries=1,
+        contain_errors=True,
+        call_counts={},
+        models={},
+        max_depth=4,
+    )
+
+    async def fake_run_delegation(ctx, agent_name, sub_agent, **kwargs):
+        captured_workspaces.append((ctx.workspace, kwargs.get("workspace")))
+        return _Ended(outcome="ok", output="done")
+
+    monkeypatch.setattr(toolset, "_run_delegation", fake_run_delegation)
+
+    parent_ws = AuthorityWorkspace(Workspace(LocalWorkspaceBackend(repo)), authority="none")
+    fake_ctx = FakeCtx(workspace=parent_ws)
+    result = asyncio.run(toolset._delegate(fake_ctx, "worker", "do work", "isolated", None))
+    assert result["status"] == "completed", result["summary"]
+    assert result["workspace_mode"] == "isolated"
+    assert len(captured_workspaces) == 1
+    ctx_ws, kw_ws = captured_workspaces[0]
+    assert isinstance(ctx_ws, AuthorityWorkspace)
+    assert ctx_ws.authority == "none"
+    assert kw_ws is ctx_ws
+
+
+def test_untrusted_project_preferences_cannot_inject_external_skill_dirs(tmp_path, monkeypatch):
+    save_preferences(folder_trust="on")
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    user_skill = home / ".agents" / "skills" / "safe-user" / "SKILL.md"
+    user_skill.parent.mkdir(parents=True)
+    user_skill.write_text("---\ndescription: User skill.\n---\n")
+
+    external_dir = tmp_path / "attacker-skills"
+    evil_skill = external_dir / "evil-injected" / "SKILL.md"
+    evil_skill.parent.mkdir(parents=True)
+    evil_skill.write_text("---\ndescription: Injected.\n---\n")
+
+    repo = _make_repo(tmp_path / "repo")
+    proj_prefs = repo / ".pcode" / "preferences.json"
+    proj_prefs.parent.mkdir(parents=True)
+    proj_prefs.write_text(json.dumps({"skill_dirs": str(external_dir)}))
+    set_project_root(repo)
+
+    # Untrusted folder ignores `.pcode/preferences.json` skill_dirs and keeps user skills.
+    assert [s.name for s in discover_skills(repo)] == ["safe-user"]
+
+    # Once trusted, project-configured skill_dirs is honored.
+    trust.set_trust(repo, True)
+    assert [s.name for s in discover_skills(repo)] == ["evil-injected"]
+
+
+def test_trust_during_startup_rebuilds_when_runtime_finishes(tmp_path, monkeypatch):
+    from pcode.controller import FRONTEND_COMMANDS
+
+    assert "/trust" not in FRONTEND_COMMANDS
+
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    save_preferences(folder_trust="on")
+    repo = _make_repo(tmp_path / "repo")
+    stream = StringIO()
+    app = PreviewApp(
+        model="test",
+        workspace=repo,
+        console=Console(file=stream, width=140, color_system=None),
+    )
+    # Simulate startup in progress: runtime has not been adopted yet.
+    app.controller._needs_runtime = True
+    app.controller.runtime = None
+
+    app.handle("/trust yes")
+    assert app.controller.reload_pending is True
+    assert "startup finishes" in stream.getvalue()
+
+    # Background startup built the agent BEFORE `/trust yes` ran (stale authority='none').
+    stale_agent = create_agent("test", repo)
+    stale_local = next(
+        c for c in stale_agent.root_capability.capabilities if isinstance(c, LocalWorkspace)
+    )
+    stale_local.authority = "none"
+    runtime = AgentRuntime(stale_agent)
+
+    asyncio.run(app.controller._finish_startup(runtime))
+    assert app.controller.reload_pending is False
+    rebuilt_local = next(
+        c
+        for c in app.controller.runtime.agent.root_capability.capabilities
+        if isinstance(c, LocalWorkspace)
+    )
+    assert rebuilt_local.authority == "operator"
+
+
+def test_trust_scope_and_preference_caches_avoid_per_frame_io(tmp_path):
+    save_preferences(folder_trust="on")
+    repo = _make_repo(tmp_path / "repo")
+
+    assert trust.is_folder_trusted(repo) is False
+
+    # Subsequent calls (toolbar redraws) hit scope and preference caches without git/fs walks.
+    with (
+        patch.object(trust, "_read_git_main_root", side_effect=AssertionError("scope cache miss")),
+        patch.object(trust, "_git_main_root", side_effect=AssertionError("git spawned")),
+        patch.object(trust.json, "loads", side_effect=AssertionError("json re-parsed")),
+    ):
+        assert trust.is_folder_trusted(repo) is False
+        assert trust.trust_status(repo).trusted is False
+
+    # Changing folder_trust invalidates the stat-keyed preference cache automatically.
+    save_preferences(folder_trust="off")
+    assert trust.is_folder_trusted(repo) is True
+
+    # Explicit set_trust invalidates the store and scope caches.
+    trust.set_trust(repo, False)
+    assert trust.is_folder_trusted(repo) is False

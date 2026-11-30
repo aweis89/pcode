@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import stat
 from io import StringIO
 from types import SimpleNamespace
 
@@ -496,3 +498,34 @@ def test_accounts_slash_command_dispatch_and_completions(tmp_path, monkeypatch):
     app.handle("/accounts remove openai@backup")
     assert "Removed account profile openai@backup" in buffer.getvalue()
     assert configured_profiles("openai") == ["personal"]
+
+
+def test_accounts_dir_and_provider_dir_enforced_0700(tmp_path, monkeypatch):
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    acc_dir = tmp_path / "accounts"
+    prov_dir = acc_dir / "anthropic"
+    prov_dir.mkdir(parents=True)
+    os.chmod(acc_dir, 0o755)
+    os.chmod(prov_dir, 0o755)
+
+    path = save_api_key_profile("anthropic", "work", "sk-ant-work-123456")
+    assert stat.S_IMODE(acc_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("bad_provider", ["..", "../escape", "../../etc", "/tmp/evil", "claude"])
+def test_provider_path_traversal_rejected(tmp_path, monkeypatch, bad_provider):
+    from pcode.accounts import stored_profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    with pytest.raises(ValueError, match="does not support named account profiles"):
+        profile_credentials_path(bad_provider, "work")
+    with pytest.raises(ValueError, match="does not support named account profiles"):
+        stored_profiles(bad_provider)
+    with pytest.raises(ValueError, match="does not support named account profiles"):
+        remove_profile(bad_provider, "work")
+    with pytest.raises(ValueError, match="does not support named account profiles"):
+        rename_profile(bad_provider, "work", "new")
+    with pytest.raises(ValueError, match="does not support named account profiles"):
+        reorder_profiles(bad_provider, ["work"])

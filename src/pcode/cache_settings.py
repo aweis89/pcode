@@ -52,7 +52,10 @@ class ProviderCacheSettings(AbstractCapability):
     async def before_model_request(
         self, ctx: RunContext[Any], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        if request_context.model.system != "anthropic":
+        from pcode.fallback_chains import unwrap_failover
+
+        model = unwrap_failover(request_context.model)
+        if model.system != "anthropic":
             return request_context
         settings = request_context.model_settings or {}
         if any(key in settings for key in ANTHROPIC_CACHE_SETTINGS):

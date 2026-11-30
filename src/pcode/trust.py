@@ -19,7 +19,7 @@ from typing import Literal
 
 from filelock import FileLock
 
-from pcode.preferences import SETTINGS, config_dir, load_preferences, write_json
+from pcode.preferences import SETTINGS, config_dir, preferences_path, write_json
 
 Authority = Literal["operator", "user", "none"]
 
@@ -38,6 +38,14 @@ _session_decisions: dict[Path, bool] = {}
 
 # Stat-keyed cache of `trust.json` so footer redraws cost a single `stat()`.
 _store_cache: tuple[tuple[Path, int, int, int], dict[Path, bool]] | None = None
+
+# Stat-keyed cache of the user's `folder_trust` setting (`"on"`, `"off"`, or None).
+_pref_cache: tuple[tuple[Path, int, int, int], str | None] | None = None
+
+# Cache of resolved `TrustScope` keyed by `(resolved_path, home_env, git_env)` so
+# toolbar redraws never re-walk parents or spawn `git rev-parse` every frame.
+_scope_cache: dict[tuple[Path, str | None, tuple[str | None, ...]], TrustScope] = {}
+_MAX_SCOPE_CACHE = 256
 
 
 @dataclass(frozen=True)
@@ -84,10 +92,12 @@ def trust_path() -> Path:
 
 
 def clear_session_trust() -> None:
-    """Clear in-memory session-only trust decisions and the file cache."""
-    global _store_cache
+    """Clear in-memory session-only trust decisions and all trust caches."""
+    global _pref_cache, _store_cache
     _session_decisions.clear()
     _store_cache = None
+    _pref_cache = None
+    _scope_cache.clear()
 
 
 def is_non_persistable(path: Path) -> bool:
@@ -125,6 +135,9 @@ def _read_git_main_root(path: Path) -> Path | None | object:
             if dot_git.is_dir():
                 return directory.resolve()
             if dot_git.is_file():
+                dir_resolved = directory.resolve()
+                if dot_git.is_symlink() and not dot_git.resolve().is_relative_to(dir_resolved):
+                    return _ASK_GIT
                 line = dot_git.read_text(errors="replace").strip()
                 if not line.startswith("gitdir:"):
                     return _ASK_GIT
@@ -135,10 +148,50 @@ def _read_git_main_root(path: Path) -> Path | None | object:
                 common = (gitdir / commondir_file.read_text(errors="replace").strip()).resolve()
                 if common.name != ".git" or not common.is_dir():
                     return _ASK_GIT
+                # Require bidirectional worktree registration so an untrusted
+                # repo cannot spoof a `.git` file pointing at a trusted repo.
+                if gitdir.parent != (common / "worktrees").resolve():
+                    return _ASK_GIT
+                backref_file = gitdir / "gitdir"
+                if not backref_file.is_file():
+                    return _ASK_GIT
+                backref_raw = backref_file.read_text(errors="replace").strip()
+                if not backref_raw:
+                    return _ASK_GIT
+                backref = Path(backref_raw)
+                if not backref.is_absolute():
+                    backref = gitdir / backref
+                if backref.resolve() != dot_git.resolve():
+                    return _ASK_GIT
                 return common.parent.resolve()
         except OSError:
             return _ASK_GIT
     return None
+
+
+def _is_registered_worktree(main_root: Path, toplevel: Path) -> bool:
+    """Whether `main_root`'s own git metadata registers `toplevel` as a worktree."""
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_ENV}
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(main_root), "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+            env=env,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    if result.returncode != 0:
+        return False
+    target = toplevel.resolve()
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            entry = Path(line.removeprefix("worktree ").strip()).resolve()
+            if entry == target:
+                return True
+    return False
 
 
 def _git_main_root(path: Path) -> Path | None:
@@ -161,7 +214,9 @@ def _git_main_root(path: Path) -> Path | None:
     common = (path / lines[0]).resolve()
     toplevel = (path / lines[1]).resolve()
     if common.name == ".git" and common.is_dir():
-        return common.parent.resolve()
+        main_root = common.parent.resolve()
+        if toplevel == main_root or _is_registered_worktree(main_root, toplevel):
+            return main_root
     return toplevel
 
 
@@ -174,21 +229,33 @@ def resolve_scope(path: Path) -> TrustScope:
     itself.
     """
     resolved = path.resolve()
+    cache_key = (
+        resolved,
+        os.environ.get("HOME"),
+        tuple(os.environ.get(name) for name in _GIT_LOCATION_ENV),
+    )
+    if (cached := _scope_cache.get(cache_key)) is not None:
+        return cached
     found = _read_git_main_root(resolved)
     if found is _ASK_GIT:
         found = _git_main_root(resolved)
     if isinstance(found, Path):
         scope_path = found.resolve()
-        return TrustScope(
+        scope = TrustScope(
             path=scope_path,
             is_git_repo=True,
             persistable=not is_non_persistable(scope_path),
         )
-    return TrustScope(
-        path=resolved,
-        is_git_repo=False,
-        persistable=not is_non_persistable(resolved),
-    )
+    else:
+        scope = TrustScope(
+            path=resolved,
+            is_git_repo=False,
+            persistable=not is_non_persistable(resolved),
+        )
+    if len(_scope_cache) >= _MAX_SCOPE_CACHE:
+        _scope_cache.clear()
+    _scope_cache[cache_key] = scope
+    return scope
 
 
 def _normalize_entry_key(raw: str) -> Path | None:
@@ -230,8 +297,31 @@ def load_trust_store() -> dict[Path, bool]:
 
 
 def folder_trust_enforced() -> bool:
-    """Whether undecided folders default to untrusted (`folder_trust=on`)."""
-    return load_preferences().get("folder_trust", SETTINGS["folder_trust"].default) == "on"
+    """Whether undecided folders default to untrusted (`folder_trust=on`).
+
+    Stat-caches the user's `preferences.json` (`folder_trust` is user-only) so
+    toolbar redraws cost a single `stat()` instead of re-parsing JSON every frame.
+    """
+    global _pref_cache
+    path = preferences_path()
+    try:
+        info = path.stat()
+    except OSError:
+        _pref_cache = None
+        return SETTINGS["folder_trust"].default == "on"
+    key = (path, info.st_ino, info.st_mtime_ns, info.st_size)
+    cached = _pref_cache
+    if cached is not None and cached[0] == key:
+        value = cached[1]
+    else:
+        try:
+            raw = json.loads(path.read_text())
+        except OSError, ValueError:
+            raw = {}
+        raw_value = raw.get("folder_trust") if isinstance(raw, dict) else None
+        value = raw_value if raw_value in SETTINGS["folder_trust"].choices else None
+        _pref_cache = (key, value)
+    return (value if value is not None else SETTINGS["folder_trust"].default) == "on"
 
 
 def trust_status(workspace: Path) -> TrustStatus:
@@ -295,6 +385,7 @@ def set_trust(workspace: Path, trusted: bool) -> TrustStatus:
     Decisions for `$HOME` and `/` are session-only and never written to disk.
     """
     global _store_cache
+    _scope_cache.clear()
     scope = resolve_scope(workspace)
     if not scope.persistable:
         _session_decisions[scope.path] = bool(trusted)

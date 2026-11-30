@@ -721,9 +721,10 @@ def resolve_candidate_model(spec: str, *, side: bool = False) -> Model:
     resolved = profile_model(spec) if parsed.profile is not None else _resolve_single_model(spec)
     if isinstance(resolved, str):
         if parsed.provider == "anthropic":
+            from pcode.auth import LoginError
             from pcode.models import anthropic_credential_hint
 
-            raise ValueError(f"no Anthropic credentials. {anthropic_credential_hint()}")
+            raise LoginError(f"no Anthropic credentials. {anthropic_credential_hint()}")
         resolved = infer_model(resolved)
     return track(resolved)
 
@@ -842,13 +843,14 @@ def _side_model(name: str, effort: str) -> SideModel:
     from pydantic_ai.models import infer_model
 
     from pcode.accounts import parse_model_spec
+    from pcode.auth import LoginError
     from pcode.fallback_chains import is_chain_spec
     from pcode.preferences import effort_for
 
     if is_chain_spec(name) or parse_model_spec(name).is_wildcard:
         try:
             resolved = build_failover_model(name, side=True)
-        except (UserError, ValueError, ImportError) as error:
+        except (LoginError, UserError, ValueError, ImportError) as error:
             raise ValueError(f"Cannot use {name}: {error}") from error
         return SideModel(name, resolved, None, effort=effort)
     if name.startswith("antigravity:"):
@@ -874,7 +876,7 @@ def _side_model(name: str, effort: str) -> SideModel:
 
                 raise ValueError(f"no Anthropic credentials. {anthropic_credential_hint()}")
             resolved = infer_model(resolved)
-    except (UserError, ValueError, ImportError) as error:
+    except (LoginError, UserError, ValueError, ImportError) as error:
         raise ValueError(f"Cannot use {name}: {error}") from error
     from pcode.openai_region import track
 

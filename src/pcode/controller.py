@@ -217,7 +217,6 @@ FRONTEND_COMMANDS = frozenset(
         "/redraw",
         "/config",
         "/sandbox",
-        "/trust",
         "/bind",
         "/unbind",
         # Only fills the draft; pasting while the agent starts must work too.
@@ -1141,7 +1140,10 @@ class SessionController:
             "for this session only (not persisted)" if not status.scope.persistable else "and saved"
         )
         lines = [f"{verdict} {status.scope.path} ({persistence}; authority={status.authority})."]
-        if self.model and hasattr(self.runtime, "replace_agent"):
+        if self.model and self._needs_runtime:
+            self.reload_pending = True
+            lines.append("Takes effect as soon as startup finishes.")
+        elif self.model and hasattr(self.runtime, "replace_agent"):
             if self.activity.busy or self.activity.queued_prompts:
                 self.reload_pending = True
                 lines.append("Takes effect on the next turn after the current work finishes.")
@@ -4218,6 +4220,7 @@ class SessionController:
             models = tokens[2:]
             saved = save_chain(name, models)
             self._model_suggestions = None
+            self.refresh_live_model()
             self.view.note(f"Saved fallback chain {CHAIN_PREFIX}{name}: {' -> '.join(saved)}.")
             return
         if action == "show":
@@ -4374,6 +4377,7 @@ class SessionController:
                 raise ValueError("Usage: /accounts order PROVIDER PROFILE1 [PROFILE2 ...]")
             provider = tokens[1]
             new_order = reorder_profiles(provider, tokens[2:])
+            self.refresh_live_model(changed_provider=provider, failover_only=True)
             self.view.note(f"Account rotation order for {provider}: {' -> '.join(new_order)}.")
             return
         if action == "rename":
@@ -4381,6 +4385,7 @@ class SessionController:
                 raise ValueError("Usage: /accounts rename PROVIDER OLD NEW")
             provider, old_name, new_name = tokens[1], tokens[2], tokens[3]
             rename_profile(provider, old_name, new_name)
+            self.refresh_live_model(changed_provider=provider, failover_only=True)
             self.view.note(
                 f"Renamed account profile {provider}@{old_name} to {provider}@{new_name}."
             )
@@ -4394,6 +4399,9 @@ class SessionController:
                 raise ValueError("Usage: /accounts remove PROVIDER@PROFILE")
             removed = remove_profile(provider, profile)
             if removed:
+                self.refresh_live_model(
+                    changed_provider=provider, changed_profile=profile, failover_only=True
+                )
                 self.view.note(f"Removed account profile {provider}@{profile}.")
             else:
                 self.view.note(f"No stored profile {provider}@{profile} to remove.")
@@ -4496,6 +4504,103 @@ class SessionController:
             await self.runtime.restore()
             self.restore_side_threads()
 
+    def _live_model_refresh_target(
+        self,
+        *,
+        changed_provider: str | None = None,
+        changed_profile: str | None = None,
+        failover_only: bool = False,
+    ) -> tuple[object, str, bool] | None:
+        """Return `(agent, model_spec, is_failover)` when `agent.model` should be rebuilt."""
+        agent = getattr(self.runtime, "agent", None)
+        current = self.model or ""
+        if agent is None or not current:
+            return None
+        from pcode.accounts import account_provider, parse_model_spec
+        from pcode.fallback_chains import FailoverModel, is_chain_spec
+
+        parsed = parse_model_spec(current)
+        is_failover = (
+            is_chain_spec(current) or parsed.is_wildcard or isinstance(agent.model, FailoverModel)
+        )
+        matches_single = False
+        if not failover_only and not is_failover and changed_provider is not None:
+            same_provider = account_provider(parsed.provider) == account_provider(changed_provider)
+            if same_provider:
+                if changed_profile is None:
+                    matches_single = parsed.profile is None
+                else:
+                    matches_single = parsed.profile == changed_profile
+        if not is_failover and not matches_single:
+            return None
+        return agent, current, is_failover
+
+    def _apply_rebuilt_model(self, agent, rebuilt) -> None:
+        previous = agent.model
+        agent.model = rebuilt
+        if previous is not rebuilt:
+            retire = getattr(previous, "retire", None)
+            if callable(retire):
+                retire()
+
+    def refresh_live_model(
+        self,
+        *,
+        changed_provider: str | None = None,
+        changed_profile: str | None = None,
+        failover_only: bool = False,
+    ) -> None:
+        """Rebuild the live agent's model after account/chain changes."""
+        target = self._live_model_refresh_target(
+            changed_provider=changed_provider,
+            changed_profile=changed_profile,
+            failover_only=failover_only,
+        )
+        if target is None:
+            return
+        agent, current, is_failover = target
+        from pcode.agent import resolve_model
+
+        try:
+            rebuilt = resolve_model(current)
+        except Exception as error:
+            if is_failover:
+                self.view.warning(
+                    f"Active model {current} could not be refreshed ({error}); "
+                    "switch models with /model or add an account."
+                )
+            return
+        self._apply_rebuilt_model(agent, rebuilt)
+
+    async def refresh_live_model_async(
+        self,
+        *,
+        changed_provider: str | None = None,
+        changed_profile: str | None = None,
+        failover_only: bool = False,
+    ) -> None:
+        """Async variant of `refresh_live_model` for `/login` and `/logout`."""
+        target = self._live_model_refresh_target(
+            changed_provider=changed_provider,
+            changed_profile=changed_profile,
+            failover_only=failover_only,
+        )
+        if target is None:
+            return
+        agent, current, is_failover = target
+        from pcode.agent import resolve_model
+
+        try:
+            rebuilt = await asyncio.to_thread(resolve_model, current)
+        except Exception as error:
+            if is_failover:
+                self.view.warning(
+                    f"Active model {current} could not be refreshed ({error}); "
+                    "switch models with /model or add an account."
+                )
+            return
+        self._apply_rebuilt_model(agent, rebuilt)
+
     async def _finish_startup(self, runtime) -> None:
         """Adopt the first runtime: at launch, or from /model after launch failed."""
         self.runtime = runtime
@@ -4505,6 +4610,8 @@ class SessionController:
             await runtime.restore()
             self.restore_side_threads()
             self._seen_stopped_host()
+        if self.reload_pending and self.model and hasattr(runtime, "replace_agent"):
+            await self.apply_pending_reload()
 
     def _seen_stopped_host(self) -> None:
         """A resumed session is open here, so /attach stops listing its stopped host."""

@@ -401,3 +401,32 @@ def test_tool_display_labels_and_targets_for_docs_tools():
     )
     assert target("read_pcode_docs", {"path": ""}) == "catalog"
     assert target("read_pcode_docs", {}) == "catalog"
+
+
+def test_pcode_docs_normalize_path_preserves_leading_dot_and_strips_dot_slash():
+    from pcode.pcode_docs import DocsIndex, IndexedDoc
+
+    docs = [
+        IndexedDoc(
+            path="docs/configuration.md",
+            title="Configuration",
+            description="",
+            category="pcode",
+            content="# Configuration\nbody",
+            sections=(),
+        ),
+        IndexedDoc(
+            path="hidden.md",
+            title="Hidden",
+            description="",
+            category="pcode",
+            content="# Hidden\nbody",
+            sections=(),
+        ),
+    ]
+    index = DocsIndex(docs)
+    assert index._resolve_doc("./docs/configuration.md") is docs[0]
+    assert index._resolve_doc("././docs/configuration.md") is docs[0]
+    assert index._resolve_doc("/docs/configuration.md") is docs[0]
+    # Must not strip a bare leading `.` from `.hidden.md` into `hidden.md`.
+    assert index._resolve_doc(".hidden.md") is None

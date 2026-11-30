@@ -174,12 +174,17 @@ def active_providers(current: str | None) -> set[str]:
         pass
     # Any provider with stored named account profiles is active too.
     try:
-        from pcode.accounts import accounts_dir
+        from pcode.accounts import accounts_dir, supports_named_profiles
 
         root = accounts_dir()
         if root.is_dir():
             for entry in root.iterdir():
-                if entry.is_dir() and entry.name in PROVIDERS and stored_profiles(entry.name):
+                if (
+                    entry.is_dir()
+                    and entry.name in PROVIDERS
+                    and supports_named_profiles(entry.name)
+                    and stored_profiles(entry.name)
+                ):
                     active.add(entry.name)
     except OSError:
         pass

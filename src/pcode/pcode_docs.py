@@ -326,7 +326,10 @@ def _parse_markdown(doc_path: str, content: str, category: str) -> IndexedDoc:
 
 def detect_repo_root() -> Path | None:
     """Locate the pcode checkout root when running from an editable/source install."""
-    candidate = Path(__file__).resolve().parents[2]
+    parents = Path(__file__).resolve().parents
+    if len(parents) < 3:
+        return None
+    candidate = parents[2]
     if (candidate / "src" / "pcode").is_dir() and (
         (candidate / "docs").is_dir() or (candidate / "README.md").is_file()
     ):
@@ -467,8 +470,15 @@ class DocsIndex:
 
         return "\n".join(lines)
 
+    @staticmethod
+    def _normalize_doc_path(raw_path: str) -> str:
+        normalized = raw_path.strip()
+        while normalized.startswith("./"):
+            normalized = normalized.removeprefix("./")
+        return normalized.lstrip("/")
+
     def _resolve_doc(self, raw_path: str) -> IndexedDoc | None:
-        normalized = raw_path.strip().lstrip("./").lstrip("/")
+        normalized = self._normalize_doc_path(raw_path)
         if not normalized:
             return None
         if normalized in self._by_path:
@@ -500,7 +510,7 @@ class DocsIndex:
         doc = self._resolve_doc(doc_part)
         if doc is None:
             suggestions = difflib.get_close_matches(
-                doc_part.strip().lstrip("./").lstrip("/"),
+                self._normalize_doc_path(doc_part),
                 list(self._by_path),
                 n=5,
                 cutoff=0.4,

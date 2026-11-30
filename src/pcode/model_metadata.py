@@ -195,6 +195,14 @@ def catalog_routes(data) -> dict[str, str]:
     }
 
 
+def _unwrap_model(model: str | Model) -> str | Model:
+    if isinstance(model, str):
+        return model
+    from pcode.fallback_chains import unwrap_failover
+
+    return unwrap_failover(model)
+
+
 def catalog_key(model: str | Model, routes: dict[str, str] | None = None) -> str | None:
     """Exact provider/model match, never guess from a model's family name.
 
@@ -203,6 +211,7 @@ def catalog_key(model: str | Model, routes: dict[str, str] | None = None) -> str
     be checked, because the catalog lists no URL for it or its client hides
     its own (Gemini's), defaults to the catalog's entry for its name.
     """
+    model = _unwrap_model(model)
     identity = model if isinstance(model, str) else model.model_id
     if isinstance(model, str):
         from pcode.accounts import strip_profile
@@ -359,9 +368,12 @@ class ContextCatalog:
                     pass
 
     def record_limits(self, model: Model, limits: ModelLimits) -> None:
-        self.state(model).limits = limits
+        target = _unwrap_model(model)
+        if isinstance(target, Model):
+            self.state(target).limits = limits
 
     def limits(self, model: str | Model) -> ModelLimits | None:
+        model = _unwrap_model(model)
         if not isinstance(model, str) and (native := self.state(model).limits) is not None:
             return native
         key = catalog_key(model, self.routes)
@@ -387,6 +399,7 @@ class ContextCatalog:
         The account's own answer wins, but one that is silent on input must not
         hide the public catalog's: Anthropic's endpoint predates the field.
         """
+        model = _unwrap_model(model)
         if not isinstance(model, str) and (native := self.state(model).limits) and native.inputs:
             return native.inputs
         key = catalog_key(model, self.routes)
@@ -468,6 +481,7 @@ class ContextCatalog:
     async def refresh(self, model: str | Model | None) -> None:
         if model is None:
             return
+        model = _unwrap_model(model)
         if isinstance(model, str):
             # Native state belongs to a retained model instance, never a
             # temporary inferred model or a shared provider:name auth cache.

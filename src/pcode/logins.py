@@ -160,6 +160,9 @@ class Logins:
         except OSError:
             self.view.error(f"Could not save credentials for {provider}@{profile}.")
             return
+        await self.controller.refresh_live_model_async(
+            changed_provider=provider, changed_profile=profile
+        )
         self.view.note(
             f"Saved API key for {provider}@{profile} in {path} (owner-only). "
             f"Use {provider}@{profile}:MODEL or {provider}@*:MODEL; "
@@ -202,7 +205,6 @@ class Logins:
         self, cancel: str = "Ctrl+C cancels", *, profile: str | None = None
     ) -> None:
         from pcode.accounts import profile_credentials_path, register_profile
-        from pcode.agent import codex_model, resolve_model
         from pcode.auth import LoginError
         from pcode.codex_login import credentials_path, login
 
@@ -223,22 +225,12 @@ class Logins:
             else:
                 await login(notify=self.view.note)
             # Codex credentials are read when the model is built, so a Codex
-            # conversation must rebuild its model to adopt the new sign-in. A
-            # running turn's next request goes to it (`FollowAgent`), unless
-            # the turn borrowed another model.
-            current_model = controller.model or ""
-            if hasattr(controller.runtime, "agent"):
-                if profile is None and current_model.startswith("openai-codex:"):
-                    controller.runtime.agent.model = await asyncio.to_thread(
-                        codex_model, current_model
-                    )
-                elif profile is not None and (
-                    current_model.startswith(f"openai-codex@{profile}:")
-                    or current_model.startswith("openai-codex@*:")
-                ):
-                    controller.runtime.agent.model = await asyncio.to_thread(
-                        resolve_model, current_model
-                    )
+            # conversation (including wildcard/chain models) must rebuild its
+            # model to adopt the new sign-in. A running turn's next request goes
+            # to it (`FollowAgent`), unless the turn borrowed another model.
+            await controller.refresh_live_model_async(
+                changed_provider="openai-codex", changed_profile=profile
+            )
             if profile is not None:
                 self.view.note(
                     f"Signed in to OpenAI Codex profile '{profile}'. Credentials are stored in "
@@ -288,7 +280,9 @@ class Logins:
         try:
             await antigravity_login(on_notice, read_code, cancel=cancel)
             model = getattr(getattr(self.controller.runtime, "agent", None), "model", None)
-            if isinstance(model, AntigravityModel):
+            from pcode.fallback_chains import FailoverModel
+
+            if isinstance(model, (AntigravityModel, FailoverModel)):
                 model.reset()
             self.view.note(
                 "Signed in to Antigravity. Next turn uses the new login; pcode stores nothing."
@@ -314,6 +308,10 @@ class Logins:
             except (LoginError, ValueError) as error:
                 self.view.error(str(error))
                 return
+            if removed:
+                await self.controller.refresh_live_model_async(
+                    changed_provider=provider, changed_profile=profile, failover_only=True
+                )
             self.view.note(
                 f"Removed stored profile {provider}@{profile}."
                 if removed
@@ -325,6 +323,10 @@ class Logins:
         except LoginError as error:
             self.view.error(str(error))
             return
+        if removed:
+            await self.controller.refresh_live_model_async(
+                changed_provider="openai-codex", failover_only=True
+            )
         self.view.note(
             "Removed pcode's stored OpenAI Codex login. "
             "New models fall back to the CLI login, if present; that login was not removed. "

@@ -1028,9 +1028,14 @@ def valid_preferences(data: dict) -> dict[str, str]:
     return result
 
 
+def load_user_preferences() -> dict[str, str]:
+    """Valid user-level preferences only, without the workspace overlay."""
+    return _read_valid(preferences_path())
+
+
 def load_preferences() -> dict[str, str]:
     """User defaults with the workspace's `.pcode/preferences.json` layered on top."""
-    merged = _read_valid(preferences_path())
+    merged = load_user_preferences()
     for key, value in _read_valid(project_preferences_path()).items():
         if key not in USER_ONLY:
             merged[key] = value
