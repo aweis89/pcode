@@ -411,7 +411,11 @@ struct PCodeBrowserTabTests {
     /// A store with its own settings (never the user's) and a prompt that blocks.
     @MainActor
     static func makeStore() -> PCodeInspectorBrowserStore {
-        PCodeBrowserProfileTrustTests.makeStore().0
+        // Fixture pages live on untrusted hosts (example.com); these tests aren't about the
+        // trusted-sites gate, so its prompt allows (the trust tests cover blocking).
+        let prompt = PCodeBrowserProfileTrustTests.PromptRecorder()
+        prompt.answer = .allowOnce
+        return PCodeBrowserProfileTrustTests.makeStore(prompt: prompt).0
     }
 
     @MainActor
