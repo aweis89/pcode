@@ -1,0 +1,610 @@
+import Foundation
+import WebKit
+
+// Settings for the side-pane browser: profiles, which sites the agent may open,
+// and the address bar's search engine. One `Codable` value lives in
+// `UserDefaults` under `PCodeBrowserSettings`; `PCodeBrowserSettingsStore.shared`
+// is the app-wide observable copy that the Settings window edits.
+// dev/agentic-browser-plan.md ("v2.5") is the shared design.
+
+// MARK: - Profiles
+
+/// A set of cookies, storage and history that tabs share. Each tab belongs to
+/// one profile, fixed when the tab is created.
+struct PCodeBrowserProfile: Codable, Equatable, Identifiable, Sendable {
+    /// The built-in profile's fixed id. It uses `WKWebsiteDataStore.default()`
+    /// and can't be deleted.
+    static let defaultID = UUID(uuidString: "00000000-0000-0000-0000-00000000D3FA")!
+    static let defaultProfile = PCodeBrowserProfile(id: defaultID, name: "Default")
+
+    var id: UUID
+    var name: String
+    /// When false, every agent action on this profile's tabs fails and the
+    /// agent can't open or switch to tabs in it.
+    var allowAgent: Bool = true
+
+    var isDefault: Bool { id == Self.defaultID }
+
+    init(id: UUID = UUID(), name: String, allowAgent: Bool = true) {
+        self.id = id
+        self.name = name
+        self.allowAgent = allowAgent
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? "Profile"
+        allowAgent = try container.decodeIfPresent(Bool.self, forKey: .allowAgent) ?? true
+    }
+}
+
+// MARK: - Trusted sites
+
+/// Which hosts the agent may open without asking. Only navigations the agent
+/// causes are checked; the user's own navigations never are.
+///
+/// Entries are normalized hosts (`normalizedEntry(_:)`): an entry
+/// `example.com` matches `example.com` and any subdomain (`a.b.example.com`),
+/// never a lookalike (`evil-example.com`, `example.com.evil.net`). `blocked`
+/// beats `trusted` when both match. `localhost`, `127.0.0.1` and `::1` are
+/// always allowed.
+struct PCodeBrowserTrust: Codable, Equatable, Sendable {
+    enum Mode: String, Codable, CaseIterable, Identifiable, Sendable {
+        /// Ask before any host not in `trusted` (and any `blocked` host).
+        case defaultUntrusted
+        /// Allow everything except `blocked` hosts, which ask.
+        case defaultTrusted
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .defaultUntrusted: return "Ask for New Sites"
+            case .defaultTrusted: return "Allow All but Blocked"
+            }
+        }
+    }
+
+    enum Decision: Equatable, Sendable {
+        case allowed
+        /// Ask the user: Allow Once / Always Allow / Block.
+        case prompt
+    }
+
+    static let alwaysAllowedHosts: Set<String> = ["localhost", "127.0.0.1", "::1"]
+
+    var mode: Mode = .defaultUntrusted
+    var trusted: [String] = []
+    var blocked: [String] = []
+
+    init(mode: Mode = .defaultUntrusted, trusted: [String] = [], blocked: [String] = []) {
+        self.mode = mode
+        self.trusted = trusted
+        self.blocked = blocked
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        mode = (try? container.decodeIfPresent(Mode.self, forKey: .mode)) ?? .defaultUntrusted
+        trusted = try container.decodeIfPresent([String].self, forKey: .trusted) ?? []
+        blocked = try container.decodeIfPresent([String].self, forKey: .blocked) ?? []
+    }
+
+    /// Whether the agent may open `host` (a URL's `host`, brackets optional
+    /// for IPv6) without asking. A missing or empty host prompts.
+    func decision(forHost host: String?) -> Decision {
+        guard let host = host.map(Self.normalizedHost), !host.isEmpty else { return .prompt }
+        if Self.alwaysAllowedHosts.contains(host) { return .allowed }
+        if Self.list(blocked, matches: host) { return .prompt }
+        if mode == .defaultTrusted { return .allowed }
+        return Self.list(trusted, matches: host) ? .allowed : .prompt
+    }
+
+    /// `decision(forHost:)` for a URL; non-http(s) URLs (about:, data:) are
+    /// allowed since they leave the machine for no host.
+    func decision(for url: URL) -> Decision {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return .allowed
+        }
+        return decision(forHost: url.host)
+    }
+
+    /// True if `host` is `entry` or one of its subdomains.
+    static func host(_ host: String, matches entry: String) -> Bool {
+        let host = normalizedHost(host)
+        guard let entry = normalizedEntry(entry) else { return false }
+        return host == entry || host.hasSuffix("." + entry)
+    }
+
+    private static func list(_ entries: [String], matches host: String) -> Bool {
+        entries.contains { Self.host(host, matches: $0) }
+    }
+
+    /// A URL host as compared: lowercased, without IPv6 brackets or a trailing dot.
+    static func normalizedHost(_ host: String) -> String {
+        var host = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host
+    }
+
+    /// What the user typed into a trusted or blocked list, reduced to a host:
+    /// `https://www.Example.com:8443/path` and `*.example.com` both become
+    /// `example.com`. Strips a scheme, user info, path, query, fragment, port,
+    /// a leading `*.` and a leading `www.` (an entry already covers its
+    /// subdomains, so `www.` would only narrow it by accident). Returns nil
+    /// for input with no usable host.
+    static func normalizedEntry(_ raw: String) -> String? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let range = text.range(of: "://") { text = String(text[range.upperBound...]) }
+        if let end = text.firstIndex(where: { "/?#".contains($0) }) { text = String(text[..<end]) }
+        if let at = text.lastIndex(of: "@") { text = String(text[text.index(after: at)...]) }
+        if text.hasPrefix("[") {
+            // [v6] or [v6]:port
+            guard let close = text.firstIndex(of: "]") else { return nil }
+            text = String(text[text.index(after: text.startIndex)..<close])
+        } else if text.filter({ $0 == ":" }).count == 1, let colon = text.firstIndex(of: ":") {
+            text = String(text[..<colon])
+        }
+        while text.hasPrefix("*.") { text.removeFirst(2) }
+        if text.hasPrefix("www."), text.dropFirst(4).contains(".") { text.removeFirst(4) }
+        while text.hasSuffix(".") { text.removeLast() }
+        guard !text.isEmpty, !text.hasPrefix("."), !text.contains(where: \.isWhitespace),
+              !text.contains("..") else { return nil }
+        return text
+    }
+}
+
+// MARK: - Search
+
+/// The address bar's search engine: a preset, or a custom URL template whose
+/// `%s` is replaced by the percent-encoded query.
+struct PCodeBrowserSearchEngine: Codable, Equatable, Sendable {
+    enum Preset: String, Codable, CaseIterable, Identifiable, Sendable {
+        case google, duckDuckGo, bing, kagi, custom
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .google: return "Google"
+            case .duckDuckGo: return "DuckDuckGo"
+            case .bing: return "Bing"
+            case .kagi: return "Kagi"
+            case .custom: return "Custom"
+            }
+        }
+
+        /// The preset's template; nil for `.custom`.
+        var template: String? {
+            switch self {
+            case .google: return "https://www.google.com/search?q=%s"
+            case .duckDuckGo: return "https://duckduckgo.com/?q=%s"
+            case .bing: return "https://www.bing.com/search?q=%s"
+            case .kagi: return "https://kagi.com/search?q=%s"
+            case .custom: return nil
+            }
+        }
+    }
+
+    static let placeholder = "%s"
+
+    var preset: Preset = .google
+    /// Kept while another preset is chosen, so switching back restores it.
+    var customTemplate: String = ""
+
+    init(preset: Preset = .google, customTemplate: String = "") {
+        self.preset = preset
+        self.customTemplate = customTemplate
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        preset = (try? container.decodeIfPresent(Preset.self, forKey: .preset)) ?? .google
+        customTemplate = try container.decodeIfPresent(String.self, forKey: .customTemplate) ?? ""
+    }
+
+    /// Why `template` can't be used, or nil if it can: it must contain `%s`
+    /// and be an http(s) URL with a host.
+    static func validationError(forTemplate template: String) -> String? {
+        let trimmed = template.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "Enter a URL with %s where the search terms go." }
+        guard trimmed.contains(placeholder) else { return "The URL must contain %s." }
+        let sample = trimmed.replacingOccurrences(of: placeholder, with: "test")
+        guard let components = URLComponents(string: sample),
+              let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            return "The URL must start with http:// or https://."
+        }
+        return nil
+    }
+
+    /// The template searches use. An invalid custom template falls back to
+    /// Google rather than breaking the address bar.
+    var effectiveTemplate: String {
+        if preset == .custom {
+            let trimmed = customTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+            return Self.validationError(forTemplate: trimmed) == nil
+                ? trimmed : Preset.google.template!
+        }
+        return preset.template ?? Preset.google.template!
+    }
+
+    /// The results page for `query`, or nil if the query is blank.
+    func searchURL(for query: String) -> URL? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: Self.queryAllowed) else {
+            return nil
+        }
+        return URL(string: effectiveTemplate.replacingOccurrences(of: Self.placeholder, with: encoded))
+    }
+
+    /// RFC 3986 unreserved characters; everything else (`&`, `+`, `=`, `#`,
+    /// spaces) is percent-encoded so it can't break the template's query.
+    private static let queryAllowed = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+}
+
+// MARK: - Address bar
+
+/// What the address bar loads for typed input.
+enum PCodeBrowserAddressBar {
+    /// Schemes that load without `//` (`about:blank`). `javascript:` is
+    /// deliberately missing: it searches instead of running.
+    private static let opaqueSchemes: Set<String> = ["about", "data", "mailto", "file", "blob"]
+
+    /// A URL to load, or a search for anything that doesn't look like one.
+    ///
+    /// Looks like a URL when it
+    /// - has a scheme: `scheme://…`, or `about:`/`data:`/`mailto:`/`file:`/`blob:`;
+    /// - is `localhost` (or `*.localhost`), an IPv4 address or a bracketed
+    ///   IPv6 address, with an optional port and path; these default to http;
+    /// - has no spaces and its host has a dot and doesn't end in a numeric
+    ///   label (`3.14` searches); these default to https.
+    ///
+    /// Returns nil for blank input.
+    static func destination(for input: String, engine: PCodeBrowserSearchEngine) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if let url = url(for: text) { return url }
+        return engine.searchURL(for: text)
+    }
+
+    /// The URL `text` (already trimmed) names, or nil if it should search.
+    static func url(for text: String) -> URL? {
+        if let scheme = explicitScheme(text) {
+            guard !text.contains(where: \.isWhitespace) else { return nil }
+            if scheme == "javascript" { return nil }
+            return URL(string: text)
+        }
+        guard !text.contains(where: \.isWhitespace) else { return nil }
+        let authorityEnd = text.firstIndex(where: { "/?#".contains($0) }) ?? text.endIndex
+        guard let host = hostOf(authority: String(text[..<authorityEnd])) else { return nil }
+        if isLocal(host) { return URL(string: "http://" + text) }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2, !labels.contains(where: \.isEmpty),
+              let last = labels.last, !last.allSatisfy(\.isNumber) else { return nil }
+        return URL(string: "https://" + text)
+    }
+
+    /// The lowercased scheme if `text` starts with one (`https://`, `about:`).
+    /// `localhost:3000` has none: a port isn't a scheme.
+    private static func explicitScheme(_ text: String) -> String? {
+        guard let colon = text.firstIndex(of: ":") else { return nil }
+        let scheme = text[..<colon].lowercased()
+        guard let first = scheme.first, first.isASCII, first.isLetter,
+              scheme.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "+-.".contains($0)) })
+        else { return nil }
+        if text[colon...].hasPrefix("://") { return scheme }
+        return opaqueSchemes.contains(scheme) || scheme == "javascript" ? scheme : nil
+    }
+
+    /// The host in `host[:port]` or `[v6][:port]`, or nil if the port isn't numeric.
+    private static func hostOf(authority: String) -> String? {
+        var authority = Substring(authority)
+        if authority.hasPrefix("[") {
+            guard let close = authority.firstIndex(of: "]") else { return nil }
+            let host = authority[...close]
+            let rest = authority[authority.index(after: close)...]
+            guard rest.isEmpty || isPort(rest) else { return nil }
+            return String(host).lowercased()
+        }
+        if let colon = authority.firstIndex(of: ":") {
+            guard isPort(authority[colon...]) else { return nil }
+            authority = authority[..<colon]
+        }
+        return authority.isEmpty ? nil : authority.lowercased()
+    }
+
+    /// `:` followed by 1-5 digits.
+    private static func isPort(_ text: Substring) -> Bool {
+        let digits = text.dropFirst()
+        return text.first == ":" && (1...5).contains(digits.count) && digits.allSatisfy(\.isASCII)
+            && digits.allSatisfy(\.isNumber)
+    }
+
+    static func isLocal(_ host: String) -> Bool {
+        host == "localhost" || host.hasSuffix(".localhost") || isIPv4(host) || isBracketedIPv6(host)
+    }
+
+    static func isIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        return parts.count == 4 && parts.allSatisfy { part in
+            (1...3).contains(part.count) && part.allSatisfy { $0.isASCII && $0.isNumber }
+                && (Int(part) ?? 256) <= 255
+        }
+    }
+
+    private static func isBracketedIPv6(_ host: String) -> Bool {
+        guard host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 else { return false }
+        let inner = host.dropFirst().dropLast()
+        return inner.contains(":") && inner.allSatisfy { $0.isHexDigit || $0 == ":" || $0 == "." }
+    }
+}
+
+// MARK: - Settings
+
+struct PCodeBrowserSettings: Codable, Equatable, Sendable {
+    /// Always starts with the Default profile.
+    var profiles: [PCodeBrowserProfile] = [.defaultProfile]
+    /// A project's default profile for new tabs, by project path.
+    var projectDefaults: [String: UUID] = [:]
+    var trust = PCodeBrowserTrust()
+    var searchEngine = PCodeBrowserSearchEngine()
+
+    init(
+        profiles: [PCodeBrowserProfile] = [.defaultProfile],
+        projectDefaults: [String: UUID] = [:],
+        trust: PCodeBrowserTrust = PCodeBrowserTrust(),
+        searchEngine: PCodeBrowserSearchEngine = PCodeBrowserSearchEngine()
+    ) {
+        self.profiles = profiles
+        self.projectDefaults = projectDefaults
+        self.trust = trust
+        self.searchEngine = searchEngine
+        normalize()
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        profiles = try container.decodeIfPresent([PCodeBrowserProfile].self, forKey: .profiles) ?? []
+        projectDefaults = try container.decodeIfPresent([String: UUID].self, forKey: .projectDefaults) ?? [:]
+        trust = try container.decodeIfPresent(PCodeBrowserTrust.self, forKey: .trust) ?? PCodeBrowserTrust()
+        searchEngine = try container.decodeIfPresent(PCodeBrowserSearchEngine.self, forKey: .searchEngine)
+            ?? PCodeBrowserSearchEngine()
+        normalize()
+    }
+
+    func profile(id: UUID) -> PCodeBrowserProfile? {
+        profiles.first { $0.id == id }
+    }
+
+    /// The profile new tabs in `projectPath` use: its chosen default if that
+    /// profile still exists, else Default.
+    func defaultProfile(forProject projectPath: String?) -> PCodeBrowserProfile {
+        if let projectPath, let id = projectDefaults[projectPath], let profile = profile(id: id) {
+            return profile
+        }
+        return profile(id: PCodeBrowserProfile.defaultID) ?? .defaultProfile
+    }
+
+    /// Default first and exactly once, no duplicate ids, and no project
+    /// defaults pointing at missing profiles.
+    mutating func normalize() {
+        var seen: Set<UUID> = []
+        var cleaned: [PCodeBrowserProfile] = []
+        for profile in profiles where seen.insert(profile.id).inserted {
+            cleaned.append(profile)
+        }
+        if let index = cleaned.firstIndex(where: \.isDefault) {
+            let existing = cleaned.remove(at: index)
+            cleaned.insert(existing, at: 0)
+        } else {
+            cleaned.insert(.defaultProfile, at: 0)
+        }
+        profiles = cleaned
+        projectDefaults = projectDefaults.filter { seen.contains($0.value) || $0.value == PCodeBrowserProfile.defaultID }
+    }
+}
+
+// MARK: - Store
+
+/// The app-wide, observable browser settings, saved to `UserDefaults` on
+/// every change.
+@MainActor
+final class PCodeBrowserSettingsStore: ObservableObject {
+    static let defaultsKey = "PCodeBrowserSettings"
+    static let shared = PCodeBrowserSettingsStore()
+
+    /// Named data stores (`WKWebsiteDataStore(forIdentifier:)`) need macOS 14.
+    /// On older macOS only Default exists: `addProfile` does nothing and
+    /// `dataStore(for:)` returns `.default()` for every profile (so a profile
+    /// synced from a newer Mac shares Default's cookies there).
+    static var canCreateProfiles: Bool {
+        if #available(macOS 14.0, *) { return true }
+        return false
+    }
+
+    var canCreateProfiles: Bool { Self.canCreateProfiles }
+
+    @Published private(set) var settings: PCodeBrowserSettings
+
+    var profiles: [PCodeBrowserProfile] { settings.profiles }
+    var trust: PCodeBrowserTrust { settings.trust }
+    var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
+
+    private let defaults: UserDefaults
+    private let profileDeleted: @MainActor (UUID) -> Void
+    private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+
+    /// - Parameter profileDeleted: Runs after a profile is removed from the
+    ///   settings. The default removes its website data store and history;
+    ///   tests pass a recorder.
+    init(defaults: UserDefaults = .standard, profileDeleted: (@MainActor (UUID) -> Void)? = nil) {
+        self.defaults = defaults
+        self.profileDeleted = profileDeleted ?? { PCodeBrowserSettingsStore.removeProfileData($0) }
+        settings = Self.load(from: defaults)
+    }
+
+    static func load(from defaults: UserDefaults) -> PCodeBrowserSettings {
+        guard let data = defaults.data(forKey: defaultsKey),
+              let settings = try? JSONDecoder().decode(PCodeBrowserSettings.self, from: data) else {
+            return PCodeBrowserSettings()
+        }
+        return settings
+    }
+
+    private func update(_ change: (inout PCodeBrowserSettings) -> Void) {
+        var next = settings
+        change(&next)
+        next.normalize()
+        guard next != settings else { return }
+        settings = next
+        if let data = try? JSONEncoder().encode(next) {
+            defaults.set(data, forKey: Self.defaultsKey)
+        }
+    }
+
+    func profile(id: UUID) -> PCodeBrowserProfile? { settings.profile(id: id) }
+
+    // MARK: Profiles
+
+    /// Adds a profile, or returns nil on macOS < 14. A blank name becomes "Profile N".
+    @discardableResult
+    func addProfile(name: String) -> PCodeBrowserProfile? {
+        guard canCreateProfiles else { return nil }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = PCodeBrowserProfile(name: trimmed.isEmpty ? "Profile \(settings.profiles.count + 1)" : trimmed)
+        update { $0.profiles.append(profile) }
+        return profile
+    }
+
+    /// Renames a profile, Default included. A blank name is ignored.
+    func renameProfile(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        update { settings in
+            guard let index = settings.profiles.firstIndex(where: { $0.id == id }) else { return }
+            settings.profiles[index].name = trimmed
+        }
+    }
+
+    /// Deletes a profile (never Default), clears project defaults that
+    /// pointed at it, and removes its website data and history.
+    ///
+    /// WebKit refuses to remove a data store that a live web view still uses,
+    /// so close the profile's tabs first.
+    func deleteProfile(_ id: UUID) {
+        guard id != PCodeBrowserProfile.defaultID, settings.profile(id: id) != nil else { return }
+        update { settings in
+            settings.profiles.removeAll { $0.id == id }
+            settings.projectDefaults = settings.projectDefaults.filter { $0.value != id }
+        }
+        dataStores[id] = nil
+        profileDeleted(id)
+    }
+
+    func setAllowAgent(_ allow: Bool, forProfile id: UUID) {
+        update { settings in
+            guard let index = settings.profiles.firstIndex(where: { $0.id == id }) else { return }
+            settings.profiles[index].allowAgent = allow
+        }
+    }
+
+    func defaultProfile(forProject projectPath: String?) -> PCodeBrowserProfile {
+        settings.defaultProfile(forProject: projectPath)
+    }
+
+    /// Sets the profile new tabs in `projectPath` use; nil or Default clears it.
+    func setDefaultProfile(_ id: UUID?, forProject projectPath: String) {
+        update { settings in
+            if let id, id != PCodeBrowserProfile.defaultID, settings.profile(id: id) != nil {
+                settings.projectDefaults[projectPath] = id
+            } else {
+                settings.projectDefaults[projectPath] = nil
+            }
+        }
+    }
+
+    /// The website data store for a profile's web views (cached, so tabs in
+    /// one profile share one object). Default, unknown profiles and every
+    /// profile on macOS < 14 get `.default()`.
+    func dataStore(for profileID: UUID) -> WKWebsiteDataStore {
+        guard profileID != PCodeBrowserProfile.defaultID, settings.profile(id: profileID) != nil else {
+            return .default()
+        }
+        if let cached = dataStores[profileID] { return cached }
+        if #available(macOS 14.0, *) {
+            let store = WKWebsiteDataStore(forIdentifier: profileID)
+            dataStores[profileID] = store
+            return store
+        }
+        return .default()
+    }
+
+    static func removeProfileData(_ id: UUID) {
+        PCodeBrowserHistory.shared.clear(profileID: id)
+        if #available(macOS 14.0, *) {
+            WKWebsiteDataStore.remove(forIdentifier: id) { error in
+                if let error {
+                    NSLog("PCodeBrowserSettings: removing data store %@ failed: %@", id.uuidString, "\(error)")
+                }
+            }
+        }
+    }
+
+    // MARK: Trusted sites
+
+    func setTrustMode(_ mode: PCodeBrowserTrust.Mode) {
+        update { $0.trust.mode = mode }
+    }
+
+    /// Adds `entry` (normalized) to the trusted list and drops it from
+    /// blocked. Returns false if it has no usable host.
+    @discardableResult
+    func addTrusted(_ entry: String) -> Bool {
+        guard let host = PCodeBrowserTrust.normalizedEntry(entry) else { return false }
+        update { settings in
+            settings.trust.blocked.removeAll { PCodeBrowserTrust.normalizedEntry($0) == host }
+            if !settings.trust.trusted.contains(host) { settings.trust.trusted.append(host) }
+        }
+        return true
+    }
+
+    /// The prompt's Always Allow: trust `host` from now on.
+    @discardableResult
+    func alwaysTrust(host: String) -> Bool { addTrusted(host) }
+
+    func removeTrusted(_ entry: String) {
+        update { $0.trust.trusted.removeAll { $0 == entry } }
+    }
+
+    /// Adds `entry` (normalized) to the blocked list and drops it from
+    /// trusted. Returns false if it has no usable host.
+    @discardableResult
+    func addBlocked(_ entry: String) -> Bool {
+        guard let host = PCodeBrowserTrust.normalizedEntry(entry) else { return false }
+        update { settings in
+            settings.trust.trusted.removeAll { PCodeBrowserTrust.normalizedEntry($0) == host }
+            if !settings.trust.blocked.contains(host) { settings.trust.blocked.append(host) }
+        }
+        return true
+    }
+
+    func removeBlocked(_ entry: String) {
+        update { $0.trust.blocked.removeAll { $0 == entry } }
+    }
+
+    // MARK: Search
+
+    func setSearchEngine(_ engine: PCodeBrowserSearchEngine) {
+        update { $0.searchEngine = engine }
+    }
+
+    /// `PCodeBrowserAddressBar.destination` with the current search engine.
+    func destination(for input: String) -> URL? {
+        PCodeBrowserAddressBar.destination(for: input, engine: settings.searchEngine)
+    }
+}

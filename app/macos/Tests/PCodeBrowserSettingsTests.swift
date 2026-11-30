@@ -1,0 +1,388 @@
+import Foundation
+import Testing
+import WebKit
+@testable import Ghostty
+
+/// The side-pane browser's settings model and history (dev/agentic-browser-plan.md, v2.5).
+struct PCodeBrowserSettingsTests {
+    // MARK: Trust
+
+    @Test func untrustedModeAllowsTrustedHostsAndSubdomains() {
+        let trust = PCodeBrowserTrust(mode: .defaultUntrusted, trusted: ["example.com"])
+        #expect(trust.decision(forHost: "example.com") == .allowed)
+        #expect(trust.decision(forHost: "www.example.com") == .allowed)
+        #expect(trust.decision(forHost: "a.b.EXAMPLE.com.") == .allowed)
+        #expect(trust.decision(forHost: "other.org") == .prompt)
+    }
+
+    @Test func lookalikesDoNotMatch() {
+        let trust = PCodeBrowserTrust(mode: .defaultUntrusted, trusted: ["example.com"])
+        #expect(trust.decision(forHost: "evil-example.com") == .prompt)
+        #expect(trust.decision(forHost: "notexample.com") == .prompt)
+        #expect(trust.decision(forHost: "example.com.evil.net") == .prompt)
+        #expect(trust.decision(forHost: "example.co") == .prompt)
+    }
+
+    @Test func trustedModeOnlyPromptsForBlocked() {
+        let trust = PCodeBrowserTrust(mode: .defaultTrusted, trusted: [], blocked: ["bad.com"])
+        #expect(trust.decision(forHost: "anything.org") == .allowed)
+        #expect(trust.decision(forHost: "bad.com") == .prompt)
+        #expect(trust.decision(forHost: "login.bad.com") == .prompt)
+        #expect(trust.decision(forHost: "notbad.com") == .allowed)
+    }
+
+    @Test func blockedBeatsTrusted() {
+        let trust = PCodeBrowserTrust(mode: .defaultUntrusted, trusted: ["example.com"], blocked: ["ads.example.com"])
+        #expect(trust.decision(forHost: "example.com") == .allowed)
+        #expect(trust.decision(forHost: "x.ads.example.com") == .prompt)
+    }
+
+    @Test(arguments: [PCodeBrowserTrust.Mode.defaultUntrusted, .defaultTrusted])
+    func localhostIsAlwaysAllowed(mode: PCodeBrowserTrust.Mode) {
+        let trust = PCodeBrowserTrust(mode: mode, blocked: ["localhost", "127.0.0.1"])
+        #expect(trust.decision(forHost: "localhost") == .allowed)
+        #expect(trust.decision(forHost: "127.0.0.1") == .allowed)
+        #expect(trust.decision(forHost: "::1") == .allowed)
+        #expect(trust.decision(forHost: "[::1]") == .allowed)
+        #expect(trust.decision(forHost: nil) == .prompt)
+        #expect(trust.decision(forHost: "") == .prompt)
+    }
+
+    @Test func urlDecisionsAllowNonHTTP() {
+        let trust = PCodeBrowserTrust()
+        #expect(trust.decision(for: URL(string: "about:blank")!) == .allowed)
+        #expect(trust.decision(for: URL(string: "https://example.com/x")!) == .prompt)
+        #expect(trust.decision(for: URL(string: "http://localhost:3000/")!) == .allowed)
+    }
+
+    @Test func entriesNormalize() {
+        #expect(PCodeBrowserTrust.normalizedEntry("example.com") == "example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("  Example.COM  ") == "example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("https://www.example.com:8443/path?q#f") == "example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("*.example.com") == "example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("user:pw@example.com") == "example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("example.com.") == "example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("docs.example.com") == "docs.example.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("www.com") == "www.com")
+        #expect(PCodeBrowserTrust.normalizedEntry("[::1]:8080") == "::1")
+        #expect(PCodeBrowserTrust.normalizedEntry("localhost:3000") == "localhost")
+        #expect(PCodeBrowserTrust.normalizedEntry("") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("   ") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("foo bar.com") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("https://") == nil)
+        #expect(PCodeBrowserTrust.normalizedEntry("a..b") == nil)
+    }
+
+    @Test func messyEntriesStillMatch() {
+        let trust = PCodeBrowserTrust(trusted: ["https://www.GitHub.com/login"])
+        #expect(trust.decision(forHost: "github.com") == .allowed)
+        #expect(trust.decision(forHost: "gist.github.com") == .allowed)
+    }
+
+    // MARK: Search
+
+    @Test func presetsBuildEncodedSearchURLs() {
+        let google = PCodeBrowserSearchEngine()
+        #expect(google.searchURL(for: "what is 2+2")?.absoluteString
+            == "https://www.google.com/search?q=what%20is%202%2B2")
+        #expect(google.searchURL(for: "a&b=c#d")?.absoluteString
+            == "https://www.google.com/search?q=a%26b%3Dc%23d")
+        #expect(google.searchURL(for: "   ") == nil)
+        #expect(PCodeBrowserSearchEngine(preset: .duckDuckGo).searchURL(for: "x")?.absoluteString
+            == "https://duckduckgo.com/?q=x")
+        #expect(PCodeBrowserSearchEngine(preset: .bing).searchURL(for: "x")?.host == "www.bing.com")
+        #expect(PCodeBrowserSearchEngine(preset: .kagi).searchURL(for: "x")?.absoluteString
+            == "https://kagi.com/search?q=x")
+    }
+
+    @Test func customTemplates() {
+        let custom = PCodeBrowserSearchEngine(preset: .custom, customTemplate: "https://search.example/find?term=%s&lang=en")
+        #expect(custom.searchURL(for: "café au lait")?.absoluteString
+            == "https://search.example/find?term=caf%C3%A9%20au%20lait&lang=en")
+        // Invalid custom templates fall back to Google.
+        let broken = PCodeBrowserSearchEngine(preset: .custom, customTemplate: "https://search.example/")
+        #expect(broken.searchURL(for: "x")?.host == "www.google.com")
+    }
+
+    @Test func templateValidation() {
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "https://x.example/?q=%s") == nil)
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "http://x.example/s/%s") == nil)
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "") != nil)
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "https://x.example/?q=") != nil)
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "ftp://x.example/?q=%s") != nil)
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "javascript:alert(%s)") != nil)
+        #expect(PCodeBrowserSearchEngine.validationError(forTemplate: "x.example/?q=%s") != nil)
+    }
+
+    // MARK: Address bar
+
+    @Test(arguments: [
+        ("localhost:3000", "http://localhost:3000"),
+        ("localhost", "http://localhost"),
+        ("app.localhost:5173/x", "http://app.localhost:5173/x"),
+        ("127.0.0.1:8080/x", "http://127.0.0.1:8080/x"),
+        ("192.168.1.10", "http://192.168.1.10"),
+        ("[::1]:8080/path", "http://[::1]:8080/path"),
+        ("example.com", "https://example.com"),
+        ("docs.example.com/a?b=c", "https://docs.example.com/a?b=c"),
+        ("https://x", "https://x"),
+        ("HTTP://Example.com", "HTTP://Example.com"),
+        ("about:blank", "about:blank"),
+        ("  example.com  ", "https://example.com"),
+    ])
+    func addressBarLoadsURLs(input: String, expected: String) {
+        let url = PCodeBrowserAddressBar.destination(for: input, engine: PCodeBrowserSearchEngine())
+        #expect(url?.absoluteString == expected)
+    }
+
+    @Test(arguments: [
+        "foo bar", "what is 2+2", "my.file name", "hello", "3.14", "javascript:alert(1)",
+        "localhost:abc", "999.1.1.1 x", "1.2.3",
+    ])
+    func addressBarSearchesEverythingElse(input: String) {
+        let url = PCodeBrowserAddressBar.destination(for: input, engine: PCodeBrowserSearchEngine())
+        #expect(url?.host == "www.google.com", "\(input) -> \(url?.absoluteString ?? "nil")")
+    }
+
+    @Test func addressBarIgnoresBlankInput() {
+        #expect(PCodeBrowserAddressBar.destination(for: "  ", engine: PCodeBrowserSearchEngine()) == nil)
+    }
+
+    // MARK: Settings
+
+    @Test func settingsRoundTripThroughJSON() throws {
+        let work = PCodeBrowserProfile(name: "Work", allowAgent: false)
+        let settings = PCodeBrowserSettings(
+            profiles: [.defaultProfile, work],
+            projectDefaults: ["/p/app": work.id],
+            trust: PCodeBrowserTrust(mode: .defaultTrusted, trusted: ["a.com"], blocked: ["b.com"]),
+            searchEngine: PCodeBrowserSearchEngine(preset: .custom, customTemplate: "https://s.example/?q=%s"))
+        let data = try JSONEncoder().encode(settings)
+        #expect(try JSONDecoder().decode(PCodeBrowserSettings.self, from: data) == settings)
+    }
+
+    @Test func decodingFillsGapsAndKeepsDefaultFirst() throws {
+        let other = UUID()
+        let json = #"{"profiles":[{"id":"\#(other.uuidString)","name":"Other"}],"projectDefaults":{"/gone":"\#(UUID().uuidString)"}}"#
+        let settings = try JSONDecoder().decode(PCodeBrowserSettings.self, from: Data(json.utf8))
+        #expect(settings.profiles.map(\.id) == [PCodeBrowserProfile.defaultID, other])
+        #expect(settings.profiles[1].allowAgent)
+        #expect(settings.projectDefaults.isEmpty)
+        #expect(settings.trust == PCodeBrowserTrust())
+        #expect(settings.searchEngine.preset == .google)
+    }
+
+    @MainActor
+    private func makeStore(deleted: @escaping @MainActor (UUID) -> Void = { _ in }) -> (PCodeBrowserSettingsStore, UserDefaults) {
+        let defaults = UserDefaults(suiteName: "pcode-browser-tests-\(UUID().uuidString)")!
+        return (PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: deleted), defaults)
+    }
+
+    @Test @MainActor func storePersistsAndReloads() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let (store, defaults) = makeStore()
+        let work = try #require(store.addProfile(name: " Work "))
+        #expect(work.name == "Work")
+        store.renameProfile(work.id, to: "Client")
+        store.renameProfile(work.id, to: "  ")
+        store.setAllowAgent(false, forProfile: work.id)
+        store.setDefaultProfile(work.id, forProject: "/p/app")
+        store.setTrustMode(.defaultTrusted)
+        #expect(store.alwaysTrust(host: "https://www.Example.com/x"))
+        #expect(!store.addTrusted("  "))
+        store.setSearchEngine(PCodeBrowserSearchEngine(preset: .kagi))
+
+        let reloaded = PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
+        #expect(reloaded.settings == store.settings)
+        #expect(reloaded.profile(id: work.id)?.name == "Client")
+        #expect(reloaded.profile(id: work.id)?.allowAgent == false)
+        #expect(reloaded.defaultProfile(forProject: "/p/app").id == work.id)
+        #expect(reloaded.trust.trusted == ["example.com"])
+        #expect(reloaded.searchEngine.preset == .kagi)
+    }
+
+    @Test @MainActor func trustedAndBlockedListsStayDisjoint() {
+        let (store, _) = makeStore()
+        store.addTrusted("example.com")
+        store.addBlocked("*.example.com")
+        #expect(store.trust.trusted.isEmpty)
+        #expect(store.trust.blocked == ["example.com"])
+        store.alwaysTrust(host: "example.com")
+        #expect(store.trust.trusted == ["example.com"])
+        #expect(store.trust.blocked.isEmpty)
+        store.addTrusted("example.com")
+        #expect(store.trust.trusted == ["example.com"])
+        store.removeTrusted("example.com")
+        #expect(store.trust.trusted.isEmpty)
+    }
+
+    @Test @MainActor func deletingAProfileFallsBackToDefault() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        var deleted: [UUID] = []
+        let (store, _) = makeStore { deleted.append($0) }
+        let work = try #require(store.addProfile(name: "Work"))
+        store.setDefaultProfile(work.id, forProject: "/p/app")
+        #expect(store.defaultProfile(forProject: "/p/app").id == work.id)
+        #expect(store.defaultProfile(forProject: "/p/other").id == PCodeBrowserProfile.defaultID)
+        #expect(store.defaultProfile(forProject: nil).isDefault)
+
+        store.deleteProfile(work.id)
+        #expect(deleted == [work.id])
+        #expect(store.profile(id: work.id) == nil)
+        #expect(store.settings.projectDefaults.isEmpty)
+        #expect(store.defaultProfile(forProject: "/p/app").isDefault)
+        #expect(store.dataStore(for: work.id) === WKWebsiteDataStore.default())
+    }
+
+    @Test @MainActor func defaultProfileCannotBeDeleted() {
+        var deleted: [UUID] = []
+        let (store, _) = makeStore { deleted.append($0) }
+        store.deleteProfile(PCodeBrowserProfile.defaultID)
+        #expect(store.profiles.map(\.id) == [PCodeBrowserProfile.defaultID])
+        #expect(deleted.isEmpty)
+        #expect(store.dataStore(for: PCodeBrowserProfile.defaultID) === WKWebsiteDataStore.default())
+    }
+
+    @Test @MainActor func settingDefaultForProjectToDefaultOrUnknownClearsIt() throws {
+        guard PCodeBrowserSettingsStore.canCreateProfiles else { return }
+        let (store, _) = makeStore()
+        let work = try #require(store.addProfile(name: "Work"))
+        store.setDefaultProfile(work.id, forProject: "/p")
+        store.setDefaultProfile(PCodeBrowserProfile.defaultID, forProject: "/p")
+        #expect(store.settings.projectDefaults.isEmpty)
+        store.setDefaultProfile(UUID(), forProject: "/p")
+        #expect(store.settings.projectDefaults.isEmpty)
+    }
+
+    // MARK: History
+
+    /// A clock that moves one second per reading.
+    private final class Clock {
+        var time = Date(timeIntervalSinceReferenceDate: 1_000_000)
+        func now() -> Date {
+            time += 1
+            return time
+        }
+    }
+
+    private func temporaryDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("pcode-browser-history-\(UUID().uuidString)")
+    }
+
+    @MainActor
+    private func makeHistory(directory: URL? = nil, cap: Int = PCodeBrowserHistory.cap, clock: Clock = Clock())
+        -> PCodeBrowserHistory
+    {
+        PCodeBrowserHistory(directory: directory ?? temporaryDirectory(), cap: cap, saveDelay: 60, now: clock.now)
+    }
+
+    @Test @MainActor func historyDedupesByURLAndSkipsNonHTTP() {
+        let history = makeHistory()
+        let profile = UUID()
+        history.record(url: URL(string: "https://example.com/a")!, title: "", profileID: profile)
+        history.record(url: URL(string: "https://example.com/a#section")!, title: "Page A", profileID: profile)
+        history.record(url: URL(string: "https://example.com/a")!, title: nil, profileID: profile)
+        history.record(url: URL(string: "about:blank")!, title: "Blank", profileID: profile)
+        history.record(url: URL(string: "file:///etc/hosts")!, title: "hosts", profileID: profile)
+        let entries = history.entries(profileID: profile)
+        #expect(entries.count == 1)
+        #expect(entries.first?.url == "https://example.com/a")
+        #expect(entries.first?.title == "Page A")
+        #expect(entries.first?.visitCount == 3)
+        #expect(history.entries(profileID: UUID()).isEmpty)
+    }
+
+    @Test @MainActor func updatingATitleDoesNotCountAVisit() {
+        let history = makeHistory()
+        let profile = UUID()
+        let url = URL(string: "https://example.com/")!
+        history.record(url: url, title: nil, profileID: profile)
+        history.updateTitle("Example", for: url, profileID: profile)
+        history.updateTitle("Ignored", for: URL(string: "https://other.com/")!, profileID: profile)
+        #expect(history.entries(profileID: profile).map(\.title) == ["Example"])
+        #expect(history.entries(profileID: profile).first?.visitCount == 1)
+    }
+
+    @Test @MainActor func historyDropsTheLeastRecentPastTheCap() {
+        let history = makeHistory(cap: 3)
+        let profile = UUID()
+        for name in ["a", "b", "c"] {
+            history.record(url: URL(string: "https://\(name).com/")!, title: nil, profileID: profile)
+        }
+        history.record(url: URL(string: "https://a.com/")!, title: nil, profileID: profile)  // a is fresh again
+        history.record(url: URL(string: "https://d.com/")!, title: nil, profileID: profile)
+        #expect(Set(history.entries(profileID: profile).map(\.url)) == ["https://a.com/", "https://c.com/", "https://d.com/"])
+    }
+
+    @Test @MainActor func suggestionsRankByMatchThenVisitsThenRecency() {
+        let history = makeHistory()
+        let profile = UUID()
+        func visit(_ url: String, _ title: String, times: Int = 1) {
+            for _ in 0..<times { history.record(url: URL(string: url)!, title: title, profileID: profile) }
+        }
+        visit("https://www.github.com/pulls", "Pull requests", times: 2)
+        visit("https://docs.example.com/github-guide", "Guide", times: 5)
+        visit("https://news.example.com/", "Hacker News about GitHub", times: 9)
+        visit("https://github.com/issues", "Issues")
+        visit("https://example.org/", "Unrelated")
+
+        let urls = history.suggestions(for: "git", profileID: profile).map(\.url)
+        // URL prefix (www. and scheme aside) first, by visits; then substrings by visits.
+        #expect(urls == [
+            "https://www.github.com/pulls",
+            "https://github.com/issues",
+            "https://news.example.com/",
+            "https://docs.example.com/github-guide",
+        ])
+        #expect(history.suggestions(for: "git", profileID: profile, limit: 2).count == 2)
+        #expect(history.suggestions(for: "  ", profileID: profile).isEmpty)
+        #expect(history.suggestions(for: "zzz", profileID: profile).isEmpty)
+        // Every word must match; word prefixes join across the title.
+        #expect(history.suggestions(for: "pull req", profileID: profile).map(\.url) == ["https://www.github.com/pulls"])
+        #expect(history.suggestions(for: "hacnews", profileID: profile).map(\.url) == ["https://news.example.com/"])
+    }
+
+    @Test @MainActor func recencyBreaksTies() {
+        let history = makeHistory()
+        let profile = UUID()
+        history.record(url: URL(string: "https://old.example.com/")!, title: "Example", profileID: profile)
+        history.record(url: URL(string: "https://new.example.com/")!, title: "Example", profileID: profile)
+        #expect(history.suggestions(for: "example", profileID: profile).map(\.url)
+            == ["https://new.example.com/", "https://old.example.com/"])
+    }
+
+    @Test @MainActor func historyPersistsPerProfileAndClears() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let work = UUID(), home = UUID()
+        let history = makeHistory(directory: directory)
+        history.record(url: URL(string: "https://work.example/")!, title: "Work", profileID: work)
+        history.record(url: URL(string: "https://home.example/")!, title: "Home", profileID: home)
+        // Nothing is written until the debounce fires or a flush.
+        #expect(!FileManager.default.fileExists(atPath: history.fileURL(for: work).path))
+        history.flush(synchronously: true)
+        #expect(FileManager.default.fileExists(atPath: history.fileURL(for: work).path))
+
+        let reloaded = makeHistory(directory: directory)
+        #expect(reloaded.entries(profileID: work) == history.entries(profileID: work))
+        #expect(reloaded.entries(profileID: home).map(\.title) == ["Home"])
+
+        reloaded.clear(profileID: work)
+        #expect(reloaded.entries(profileID: work).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: reloaded.fileURL(for: work).path))
+        #expect(makeHistory(directory: directory).entries(profileID: home).count == 1)
+    }
+
+    @Test @MainActor func debouncedWriteLandsOnDisk() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = PCodeBrowserHistory(directory: directory, saveDelay: 0.05)
+        let profile = UUID()
+        history.record(url: URL(string: "https://example.com/")!, title: "Example", profileID: profile)
+        let file = history.fileURL(for: profile)
+        for _ in 0..<100 where !FileManager.default.fileExists(atPath: file.path) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+}
