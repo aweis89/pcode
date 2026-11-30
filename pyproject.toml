@@ -34,11 +34,11 @@ dependencies = [
     # itself is downloaded on first use, not at install.
     # Harness ships from the pydantic-ai repo with every Pydantic AI release and
     # pins pydantic-ai-slim to the same minor; bump both together.
-    "pydantic-ai-harness[exa,coder,codemode,playwright]>=0.71.0,<0.72",
+    "pydantic-ai-harness[exa,coder,codemode,playwright]>=0.77.0,<0.78",
     # duckduckgo and web-fetch back the bundled web_research extension when no
     # provider-native search or Exa key is available.
     # google covers both google and google-cloud providers; bedrock pulls boto3.
-    "pydantic-ai-slim[anthropic,bedrock,duckduckgo,google,groq,mcp,openai,web-fetch,xai]>=2.71.0,<3",
+    "pydantic-ai-slim[anthropic,bedrock,duckduckgo,google,groq,mcp,openai,web-fetch,xai]>=2.77.0,<3",
     # Floors for provider SDKs pydantic-ai-slim leaves loose. anthropic 2.7 is
     # the first to list claude-fable-5-2. Pydantic AI's main branch caps
     # google-genai below 3; follow it until a release says 3.x works.
@@ -46,10 +46,10 @@ dependencies = [
     "openai>=3.48.0,<4",
     "google-genai>=2.34.0,<3",
     "rich>=15,<16",
-    # FastMCP 4.x OAuth callback server selects Uvicorn's websockets-sansio protocol.
-    # The <17 cap came from google-genai, which allows <18 since 2.34; raise it
-    # once the OAuth callback flow is checked on websockets 17.
-    "websockets>=15.0.1,<17",
+    # Direct dependency for google-genai's live API and FastMCP's server extra.
+    # FastMCP's OAuth callback server runs with ws="none" since 4.2.6, so the
+    # callback flow no longer touches it. google-genai caps it below 18.
+    "websockets>=15.0.1,<18",
 ]
 
 [project.optional-dependencies]
