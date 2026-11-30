@@ -1040,6 +1040,47 @@ struct PCodeTranscriptTests {
         #expect(PCodeHostSocketClient.decodeWelcome([:]).showThinking == nil)
     }
 
+    /// A background worker re-announces its `delegate_task` (and streams nested calls) while
+    /// the parent model is mid-thought or mid-answer; neither may cut the stream, or the app
+    /// showed a stub ("I'm w") above a second card with the whole thought.
+    @Test @MainActor func backgroundWorkerEventsDoNotSplitStreamingThinkingOrText() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        func workerProgress() {
+            reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker · busy", command: "", purpose: ""), reveal: false)
+            reducer.apply(.toolStarted(callID: "w1:s1", parentCallID: "w1", name: "shell", detail: "ls", command: "ls", purpose: ""), reveal: false)
+            reducer.apply(.toolSummary(callID: "w1:s1", parentCallID: "w1", name: "shell", detail: "ls", command: "ls", failed: false, elapsedSeconds: 0.1, error: "", result: "", isBackgroundJob: false), reveal: false)
+        }
+
+        reducer.apply(.turnStarted(prompt: "Go", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "w1", parentCallID: "", name: "delegate_task", detail: "worker", command: "", purpose: ""), reveal: false)
+        reducer.apply(.thinkingDelta("I'm w"), reveal: false)
+        workerProgress()
+        reducer.apply(.thinkingDelta("ondering."), reveal: false)
+        reducer.apply(.thinking(text: "I'm wondering.", elapsedSeconds: 1), reveal: false)
+        let thoughts = doc.items.compactMap { item -> String? in
+            if case .thinking(let payload) = item.payload { return payload.text }
+            return nil
+        }
+        #expect(thoughts == ["I'm wondering."])
+
+        reducer.apply(.textDelta("Waiting on the "), reveal: false)
+        workerProgress()
+        reducer.apply(.textDelta("others now."), reveal: false)
+        reducer.apply(.message(markdown: "Waiting on the others now."), reveal: false)
+        let prose = doc.items.filter { $0.kind == .prose }
+        #expect(prose.count == 1)
+        if let index = doc.items.firstIndex(where: { $0.kind == .prose }) {
+            #expect(doc.plainTextForCopy(at: index) == "Waiting on the others now.")
+        }
+    }
+
     @Test @MainActor func eventReducerHandlesUpsertsParentNestingDiffsAndThinking() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

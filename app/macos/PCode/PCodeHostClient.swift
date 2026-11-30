@@ -648,9 +648,11 @@ final class PCodeTranscriptEventReducer {
                 reveal: reveal)
 
         case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _):
-            // A retried request can skip the `Thinking` marker; never leave a block pulsing.
-            if parentCallID.isEmpty { settleActiveThinking(in: doc, reveal: reveal) }
-            finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID) {
+                // A retried request can skip the `Thinking` marker; never leave a block pulsing.
+                settleActiveThinking(in: doc, reveal: reveal)
+                finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            }
             let existing = toolCallsByID[callID]
             if existing == nil {
                 toolCounter += 1
@@ -680,7 +682,9 @@ final class PCodeTranscriptEventReducer {
             flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
 
         case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode):
-            finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID) {
+                finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            }
             toolCounter += 1
             let key = callID.isEmpty ? "anon-\(toolCounter)" : callID
             let itemID = "call-\(key)"
@@ -815,7 +819,9 @@ final class PCodeTranscriptEventReducer {
             doc.upsertItem(item, reveal: reveal)
 
         case .editCompleted(let callID, let parentCallID, let path, let operation, let patch, let added, let removed, let truncated):
-            finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            if appendsTopLevelRow(callID: callID, parentCallID: parentCallID) {
+                finishActiveStreamIfNeeded(in: doc, reveal: reveal)
+            }
             toolCounter += 1
             let key = callID.isEmpty ? "edit-\(toolCounter)" : callID
             let depth = parentCallID.isEmpty ? (toolDepthByID[key] ?? 0) : 1
@@ -1054,6 +1060,16 @@ final class PCodeTranscriptEventReducer {
             PCodeThinkingPayload(text: text, isStreaming: false, elapsedSeconds: elapsed),
             in: doc,
             reveal: reveal)
+    }
+
+    /// Whether a tool event adds a new row at the tail, so the thinking and answer text
+    /// streaming above it must be committed first. A worker's nested calls and updates to
+    /// a row already shown (a background worker re-announcing its `delegate_task` as its
+    /// activity changes, a call settling) change rows in place, and often land mid-word:
+    /// cutting the stream there split one thought into a stub and a full copy.
+    private func appendsTopLevelRow(callID: String, parentCallID: String) -> Bool {
+        guard parentCallID.isEmpty else { return false }
+        return callID.isEmpty || (toolCallsByID[callID] == nil && diffsByCallID[callID] == nil)
     }
 
     private func finishActiveStreamIfNeeded(in doc: PCodeTranscriptDocumentView, reveal: Bool) {
