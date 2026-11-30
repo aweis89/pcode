@@ -310,6 +310,7 @@ Settings for [`pcode --email-listen`](email.md). All of them are user-only: a re
 | `skill_dirs` | `~/.agents/skills:.agents/skills` | `:`-separated directories searched for skills; relative entries resolve against the workspace |
 | `project_extensions` | `off` | `on`, `off` (`on` trusts every repository's `.pcode/extensions` and `worktree-setup`) |
 | `trusted_projects` | empty | `:`-separated repository paths whose shipped code may run; the launch prompt appends here |
+| `folder_trust` | `on` | `on`, `off` (treat undecided folders as untrusted with `authority='none'` until trusted with `/trust yes`; user-only) |
 | `extension_dirs` | empty | `:`-separated extra directories searched for extensions, after the user one |
 | `extensions_off` | empty | `,`-separated extension names that never load (`/extensions off NAME`) |
 | `extensions_on` | empty | `,`-separated opt-in extension names to load (`/extensions on NAME`) |
