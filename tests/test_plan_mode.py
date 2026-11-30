@@ -98,6 +98,15 @@ def test_bare_plan_resumes_latest_and_off_stops(tmp_path):
     assert remind(api) == []
 
 
+def test_a_marker_left_by_vault_plans_is_ignored(tmp_path):
+    (tmp_path / ".pcode/plans").mkdir(parents=True)
+    (tmp_path / ".pcode/plans/.active").write_text("/vaults/default/plans/Plan.md\n")
+    api = FakeAPI(tmp_path)
+    plan_mode.setup(api)
+    assert remind(api) == []
+    assert "not on" in api.tools["exit_plan_mode"]()
+
+
 def test_plan_accepts_a_topic_beside_its_fixed_arguments(tmp_path):
     notes = []
     ui = SimpleNamespace(notify=lambda text, level="info": notes.append(text))
