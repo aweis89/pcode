@@ -566,6 +566,14 @@ class HostView:
             for event in events:
                 peer.notify("turn_event", event)
 
+    def tool_result(self, event) -> None:
+        # A job's exit (`JobFinished`) lands outside any turn's event stream.
+        # Pcode.app reads it as one more `turn_event`, which settles the job's
+        # Activity row as a resumed conversation's journal already does.
+        self._host.emit("tool_result", (event,), {})
+        for peer in list(self._host.transcript_observers):
+            peer.notify("turn_event", event)
+
     def redraw(self) -> None:
         pass  # Terminals repaint on what they receive.
 

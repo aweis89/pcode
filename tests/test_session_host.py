@@ -3264,6 +3264,13 @@ def test_observe_transcript_streams_history_catchup_and_live_data_only(tmp_path,
             assert msg["method"] == "turn_event"
             assert msg["args"][0]["$event"]["fields"]["markdown"] == "side answer"
 
+            # A background job's exit reaches the observer as a `turn_event` too.
+            host.controller.view.tool_result(JobFinished("shell", "sleep 9 → j1 · exit 0"))
+            msg = await asyncio.wait_for(read_message(reader), timeout=2.0)
+            assert msg["method"] == "turn_event"
+            assert msg["args"][0]["$event"]["kind"] == "JobFinished"
+            assert msg["args"][0]["$event"]["fields"]["detail"] == "sleep 9 → j1 · exit 0"
+
             # With nothing saved to redraw from, a replay leaves the observer's view alone
             # (`test_a_booting_host_...` covers the `history` it sends otherwise).
             host.emit("replay_conversation", (), {})
