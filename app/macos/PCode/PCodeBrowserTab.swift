@@ -667,6 +667,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let collector = FrameDescribeCollector(count: ordered.count)
         await withTaskCancellationHandler {
             await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                // Cancellation may already have finished the collector; never wait then.
+                if collector.isFinished {
+                    cont.resume()
+                    return
+                }
                 collector.continuation = cont
                 for (index, (token, entry)) in ordered.enumerated() {
                     Task { @MainActor [weak self] in
