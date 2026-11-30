@@ -67,6 +67,19 @@ _ID = re.compile(r"[0-9a-f]{8}")
 _THREAD = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def maybe_ghostty(env=os.environ) -> bool:
+    """Whether the terminal may be Ghostty, so the drawer and popup queries are worth sending.
+
+    Only Ghostty is asked: an unknown terminal might echo a query, and a
+    reply that arrives after the startup probe gives up would otherwise be
+    typed into the editor. tmux does not relay the sequences.
+    """
+    if env.get("TMUX"):
+        return False
+    # Not GHOSTTY_RESOURCES_DIR: terminals started from a Ghostty shell inherit it.
+    return env.get("TERM") == "xterm-ghostty" or env.get("TERM_PROGRAM") == "ghostty"
+
+
 def valid_host(host: str) -> bool:
     return _ID.fullmatch(host) is not None
 

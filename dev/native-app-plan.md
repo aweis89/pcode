@@ -161,7 +161,7 @@ What has to change:
 
 - Editor-only frontend (Python, gated on a new app-only env var such as
   `PCODE_EDITOR_ONLY=1`): a `Dock` variant on its own stdin/stdout with no
-  `open_dock` handoff, pane forwarding, scroll region, CPR or glide, plus a
+  `open_dock` handoff, pane forwarding, scroll region or CPR, plus a
   null sink for `Transcript`/`TerminalOutput` writes, replay, `/redraw` and the
   full-screen popup fallback's redraw. Terminal mode never sets the variable.
 - Popup, completion and toast layers are mounted per surface by the

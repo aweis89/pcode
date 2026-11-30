@@ -611,22 +611,6 @@ SETTINGS = {
         ("rows", "typed", "off"),
         description="Roll settled blocks in by row, or type prose out, instead of landing at once",
     ),
-    "smooth_scroll": Setting(
-        "off",
-        ("auto", "off"),
-        description="Experimental: glide new rows into view; auto uses it in terminals that "
-        "answer for it (a patched Ghostty) and needs paced_scrollback not off",
-    ),
-    # Read at launch. Needs Ghostty Smooth's reader mode (protocol 10), which
-    # the smooth_scroll probe asks after. Off by default: a park puts the
-    # terminal in reader mode unasked, so the first letter typed afterwards
-    # runs a reader key (`y` opens the copy chooser) instead of typing.
-    "reader_park": Setting(
-        "off",
-        ("on", "off"),
-        description="In Ghostty Smooth, stop a new answer after its first page so it doesn't "
-        "scroll away; read on in reader mode",
-    ),
     "show_edits": Setting(
         "on",
         ("on", "off"),
