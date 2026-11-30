@@ -103,6 +103,46 @@ enum PCodeCredentialMatcher {
         urls.contains { matches(itemURL: $0, pageURL: pageURL) }
     }
 
+    /// The stricter rule for embedded frames: everything `matches` checks, and the saved URL
+    /// names exactly the page's host (a leading `www.` on either side is ignored). A login
+    /// saved for `example.com` does not exact-match a frame on `auth.example.com`.
+    static func matchesExactHost(itemURL raw: String, pageURL: URL) -> Bool {
+        guard matches(itemURL: raw, pageURL: pageURL),
+              let pageHost = pageURL.host,
+              let itemHost = savedHost(raw)
+        else { return false }
+        return strippingWWW(itemHost) == strippingWWW(pageHost)
+    }
+
+    static func matchesAnyExactHost(_ urls: [String], pageURL: URL) -> Bool {
+        urls.contains { matchesExactHost(itemURL: $0, pageURL: pageURL) }
+    }
+
+    /// Whether an embedded frame on `frameHost` belongs to the same site as the top page on
+    /// `topHost`. There is no public-suffix list here, so this compares hosts (ignoring a
+    /// leading `www.`): `auth.example.com` inside `example.com` counts as another site, which
+    /// only costs a confirmation, never a silent fill.
+    static func isSameSite(_ frameHost: String, _ topHost: String) -> Bool {
+        let frame = strippingWWW(frameHost)
+        return !frame.isEmpty && frame == strippingWWW(topHost)
+    }
+
+    /// Lowercased host of a URL saved on a vault item (scheme optional).
+    static func savedHost(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed.contains("://") ? trimmed : "https://" + trimmed),
+              let host = url.host?.lowercased(),
+              !host.isEmpty
+        else { return nil }
+        return host
+    }
+
+    static func strippingWWW(_ host: String) -> String {
+        let lower = host.lowercased()
+        return lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
+    }
+
     private static func effectivePort(_ url: URL) -> Int {
         if let port = url.port { return port }
         return url.scheme?.lowercased() == "https" ? 443 : 80

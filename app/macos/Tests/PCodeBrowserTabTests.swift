@@ -184,14 +184,16 @@ struct PCodeBrowserTabTests {
     /// A top page on `localhost:PORT` embedding a login form from `127.0.0.1:PORT` (another origin).
     @MainActor
     private func loadEmbeddedLogin(
+        topHeaders: String = "",
+        pages: [String: String] = [:],
         topHTML: ((UInt16) -> String)? = nil
     ) async throws -> (store: PCodeInspectorBrowserStore, server: LocalHTTPServer, window: NSWindow) {
-        let server = try await LocalHTTPServer(pages: ["/frame": Self.loginFrameHTML])
+        let server = try await LocalHTTPServer(pages: pages.merging(["/frame": Self.loginFrameHTML]) { kept, _ in kept })
         let port = server.port
         server.setPage("/top", topHTML?(port) ?? """
         <h1>Shop</h1>
         <iframe id="login" src="http://127.0.0.1:\(port)/frame" style="width:420px;height:300px;border:0"></iframe>
-        """)
+        """, headers: topHeaders)
         let store = Self.makeStore()
         let tab = store.activeTab
         // Frame visibility uses IntersectionObserver, which needs the view in a window.
@@ -235,8 +237,8 @@ struct PCodeBrowserTabTests {
         return (raw as? String) ?? ""
     }
 
-    private static func item(_ urls: [String]) -> PCodeCredentialItem {
-        PCodeCredentialItem(provider: .onePassword, itemID: "i1", title: "Login", username: "octocat", urls: urls)
+    private static func item(_ urls: [String], id: String = "i1") -> PCodeCredentialItem {
+        PCodeCredentialItem(provider: .onePassword, itemID: id, title: "Login", username: "octocat", urls: urls)
     }
 
     @Test @MainActor
@@ -255,21 +257,24 @@ struct PCodeBrowserTabTests {
         let target = try #require(found.target)
         #expect(target.frame != nil)
         #expect(target.url.absoluteString == "http://127.0.0.1:\(port)/")
-        #expect(target.label == "127.0.0.1 (embedded)")
+        #expect(target.isCrossSite)
+        #expect(target.label == "127.0.0.1 (embedded in localhost)")
 
         var fetchedFor: URL?
         store.fetchSecret = { _, url, _ in
             fetchedFor = url
             return PCodeCredentialSecret(username: "octocat", password: "hunter2-frame", totp: "")
         }
+        // Confirmed, as a picker click would (the frame is from another site than the top page).
         await store.fill(
             Self.item(["http://127.0.0.1:\(port)"]),
             target: target,
             in: tab,
-            generation: store.currentFillGeneration
+            generation: store.currentFillGeneration,
+            confirmed: true
         )
         #expect(fetchedFor?.absoluteString == "http://127.0.0.1:\(port)/")
-        #expect(store.fillStatus?.contains("for 127.0.0.1 (embedded)") == true)
+        #expect(store.fillStatus?.contains("for 127.0.0.1 (embedded in localhost)") == true)
         let frame = try #require(target.frame)
         #expect(try await frameValue(tab, frame, "user") == "octocat")
         #expect(try await frameValue(tab, frame, "pass") == "hunter2-frame")
@@ -323,12 +328,14 @@ struct PCodeBrowserTabTests {
             fetched = true
             return PCodeCredentialSecret(username: "octocat", password: "hunter2-frame", totp: "")
         }
-        // Saved for the top page (localhost), not for the frame's own origin (127.0.0.1).
+        // Saved for the top page (localhost), not for the frame's own origin (127.0.0.1). Not
+        // even the user's confirmation makes it count.
         await store.fill(
             Self.item(["http://localhost:\(port)"]),
             target: target,
             in: tab,
-            generation: store.currentFillGeneration
+            generation: store.currentFillGeneration,
+            confirmed: true
         )
         #expect(!fetched)
         let frame = try #require(target.frame)
@@ -369,7 +376,8 @@ struct PCodeBrowserTabTests {
             Self.item(["http://127.0.0.1:\(port)", "http://localhost:\(port)"]),
             target: target,
             in: tab,
-            generation: store.currentFillGeneration
+            generation: store.currentFillGeneration,
+            confirmed: true
         )
         #expect(!fetched)
         #expect(store.fillStatus?.contains("changed") == true)
@@ -408,6 +416,332 @@ struct PCodeBrowserTabTests {
         #expect(await store.findFillTarget(in: tab).target == nil)
     }
 
+    // MARK: - Embedded-frame fill: site and host rules
+
+    @Test
+    func credentialMatcherExactHostAndSameSite() {
+        let page = URL(string: "https://auth.example.com/login")!
+        #expect(PCodeCredentialMatcher.matchesExactHost(itemURL: "auth.example.com", pageURL: page))
+        #expect(PCodeCredentialMatcher.matchesExactHost(itemURL: "https://www.auth.example.com/x", pageURL: page))
+        // A parent domain matches the loose rule only.
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://example.com", pageURL: page))
+        #expect(!PCodeCredentialMatcher.matchesExactHost(itemURL: "https://example.com", pageURL: page))
+        // `www.` on the page side is ignored too.
+        #expect(PCodeCredentialMatcher.matchesExactHost(itemURL: "https://example.com", pageURL: URL(string: "https://www.example.com/")!))
+        // Everything `matches` refuses stays refused.
+        #expect(!PCodeCredentialMatcher.matchesExactHost(itemURL: "https://auth.example.com", pageURL: URL(string: "http://auth.example.com/")!))
+
+        #expect(PCodeCredentialMatcher.isSameSite("www.shop.com", "shop.com"))
+        #expect(PCodeCredentialMatcher.isSameSite("Shop.com", "shop.com"))
+        #expect(!PCodeCredentialMatcher.isSameSite("auth.example.com", "shop.com"))
+        // No public-suffix list: a subdomain frame counts as another site (asks, never fills silently).
+        #expect(!PCodeCredentialMatcher.isSameSite("auth.example.com", "example.com"))
+        #expect(!PCodeCredentialMatcher.isSameSite("", ""))
+    }
+
+    @Test
+    func fillPlanForFramesNeedsExactHostOrConfirmation() {
+        typealias Store = PCodeInspectorBrowserStore
+        func login(_ id: String, _ urls: [String]) -> PCodeCredentialItem {
+            PCodeCredentialItem(provider: .onePassword, itemID: id, title: id, username: "u", urls: urls)
+        }
+        let frame = URL(string: "https://auth.example.com/")!
+        let exact = login("exact", ["https://auth.example.com"])
+        let wwwExact = login("www", ["https://www.auth.example.com"])
+        let parent = login("parent", ["https://example.com/login"])
+        let other = login("other", ["https://other.com"])
+        let prompt = "Fill login for auth.example.com inside shop.com?"
+        func plan(_ items: [PCodeCredentialItem], crossSite: Bool, remembered: PCodeCredentialItem? = nil, frameURL: URL? = frame) -> Store.FillPlan {
+            Store.planFill(items: items, frameURL: frameURL, isCrossSite: crossSite, confirmationPrompt: prompt, remembered: remembered)
+        }
+
+        // Same site, one login saved for exactly the frame's host: fills at once, as before.
+        #expect(plan([exact], crossSite: false).action == .fill(exact))
+        #expect(plan([wwwExact], crossSite: false).action == .fill(wwwExact))
+        #expect(plan([], crossSite: false, remembered: exact).action == .fill(exact))
+
+        // A parent-domain match alone never fills at once: picker, confirmation, labelled.
+        let suffixOnly = plan([parent], crossSite: false)
+        #expect(suffixOnly.action == .choose)
+        #expect(suffixOnly.choices == [parent])
+        #expect(suffixOnly.confirmation == prompt)
+        #expect(suffixOnly.notes[parent.id] == "Subdomain match: saved for example.com")
+        #expect(plan([], crossSite: false, remembered: parent).action == .choose)
+
+        // Exact matches are listed first; the parent-domain one still needs the confirmation.
+        let mixed = plan([parent, exact], crossSite: false)
+        #expect(mixed.action == .choose)
+        #expect(mixed.choices == [exact, parent])
+        #expect(mixed.confirmation == prompt)
+        #expect(mixed.notes[exact.id] == nil)
+
+        // Several exact matches: a plain picker.
+        let several = plan([exact, wwwExact], crossSite: false)
+        #expect(several.action == .choose)
+        #expect(several.confirmation == nil)
+
+        // Another site: always the picker with the confirmation, even for one exact match or the
+        // login remembered for the OTP step.
+        let cross = plan([exact], crossSite: true)
+        #expect(cross.action == .choose)
+        #expect(cross.choices == [exact])
+        #expect(cross.confirmation == prompt)
+        let crossOTP = plan([], crossSite: true, remembered: exact)
+        #expect(crossOTP.action == .choose)
+        #expect(crossOTP.confirmation == prompt)
+
+        // Logins that don't match the frame at all are dropped.
+        #expect(plan([other], crossSite: false).action == .none)
+        #expect(plan([], crossSite: true, remembered: other).action == .none)
+
+        // The main frame keeps its rule: one match (parent domain included) fills at once.
+        #expect(plan([parent], crossSite: false, frameURL: nil).action == .fill(parent))
+        #expect(plan([parent, exact], crossSite: false, frameURL: nil).action == .choose)
+    }
+
+    /// Clicks Fill and waits for the lookup (and any automatic fill) to finish.
+    @MainActor
+    private func runFill(_ store: PCodeInspectorBrowserStore) async throws {
+        store.beginFill()
+        try await waitWhileFetching(store)
+    }
+
+    @MainActor
+    private func waitWhileFetching(_ store: PCodeInspectorBrowserStore) async throws {
+        for _ in 0..<200 {
+            if !store.isFetchingCredentials { return }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    @Test @MainActor
+    func crossSiteFrameNeverAutoFillsAndNeedsConfirmation() async throws {
+        // Top page on localhost, login frame on 127.0.0.1.
+        let (store, server, window) = try await loadEmbeddedLogin()
+        defer { window.close(); server.stop() }
+        let tab = store.activeTab
+        let port = server.port
+        let frame = try #require(try await waitForLoginFrame(tab, host: "127.0.0.1"))
+
+        let exact = Self.item(["http://127.0.0.1:\(port)"])
+        var fetches = 0
+        store.fetchSecret = { _, _, _ in
+            fetches += 1
+            return PCodeCredentialSecret(username: "octocat", password: "hunter2-cross", totp: "")
+        }
+        store.credentialProviders = [.onePassword]
+        store.listItems = { _, _ in [exact] }
+
+        // One login saved for exactly the frame's host still only opens the picker.
+        try await runFill(store)
+        #expect(fetches == 0)
+        #expect(store.credentialChoices == [exact])
+        #expect(store.credentialConfirmation == "Fill login for 127.0.0.1 inside localhost?")
+        #expect(try await frameValue(tab, frame, "pass") == "")
+
+        // A fill without the confirmation (what a single match used to do) refuses unfetched.
+        let target = try #require(await store.findFillTarget(in: tab).target)
+        await store.fill(exact, target: target, in: tab, generation: store.currentFillGeneration)
+        #expect(fetches == 0)
+        #expect(store.fillStatus?.contains("confirmation") == true)
+        #expect(try await frameValue(tab, frame, "pass") == "")
+
+        // Picking it in the picker is the confirmation.
+        store.chooseCredential(exact)
+        try await waitWhileFetching(store)
+        #expect(fetches == 1)
+        #expect(try await frameValue(tab, frame, "pass") == "hunter2-cross")
+
+        // A login the picker never offered can't be chosen.
+        store.chooseCredential(Self.item(["http://127.0.0.1:\(port)"], id: "not-offered"))
+        try await waitWhileFetching(store)
+        #expect(fetches == 1)
+    }
+
+    @Test @MainActor
+    func sameSiteFrameWithOneExactMatchStillFillsAtOnce() async throws {
+        let (store, server, window) = try await loadEmbeddedLogin(topHTML: { port in
+            """
+            <h1>Shop</h1>
+            <iframe src="http://localhost:\(port)/frame" style="width:420px;height:300px;border:0"></iframe>
+            """
+        })
+        defer { window.close(); server.stop() }
+        let tab = store.activeTab
+        let port = server.port
+        let frame = try #require(try await waitForLoginFrame(tab, host: "localhost"))
+
+        var fetches = 0
+        store.fetchSecret = { _, _, _ in
+            fetches += 1
+            return PCodeCredentialSecret(username: "octocat", password: "hunter2-same", totp: "")
+        }
+        store.credentialProviders = [.onePassword]
+        store.listItems = { _, _ in [Self.item(["http://localhost:\(port)"])] }
+
+        try await runFill(store)
+        #expect(fetches == 1)
+        #expect(store.credentialChoices.isEmpty)
+        #expect(try await frameValue(tab, frame, "pass") == "hunter2-same")
+        #expect(store.fillStatus?.contains("for localhost (embedded)") == true)
+    }
+
+    // MARK: - Embedded-frame fill: opaque origins, console, enumeration
+
+    @Test @MainActor
+    func sandboxedAndSrcdocFramesAreNotFillable() async throws {
+        let (store, server, window) = try await loadEmbeddedLogin(topHTML: { port in
+            """
+            <iframe id="control" src="http://127.0.0.1:\(port)/frame" style="width:220px;height:120px;border:0"></iframe>
+            <iframe id="sandboxed" sandbox="allow-scripts allow-forms" src="http://127.0.0.1:\(port)/frame" style="width:420px;height:200px;border:0"></iframe>
+            <iframe id="srcdoc" srcdoc='\(Self.loginFrameHTML)' style="width:420px;height:200px;border:0"></iframe>
+            """
+        })
+        defer { window.close(); server.stop() }
+        let tab = store.activeTab
+        let control = try #require(try await waitForLoginFrame(tab, host: "127.0.0.1"))
+        // Give the other two frames time to load and register, if they do at all.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+
+        // Only the ordinary frame is described, even though the other two are bigger.
+        let frames = await tab.describeEmbeddedLoginFrames()
+        #expect(frames.map(\.token) == [control.token])
+        let target = await store.findFillTarget(in: tab).target
+        #expect(target?.frame?.token == control.token)
+
+        // Neither got a value through a fill of the chosen target.
+        store.fetchSecret = { _, _, _ in PCodeCredentialSecret(username: "octocat", password: "hunter2-sbx", totp: "") }
+        if let target {
+            await store.fill(Self.item(["http://127.0.0.1:\(server.port)"]), target: target, in: tab, generation: store.currentFillGeneration, confirmed: true)
+        }
+        let srcdocPass = try await tab.webView.callAsyncJavaScript(
+            "return document.getElementById('srcdoc').contentDocument.getElementById('pass').value;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        #expect((srcdocPass as? String) == "")
+    }
+
+    @Test @MainActor
+    func cspSandboxedTopPageIsNotFillable() async throws {
+        let (store, server, window) = try await loadEmbeddedLogin(
+            topHeaders: "Content-Security-Policy: sandbox allow-scripts allow-forms",
+            topHTML: { _ in Self.loginFrameHTML }
+        )
+        defer { window.close(); server.stop() }
+        let tab = store.activeTab
+        let port = server.port
+
+        let form = await tab.describeLoginForm()
+        #expect(form.password)
+        #expect(form.opaqueOrigin)
+        #expect(!form.isFillable)
+        let found = await store.findFillTarget(in: tab)
+        #expect(found.target == nil)
+        #expect(found.error?.contains("sandboxed") == true)
+
+        // The bridge itself refuses, even when asked with the URL's origin.
+        let secret = PCodeCredentialSecret(username: "octocat", password: "hunter2-csp", totp: "")
+        let injected = await tab.injectCredentials(origin: "http://localhost:\(port)", secret: secret)
+        #expect(injected["ok"] as? Bool != true)
+        let pass = try await tab.webView.callAsyncJavaScript(
+            "return document.getElementById('pass').value;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        )
+        #expect((pass as? String) == "")
+    }
+
+    @Test @MainActor
+    func consoleIgnoresSubframeAndPopupPosts() async throws {
+        let post = "window.webkit.messageHandlers.pcodeConsole.postMessage"
+        let (store, server, window) = try await loadEmbeddedLogin(
+            pages: [
+                "/child": "<script>\(post)({level: 'error', message: 'frame-injected'});</script>",
+                "/popup": "<script>console.log('popup-log'); \(post)({level: 'error', message: 'popup-injected'});</script>",
+            ],
+            topHTML: { _ in
+                """
+                <script>console.log('top-ok');</script>
+                <iframe src="/child"></iframe>
+                <script>window.open('/popup', 'p', 'width=300,height=300');</script>
+                """
+            }
+        )
+        defer { window.close(); server.stop(); store.teardown() }
+        let tab = store.activeTab
+        var messages: [String] = []
+        for _ in 0..<40 {
+            messages = tab.consoleEntries.map(\.message)
+            if messages.contains(where: { $0.contains("top-ok") }) { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        // Let the frame and the popup post too.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        messages = tab.consoleEntries.map(\.message)
+        #expect(messages.contains { $0.contains("top-ok") })
+        #expect(!messages.contains { $0.contains("frame-injected") })
+        #expect(!messages.contains { $0.contains("popup") })
+    }
+
+    @Test @MainActor
+    func frameThatNeverAnswersDoesNotBlockPastTheDeadline() async throws {
+        let (store, server, window) = try await loadEmbeddedLogin(topHTML: { port in
+            """
+            <iframe src="http://127.0.0.1:\(port)/frame" style="width:300px;height:200px;border:0"></iframe>
+            <iframe src="http://localhost:\(port)/frame" style="width:300px;height:200px;border:0"></iframe>
+            """
+        })
+        defer { window.close(); server.stop() }
+        let tab = store.activeTab
+        let port = server.port
+        let hung = try #require(try await waitForLoginFrame(tab, host: "127.0.0.1"))
+        _ = try #require(try await waitForLoginFrame(tab, host: "localhost"))
+        // This frame now never answers (as when WebKit suspends a hidden frame). The resolvers
+        // stay reachable: WebKit rejects a pending promise once it is garbage collected.
+        _ = await tab.evalBridge(
+            "(window.__pcodeHang = [], window.__pcodeBrowser.describeFrame = function() { return new Promise(function(r) { window.__pcodeHang.push(r); }); }, true)",
+            arguments: [:],
+            in: hung.frameInfo
+        )
+
+        var start = Date()
+        let frames = await tab.describeEmbeddedLoginFrames()
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(elapsed < PCodeBrowserTab.frameEnumerationDeadlineSeconds + 1)
+        // It really waited on the silent frame, then gave up on it.
+        #expect(elapsed >= PCodeBrowserTab.frameEnumerationDeadlineSeconds - 0.5)
+        #expect(frames.map(\.host) == ["localhost"])
+
+        // The user moving on (the fill generation changing) ends the pass early.
+        let movedOnAt = Date().addingTimeInterval(0.3)
+        start = Date()
+        let early = await tab.describeEmbeddedLoginFrames(isCurrent: { Date() < movedOnAt })
+        #expect(Date().timeIntervalSince(start) < 1.2)
+        #expect(early.isEmpty)
+
+        // So does cancelling the task.
+        start = Date()
+        let task = Task { @MainActor in await tab.describeEmbeddedLoginFrames() }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        task.cancel()
+        let cancelled = await task.value
+        #expect(Date().timeIntervalSince(start) < 1.2)
+        #expect(cancelled.isEmpty)
+
+        // A new main-frame document forgets every registered frame.
+        #expect(tab.registeredFrameCount >= 2)
+        server.setPage("/plain", "<p>plain</p>")
+        tab.webView.load(URLRequest(url: URL(string: "http://localhost:\(port)/plain")!))
+        for _ in 0..<100 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if !tab.webView.isLoading, tab.webView.url?.path == "/plain" { break }
+        }
+        #expect(tab.registeredFrameCount == 0)
+    }
+
     /// A store with its own settings (never the user's) and a prompt that blocks.
     @MainActor
     static func makeStore() -> PCodeInspectorBrowserStore {
@@ -436,6 +770,7 @@ final class LocalHTTPServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "pcode.tests.http")
     private let lock = NSLock()
     private var pages: [String: String]
+    private var extraHeaders: [String: String] = [:]
     private(set) var port: UInt16 = 0
 
     init(pages: [String: String]) async throws {
@@ -468,9 +803,11 @@ final class LocalHTTPServer: @unchecked Sendable {
         port = ready
     }
 
-    func setPage(_ path: String, _ html: String) {
+    /// `headers` are extra raw response header lines for this path (e.g. a CSP).
+    func setPage(_ path: String, _ html: String, headers: String = "") {
         lock.lock()
         pages[path] = html
+        extraHeaders[path] = headers
         lock.unlock()
     }
 
@@ -478,10 +815,10 @@ final class LocalHTTPServer: @unchecked Sendable {
         listener.cancel()
     }
 
-    private func page(_ path: String) -> String? {
+    private func page(_ path: String) -> (html: String, headers: String)? {
         lock.lock()
         defer { lock.unlock() }
-        return pages[path]
+        return pages[path].map { ($0, extraHeaders[path] ?? "") }
     }
 
     private func receive(on connection: NWConnection, buffer: Data) {
@@ -500,11 +837,12 @@ final class LocalHTTPServer: @unchecked Sendable {
             let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
             let target = head.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
             let path = String(target.split(separator: "?").first ?? "/")
-            let html = self.page(path)
-            let body = Data((html ?? "not found").utf8)
-            let status = html == nil ? "404 Not Found" : "200 OK"
+            let page = self.page(path)
+            let body = Data((page?.html ?? "not found").utf8)
+            let status = page == nil ? "404 Not Found" : "200 OK"
+            let extra = (page?.headers ?? "").isEmpty ? "" : page!.headers + "\r\n"
             var response = Data(
-                "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8
+                "HTTP/1.1 \(status)\r\nContent-Type: text/html; charset=utf-8\r\n\(extra)Content-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8
             )
             response.append(body)
             connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
