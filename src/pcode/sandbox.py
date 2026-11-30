@@ -438,8 +438,9 @@ class Policy:
     deny_read: list[str]
     # Mach services a sandboxed command may not look up (macOS only).
     deny_services: list[str] = field(default_factory=list)
-    # Directories whose Unix sockets a sandboxed command may not connect to:
-    # session hosts take commands (shell mode among them) over theirs.
+    # Directories (or single socket paths) whose Unix sockets a sandboxed
+    # command may not connect to: session hosts take commands (shell mode among
+    # them) over theirs. Linux hides directories only; the files are macOS's.
     deny_connect: list[Path] = field(default_factory=list)
 
     @classmethod
@@ -471,11 +472,12 @@ class Policy:
             hosts = str(host_dir())
             deny = [*deny, *profile.deny_read, hosts, "~/Library/Keychains"]
             services = list(remote_profile.KEYCHAIN_SERVICES)
-            from pcode.app_ui import socket_path as app_socket
+            from pcode.app_ui import socket_paths as app_sockets
 
             # Pcode.app's socket, with Full Control, types into its unsandboxed
             # terminals: a way out of this sandbox, like the session hosts'.
-            sockets = [real(path) for path in (*profile.deny_read, hosts, app_socket())]
+            # (Both deny by path; a hard link to the socket elsewhere isn't.)
+            sockets = [real(path) for path in (*profile.deny_read, hosts, *app_sockets())]
             protected += profile_protected(base)
         return cls(
             write=_unique(

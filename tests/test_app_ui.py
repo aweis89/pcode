@@ -66,8 +66,8 @@ def app(state):
     fake.close()
 
 
-def test_off_exits_2_with_a_message_for_the_user(state, capsys):
-    assert app_ui.main(["ping"]) == 2
+def test_off_exits_3_with_a_message_for_the_user(state, capsys):
+    assert app_ui.main(["ping"]) == app_ui.OFF_EXIT
     assert json.loads(capsys.readouterr().out)["error"] == app_ui.OFF_MESSAGE
 
 
@@ -81,12 +81,23 @@ def test_commands_pass_arguments_and_report_refusals(app, capsys):
 
     app_ui.main(["wait", '{"pattern": "x", "timeout": 1e9}'])
     assert app.requests[-1]["timeout"] == app_ui.MAX_WAIT_SECONDS
+    app_ui.main(["wait", '{"pattern": "x", "timeout": true}'])
+    assert app.requests[-1]["timeout"] is True  # Not a number: passed on as is.
+
+
+def test_socket_path_matches_the_app(monkeypatch):
+    default = app_ui.DEFAULT_STATE / "pcode" / "app-debug.sock"
+    monkeypatch.setenv("XDG_STATE_HOME", "relative/state")
+    assert app_ui.socket_path() == default
+    monkeypatch.setenv("XDG_STATE_HOME", "~/state")
+    assert app_ui.socket_path() == Path.home() / "state" / "pcode" / "app-debug.sock"
+    assert app_ui.socket_paths() == {app_ui.socket_path(), default}
 
 
 def test_arguments_must_be_a_json_object(state):
     with pytest.raises(SystemExit) as exit:
         app_ui.main(["snap", "[1]"])
-    assert exit.value.code == 2
+    assert exit.value.code == 2  # argparse's usage error, never OFF_EXIT
 
 
 def test_pcode_dispatches_app_ui_and_help_is_the_guide():

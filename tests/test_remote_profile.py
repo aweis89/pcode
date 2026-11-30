@@ -383,14 +383,21 @@ def test_a_sandboxed_command_cannot_reach_pcode_app(profile, tmp_path, monkeypat
     server = socket.socket(socket.AF_UNIX)
     server.bind(str(path))
     server.listen()
-    try:
+    code = f"import socket; socket.socket(socket.AF_UNIX).connect({str(path)!r})"
+
+    def connect():
         rules = sandbox.Policy.build([tmp_path], config={})
         prefix = sandbox.command_prefix(rules, tmp_path)
-        code = f"import socket; socket.socket(socket.AF_UNIX).connect({str(path)!r})"
-        result = subprocess.run(
+        return subprocess.run(
             [*prefix, sys.executable, "-c", code], capture_output=True, text=True, timeout=30
         )
+
+    try:
+        result = connect()
         assert result.returncode != 0 and "not permitted" in result.stderr
+        # The same sandbox without the profile connects: the profile is what refuses.
+        remote_profile.activate(None)
+        assert connect().returncode == 0
     finally:
         server.close()
         shutil.rmtree(state, ignore_errors=True)

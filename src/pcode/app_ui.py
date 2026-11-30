@@ -19,17 +19,27 @@ from typing import Any
 
 TIMEOUT_SECONDS = 30.0
 MAX_WAIT_SECONDS = 120.0  # The app caps `wait` there too.
+# Commands that play out over time in the app (typing, gaps, drag steps, a
+# recording): give them the longest wait, so the client never gives up while
+# the app is still acting and invites a retry that types it all twice.
+SLOW_COMMANDS = frozenset({"key", "type", "drag", "record"})
+OFF_EXIT = 3  # argparse already exits 2 for a usage error.
 
 OFF_MESSAGE = (
     "Pcode.app's model access is off (or the app is not running). "
     "Ask the user to turn it on in Pcode Settings > Model Access."
 )
+SANDBOX_MESSAGE = (
+    "A sandbox refused the connection to Pcode.app's socket. Run this command "
+    "outside your sandbox, or ask the user to allow it."
+)
 
 GUIDE = """\
 Requires Pcode Settings > Model Access: "View Only" answers the looking
-commands, "Full Control" also the driving ones. Every reply is JSON on stdout;
-exit status 1 means the app refused or failed (the reason is in "error"), 2
-that access is off or the app isn't running.
+commands, "Full Control" also the driving ones. Every reply is JSON on stdout.
+Exit status: 0 done; 1 the app refused or failed (the reason is in "error");
+2 a usage error (bad JSON, quoting); 3 access is off or the app isn't running.
+A sandboxed shell may be refused the connection: run it outside the sandbox.
 
 Start here:
   pcode app-ui ping            access ("view" or "full"), pid
@@ -38,11 +48,15 @@ Start here:
   pcode app-ui dump            windows, terminal surfaces, geometry, focus
 
 Looking (View Only):
-  snap    {"window": 1} | {"surface": "a1b2"} | {"rect": [x, y, w, h]} |
-          {"retina": true}. Written to your private temp dir; delete it after.
+  snap    {"window": 1}, {"surface": "a1b2", "crop": true} (just that
+          terminal), or {"rect": [x, y, w, h]}; add "retina": true or
+          "scale": 2 for sharper. "path" in the reply is an absolute PNG in
+          the app's private temp dir; delete it when done.
+  record  {"seconds": 2, "fps": 30}        PNG frames plus a flicker report
   dump    no arguments
   text    {"surface": "a1b2", "scope": "viewport" | "screen" | "selection"}
-  wait    {"pattern": "regex", "timeout": 10, "absent": false}
+  wait    {"pattern": "regex", "timeout": 10, "absent": false,
+           "surface": "a1b2", "scope": "viewport"}
   views   {"window": 0, "depth": 40}       AppKit view tree
   layers  {"window": 0, "depth": 40}       layer tree
   hit     {"at": [x, y]}                   which view a click there reaches
@@ -55,11 +69,13 @@ about to do, and never quit or restart it unless asked):
   click   {"at": [x, y], "button": "right", "count": 2, "mods": "cmd+shift"}
   move    {"at": [x, y]}
   drag    {"from": [x, y], "to": [x, y]}
-  scroll  {"at": [x, y], "dy": -3}
+  scroll  {"at": [x, y], "dy": 3}           positive scrolls up (back)
   menu    {"title": "New Session"}         a main-menu item
   press   {"title": "Cancel"}              a button in a dialog or sheet
   focus / activate  {"surface": "a1b2"} / {"window": 0}
-  settings {"action": "show" | "hide"}, sidebar, peek
+  settings {"action": "show" | "hide"}
+  sidebar {"width": 260, "auto_hide": true, "revealed": true, "reset": true}
+  peek    {"session": "id prefix", "open": true, "dismiss": true}
 
 Points are [x, y] in points from the top-left of a window's content view.
 Instead of "at"/"from"/"to", "cell"/"from_cell"/"to_cell" take [col, row] of
@@ -73,9 +89,20 @@ Examples:
 """
 
 
+DEFAULT_STATE = Path.home() / ".local" / "state"
+
+
 def socket_path() -> Path:
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    return state / "pcode" / "app-debug.sock"
+    """Where the app listens, by the same rule as its Swift side: an absolute
+    `$XDG_STATE_HOME` (`~` expanded), else `~/.local/state`."""
+    state = Path(os.environ.get("XDG_STATE_HOME") or DEFAULT_STATE).expanduser()
+    return (state if state.is_absolute() else DEFAULT_STATE) / "pcode" / "app-debug.sock"
+
+
+def socket_paths() -> set[Path]:
+    """Every path the app might listen on: a launchd-started app usually has no
+    `XDG_STATE_HOME`, whatever this shell has, so a guard denies both."""
+    return {socket_path(), DEFAULT_STATE / "pcode" / "app-debug.sock"}
 
 
 def request(cmd: str, args: dict[str, Any] | None = None, timeout: float = TIMEOUT_SECONDS) -> dict:
@@ -95,7 +122,13 @@ def request(cmd: str, args: dict[str, Any] | None = None, timeout: float = TIMEO
     except FileNotFoundError, ConnectionRefusedError:
         return {"ok": False, "off": True, "error": OFF_MESSAGE}
     except TimeoutError:
-        return {"ok": False, "error": f"Pcode.app did not answer {cmd} within {timeout:.0f}s"}
+        return {
+            "ok": False,
+            "error": f"Pcode.app did not answer {cmd} within {timeout:.0f}s. It may still be "
+            "acting: check with text or snap before trying again.",
+        }
+    except PermissionError:
+        return {"ok": False, "error": SANDBOX_MESSAGE}
     except OSError as error:
         return {"ok": False, "error": f"cannot reach Pcode.app: {error}"}
     if not data:
@@ -123,12 +156,13 @@ def main(argv: list[str]) -> int:
         parser.error(f"arguments must be a JSON object: {error}")
     if not isinstance(args, dict):
         parser.error("arguments must be a JSON object")
-    wait = 0.0
-    if isinstance(args.get("timeout"), int | float):
-        wait = min(max(float(args["timeout"]), 0.0), MAX_WAIT_SECONDS)
-        args["timeout"] = wait
+    wait = MAX_WAIT_SECONDS if options.command in SLOW_COMMANDS else 0.0
+    value = args.get("timeout")
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        args["timeout"] = min(max(float(value), 0.0), MAX_WAIT_SECONDS)
+        wait = max(wait, args["timeout"])
     reply = request(options.command, args, TIMEOUT_SECONDS + wait)
     print(json.dumps(reply, indent=1, sort_keys=True))
     if reply.get("ok"):
         return 0
-    return 2 if reply.get("off") else 1
+    return OFF_EXIT if reply.get("off") else 1

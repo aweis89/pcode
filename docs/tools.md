@@ -499,8 +499,8 @@ instructions, or leave its `setup` empty to remove the tools.
 ## Seeing Pcode.app
 
 Pcode Settings > Model Access lets any agent look at the app itself through
-`pcode app-ui`, a command that works the same from pcode, Claude Code, Codex or
-a script. The app renders its own windows, so this needs no macOS Screen
+`pcode app-ui`, a command any agent with a shell can run: pcode, Claude Code,
+Codex or a script (a sandboxed shell may need to run it outside its sandbox). The app renders its own windows, so this needs no macOS Screen
 Recording or Accessibility permission, and snapshots show Pcode's windows and
 nothing else on your screen.
 
