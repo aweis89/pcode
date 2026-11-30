@@ -4202,6 +4202,12 @@ enum PCodeSidebarLayout {
     /// Bounds for user-dragged folder section heights in the sidebar.
     static let minFolderHeight: CGFloat = 44
     static let maxFolderHeight: CGFloat = 800
+    /// A session row's horizontal padding, status-dot slot, and gap before the title.
+    static let rowPadding: CGFloat = 6
+    static let rowStatusSlot: CGFloat = 12
+    static let rowStatusGap: CGFloat = 6
+    /// Where a row's title starts; "Show more" lines align to it.
+    static let rowTitleInset: CGFloat = rowPadding + rowStatusSlot + rowStatusGap
 
     static func clampedFolderHeight(_ proposed: CGFloat) -> CGFloat {
         guard proposed.isFinite, proposed > 0 else { return minFolderHeight }
@@ -4927,7 +4933,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     Text(next == remaining ? "Show \(remaining) more…" : "Show \(next) more of \(remaining)…")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .padding(.leading, 26)
+                        .padding(.leading, PCodeSidebarLayout.rowTitleInset)
                         .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
@@ -4944,7 +4950,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             .font(.caption)
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 26)
+                    .padding(.leading, PCodeSidebarLayout.rowTitleInset)
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
@@ -5421,7 +5427,11 @@ private struct PCodeSessionRow<Actions: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        let subtitleText = subtitle ?? ""
+        // Draft rows without a worktree have nothing for a second line, so their
+        // controls stay on the title line rather than adding an empty one.
+        let hasSecondLine = !subtitleText.isEmpty || changesStore != nil || onToggleStar != nil
+        HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
             Group {
                 if isDraft {
                     Image(systemName: "square.and.pencil")
@@ -5431,54 +5441,40 @@ private struct PCodeSessionRow<Actions: View>: View {
                     PCodeActivityIndicator(activity: activity)
                 }
             }
-            .frame(width: 12, height: 12)
+            .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+            // The title gets the whole first line; the change chip, star and … menu
+            // sit at the trailing end of the subtitle line, so the title isn't cut
+            // short to make room for them (or for the menu while it's hidden).
             VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .fontWeight(unread ? .semibold : .regular)
-                    .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
+                HStack(spacing: 4) {
+                    Text(title)
+                        .fontWeight(unread ? .semibold : .regular)
+                        .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+                        .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                    if !hasSecondLine { trailingControls }
                 }
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
-            Spacer(minLength: 4)
-            if let changesStore {
-                PCodeSidebarSessionChangeStats(changesStore: changesStore, action: onShowChanges)
-            }
-            if let onToggleStar, isStarred || hovering {
-                Button(action: onToggleStar) {
-                    Image(systemName: isStarred ? "star.fill" : "star")
-                        .font(.system(size: 10))
-                        .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
-                        .frame(width: 16, height: 16)
-                        .contentShape(Rectangle())
+                if hasSecondLine {
+                    HStack(spacing: 4) {
+                        Text(subtitleText)
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityHidden(true)
+                        trailingControls
+                    }
+                    // The controls are taller than a caption line; keep the row's
+                    // height what it was with text alone.
+                    .frame(height: 14)
                 }
-                .buttonStyle(.plain)
-                .help(isStarred ? "Unstar session" : "Star session")
-            }
-            // The unread dot and the … button share the trailing slot: the dot at rest,
-            // the button on hover, so neither meets the status dot, chip or star.
-            ZStack {
-                if unread {
-                    PCodeUnreadDot()
-                        .opacity(hovering ? 0 : 1)
-                        .help("Unread response")
-                }
-                Menu { actions() } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .opacity(hovering ? 1 : 0)
-                    .help("Session actions")
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, PCodeSidebarLayout.rowPadding)
         .padding(.vertical, 4)
         .background(
             RoundedRectangle(cornerRadius: 6)
@@ -5496,6 +5492,44 @@ private struct PCodeSessionRow<Actions: View>: View {
         }
         .animation(.easeOut(duration: 0.15), value: unread)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    @ViewBuilder private var trailingControls: some View {
+        if let changesStore {
+            PCodeSidebarSessionChangeStats(changesStore: changesStore, action: onShowChanges)
+        }
+        if let onToggleStar, isStarred || hovering {
+            Button(action: onToggleStar) {
+                Image(systemName: isStarred ? "star.fill" : "star")
+                    .font(.system(size: 10))
+                    .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
+                    .frame(width: 14, height: 14)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(isStarred ? "Unstar session" : "Star session")
+        }
+        // The unread dot and the … button share the trailing slot: the dot at rest,
+        // the button on hover, so neither meets the chip or star.
+        ZStack {
+            if unread {
+                PCodeUnreadDot()
+                    .opacity(hovering ? 0 : 1)
+                    .help("Unread response")
+            }
+            Menu {
+                actions()
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.system(size: 11))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .opacity(hovering ? 1 : 0)
+            .help("Session actions")
+        }
+        .frame(width: 16, height: 14)
     }
 }
 
