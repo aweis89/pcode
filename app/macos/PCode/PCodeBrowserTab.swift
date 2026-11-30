@@ -11,6 +11,9 @@ import WebKit
 @MainActor
 final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private static let consoleHandlerName = "pcodeConsole"
+    /// Subframe bridges register here. Lives only in the agent content world.
+    private static let frameHandlerName = "pcodeFrame"
+    private static let maxRegisteredFrames = 64
     private static let maxConsoleEntries = 200
     private static let navigationTimeoutSeconds: Double = 25
 
@@ -64,6 +67,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     private var _webView: WKWebView?
     private var messageProxy: ScriptMessageProxy?
+    private var frameMessageProxy: ScriptMessageProxy?
+    /// Subframe documents the bridge registered, keyed by their per-document token.
+    private var registeredFrames: [String: RegisteredFrame] = [:]
+    private var frameRegistrationCount = 0
     private var popupWindows: [NSWindow] = []
     private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
     /// Navigation delegates of open popups, by web view (WebKit holds delegates weakly).
@@ -90,13 +97,24 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
         let controller = WKUserContentController()
-        let proxy = ScriptMessageProxy { [weak self] body in
+        let proxy = ScriptMessageProxy { [weak self] message in
+            let body = message.body
             Task { @MainActor [weak self] in
                 self?.handleConsoleMessage(body)
             }
         }
         self.messageProxy = proxy
         controller.add(proxy, name: Self.consoleHandlerName)
+
+        // Registered in the agent world only, so page scripts can't post to it. WebKit delivers
+        // script messages on the main thread.
+        let frameProxy = ScriptMessageProxy { [weak self] message in
+            MainActor.assumeIsolated {
+                self?.handleFrameMessage(message)
+            }
+        }
+        self.frameMessageProxy = frameProxy
+        controller.add(frameProxy, contentWorld: PCodeInspectorBrowserStore.agentWorld, name: Self.frameHandlerName)
 
         // Page-world hook: captures console output, uncaught errors, and failed fetch/XHR status
         // codes while stripping query strings, OAuth fragments, userinfo, and Bearer tokens.
@@ -109,10 +127,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         controller.addUserScript(consoleScript)
 
         // Private content-world bridge: page scripts cannot see or tamper with DOM refs or tainting.
+        // It also runs in subframes, for embedded-login fill only (agent actions stay main-frame).
         let bridgeScript = WKUserScript(
             source: PCodeInspectorBrowserStore.agentBridgeJS,
             injectionTime: .atDocumentStart,
-            forMainFrameOnly: true,
+            forMainFrameOnly: false,
             in: PCodeInspectorBrowserStore.agentWorld
         )
         controller.addUserScript(bridgeScript)
@@ -144,10 +163,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             view.navigationDelegate = nil
             view.uiDelegate = nil
             view.configuration.userContentController.removeScriptMessageHandler(forName: Self.consoleHandlerName)
+            view.configuration.userContentController.removeScriptMessageHandler(
+                forName: Self.frameHandlerName,
+                contentWorld: PCodeInspectorBrowserStore.agentWorld
+            )
             view.removeFromSuperview()
             _webView = nil
         }
         messageProxy = nil
+        frameMessageProxy = nil
+        registeredFrames.removeAll()
         activeAgentActions = 0
         isAgentDriving = false
         screenshotMaskDepth = 0
@@ -435,19 +460,220 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func refreshLoginFormState() async {
-        pageHasLoginForm = await describeLoginForm().hasFillableFields
+        if await describeLoginForm().hasFillableFields {
+            pageHasLoginForm = true
+            return
+        }
+        pageHasLoginForm = await bestEmbeddedLoginFrame() != nil
+    }
+
+    // MARK: - Embedded Login Frames
+
+    /// A subframe document that registered itself. `frameInfo` and `origin` come from the
+    /// `WKScriptMessage` WebKit delivered, never from anything the page said.
+    private struct RegisteredFrame {
+        let frameInfo: WKFrameInfo
+        /// `WKFrameInfo.securityOrigin` as `scheme://host[:port]`.
+        let origin: String
+        let order: Int
+    }
+
+    /// A subframe that shows sign-in fields, as described just now.
+    struct EmbeddedLoginFrame {
+        /// The frame document's bridge token; a fill refuses once another document replaced it.
+        let token: String
+        let frameInfo: WKFrameInfo
+        /// WebKit's security origin for the frame document (`scheme://host[:port]`).
+        let origin: String
+        /// Origin-only URL built from that security origin. Vault items are matched against
+        /// this, never against the top page.
+        let pageURL: URL
+        let shape: LoginFormShape
+        let width: Double
+        let height: Double
+        /// A fill target intersects the top-level viewport.
+        let isVisible: Bool
+
+        var host: String { pageURL.host?.lowercased() ?? "" }
+
+        var candidate: PCodeLoginFrameSelector.Candidate {
+            PCodeLoginFrameSelector.Candidate(
+                isMainFrame: false,
+                hasFillableFields: shape.hasFillableFields,
+                isVisible: isVisible,
+                width: width,
+                height: height
+            )
+        }
+    }
+
+    private func handleFrameMessage(_ message: WKScriptMessage) {
+        // Popups share this configuration (and handler); only frames of this tab's view count.
+        guard let view = _webView, message.webView === view, !message.frameInfo.isMainFrame,
+              let body = message.body as? [String: Any],
+              let token = body["token"] as? String,
+              Self.isFrameToken(token)
+        else { return }
+        let origin = message.frameInfo.securityOrigin
+        guard let originString = Self.originString(scheme: origin.protocol, host: origin.host, port: origin.port)
+        else { return }
+        frameRegistrationCount += 1
+        registeredFrames[token] = RegisteredFrame(
+            frameInfo: message.frameInfo,
+            origin: originString,
+            order: frameRegistrationCount
+        )
+        if registeredFrames.count > Self.maxRegisteredFrames,
+           let oldest = registeredFrames.min(by: { $0.value.order < $1.value.order })?.key
+        {
+            registeredFrames.removeValue(forKey: oldest)
+        }
+    }
+
+    nonisolated static func isFrameToken(_ token: String) -> Bool {
+        token.count == 32 && token.allSatisfy { $0.isHexDigit && ($0.isNumber || $0.isLowercase) }
+    }
+
+    /// `scheme://host[:port]` the way `location.origin` spells it, for http(s) origins only.
+    nonisolated static func originString(scheme: String, host: String, port: Int) -> String? {
+        let scheme = scheme.lowercased()
+        guard scheme == "http" || scheme == "https", !host.isEmpty else { return nil }
+        var host = host.lowercased()
+        if host.contains(":") && !host.hasPrefix("[") {
+            host = "[\(host)]"
+        }
+        let defaultPort = scheme == "https" ? 443 : 80
+        let portPart = (port == 0 || port == defaultPort) ? "" : ":\(port)"
+        return "\(scheme)://\(host)\(portPart)"
+    }
+
+    /// Every registered subframe that still answers, described in its current document.
+    func describeEmbeddedLoginFrames() async -> [EmbeddedLoginFrame] {
+        var seen = Set<String>()
+        var frames: [EmbeddedLoginFrame] = []
+        let ordered = registeredFrames.sorted { $0.value.order < $1.value.order }
+        for (token, entry) in ordered where !seen.contains(token) {
+            guard !isClosed else { return [] }
+            guard let frame = await describeFrame(registeredAs: token, entry: entry) else { continue }
+            if seen.insert(frame.token).inserted {
+                frames.append(frame)
+            }
+        }
+        return frames
+    }
+
+    /// The best subframe to fill when the main frame has nothing (see `PCodeLoginFrameSelector`).
+    func bestEmbeddedLoginFrame() async -> EmbeddedLoginFrame? {
+        let frames = await describeEmbeddedLoginFrames()
+        guard let index = PCodeLoginFrameSelector.pick(frames.map(\.candidate)) else { return nil }
+        return frames[index]
+    }
+
+    /// Describes the frame again, only if it still shows the same document.
+    func redescribe(_ frame: EmbeddedLoginFrame) async -> EmbeddedLoginFrame? {
+        guard let entry = registeredFrames[frame.token],
+              let current = await describeFrame(registeredAs: frame.token, entry: entry),
+              current.token == frame.token
+        else { return nil }
+        return current
+    }
+
+    private func describeFrame(registeredAs token: String, entry: RegisteredFrame) async -> EmbeddedLoginFrame? {
+        // WebKit can suspend a hidden cross-origin frame's event loop, and then this call never
+        // returns. A frame that doesn't answer in time is skipped (but kept for next time).
+        let raw = await evalBridge(
+            "window.__pcodeBrowser && window.__pcodeBrowser.describeFrame ? await window.__pcodeBrowser.describeFrame() : {ok: false}",
+            arguments: [:],
+            in: entry.frameInfo,
+            timeoutSeconds: Self.frameDescribeTimeoutSeconds
+        )
+        guard (raw["ok"] as? Bool) == true, let answered = raw["token"] as? String else {
+            // The frame is gone (removed, or its page navigated away).
+            if raw["error"] != nil { registeredFrames.removeValue(forKey: token) }
+            return nil
+        }
+        // The frame now shows another document: trust only that document's own registration.
+        if answered != token {
+            registeredFrames.removeValue(forKey: token)
+        }
+        guard let current = registeredFrames[answered],
+              (raw["origin"] as? String) == current.origin,
+              let pageURL = URL(string: current.origin + "/")
+        else { return nil }
+        return EmbeddedLoginFrame(
+            token: answered,
+            frameInfo: current.frameInfo,
+            origin: current.origin,
+            pageURL: pageURL,
+            shape: LoginFormShape(
+                origin: current.origin,
+                href: (raw["href"] as? String) ?? "",
+                username: (raw["username"] as? Bool) ?? false,
+                password: (raw["password"] as? Bool) ?? false,
+                otp: (raw["otp"] as? Bool) ?? false
+            ),
+            width: (raw["width"] as? Double) ?? 0,
+            height: (raw["height"] as? Double) ?? 0,
+            isVisible: (raw["visible"] as? Bool) ?? false
+        )
+    }
+
+    /// Injects a credential into an embedded frame. The bridge there refuses unless it is still
+    /// the same document (`token`) on the same origin. Secrets are never stored.
+    func injectCredentials(into frame: EmbeddedLoginFrame, secret: PCodeCredentialSecret) async -> [String: Any] {
+        await evalBridge(
+            "window.__pcodeBrowser ? window.__pcodeBrowser.fillCredentials(origin, username, password, totp, token) : {ok: false, error: 'Browser bridge not ready.'}",
+            arguments: [
+                "origin": frame.origin,
+                "token": frame.token,
+                "username": secret.username,
+                "password": secret.password,
+                "totp": secret.totp,
+            ],
+            in: frame.frameInfo
+        )
     }
 
     private static let closedResult: [String: Any] = ["ok": false, "error": "The browser tab was closed."]
+    private static let frameDescribeTimeoutSeconds: Double = 2
 
-    func evalBridge(_ body: String, arguments: [String: Any]) async -> [String: Any] {
+    /// `evalBridge`, but gives up after `timeoutSeconds` with `{ok: false, timed_out: true}`.
+    /// The script keeps running in the page; only the wait ends.
+    private func evalBridge(
+        _ body: String,
+        arguments: [String: Any],
+        in frame: WKFrameInfo?,
+        timeoutSeconds: Double
+    ) async -> [String: Any] {
+        final class Once {
+            var done = false
+        }
+        let once = Once()
+        return await withCheckedContinuation { (cont: CheckedContinuation<[String: Any], Never>) in
+            Task { @MainActor in
+                let result = await self.evalBridge(body, arguments: arguments, in: frame)
+                guard !once.done else { return }
+                once.done = true
+                cont.resume(returning: result)
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                guard !once.done else { return }
+                once.done = true
+                cont.resume(returning: ["ok": false, "timed_out": true])
+            }
+        }
+    }
+
+    /// Runs `body` in the agent content world of the main frame, or of `frame`.
+    func evalBridge(_ body: String, arguments: [String: Any], in frame: WKFrameInfo? = nil) async -> [String: Any] {
         guard !isClosed else { return Self.closedResult }
         let view = webView
         do {
             let raw = try await view.callAsyncJavaScript(
                 "return (\(body));",
                 arguments: arguments,
-                in: nil,
+                in: frame,
                 contentWorld: PCodeInspectorBrowserStore.agentWorld
             )
             if let dict = raw as? [String: Any] {
@@ -519,15 +745,51 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     /// Breaks the retain cycle between `WKUserContentController` and the tab.
     private final class ScriptMessageProxy: NSObject, WKScriptMessageHandler {
-        private let onMessage: (Any) -> Void
+        private let onMessage: (WKScriptMessage) -> Void
 
-        init(onMessage: @escaping (Any) -> Void) {
+        init(onMessage: @escaping (WKScriptMessage) -> Void) {
             self.onMessage = onMessage
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            onMessage(message.body)
+            onMessage(message)
         }
+    }
+}
+
+/// Picks which frame the Fill button targets: the main frame whenever it has sign-in fields,
+/// otherwise the largest visible subframe big enough to hold a login form.
+enum PCodeLoginFrameSelector {
+    static let minimumWidth: Double = 200
+    static let minimumHeight: Double = 100
+
+    struct Candidate: Equatable {
+        var isMainFrame: Bool
+        var hasFillableFields: Bool
+        var isVisible: Bool
+        var width: Double
+        var height: Double
+    }
+
+    static func qualifies(_ candidate: Candidate) -> Bool {
+        guard candidate.hasFillableFields else { return false }
+        if candidate.isMainFrame { return true }
+        return candidate.isVisible && candidate.width >= minimumWidth && candidate.height >= minimumHeight
+    }
+
+    /// Index of the frame to fill, or nil when none qualifies.
+    static func pick(_ candidates: [Candidate]) -> Int? {
+        if let main = candidates.firstIndex(where: { $0.isMainFrame && qualifies($0) }) {
+            return main
+        }
+        var best: Int?
+        for (index, candidate) in candidates.enumerated() where !candidate.isMainFrame && qualifies(candidate) {
+            if let current = best, candidates[current].width * candidates[current].height >= candidate.width * candidate.height {
+                continue
+            }
+            best = index
+        }
+        return best
     }
 }
 

@@ -138,7 +138,7 @@ struct PCodeCredentialProviderTests {
 
     @MainActor
     private func loadPage(_ html: String) async throws -> PCodeInspectorBrowserStore {
-        let store = PCodeInspectorBrowserStore()
+        let store = PCodeBrowserTabTests.makeStore()
         store.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         store.webView.loadHTMLString(html, baseURL: URL(string: "https://example.com/login")!)
         for _ in 0..<100 {

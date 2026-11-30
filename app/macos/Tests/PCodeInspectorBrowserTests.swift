@@ -29,7 +29,7 @@ struct PCodeInspectorBrowserTests {
 
     @Test @MainActor
     func humanHandoffPausesAndResumes() async {
-        let store = PCodeInspectorBrowserStore()
+        let store = PCodeBrowserTabTests.makeStore()
         let task = Task { @MainActor in
             await store.performRPCAction("request_human", params: ["reason": "Sign in to GitHub"])
         }
@@ -49,7 +49,7 @@ struct PCodeInspectorBrowserTests {
 
     @Test @MainActor
     func humanHandoffCancelReturnsError() async {
-        let store = PCodeInspectorBrowserStore()
+        let store = PCodeBrowserTabTests.makeStore()
         let task = Task { @MainActor in
             await store.performRPCAction("request_human", params: ["reason": "Enter 2FA"])
         }
@@ -66,7 +66,7 @@ struct PCodeInspectorBrowserTests {
 
     @Test @MainActor
     func takeControlHoldsSubsequentAgentActionUntilResumed() async {
-        let store = PCodeInspectorBrowserStore()
+        let store = PCodeBrowserTabTests.makeStore()
         store.takeControl()
         #expect(store.isPausedByUser)
 
