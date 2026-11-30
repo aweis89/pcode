@@ -275,7 +275,7 @@ private struct PCodeBrowserPageView: View {
 
     private var credentialPicker: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Choose a login")
+            Text(store.credentialChoicesLabel.isEmpty ? "Choose a login" : "Choose a login for \(store.credentialChoicesLabel)")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)

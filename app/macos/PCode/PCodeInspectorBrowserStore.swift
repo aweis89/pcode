@@ -38,10 +38,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     @Published var credentialChoices: [PCodeCredentialItem] = []
     @Published private(set) var isFetchingCredentials = false
     @Published private(set) var fillStatus: String?
+    /// Host the picker's logins are for, with " (embedded)" when the form is in a subframe.
+    @Published private(set) var credentialChoicesLabel: String = ""
 
     /// Installed password-manager CLIs. Resolved once, on first use.
     private(set) lazy var credentialProviders: [PCodeCredentialProviderKind] = PCodeCredentialService.availableProviders()
-    private var pendingFill: (tabID: UUID, url: URL, origin: String)?
+    private var pendingFill: FillTarget?
+    /// Fetches an item's secret once the user picked it. Tests replace it to exercise the
+    /// injection path without a real vault (which would prompt for Touch ID).
+    var fetchSecret: (PCodeCredentialItem, URL, Bool) async throws -> PCodeCredentialSecret = { item, url, totp in
+        try await PCodeCredentialService.shared.fetchSecret(item, pageURL: url, includeTOTP: totp)
+    }
     private var lastFilledItemByHost: [String: PCodeCredentialItem] = [:]
     /// Bumped whenever the user moves on (switches or closes a tab, resumes, cancels), so a
     /// credential lookup or fill still in flight stops instead of acting on a page they left.
@@ -480,7 +487,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         isFetchingCredentials = true
         let generation = fillGeneration
         Task { @MainActor [weak self] in
-            await self?.fill(item, pending: (url: pending.url, origin: pending.origin), in: tab, generation: generation)
+            await self?.fill(item, target: pending, in: tab, generation: generation)
             self?.isFetchingCredentials = false
         }
     }
@@ -504,27 +511,52 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         clearFillState()
     }
 
-    private func lookUpCredentials(in tab: PCodeBrowserTab, generation: Int) async {
+    /// Where a fill goes: the main document, or one embedded frame matched on its own origin.
+    struct FillTarget {
+        let tabID: UUID
+        /// What vault items are matched against: the main document's URL, or the frame's
+        /// WebKit security origin. Never the top page's URL for a frame.
+        let url: URL
+        let origin: String
+        let frame: PCodeBrowserTab.EmbeddedLoginFrame?
+
+        var host: String { url.host?.lowercased() ?? "" }
+        /// Names the host in status text and the picker.
+        var label: String { frame == nil ? host : "\(host) (embedded)" }
+    }
+
+    /// Picks the frame to fill: the main document when it shows sign-in fields, otherwise the
+    /// largest visible embedded frame that does (Auth0 / Okta / Stripe-hosted forms).
+    func findFillTarget(in tab: PCodeBrowserTab) async -> (target: FillTarget?, shape: LoginFormShape?, error: String?) {
         // Match against the document actually loaded, never `webView.url`: a page can start a
         // navigation to another site and cancel it, leaving `webView.url` pointing elsewhere.
         let form = await tab.describeLoginForm()
-        guard generation == fillGeneration else { return }
         guard let pageURL = form.pageURL else {
-            fillStatus = "Open a sign-in page first."
-            return
+            return (nil, nil, "Open a sign-in page first.")
         }
-        guard form.hasFillableFields else {
-            fillStatus = "No sign-in fields found on this page."
+        if form.hasFillableFields {
+            return (FillTarget(tabID: tab.id, url: pageURL, origin: form.origin, frame: nil), form, nil)
+        }
+        guard let frame = await tab.bestEmbeddedLoginFrame() else {
+            return (nil, nil, "No sign-in fields found on this page.")
+        }
+        return (FillTarget(tabID: tab.id, url: frame.pageURL, origin: frame.origin, frame: frame), frame.shape, nil)
+    }
+
+    private func lookUpCredentials(in tab: PCodeBrowserTab, generation: Int) async {
+        let found = await findFillTarget(in: tab)
+        guard generation == fillGeneration else { return }
+        guard let target = found.target, let form = found.shape else {
+            fillStatus = found.error
             return
         }
         tab.pageHasLoginForm = true
-        let pending = (url: pageURL, origin: form.origin)
-        pendingFill = (tabID: tab.id, url: pageURL, origin: form.origin)
-        let host = pageURL.host?.lowercased() ?? ""
+        pendingFill = target
+        let label = target.label
 
         // OTP step of a login we just filled: reuse that item instead of asking again.
-        if form.otp && !form.password, let remembered = lastFilledItemByHost[host] {
-            await fill(remembered, pending: pending, in: tab, generation: generation)
+        if form.otp && !form.password, let remembered = lastFilledItemByHost[target.host] {
+            await fill(remembered, target: target, in: tab, generation: generation)
             return
         }
 
@@ -532,7 +564,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         var errors: [String] = []
         for provider in credentialProviders {
             do {
-                items += try await listItemsUnlockingIfNeeded(provider, pageURL: pageURL)
+                items += try await listItemsUnlockingIfNeeded(provider, pageURL: target.url)
             } catch {
                 errors.append(error.localizedDescription)
             }
@@ -540,12 +572,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard generation == fillGeneration else { return }
         switch items.count {
         case 0:
-            fillStatus = errors.first ?? "No saved logins match \(host)."
+            fillStatus = errors.first ?? "No saved logins match \(label)."
         case 1:
-            await fill(items[0], pending: pending, in: tab, generation: generation)
+            await fill(items[0], target: target, in: tab, generation: generation)
         default:
+            credentialChoicesLabel = label
             credentialChoices = items
-            fillStatus = "Choose a login for \(host)."
+            fillStatus = "Choose a login for \(label)."
         }
     }
 
@@ -589,27 +622,51 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         fillStatus = "Bitwarden Touch ID unlock removed. Next fill asks for the master password."
     }
 
-    private func fill(
+    /// Fetches `item`'s secret and writes it into `target`. Internal for tests; only the Fill
+    /// button (via `beginFill` / `chooseCredential`) calls it in the app.
+    func fill(
         _ item: PCodeCredentialItem,
-        pending: (url: URL, origin: String),
+        target: FillTarget,
         in tab: PCodeBrowserTab,
         generation: Int
     ) async {
         // The page may have redirected since the user clicked Fill; re-check against the
-        // document that is loaded now (see lookUpCredentials for why not `webView.url`).
-        let form = await tab.describeLoginForm()
-        guard generation == fillGeneration else { return }
-        guard let current = form.pageURL,
-              form.origin == pending.origin,
-              PCodeCredentialMatcher.matchesAny(item.urls, pageURL: current)
-        else {
-            fillStatus = "The page changed before filling. Click Fill again."
-            return
+        // document that is loaded now (see findFillTarget for why not `webView.url`).
+        let current: URL
+        let includeTOTP: Bool
+        var frame: PCodeBrowserTab.EmbeddedLoginFrame?
+        if let picked = target.frame {
+            // Same frame document, same WebKit security origin, still a visible login form,
+            // and the item saved for *that* origin (the top page's origin never counts).
+            let now = await tab.redescribe(picked)
+            guard generation == fillGeneration else { return }
+            guard let now, now.origin == target.origin,
+                  PCodeLoginFrameSelector.qualifies(now.candidate),
+                  PCodeCredentialMatcher.matchesAny(item.urls, pageURL: now.pageURL)
+            else {
+                fillStatus = "The page changed before filling. Click Fill again."
+                return
+            }
+            current = now.pageURL
+            includeTOTP = now.shape.otp
+            frame = now
+        } else {
+            let form = await tab.describeLoginForm()
+            guard generation == fillGeneration else { return }
+            guard let url = form.pageURL,
+                  form.origin == target.origin,
+                  PCodeCredentialMatcher.matchesAny(item.urls, pageURL: url)
+            else {
+                fillStatus = "The page changed before filling. Click Fill again."
+                return
+            }
+            current = url
+            includeTOTP = form.otp
         }
-        fillStatus = "Filling from \(item.provider.displayName)…"
+        fillStatus = "Filling login for \(target.label) from \(item.provider.displayName)…"
         let secret: PCodeCredentialSecret
         do {
-            secret = try await PCodeCredentialService.shared.fetchSecret(item, pageURL: current, includeTOTP: form.otp)
+            secret = try await fetchSecret(item, current, includeTOTP)
         } catch {
             if generation == fillGeneration {
                 fillStatus = error.localizedDescription
@@ -618,8 +675,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         // The user switched tabs, closed this one, or resumed while the vault answered.
         guard generation == fillGeneration else { return }
-        // The bridge refuses unless `location.origin` still equals the origin the user filled for.
-        let result = await tab.injectCredentials(origin: pending.origin, secret: secret)
+        // The bridge refuses unless `location.origin` still equals the origin the user filled for
+        // (and, in a frame, unless it is still the same document).
+        let result: [String: Any]
+        if let frame {
+            result = await tab.injectCredentials(into: frame, secret: secret)
+        } else {
+            result = await tab.injectCredentials(origin: target.origin, secret: secret)
+        }
         guard (result["ok"] as? Bool) == true else {
             fillStatus = (result["error"] as? String) ?? "Could not fill this form."
             return
@@ -627,8 +690,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         lastFilledItemByHost[current.host?.lowercased() ?? ""] = item
         let filled = (result["filled"] as? [String]) ?? []
         let what = filled.isEmpty ? "credentials" : filled.joined(separator: ", ")
-        fillStatus = "Filled \(what) from \(item.provider.displayName). Submit the form, then click Resume Agent."
+        fillStatus = "Filled \(what) for \(target.label) from \(item.provider.displayName). Submit the form, then click Resume Agent."
     }
+
+    /// Current fill generation, so tests can call `fill` directly.
+    var currentFillGeneration: Int { fillGeneration }
 
     // MARK: - Helpers
 
@@ -745,6 +811,19 @@ extension PCodeInspectorBrowserStore {
     static let agentBridgeJS = #"""
     (function() {
       if (window.__pcodeBrowser) return;
+      // The bridge also runs in subframes, but there it only serves password-manager fill and
+      // screenshot masking. Agent actions (snapshot, click, type, scroll) stay main-frame only.
+      var isTopFrame = window.top === window;
+      // Random per-document id, visible only in this content world. Swift uses it to tell which
+      // document answered and to refuse a fill once another document has replaced it.
+      var frameToken = '';
+      if (!isTopFrame) {
+        var tokenBytes = new Uint8Array(16);
+        crypto.getRandomValues(tokenBytes);
+        frameToken = Array.prototype.map.call(tokenBytes, function(b) {
+          return ('0' + b.toString(16)).slice(-2);
+        }).join('');
+      }
       var refs = new Map();
       var tainted = new WeakSet();
       var savedMasks = [];
@@ -796,7 +875,8 @@ extension PCodeInspectorBrowserStore {
 
       function isVisible(el) {
         if (!el || !el.getBoundingClientRect) return false;
-        var style = window.getComputedStyle(el);
+        var view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        var style = view.getComputedStyle(el);
         if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
           return false;
         }
@@ -842,18 +922,32 @@ extension PCodeInspectorBrowserStore {
         el.dispatchEvent(new Event('change', { bubbles: true }));
       }
 
-      function collectMaskTargets() {
+      function collectMaskTargets(doc) {
         var targets = [];
-        var all = document.querySelectorAll('input, textarea, [contenteditable="true"], iframe');
+        var all = doc.querySelectorAll('input, textarea, [contenteditable="true"], iframe');
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
           if (!isVisible(el)) continue;
           var tag = (el.tagName || '').toLowerCase();
           if (tag === 'iframe') {
             // Mask cross-origin iframes (e.g., Stripe/Auth0/Okta login/payment embeds) during capture.
-            var sameOrigin = false;
-            try { sameOrigin = !!el.contentDocument; } catch (_) { sameOrigin = false; }
-            if (!sameOrigin) targets.push(el);
+            var childDoc = null;
+            try { childDoc = el.contentDocument; } catch (_) { childDoc = null; }
+            if (!childDoc) {
+              targets.push(el);
+              continue;
+            }
+            // Same-origin frame: mask its sensitive fields too, asking its own bridge first since
+            // only it knows what it filled. Mask the whole frame if that fails.
+            try {
+              var childBridge = el.contentWindow && el.contentWindow.__pcodeBrowser;
+              var inner = childBridge && childBridge.maskTargets
+                ? childBridge.maskTargets()
+                : collectMaskTargets(childDoc);
+              for (var j = 0; j < inner.length; j++) targets.push(inner[j]);
+            } catch (_) {
+              targets.push(el);
+            }
           } else if (isSensitive(el)) {
             targets.push(el);
           }
@@ -991,10 +1085,56 @@ extension PCodeInspectorBrowserStore {
             otp: !!f.otp
           };
         },
+        // Subframe fill discovery. Booleans and sizes only, never field values. `visible` means a
+        // fill target intersects the top-level viewport right now (so not hidden or off-screen).
+        describeFrame: function() {
+          var f = findLoginFields();
+          var shape = {
+            ok: true,
+            token: frameToken,
+            origin: window.location.origin,
+            href: window.location.href,
+            username: !!f.username,
+            password: !!f.password,
+            otp: !!f.otp,
+            width: window.innerWidth,
+            height: window.innerHeight,
+            visible: false
+          };
+          var target = f.password || f.username || f.otp;
+          if (!target || typeof IntersectionObserver !== 'function') {
+            return Promise.resolve(shape);
+          }
+          return new Promise(function(resolve) {
+            var done = false;
+            var observer = new IntersectionObserver(function(entries) {
+              if (done) return;
+              done = true;
+              observer.disconnect();
+              shape.visible = entries.some(function(e) {
+                return e.isIntersecting && e.intersectionRect.width > 0 && e.intersectionRect.height > 0;
+              });
+              resolve(shape);
+            });
+            observer.observe(target);
+            setTimeout(function() {
+              if (done) return;
+              done = true;
+              observer.disconnect();
+              resolve(shape);
+            }, 1000);
+          });
+        },
+        // Same-origin parent frames call this while masking a screenshot.
+        maskTargets: function() {
+          return collectMaskTargets(document);
+        },
         // Called only from the native Fill button. Every target is tainted before its value is
-        // written, and nothing read back from the page is returned.
-        fillCredentials: function(expectedOrigin, username, password, totp) {
-          if (window.location.origin !== expectedOrigin) {
+        // written, and nothing read back from the page is returned. A subframe also has to be the
+        // same document Swift picked (`expectedToken`), not just the same origin.
+        fillCredentials: function(expectedOrigin, username, password, totp, expectedToken) {
+          var sameDocument = isTopFrame && expectedToken === undefined ? true : expectedToken === frameToken;
+          if (window.location.origin !== expectedOrigin || !sameDocument) {
             return { ok: false, error: 'The page changed before filling. Click Fill again.' };
           }
           var f = findLoginFields();
@@ -1042,7 +1182,7 @@ extension PCodeInspectorBrowserStore {
         setSensitiveMask: function(mask) {
           if (mask) {
             if (savedMasks.length > 0) return { ok: true };
-            var targets = collectMaskTargets();
+            var targets = collectMaskTargets(document);
             for (var i = 0; i < targets.length; i++) {
               var el = targets[i];
               savedMasks.push({
@@ -1181,6 +1321,14 @@ extension PCodeInspectorBrowserStore {
           return { ok: true, message: 'Scrolled ' + dir + ' (y=' + Math.round(window.scrollY) + ').' };
         }
       };
+      if (!isTopFrame) {
+        ['snapshot', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
+        // Register this document with Swift. The handler exists only in this content world, so a
+        // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
+        try {
+          window.webkit.messageHandlers.pcodeFrame.postMessage({ token: frameToken });
+        } catch (_) {}
+      }
     })();
     """#
 }
