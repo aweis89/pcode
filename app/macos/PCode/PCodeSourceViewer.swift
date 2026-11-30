@@ -214,7 +214,9 @@ struct PCodeSourceViewer: View {
                     language: language,
                     configuration: config,
                     state: stateBinding,
-                    coordinators: [jumpCoordinator]
+                    coordinators: [jumpCoordinator],
+                    // Owned by the store's LSP manager; the editor holds it weakly.
+                    jumpToDefinitionDelegate: store.lsp.definitionProvider(forPath: buffer.path)
                 )
                 .id("\(buffer.path)#\(store.reloadGeneration)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
