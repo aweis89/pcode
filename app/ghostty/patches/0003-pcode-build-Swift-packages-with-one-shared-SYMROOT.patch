@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Mon, 30 Nov 2026 15:04:29 -0700
+Subject: [PATCH 3/6] pcode: build Swift packages with one shared SYMROOT
+
+Pcode.app's Swift depends on Swift packages. Under -target each package
+builds into its own checkout's build/ dir, so a package can't find the
+modules of packages it depends on (Textual -> SwiftUIMath); a single
+SYMROOT under macos/build fixes that. -skipPackagePluginValidation lets
+package build plugins run in non-interactive builds.
+---
+ src/build/GhosttyXcodebuild.zig | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/build/GhosttyXcodebuild.zig b/src/build/GhosttyXcodebuild.zig
+index 482546f3b..f7041806a 100644
+--- a/src/build/GhosttyXcodebuild.zig
++++ b/src/build/GhosttyXcodebuild.zig
+@@ -69,7 +69,13 @@ pub fn init(
+             "Ghostty",
+             "-configuration",
+             xc_config,
++            "-skipPackagePluginValidation",
+         });
++        // pcode: with -target, each Swift package builds into its own
++        // checkout's build/ dir, so a package can't find the modules of the
++        // packages it depends on (Textual -> SwiftUIMath). One shared SYMROOT
++        // puts them all where the app already builds.
++        step.addArg(b.fmt("SYMROOT={s}", .{try b.root.joinString(b.allocator, "macos/build")}));
+ 
+         // If we have a specific architecture, we need to pass it
+         // to xcodebuild.
+@@ -106,6 +112,7 @@ pub fn init(
+             "Ghostty",
+             "-skip-testing",
+             "GhosttyUITests",
++            "-skipPackagePluginValidation",
+         });
+         if (xc_arch) |arch| step.addArgs(&.{ "-arch", arch });
+ 

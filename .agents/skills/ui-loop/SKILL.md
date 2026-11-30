@@ -135,7 +135,7 @@ launch. `--json` prints the raw reply.
 - **Synthetic ⌘V doesn't paste** (not even text): test image paste with
   `/paste-image`, which takes the same save-and-insert path.
 - **`make app-test` runs the last build's copy of the tests.** After editing
-  `app/macos/Tests`, rebuild (or rsync them into `tmp/ghostty`) first.
+  `app/macos/Tests`, rebuild (`app/scripts/build.sh --no-install`) first.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
   task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`; jobs and `/btw` need a
   real model.

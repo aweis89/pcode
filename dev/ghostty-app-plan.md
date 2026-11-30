@@ -49,6 +49,9 @@ says what goes where). The fork it used to build, `aweis89/ghostty-smooth`
   `GHOSTTY_SRC=<that dir> make app-build`, then `make app-patches-export` and
   commit `app/ghostty/patches`. A `GHOSTTY_SRC` build copies pcode's
   `Package.resolved` over the checkout's; keep that file out of patch commits.
+  Patches carry their author's email in `From:`: the checkout takes pcode's
+  `user.email`, but a `GIT_AUTHOR_EMAIL` from a parent `.envrc` still wins
+  there, so check the addresses export prints.
 - **Bumping upstream.** In the patches checkout,
   `git fetch origin <ref> && git rebase --onto FETCH_HEAD <old lock>` and
   resolve; then here `make app-lock REF=<new sha>`, `make app-patches-export`,

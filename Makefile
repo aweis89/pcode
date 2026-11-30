@@ -98,7 +98,7 @@ app-test: ## Run Pcode.app's Swift unit tests (after make app or app-build)
 	trap '[ -n "$${GHOSTTY_SRC:-}" ] || rmdir "$$lock"' EXIT; \
 	cd $${GHOSTTY_SRC:-tmp/ghostty}/macos && xcodebuild test -scheme Ghostty -skipPackagePluginValidation -only-testing:GhosttyTests/PCodeCompletionTests -only-testing:GhosttyTests/PCodeLaunchTests -only-testing:GhosttyTests/PCodePickMatchTests -only-testing:GhosttyTests/PCodePickStyleTests -only-testing:GhosttyTests/PCodeSyntaxPaletteTests -only-testing:GhosttyTests/PCodeSidebarTests -only-testing:GhosttyTests/PCodeTypographyTests -only-testing:GhosttyTests/PCodeTranscriptTests -only-testing:GhosttyTests/PCodeBtwDrawerTests -only-testing:GhosttyTests/PCodeHostStateTests -only-testing:GhosttyTests/PCodePaneStateTests -only-testing:GhosttyTests/PCodeInspectorModelsTests -only-testing:GhosttyTests/PCodeInspectorFilesStoreTests -only-testing:GhosttyTests/PCodeUnreadTests -only-testing:GhosttyTests/PCodeDiffParserTests -only-testing:GhosttyTests/PCodeSessionChangesStoreTests -only-testing:GhosttyTests/PCodeInspectorTabsTests -only-testing:GhosttyTests/PCodeInspectorBrowserTests -only-testing:GhosttyTests/PCodeGlobalBrowserTests -only-testing:GhosttyTests/PCodeBrowserTabTests -only-testing:GhosttyTests/PCodeBrowserSettingsTests -only-testing:GhosttyTests/PCodeProfilesTests -only-testing:GhosttyTests/PCodeBrowserProfileTrustTests -only-testing:GhosttyTests/PCodeBrowserAddressBarTests -only-testing:GhosttyTests/PCodeCredentialProviderTests -only-testing:GhosttyTests/PCodeExternalEditorTests -only-testing:GhosttyTests/PCodeConversationTreeTests -only-testing:GhosttyTests/PCodeMenuTests -only-testing:GhosttyTests/PCodeFileIndexTests -only-testing:GhosttyTests/PCodeCommandCatalogTests -only-testing:GhosttyTests/PCodePromptHistoryTests -only-testing:GhosttyTests/PCodePastedImageTests -only-testing:GhosttyTests/PCodeComposerTests -only-testing:GhosttyTests/PCodeNativeCommandsTests
 
-app-lock: ## Point app/ghostty.lock at an upstream Ghostty branch, tag or full SHA; rebase the patches to match (make app-lock REF=main)
+app-lock: ## Point app/ghostty.lock at an upstream Ghostty branch, tag or full SHA; the patches must still apply (make app-lock REF=main)
 	@ref=$${REF:?usage: make app-lock REF=<upstream branch, tag or full SHA>}; \
 	heads=$$(git ls-remote $(GHOSTTY_URL) "refs/heads/$$ref" "refs/tags/$$ref^{}" "refs/tags/$$ref") || { echo 'git ls-remote on upstream failed' >&2; exit 1; }; \
 	sha=$$(printf '%s\n' "$$heads" | awk '{ s = s ? s : $$1 } $$2 ~ /\^\{\}$$/ { p = $$1 } END { print p ? p : s }'); \
@@ -111,6 +111,8 @@ app-patches-checkout: ## Clone upstream at the lock into GHOSTTY_PATCHES with ap
 	if [ -e "$$dir" ]; then echo "$$dir exists: export from it, or remove it" >&2; exit 1; fi; \
 	git clone --quiet --filter=blob:none --no-checkout $(GHOSTTY_URL) "$$dir" && \
 	git -C "$$dir" checkout --quiet -b pcode "$$lock" && \
+	git -C "$$dir" config user.name "$$(git config user.name)" && \
+	git -C "$$dir" config user.email "$$(git config user.email)" && \
 	git -C "$$dir" am --quiet "$(CURDIR)"/app/ghostty/patches/*.patch && \
 	printf '%s\n' /macos/Sources/Features/PCode/ /macos/Tests/Features/PCode/ /macos/PCodeDeps/ >> "$$dir/.git/info/exclude" && \
 	echo "$$dir: branch pcode, $$(ls app/ghostty/patches | wc -l | tr -d ' ') patches on $$lock"
@@ -120,6 +122,7 @@ app-patches-export: ## Rewrite app/ghostty/patches from GHOSTTY_PATCHES's commit
 	git -C "$$dir" merge-base --is-ancestor "$$lock" HEAD || { echo "$$dir is not on app/ghostty.lock ($$lock); rebase it or run make app-lock" >&2; exit 1; }; \
 	rm -f app/ghostty/patches/*.patch; \
 	git -C "$$dir" format-patch --quiet --zero-commit --no-signature -o "$(CURDIR)/app/ghostty/patches" "$$lock..HEAD" && \
+	grep -h '^From: ' app/ghostty/patches/*.patch | sort -u && \
 	ls app/ghostty/patches
 
 app-status: ## Show whether running Pcode.app builds are current

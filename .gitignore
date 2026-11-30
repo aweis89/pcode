@@ -15,3 +15,5 @@ AGENTS.local.md
 CLAUDE.local.md
 # Pcode.app bundles (make app)
 /builds/
+# Upstream Ghostty patches: a global *build-* ignore rule once hid one
+!/app/ghostty/patches/*.patch

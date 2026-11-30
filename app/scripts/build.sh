@@ -64,7 +64,7 @@ lock=$(tr -d '[:space:]' < app/ghostty.lock)
 url="${GHOSTTY_URL:-https://github.com/ghostty-org/ghostty.git}"
 
 if [ -n "${GHOSTTY_SRC:-}" ]; then
-    src=$GHOSTTY_SRC
+    case "$GHOSTTY_SRC" in /*) src=$GHOSTTY_SRC ;; *) src="$caller/$GHOSTTY_SRC" ;; esac
 else
     # tmp/ is shared by every worktree (it is a symlink there), so one clone
     # and one zig cache serve them all; a second build at once is refused.
