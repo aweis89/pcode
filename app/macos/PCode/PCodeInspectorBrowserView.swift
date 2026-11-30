@@ -216,6 +216,13 @@ struct PCodeInspectorBrowserView: View {
         }
         .buttonStyle(.plain)
         .disabled(!store.canFill)
+        .contextMenu {
+            if store.credentialProviders.contains(.bitwarden) {
+                Button("Forget Bitwarden Touch ID Unlock") {
+                    store.forgetBitwardenTouchID()
+                }
+            }
+        }
         .help(fillLabel + " (pauses the agent; it never sees the filled values)")
         .popover(
             isPresented: Binding(

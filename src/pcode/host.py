@@ -566,6 +566,14 @@ class HostView:
             for event in events:
                 peer.notify("turn_event", event)
 
+    def tool_result(self, event) -> None:
+        # A job's exit (`JobFinished`) lands outside any turn's event stream.
+        # Pcode.app reads it as one more `turn_event`, which settles the job's
+        # Activity row as a resumed conversation's journal already does.
+        self._host.emit("tool_result", (event,), {})
+        for peer in list(self._host.transcript_observers):
+            peer.notify("turn_event", event)
+
     def redraw(self) -> None:
         pass  # Terminals repaint on what they receive.
 
@@ -1022,9 +1030,11 @@ class SessionHost:
 
         history = self._read_settled_history()
         calls = [
-            [name, encode(list(args)), encode(kwargs)]
+            # A job's exit goes to terminals as `tool_result` and to observers as
+            # a `turn_event` (`HostView.tool_result`); catch-up does the same.
+            ["turn_event" if name == "tool_result" else name, encode(list(args)), encode(kwargs)]
             for name, args, kwargs in self.buffer
-            if name in TRANSCRIPT_OBSERVER_CALLS
+            if name in TRANSCRIPT_OBSERVER_CALLS or name == "tool_result"
         ]
         paced = load_preferences().get("paced_scrollback", "rows")
         welcome = {

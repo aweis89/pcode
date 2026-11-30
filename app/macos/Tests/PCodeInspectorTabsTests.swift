@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -728,6 +729,99 @@ struct PCodeInspectorTabsTests {
         #expect(store.command(for: "job_42")?.output == "Server exited cleanly")
     }
 
+    @Test func runningJobIDReadsTheLastJobMarker() {
+        let started = "line 1\n[j14 · running · pid 10250 · 2ms] Started in the background.\nCommand: x"
+        #expect(PCodeInspectorCommandsStore.runningJobID(in: started) == "j14")
+        #expect(PCodeInspectorCommandsStore.runningJobID(in: "out\n[j6 · exit 0 · 3m01s]") == nil)
+        #expect(PCodeInspectorCommandsStore.runningJobID(in: "[j6 · exit 2 · 1s]\n[j7 · running · pid 1 · 1s]") == "j7")
+        #expect(PCodeInspectorCommandsStore.runningJobID(in: "[j7 · running · pid 1 · 1s]\n[j7 · stopped · 2s]") == nil)
+        #expect(PCodeInspectorCommandsStore.runningJobID(in: nil) == nil)
+    }
+
+    @Test @MainActor
+    func backgroundShellCallStaysRunningUntilItsJobFinishes() {
+        let store = PCodeInspectorCommandsStore()
+        let t0 = Date(timeIntervalSince1970: 7_000)
+        let command = "for i in $(seq 1 90); do echo line $i; sleep 1; done"
+        func summary(callID: String, name: String = "shell", detail: String, result: String,
+                     background: Bool, exitCode: Int? = nil) -> PCodeHostEvent {
+            .toolSummary(callID: callID, parentCallID: "", name: name, detail: detail, command: command,
+                         failed: false, elapsedSeconds: 0.01, error: "", result: result,
+                         isBackgroundJob: background, exitCode: exitCode)
+        }
+
+        store.apply(.toolStarted(callID: "call-bg", parentCallID: "", name: "shell", detail: command,
+                                 command: command, purpose: "", arguments: ""), now: t0)
+        // The call returns at once with a job handle: the row must keep running.
+        store.apply(summary(callID: "call-bg", detail: "\(command) → j14 · still running",
+                            result: "[j14 · running · pid 1 · 2ms] Started in the background.",
+                            background: true), now: t0)
+        #expect(store.command(for: "call-bg")?.status == .running)
+        #expect(store.command(for: "call-bg")?.isBackgroundJob == true)
+        store.apply(.turnEnded(status: .complete), now: t0)
+        #expect(store.command(for: "call-bg")?.status == .running)
+
+        // Watching it streams into the same row instead of adding a "job:j14" row.
+        store.apply(.commandOutput(callID: "job:j14", command: command, output: "line 1\nline 2"), now: t0)
+        #expect(store.commands.count == 1)
+        #expect(store.command(for: "call-bg")?.output == "line 1\nline 2")
+        store.apply(.dropOutput(callID: "job:j14"), now: t0)
+        #expect(store.command(for: "call-bg")?.status == .running)
+
+        // A wait that timed out reports the same marker but is itself done.
+        store.apply(.toolStarted(callID: "call-wait", parentCallID: "", name: "wait_for_job", detail: "j14",
+                                 command: "", purpose: "", arguments: ""), now: t0)
+        store.apply(summary(callID: "call-wait", name: "wait_for_job", detail: "j14 · still running",
+                            result: "[j14 · running · pid 1 · 30s]", background: false), now: t0)
+        #expect(store.command(for: "call-wait")?.status == .succeeded)
+
+        // JobFinished (no call id) settles the original row rather than adding one.
+        store.apply(summary(callID: "", detail: "\(command) → j14 · exit 0",
+                            result: "line 90\n[j14 · exit 0 · 1m30s]", background: true, exitCode: 0), now: t0)
+        #expect(store.command(for: "call-bg")?.status == .succeeded)
+        #expect(store.command(for: "call-bg")?.output == "line 90\n[j14 · exit 0 · 1m30s]")
+        #expect(store.runningCount == 0)
+        #expect(store.commands.count == 2) // the shell call and the wait
+    }
+
+    @Test @MainActor
+    func jobRowsMatchByJobIDAcrossReplaysAndReusedIDs() {
+        let store = PCodeInspectorCommandsStore()
+        let t0 = Date(timeIntervalSince1970: 8_000)
+        func started(_ callID: String, _ command: String) -> [PCodeHostEvent] {
+            [.toolStarted(callID: callID, parentCallID: "", name: "shell", detail: command,
+                          command: command, purpose: "", arguments: ""),
+             .toolSummary(callID: callID, parentCallID: "", name: "shell", detail: "\(command) → j1 · still running",
+                          command: command, failed: false, elapsedSeconds: 0.01, error: "",
+                          result: "[j1 · running · pid 1 · 1ms] Started in the background.",
+                          isBackgroundJob: true, exitCode: nil)]
+        }
+        func finished(_ command: String, _ marker: String) -> PCodeHostEvent {
+            .toolSummary(callID: "", parentCallID: "", name: "shell", detail: "\(command) → \(marker)",
+                         command: command, failed: false, elapsedSeconds: 3, error: "",
+                         result: "out\n[\(marker) · 3s]", isBackgroundJob: true, exitCode: 0)
+        }
+
+        // Reconnecting replays history, which settles every row; the job's later exit
+        // still lands on its own row instead of adding a duplicate.
+        store.apply(.history(started("call-a", "make serve")), now: t0)
+        #expect(store.command(for: "call-a")?.jobID == "j1") // what Kill stops
+        store.apply(finished("make serve", "j1 · exit 0"), now: t0)
+        #expect(store.commands.count == 1)
+        #expect(store.command(for: "call-a")?.output == "out\n[j1 · exit 0 · 3s]")
+
+        // A new host numbers its jobs from j1 again: output goes to the running row only,
+        // and an exit whose command text differs still finds it by job id.
+        for event in started("call-b", "npm run dev") { store.apply(event, now: t0) }
+        store.apply(.commandOutput(callID: "job:j1", command: "npm run dev", output: "listening"), now: t0)
+        #expect(store.command(for: "call-b")?.output == "listening")
+        #expect(store.command(for: "call-a")?.output == "out\n[j1 · exit 0 · 3s]")
+        store.apply(finished("npm run dev (relabelled)", "j1 · stopped"), now: t0)
+        #expect(store.command(for: "call-b")?.status == .succeeded)
+        #expect(store.commands.count == 2)
+        #expect(store.runningCount == 0)
+    }
+
     @Test @MainActor
     func watchedBackgroundJobProtocolDropOutputAndEmptyCallIDMatching() {
         // Host WATCHED_PREFIX ("job:") recognition and registryJobID stripping
@@ -935,6 +1029,22 @@ struct PCodeInspectorTabsTests {
         #expect(truncated.contains("… (truncated)"))
         #expect(truncated.contains("line4\nline5"))
         #expect(!truncated.contains("line1"))
+    }
+
+    @Test func commandOutputHeightFitsShortOutputAndCapsLongOutput() {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let height = { PCodeInspectorActivityView.commandOutputHeight(for: $0, font: font) }
+        let maxHeight = PCodeInspectorActivityView.commandOutputMaxHeight
+
+        let three = height("a\nb\nc")
+        #expect(three < maxHeight)
+        #expect(height(PCodeInspectorActivityView.trimmingTrailingNewlines("a\nb\nc\n\n")) == three)
+        #expect(PCodeInspectorActivityView.trimmingTrailingNewlines("\n\n") == "")
+        #expect(height("a") < three)
+        #expect(height("a") == height(""))
+
+        let long = (1...500).map(String.init).joined(separator: "\n")
+        #expect(height(long) == maxHeight)
     }
 
     // MARK: - Activity: agents and commands as one list

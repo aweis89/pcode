@@ -73,6 +73,11 @@ def main() -> None:
         from pcode.usage import print_usage_json
 
         sys.exit(print_usage_json(sys.argv[2:]))
+    if sys.argv[1:2] == ["app-ui"]:
+        # A script or another agent looking at Pcode.app: no frontend needed.
+        from pcode.app_ui import main as app_ui
+
+        sys.exit(app_ui(sys.argv[2:]))
     # First, before the slow imports: the default action would kill the process.
     signal.signal(signal.SIGUSR2, remember_app_restart)
     from pcode.proctitle import rename

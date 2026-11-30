@@ -54,7 +54,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
         }
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
-            .flatMap(PCodePromptStyle.init(rawValue:)) ?? .rightPill
+            .flatMap(PCodePromptStyle.init(rawValue:)) ?? .defaultStyle
     }
 }
 
@@ -68,6 +68,9 @@ enum PCodePromptStyle: String, CaseIterable {
     case band
     /// Slim left accent rail paired with regular-weight prompt text.
     case bar
+
+    /// Used until the user picks a style from the transcript menu.
+    static let defaultStyle: PCodePromptStyle = .band
 
     var title: String {
         switch self {

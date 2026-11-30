@@ -496,6 +496,30 @@ extension, `web_research`; copy `src/pcode/extensions/web_research.py` to
 `~/.config/pcode/extensions/web_research.py` to change backends, limits, or
 instructions, or leave its `setup` empty to remove the tools.
 
+## Seeing Pcode.app
+
+Pcode Settings > Model Access lets any agent look at the app itself through
+`pcode app-ui`, a command any agent with a shell can run: pcode, Claude Code,
+Codex or a script (a sandboxed shell may need to run it outside its sandbox). The app renders its own windows, so this needs no macOS Screen
+Recording or Accessibility permission, and snapshots show Pcode's windows and
+nothing else on your screen.
+
+| Mode | An agent can |
+| --- | --- |
+| Off (default) | Nothing |
+| View Only | `pcode app-ui snap` for a PNG of a window, plus layout, terminal text, view trees and hit-tests |
+| Full Control | Also type, click, drag, scroll and choose menu items in the app, for debugging Pcode's own UI |
+
+`pcode app-ui --help` is the whole guide, written for the agent: tell it to
+run that (for example in your `AGENTS.md`), and it can take it from there. The
+setting applies at once and is remembered across restarts.
+
+View Only still lets an agent read every terminal's text in the app,
+scrollback included. It is a limit on what the app answers, not a sandbox: an
+agent that can run shell commands already has your permissions. Sessions under
+the [remote profile](email.md#the-remote-profile) can't reach the app
+at all, since Full Control would let them type into its unsandboxed terminals.
+
 ## Browser (per conversation)
 
 `/browser launch` gives the model your installed Chrome, through Harness's

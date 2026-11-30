@@ -663,12 +663,37 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         do {
             return try await PCodeCredentialService.shared.listItems(provider, pageURL: pageURL)
         } catch PCodeCredentialError.bitwardenLocked {
-            guard let password = PCodeBitwardenUnlockPrompt.askForPassword() else {
+            // Touch ID first, if a session key was saved. A stale key (after `bw lock`) is dropped.
+            if let session = await PCodeBitwardenTouchID.unlockWithTouchID() {
+                await PCodeCredentialService.shared.useBitwardenSession(session)
+                do {
+                    return try await PCodeCredentialService.shared.listItems(provider, pageURL: pageURL)
+                } catch PCodeCredentialError.bitwardenLocked {
+                    PCodeBitwardenTouchID.forget()
+                }
+            }
+            guard let answer = PCodeBitwardenUnlockPrompt.askForPassword() else {
                 throw PCodeCredentialError.bitwardenLocked
             }
-            try await PCodeCredentialService.shared.unlockBitwarden(password: password)
+            let session = try await PCodeCredentialService.shared.unlockBitwarden(password: answer.password)
+            switch answer.rememberWithTouchID {
+            case true?:
+                if !PCodeBitwardenTouchID.remember(session: session) {
+                    fillStatus = "Couldn't save Bitwarden Touch ID unlock to the Keychain; you'll be asked for the password next time."
+                }
+            case false?:
+                PCodeBitwardenTouchID.forget()
+            case nil:
+                break
+            }
             return try await PCodeCredentialService.shared.listItems(provider, pageURL: pageURL)
         }
+    }
+
+    /// Context-menu action on the Fill button.
+    func forgetBitwardenTouchID() {
+        PCodeBitwardenTouchID.forget()
+        fillStatus = "Bitwarden Touch ID unlock removed. Next fill asks for the master password."
     }
 
     private func fill(_ item: PCodeCredentialItem, pending: (url: URL, origin: String)) async {

@@ -2492,9 +2492,9 @@ class SessionController:
         jobs = None if job_ids is None else [registry.get(job_id) for job_id in job_ids]
         stopped = registry.stop_all([job for job in jobs if job] if jobs is not None else None)
         for job in stopped:
-            # Printed here, so the idle watcher does not repeat it.
-            job.announced.add("ui")
-            self.view.note(f"Stopped [{job.id}] {job.label()}")
+            # Its exit notice now, like the model's own `stop_job`: Pcode.app settles
+            # the job's Activity row from it, and the idle watcher won't repeat it.
+            self.report_finished_jobs(job.id)
         if not stopped:
             self.view.note("Nothing was running.")
         # Now, not at the watcher's next tick: the rows answer this command.

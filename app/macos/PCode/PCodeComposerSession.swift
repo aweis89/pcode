@@ -891,9 +891,12 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         if let client, connection == .attached {
-            if case .submit(let text, _) = item, state.startupPending {
-                // The host holds it as queued until its agent is up; show it as the
-                // message it is, the way one sent before attach shows.
+            if case .submit(let text, _) = item, state.startupPending || !state.busy {
+                // It starts a turn rather than joining one, but the host lists it as
+                // pending (tagged with the send mode, so usually "steering") until its
+                // agent is up or its loop picks it up. Show it as the message it is, the
+                // way one sent before attach shows, so it doesn't flash as a floating
+                // pending bubble first; the stand-in hides it from that overlay.
                 transcript.showLocalPrompt(text)
                 transcript.markLocalPromptsSent()
             }

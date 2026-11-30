@@ -62,10 +62,15 @@ def test_browser_lists_running_first_follows_the_log_and_stops_and_watches(tmp_p
         press(browser, "c-w")
         assert app.activity.watched_job == ""
 
+        reported = []
+        app.tool_result = reported.append
         press(browser, "c-k")
         assert not live.running and live.outcome() == "stopped"
         assert browser.notice == f"stopped {live.id}"
-        # The stop was reported in scrollback, so the idle watcher stays quiet.
+        # The stop is reported as the job's exit (which settles Pcode.app's row),
+        # so the idle watcher stays quiet.
+        assert [type(e).__name__ for e in reported] == ["JobFinished"]
+        assert reported[0].detail.endswith(f"{live.id} · stopped")
         assert app.controller.report_finished_jobs() == []
 
         # Stopped, it sorts after the older finished job; the selection follows it.

@@ -478,6 +478,8 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     /// See `PCodeInspectorAgentItem.lastActivityAt`.
     let lastActivityAt: Date
     let sequence: Int
+    /// The registry job (`j3`) behind this row, when a call left one running.
+    let jobID: String?
 
     init(
         id: String,
@@ -490,8 +492,10 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
         startedAt: Date? = nil,
         elapsedSeconds: Double? = nil,
         lastActivityAt: Date = .distantPast,
-        sequence: Int = 0
+        sequence: Int = 0,
+        jobID: String? = nil
     ) {
+        self.jobID = jobID
         self.id = id
         self.command = command
         self.detail = detail

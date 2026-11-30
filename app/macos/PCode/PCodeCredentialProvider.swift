@@ -268,7 +268,8 @@ actor PCodeCredentialService {
 
     /// Unlocks Bitwarden with the master password, passed through the environment (never argv),
     /// and keeps only the resulting session key, in memory.
-    func unlockBitwarden(password: String) async throws {
+    @discardableResult
+    func unlockBitwarden(password: String) async throws -> String {
         let output = try await run(
             .bitwarden,
             ["unlock", "--passwordenv", "PCODE_BW_PASSWORD", "--raw"],
@@ -277,6 +278,13 @@ actor PCodeCredentialService {
         )
         let session = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !session.isEmpty else { throw PCodeCredentialError.invalidOutput(.bitwarden) }
+        bitwardenSession = session
+        return session
+    }
+
+    /// Uses a session key restored from the Keychain (after Touch ID). The next `bw status`
+    /// decides whether it still works.
+    func useBitwardenSession(_ session: String) {
         bitwardenSession = session
     }
 
@@ -459,17 +467,28 @@ enum PCodeCredentialProcess {
 /// Native secure prompt for the Bitwarden master password.
 @MainActor
 enum PCodeBitwardenUnlockPrompt {
-    static func askForPassword() -> String? {
+    /// Returns the password and the Touch ID checkbox: `true`/`false` when it was shown, `nil`
+    /// when Touch ID isn't available right now (so an existing saved unlock is left alone).
+    static func askForPassword() -> (password: String, rememberWithTouchID: Bool?)? {
+        let touchID = PCodeBitwardenTouchID.isAvailable
         let alert = NSAlert()
         alert.messageText = "Unlock Bitwarden"
-        alert.informativeText = "Enter your Bitwarden master password. Pcode keeps the session key in memory only and never shows it to the agent."
+        alert.informativeText = touchID
+            ? "Enter your Bitwarden master password. The agent never sees it. Pcode never stores it; with Touch ID on, it keeps the unlocked session key in your Keychain instead."
+            : "Enter your Bitwarden master password. Pcode keeps the session key in memory only and never shows it to the agent."
         alert.addButton(withTitle: "Unlock")
         alert.addButton(withTitle: "Cancel")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
+        if touchID {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Unlock with Touch ID next time"
+            alert.suppressionButton?.state = .on
+        }
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let password = field.stringValue
-        return password.isEmpty ? nil : password
+        guard !password.isEmpty else { return nil }
+        return (password, touchID ? alert.suppressionButton?.state == .on : nil)
     }
 }

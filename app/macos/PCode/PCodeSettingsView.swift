@@ -75,6 +75,7 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
 
 struct PCodeSettingsView: View {
     @ObservedObject var typography: PCodeTypography = .shared
+    @ObservedObject var modelAccess: PCodeModelAccess = .shared
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
@@ -182,6 +183,23 @@ struct PCodeSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+
+                settingRow("Model Access") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("", selection: $modelAccess.mode) {
+                            ForEach(PCodeModelAccess.Mode.allCases) { option in
+                                Text(option.label).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                        Text(modelAccessCaption)
+                            .font(.caption)
+                            .foregroundStyle(modelAccess.problem == nil ? Color.secondary : Color.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             Divider()
@@ -210,6 +228,18 @@ struct PCodeSettingsView: View {
                 allFamilies = discovered.all
                 monoFamilies = discovered.monospace
             }
+        }
+    }
+
+    private var modelAccessCaption: String {
+        if let problem = modelAccess.problem { return problem }
+        switch modelAccess.mode {
+        case .off:
+            return "Lets models in pcode sessions see this app's windows, without Screen Recording permission."
+        case .view:
+            return "Models can snapshot Pcode's windows and read their layout and terminal text."
+        case .full:
+            return "Models can also type, click and choose menu items in this app. For debugging Pcode."
         }
     }
 

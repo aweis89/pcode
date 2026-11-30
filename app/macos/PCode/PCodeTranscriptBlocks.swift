@@ -331,7 +331,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     private let accentBar = NSView()
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsSide = false
-    private var lastStyle: PCodePromptStyle = .rightPill
+    private var lastStyle: PCodePromptStyle = .defaultStyle
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
