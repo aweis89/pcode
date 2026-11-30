@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -935,6 +936,22 @@ struct PCodeInspectorTabsTests {
         #expect(truncated.contains("… (truncated)"))
         #expect(truncated.contains("line4\nline5"))
         #expect(!truncated.contains("line1"))
+    }
+
+    @Test func commandOutputHeightFitsShortOutputAndCapsLongOutput() {
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        let height = { PCodeInspectorActivityView.commandOutputHeight(for: $0, font: font) }
+        let maxHeight = PCodeInspectorActivityView.commandOutputMaxHeight
+
+        let three = height("a\nb\nc")
+        #expect(three < maxHeight)
+        #expect(height(PCodeInspectorActivityView.trimmingTrailingNewlines("a\nb\nc\n\n")) == three)
+        #expect(PCodeInspectorActivityView.trimmingTrailingNewlines("\n\n") == "")
+        #expect(height("a") < three)
+        #expect(height("a") == height(""))
+
+        let long = (1...500).map(String.init).joined(separator: "\n")
+        #expect(height(long) == maxHeight)
     }
 
     // MARK: - Activity: agents and commands as one list

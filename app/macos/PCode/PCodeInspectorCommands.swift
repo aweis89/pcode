@@ -585,17 +585,39 @@ extension PCodeInspectorActivityView {
 
     func commandDetailPane(for item: PCodeInspectorCommandItem) -> some View {
         let isCopied = copiedCommandID == item.id
+        let fullCommand = Self.fullCommand(item)
+        let isCommandCopied = copiedCommandLineID == item.id
 
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(item.command.isEmpty ? item.displayTitle : item.command)
-                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                // The row above already shows the command cut to one line; here it is whole.
+                HStack(alignment: .top, spacing: 6) {
+                    Text(fullCommand)
+                        .font(Font(resolvedCodeFont as CTFont))
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
+                        .lineLimit(Self.commandLineLimit)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
-                        .help(item.command.isEmpty ? item.displayTitle : item.command)
-                    Spacer(minLength: 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        actions.copyToClipboard(fullCommand)
+                        copiedCommandLineID = item.id
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                            if copiedCommandLineID == item.id {
+                                copiedCommandLineID = nil
+                            }
+                        }
+                    } label: {
+                        Image(systemName: isCommandCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(isCommandCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy command")
+                    .accessibilityLabel("Copy command")
                 }
 
                 HStack(spacing: 6) {
@@ -677,11 +699,13 @@ extension PCodeInspectorActivityView {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
             } else {
+                let shown = Self.trimmingTrailingNewlines(item.output)
                 PCodeCommandOutputTailView(
                     commandID: item.id,
-                    text: item.output,
+                    text: shown,
                     font: resolvedCodeFont,
                     textColor: foregroundColor
                         ?? (isDark ? NSColor(white: 0.90, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0)),
@@ -689,9 +713,43 @@ extension PCodeInspectorActivityView {
                     isFollowingTail: $isFollowingTail,
                     scrollToBottomToken: scrollToBottomToken
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity)
+                .frame(height: Self.commandOutputHeight(for: shown, font: resolvedCodeFont))
             }
         }
+    }
+
+    static func fullCommand(_ item: PCodeInspectorCommandItem) -> String {
+        item.command.isEmpty ? item.displayTitle : item.command
+    }
+
+    /// Enough for any one-liner; a longer script (a heredoc) is cut, and Copy still takes all of it.
+    static let commandLineLimit = 8
+
+    /// Output text never scrolls past this; longer output scrolls inside it.
+    static let commandOutputMaxHeight: CGFloat = 220
+    /// The output view's `textContainerInset`; its height counts twice in the pane height.
+    static let commandOutputInset = NSSize(width: 10, height: 8)
+
+    /// A trailing newline would leave an empty last line in the output view.
+    static func trimmingTrailingNewlines(_ text: String) -> String {
+        guard let last = text.lastIndex(where: { !$0.isNewline }) else { return "" }
+        return String(text[...last])
+    }
+
+    /// Height that shows `text` without scrolling, capped at `commandOutputMaxHeight`, so a
+    /// three-line command gets a three-line pane instead of a mostly empty box. Every newline
+    /// counts, so callers trim trailing ones first. Scrollers are overlay-style and take no room.
+    static func commandOutputHeight(for text: String, font: NSFont) -> CGFloat {
+        let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
+        let verticalInset = commandOutputInset.height * 2
+        let maxLines = Int(((commandOutputMaxHeight - verticalInset) / lineHeight).rounded(.up))
+        var lines = 1
+        for byte in text.utf8 where byte == 0x0A {
+            lines += 1
+            if lines >= maxLines { break }
+        }
+        return min(commandOutputMaxHeight, CGFloat(lines) * lineHeight + verticalInset)
     }
 
     func statusPill(for item: PCodeInspectorCommandItem) -> some View {
@@ -754,6 +812,9 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true
+        // Overlay even with "Show scroll bars: Always": the pane is sized to its text and has
+        // no room reserved for a legacy scroller.
+        scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = false
         scrollView.backgroundColor = .clear
@@ -764,7 +825,7 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
         textView.isRichText = false
         textView.allowsUndo = false
         textView.drawsBackground = false
-        textView.textContainerInset = NSSize(width: 10, height: 8)
+        textView.textContainerInset = PCodeInspectorActivityView.commandOutputInset
         textView.font = font
         textView.textColor = textColor
         textView.isVerticallyResizable = true
@@ -828,7 +889,7 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
 
             coordinator.suppressScrollObservation = true
             textView.string = text
-            textView.textColor = .labelColor
+            textView.textColor = textColor
             textView.font = font
             coordinator.lastCommandID = commandID
             coordinator.lastText = text
