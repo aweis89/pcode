@@ -117,6 +117,9 @@ struct PCodeLSPTests {
         let env = PCodeLSPEnvironment.parse(output)
         #expect(env == ["PATH": "/a:/b", "EQ": "x=y", "MULTI": "line1\nline2"])
         #expect(PCodeLSPEnvironment.parse(Data("PATH=/a\0".utf8)) == nil)
+        // A timed-out read: the unterminated last entry is dropped, not truncated.
+        let cut = Data("\(PCodeLSPEnvironment.marker)\nPATH=/a\0HOME=/Us".utf8)
+        #expect(PCodeLSPEnvironment.parse(cut) == ["PATH": "/a"])
     }
 
     // MARK: - Positions

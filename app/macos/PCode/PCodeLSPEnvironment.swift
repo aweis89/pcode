@@ -3,9 +3,10 @@ import Foundation
 /// The user's login-shell environment for a directory.
 ///
 /// A GUI app inherits launchd's minimal `PATH`, and tools such as `gopls` or
-/// `pyright-langserver` are often installed per directory (mise, asdf, direnv), so a
-/// server is launched with the environment an interactive login shell has in the
-/// project root. Captured once per directory and cached.
+/// `pyright-langserver` are often installed per directory (mise, asdf), so a server is
+/// launched with the environment an interactive login shell has in the project root.
+/// Captured once per directory and cached. Prompt hooks don't run under `-c`, so
+/// direnv's `.envrc` is not loaded (mise's activation runs its hook itself).
 actor PCodeLSPEnvironment {
     static let shared = PCodeLSPEnvironment()
 
@@ -61,8 +62,11 @@ actor PCodeLSPEnvironment {
     nonisolated static func parse(_ output: Data) -> [String: String]? {
         let markerLine = Data((marker + "\n").utf8)
         guard let range = output.range(of: markerLine) else { return nil }
+        var entries = output[range.upperBound...].split(separator: 0, omittingEmptySubsequences: false)
+        // `env -0` ends every entry with NUL; anything after the last one was cut off.
+        entries.removeLast()
         var env: [String: String] = [:]
-        for entry in output[range.upperBound...].split(separator: 0) {
+        for entry in entries where !entry.isEmpty {
             guard let text = String(data: Data(entry), encoding: .utf8),
                   let eq = text.firstIndex(of: "="), eq != text.startIndex
             else { continue }

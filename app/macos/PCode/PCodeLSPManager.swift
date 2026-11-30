@@ -44,6 +44,7 @@ final class PCodeLSPManager: ObservableObject {
         /// `reloadRegistry()`.
         var isDisabled = false
         var saveIncludesText = false
+        var startedAt = Date.distantPast
         var triggerCharacters: Set<String> = []
         var supportsCompletionResolve = false
     }
@@ -59,14 +60,27 @@ final class PCodeLSPManager: ObservableObject {
     private var definitionProviders: [String: PCodeLSPDefinitionProvider] = [:]
     private var rootCache: [String: String] = [:]
     private let lifetime = PCodeLSPLifetime()
+    private var lastBuffers: [PCodeOpenFileBuffer] = []
+    /// Manager-wide, so a start in flight across `reloadRegistry()` never matches a new slot.
+    private var nextGeneration = 0
+    /// A server that stays up this long has its crash count forgiven.
+    static let stableUptime: TimeInterval = 60
 
+    /// Where `reloadRegistry()` reads the registry from: user settings by default, a fixed
+    /// registry when one was injected.
+    private let loadRegistry: () -> PCodeLSPRegistry
+
+    /// Pass `registry` to pin it (tests); by default it comes from user settings and is
+    /// re-read when `PCodeLSPConfigStore.didChangeNotification` posts.
     init(
         sessionDirectory: String,
-        registry: PCodeLSPRegistry = PCodeLSPManager.defaultRegistry(),
+        registry: PCodeLSPRegistry? = nil,
         environment: PCodeLSPEnvironment = .shared
     ) {
         self.sessionDirectory = sessionDirectory
-        self.registry = registry
+        let load: () -> PCodeLSPRegistry = registry.map { fixed in { fixed } } ?? { PCodeLSPManager.defaultRegistry() }
+        loadRegistry = load
+        self.registry = load()
         self.environment = environment
         let lifetime = self.lifetime
         lifetime.addObserver(NotificationCenter.default.addObserver(
@@ -111,8 +125,7 @@ final class PCodeLSPManager: ObservableObject {
     /// Re-reads overrides (after a settings change): stops every server and reopens the
     /// open documents under the new registry.
     func reloadRegistry(_ registry: PCodeLSPRegistry? = nil) {
-        self.registry = registry ?? Self.defaultRegistry()
-        let open = documents.mapValues(\.state.text)
+        self.registry = registry ?? loadRegistry()
         for (_, slot) in slots {
             if let client = slot.client {
                 lifetime.remove(client)
@@ -127,9 +140,8 @@ final class PCodeLSPManager: ObservableObject {
         rootCache.removeAll()
         statuses.removeAll()
         Task { await environment.invalidate() }
-        for (path, text) in open {
-            addDocument(path: path, text: text)
-        }
+        // Includes buffers in a language that was just enabled.
+        syncOpenBuffers(lastBuffers)
     }
 
     // MARK: - Document Sync
@@ -138,6 +150,7 @@ final class PCodeLSPManager: ObservableObject {
     /// when text changed (typing, save-as-you-go, reload from disk), `didClose` for
     /// closed ones. Called on every `openBuffers` change; cheap when nothing changed.
     func syncOpenBuffers(_ buffers: [PCodeOpenFileBuffer]) {
+        lastBuffers = buffers
         var seen = Set<String>()
         for buffer in buffers where buffer.canEdit {
             if var doc = documents[buffer.path] {
@@ -171,7 +184,7 @@ final class PCodeLSPManager: ObservableObject {
         guard let config = registry.server(forPath: path), config.isEnabled,
               let languageID = config.languageID(forPath: path)
         else { return false }
-        let key = PCodeLSPServerKey(serverID: config.id, root: root(forPath: path, config: config))
+        let key = serverKey(forPath: path, config: config)
         documents[path] = Document(
             state: PCodeLSPDocumentState(uri: PCodeLSPURI.uri(forPath: path), languageID: languageID, text: text),
             key: key
@@ -243,7 +256,7 @@ final class PCodeLSPManager: ObservableObject {
         openOnServer(path: path)
         sendPendingChange(path: path)
         guard let synced = documents[path] else { return nil }
-        await client.flush()
+        guard await client.flush() else { return nil }
         return PCodeLSPDocumentContext(client: client, uri: synced.state.uri, text: synced.state.text)
     }
 
@@ -352,6 +365,24 @@ final class PCodeLSPManager: ObservableObject {
 
     // MARK: - Server Lifecycle
 
+    /// The server a file belongs to. A file outside the session directory (a library or
+    /// SDK file reached by a jump) joins a server already up for its language rather
+    /// than starting one rooted in the module cache or `node_modules`.
+    private func serverKey(forPath path: String, config: PCodeLSPServerConfig) -> PCodeLSPServerKey {
+        if !sessionDirectory.isEmpty, !PCodeLSPWorkspaceRoot.isInside(path, directory: sessionDirectory) {
+            let live = slots.filter { $0.key.serverID == config.id && ($0.value.client != nil || $0.value.isStarting) }
+                .map(\.key)
+                .sorted { $0.root < $1.root }
+            // Prefer the server whose root holds the session directory.
+            let session = sessionDirectory + "/"
+            if let existing = live.first(where: { PCodeLSPWorkspaceRoot.isInside(session, directory: $0.root) })
+                ?? live.first {
+                return existing
+            }
+        }
+        return PCodeLSPServerKey(serverID: config.id, root: root(forPath: path, config: config))
+    }
+
     private func root(forPath path: String, config: PCodeLSPServerConfig) -> String {
         let cacheKey = config.id + "\u{0}" + (path as NSString).deletingLastPathComponent
         if let cached = rootCache[cacheKey] { return cached }
@@ -370,7 +401,8 @@ final class PCodeLSPManager: ObservableObject {
               let config = registry.server(id: key.serverID)
         else { return }
         slot.isStarting = true
-        slot.generation += 1
+        nextGeneration += 1
+        slot.generation = nextGeneration
         let generation = slot.generation
         slots[key] = slot
         if statuses[key.serverID] == nil || statuses[key.serverID]?.isUsable == true {
@@ -441,6 +473,7 @@ final class PCodeLSPManager: ObservableObject {
         slot.triggerCharacters = triggers
         slot.supportsCompletionResolve = resolves
         slot.saveIncludesText = includesText
+        slot.startedAt = Date()
         slots[key] = slot
         statuses[key.serverID] = .running(serverName: serverName)
         for (path, doc) in documents where doc.key == key {
@@ -458,6 +491,11 @@ final class PCodeLSPManager: ObservableObject {
 
     private func clientExited(_ key: PCodeLSPServerKey, generation: Int, status: Int32, expected: Bool) {
         guard var slot = slots[key], slot.generation == generation else { return }
+        // Died during `initialize`: the start-failure path counts it, once.
+        if slot.isStarting { return }
+        if Date().timeIntervalSince(slot.startedAt) >= Self.stableUptime {
+            slot.crashCount = 0
+        }
         if let client = slot.client { lifetime.remove(client) }
         slot.client = nil
         slots[key] = slot

@@ -97,8 +97,9 @@ actor PCodeLSPClient {
         let wasRunning = isRunning
         isRunning = false
         if wasRunning, let connection {
+            // Bounded: a server that stopped reading stdin blocks writes.
             _ = try? await PCodeLSPTimeout.run(seconds: 2) { try await connection.shutdown() }
-            try? await connection.exit()
+            _ = try? await PCodeLSPTimeout.run(seconds: 1) { try await connection.exit() }
         }
         outgoingContinuation.finish()
         for _ in 0..<20 where process.isRunning {
@@ -122,12 +123,23 @@ actor PCodeLSPClient {
     }
 
     /// Returns once every notification queued before it has been written, so a request
-    /// sent next sees the same document text the editor has.
-    func flush() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            if case .terminated = outgoingContinuation.yield(.barrier(continuation)) {
-                continuation.resume()
+    /// sent next sees the same document text the editor has. False if that took longer
+    /// than `timeout` (a server that stopped reading stdin): don't send the request.
+    @discardableResult
+    nonisolated func flush(timeout: TimeInterval = 5) async -> Bool {
+        let outgoing = outgoingContinuation
+        do {
+            try await PCodeLSPTimeout.run(seconds: timeout) {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    if case .terminated = outgoing.yield(.barrier(continuation)) {
+                        continuation.resume()
+                    }
+                }
             }
+            return true
+        } catch {
+            PCodeLSPLog.logger.notice("\(self.key.serverID, privacy: .public) is not reading its input")
+            return false
         }
     }
 
@@ -253,8 +265,13 @@ actor PCodeLSPClient {
 
         let box = process
         let onExit = self.onExit
+        let outgoing = outgoingContinuation
+        let stdinHandle = stdin.fileHandleForWriting
         proc.terminationHandler = { finished in
             dataSink.finish()
+            // End our pump (resolving pending flushes) and release the stdin descriptor.
+            outgoing.finish()
+            try? stdinHandle.close()
             let expected = box.expectedExit
             let status = finished.terminationStatus
             if !expected {
