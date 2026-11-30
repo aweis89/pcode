@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import WebKit
 
@@ -488,7 +489,7 @@ struct PCodeBrowserSettings: Codable, Equatable, Sendable {
 @MainActor
 final class PCodeBrowserSettingsStore: ObservableObject {
     static let defaultsKey = "PCodeBrowserSettings"
-    static let shared = PCodeBrowserSettingsStore()
+    static let shared = PCodeBrowserSettingsStore(profileStore: .shared)
 
     /// Named data stores (`WKWebsiteDataStore(forIdentifier:)`) need macOS 14.
     /// On older macOS only Default exists: `addProfile` does nothing and
@@ -503,21 +504,54 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     @Published private(set) var settings: PCodeBrowserSettings
 
-    var profiles: [PCodeBrowserProfile] { settings.profiles }
+    var profiles: [PCodeBrowserProfile] {
+        if let profileStore {
+            return profileStore.profiles.map(\.asBrowserProfile)
+        }
+        return settings.profiles
+    }
     var trust: PCodeBrowserTrust { settings.trust }
     var searchEngine: PCodeBrowserSearchEngine { settings.searchEngine }
 
     private let defaults: UserDefaults
+    private let profileStore: PCodeProfileStore?
     private let profileDeleted: @MainActor (UUID) -> Void
     private var dataStores: [UUID: WKWebsiteDataStore] = [:]
+    private var cancellables: Set<AnyCancellable> = []
 
+    /// - Parameter profileStore: When provided (as in `.shared`), profiles and
+    ///   per-project defaults come from the unified `PCodeProfileStore` so
+    ///   folder rules, AI logins, and browser profiles stay in sync.
     /// - Parameter profileDeleted: Runs after a profile is removed from the
     ///   settings. The default removes its website data store and history;
     ///   tests pass a recorder.
-    init(defaults: UserDefaults = .standard, profileDeleted: (@MainActor (UUID) -> Void)? = nil) {
+    init(
+        defaults: UserDefaults = .standard,
+        profileStore: PCodeProfileStore? = nil,
+        profileDeleted: (@MainActor (UUID) -> Void)? = nil
+    ) {
         self.defaults = defaults
+        self.profileStore = profileStore
         self.profileDeleted = profileDeleted ?? { PCodeBrowserSettingsStore.removeProfileData($0) }
         settings = Self.load(from: defaults)
+        if let profileStore {
+            profileStore.objectWillChange
+                .sink { [weak self] _ in self?.objectWillChange.send() }
+                .store(in: &cancellables)
+            NotificationCenter.default
+                .publisher(for: PCodeProfileStore.profileWillBeDeletedNotification, object: profileStore)
+                .sink { [weak self] notification in
+                    guard let self, let id = notification.userInfo?["profileID"] as? UUID else { return }
+                    NotificationCenter.default.post(
+                        name: Self.profileWillBeDeletedNotification,
+                        object: self,
+                        userInfo: ["profileID": id]
+                    )
+                    self.dataStores[id] = nil
+                    self.profileDeleted(id)
+                }
+                .store(in: &cancellables)
+        }
     }
 
     /// Where undecodable settings are copied before defaults replace them.
@@ -545,7 +579,12 @@ final class PCodeBrowserSettingsStore: ObservableObject {
         }
     }
 
-    func profile(id: UUID) -> PCodeBrowserProfile? { settings.profile(id: id) }
+    func profile(id: UUID) -> PCodeBrowserProfile? {
+        if let profileStore {
+            return profileStore.profile(id: id)?.asBrowserProfile
+        }
+        return settings.profile(id: id)
+    }
 
     // MARK: Profiles
 
@@ -553,6 +592,9 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     @discardableResult
     func addProfile(name: String) -> PCodeBrowserProfile? {
         guard canCreateProfiles else { return nil }
+        if let profileStore {
+            return profileStore.addProfile(name: name).asBrowserProfile
+        }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let profile = PCodeBrowserProfile(name: trimmed.isEmpty ? "Profile \(settings.profiles.count + 1)" : trimmed)
         update { $0.profiles.append(profile) }
@@ -561,6 +603,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
 
     /// Renames a profile, Default included. A blank name is ignored.
     func renameProfile(_ id: UUID, to name: String) {
+        if let profileStore {
+            profileStore.renameProfile(id, to: name)
+            return
+        }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         update { settings in
@@ -579,6 +625,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// pointed at it, and removes its website data and history, after
     /// posting `profileWillBeDeletedNotification`.
     func deleteProfile(_ id: UUID) {
+        if let profileStore {
+            profileStore.deleteProfile(id)
+            return
+        }
         guard id != PCodeBrowserProfile.defaultID, settings.profile(id: id) != nil else { return }
         NotificationCenter.default.post(
             name: Self.profileWillBeDeletedNotification, object: self, userInfo: ["profileID": id])
@@ -591,6 +641,10 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     }
 
     func setAllowAgent(_ allow: Bool, forProfile id: UUID) {
+        if let profileStore {
+            profileStore.setAllowAgent(allow, forProfile: id)
+            return
+        }
         update { settings in
             guard let index = settings.profiles.firstIndex(where: { $0.id == id }) else { return }
             settings.profiles[index].allowAgent = allow
@@ -598,11 +652,18 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     }
 
     func defaultProfile(forProject projectPath: String?) -> PCodeBrowserProfile {
-        settings.defaultProfile(forProject: projectPath)
+        if let profileStore {
+            return profileStore.profile(forProject: projectPath).asBrowserProfile
+        }
+        return settings.defaultProfile(forProject: projectPath)
     }
 
     /// Sets the profile new tabs in `projectPath` use; nil or Default clears it.
     func setDefaultProfile(_ id: UUID?, forProject projectPath: String) {
+        if let profileStore {
+            profileStore.setProjectOverride(id, forProject: projectPath)
+            return
+        }
         update { settings in
             if let id, id != PCodeBrowserProfile.defaultID, settings.profile(id: id) != nil {
                 settings.projectDefaults[projectPath] = id
@@ -616,7 +677,7 @@ final class PCodeBrowserSettingsStore: ObservableObject {
     /// one profile share one object). Default, unknown profiles and every
     /// profile on macOS < 14 get `.default()`.
     func dataStore(for profileID: UUID) -> WKWebsiteDataStore {
-        guard profileID != PCodeBrowserProfile.defaultID, settings.profile(id: profileID) != nil else {
+        guard profileID != PCodeBrowserProfile.defaultID, profile(id: profileID) != nil else {
             return .default()
         }
         if let cached = dataStores[profileID] { return cached }

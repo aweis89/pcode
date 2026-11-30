@@ -20,7 +20,7 @@ import webbrowser
 from collections.abc import Awaitable, Callable
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from pcode.antigravity import COMMAND, child_env
+from pcode.antigravity import COMMAND, acp_extra_args, child_env
 from pcode.auth import LoginError
 
 LOGIN_TIMEOUT_SECONDS = 300.0
@@ -94,6 +94,7 @@ async def antigravity_login(
     process = await asyncio.create_subprocess_exec(
         command,
         "acp",
+        *acp_extra_args(),
         "--login",
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,

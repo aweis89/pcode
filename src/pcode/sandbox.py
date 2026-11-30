@@ -460,6 +460,7 @@ class Policy:
                 *DEFAULT_DENY_READ,
                 str(home / "credentials.json"),
                 str(home / "mcp-credentials.json"),
+                str(home / "profiles"),
                 str(codex_login.credentials_path()),
             ]
         services: list[str] = []

@@ -272,6 +272,19 @@ struct PCodeUsagePopoverView: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
 
+            let profile = PCodeProfileStore.shared.profile(forProject: directory)
+            if !profile.isDefault {
+                Text(profile.name)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(0.08))
+                    )
+            }
+
             Spacer(minLength: 8)
 
             if usageStore.isRefreshingAny {

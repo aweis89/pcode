@@ -449,12 +449,15 @@ final class PCodeComposerSession: ObservableObject {
         onSessionReported?(resumeSessionID, hostID)
         let args = Self.spawnArguments(resume: resumeSessionID, trust: trust)
         let directory = self.directory
+        let profileEnv = PCodeProfileStore.resolvedEnvironment(forProject: directory)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
             // Panes made right after launch take the direct command, not a login shell each.
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
             let launch = PCodeWorkspaceMode.launchConfig(args, directory: directory)
-            let result = Self.runSpawn(command: launch.command, env: launch.env, directory: directory, hostID: hostID)
+            var mergedEnv = launch.env
+            mergedEnv.merge(profileEnv) { _, new in new }
+            let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
                 guard let self else { return Self.abandon(result) }
                 self.spawned(result, generation: generation)
@@ -467,7 +470,9 @@ final class PCodeComposerSession: ObservableObject {
 
     private static func runSpawn(command: String, env: [String: String], directory: String, hostID: String) -> SpawnResult {
         var environment = ProcessInfo.processInfo.environment.filter { key, _ in
-            !key.hasPrefix("GHOSTTY_") && !["PCODE_EDITOR_ONLY", "PCODE_DOCK", "PCODE_NATIVE_TRANSCRIPT", "TERM_PROGRAM"].contains(key)
+            !key.hasPrefix("GHOSTTY_")
+                && !["PCODE_EDITOR_ONLY", "PCODE_DOCK", "PCODE_NATIVE_TRANSCRIPT", "TERM_PROGRAM"].contains(key)
+                && !PCodeProfileStore.credentialEnvKeys.contains(key)
         }
         environment.merge(env) { _, new in new }
         environment["PCODE_HOST_ID"] = hostID

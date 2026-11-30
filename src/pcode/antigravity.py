@@ -420,6 +420,14 @@ def child_env() -> dict[str, str]:
     }
 
 
+def acp_extra_args() -> list[str]:
+    """Extra `agy acp` flags when a profile isolates Antigravity app data."""
+    app_data_dir = os.environ.get("PCODE_ANTIGRAVITY_APP_DATA_DIR", "").strip()
+    if app_data_dir:
+        return ["--app-data-dir", app_data_dir]
+    return []
+
+
 def _spawn(coroutine) -> asyncio.Task:
     """Run `coroutine` as a task kept alive until it finishes."""
     task = asyncio.ensure_future(coroutine)
@@ -478,6 +486,7 @@ class Connection:
         self.process = await asyncio.create_subprocess_exec(
             COMMAND,
             "acp",
+            *acp_extra_args(),
             # pcode approves every request anyway (see `_answer`), and agy
             # 1.5.13 never forwards a background sub-agent's permission
             # request, which then waits about a minute and fails.
