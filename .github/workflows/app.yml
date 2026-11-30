@@ -6,8 +6,8 @@ name: app
 # pcode's own v* release tags. workflow_dispatch on a branch builds without
 # releasing.
 #
-# Pcode.app is the Ghostty fork at app/ghostty.lock with app/macos copied in
-# (app/scripts/build.sh).
+# Pcode.app is upstream Ghostty at app/ghostty.lock with app/ghostty/patches
+# applied and app/macos copied in (app/scripts/build.sh).
 on:
   push:
     tags: ["pcode-app-v*"]
@@ -42,12 +42,6 @@ jobs:
           xcodebuild -downloadComponent MetalToolchain
           brew list gettext >/dev/null 2>&1 || brew install gettext
 
-      - name: Check out the fork
-        run: |
-          git clone --quiet --filter=blob:none --no-checkout \
-            https://github.com/aweis89/ghostty-smooth.git tmp/ghostty
-          git -C tmp/ghostty checkout --quiet --detach "$(cat app/ghostty.lock)"
-
       - name: Version
         run: |
           case "$GITHUB_REF" in
@@ -59,7 +53,9 @@ jobs:
           # Ghostty's own version, as its About window shows it: the upstream
           # base plus ours. Passing it also skips build.zig's check that a
           # tagged HEAD is a vX.Y.Z upstream release.
-          base=$(sed -nE 's/^ *\.version = "([0-9]+\.[0-9]+\.[0-9]+).*",/\1/p' tmp/ghostty/build.zig.zon)
+          base=$(curl -fsSL "https://raw.githubusercontent.com/ghostty-org/ghostty/$(cat app/ghostty.lock)/build.zig.zon" |
+            sed -nE 's/^ *\.version = "([0-9]+\.[0-9]+\.[0-9]+).*",/\1/p')
+          test -n "$base"
           echo "GHOSTTY_VERSION=$base-pcode.$version" >> "$GITHUB_ENV"
 
       - name: Build

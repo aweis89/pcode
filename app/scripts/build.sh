@@ -1,12 +1,16 @@
 #!/bin/sh
-# Build Pcode.app: the Ghostty fork (aweis89/ghostty-smooth) at the commit in
-# app/ghostty.lock, with pcode's Swift from app/macos copied into it, then
-# install it as builds/current.
+# Build Pcode.app: upstream Ghostty at the commit in app/ghostty.lock, with
+# pcode's patches (app/ghostty/patches) applied and pcode's Swift copied in,
+# then install it as builds/current.
 #
-# The fork owns the terminal core (renderer, glide, the pcode APC action) and
-# one Swift seam, PCodeAppHooks; app/macos/PCode implements that seam and
-# everything pcode-specific. The fork ignores the two overlay directories, so
-# copying into a fork checkout never dirties it.
+# The patches are kept small: the `pcode;` APC handed to the app as an action,
+# a few Zig fixes, and upstream Swift call sites into PCodeHooks. Everything
+# else is pcode's own and copied into the checkout:
+#   app/macos/PCode   -> macos/Sources/Features/PCode  (app code, PCodeHooks,
+#                                                      the debug socket)
+#   app/macos/Tests   -> macos/Tests/Features/PCode
+#   app/macos/Deps    -> macos/PCodeDeps  (Swift package with every library)
+#   app/macos/Deps/Package.resolved -> the Xcode workspace's package pins
 #
 # Usage:
 #   app/scripts/build.sh               # build and install (main checkout only)
@@ -20,8 +24,10 @@
 #   APP_NAME, BUNDLE_ID  the bundle's name and ID (brand.sh): a test build
 #                    needs its own ID to stay apart from the real app
 #   APP_VERSION      the bundle's version, with --out
-#   GHOSTTY_SRC      build in this fork checkout as it is, not tmp/ghostty at
-#                    the lock: for trying fork changes before bumping the lock
+#   GHOSTTY_SRC      build in this Ghostty checkout as it is, patches already
+#                    applied (no fetch, reset or patching; pcode's Swift is
+#                    still copied in): for working on the patches themselves
+#   GHOSTTY_URL      where to fetch the locked commit (default: upstream)
 #   GHOSTTY_VERSION  passed to zig as -Dversion-string
 #   ZIG_FLAGS        extra zig build flags
 #
@@ -55,7 +61,7 @@ if [ "$install" = 1 ] && [ "$(git rev-parse --git-dir)" != "$(git rev-parse --gi
 fi
 
 lock=$(tr -d '[:space:]' < app/ghostty.lock)
-url="${GHOSTTY_URL:-https://github.com/aweis89/ghostty-smooth.git}"
+url="${GHOSTTY_URL:-https://github.com/ghostty-org/ghostty.git}"
 
 if [ -n "${GHOSTTY_SRC:-}" ]; then
     src=$GHOSTTY_SRC
@@ -74,14 +80,32 @@ else
     if [ ! -d "$src/.git" ]; then
         git clone --quiet --filter=blob:none --no-checkout "$url" "$src"
     fi
+    # An older clone may point at the retired fork.
+    git -C "$src" remote set-url origin "$url"
     git -C "$src" cat-file -e "$lock^{commit}" 2>/dev/null || git -C "$src" fetch --quiet origin "$lock"
-    git -C "$src" checkout --quiet --detach "$lock"
+    # Whatever the last build left (patched files, copied Swift, a failed
+    # patch) goes; ignored build output and caches stay.
+    git -C "$src" checkout --quiet --force --detach "$lock"
+    git -C "$src" clean -fdq
+    for patch in app/ghostty/patches/*.patch; do
+        if ! git -C "$src" apply --index "$repo/$patch"; then
+            echo "error: $patch does not apply to $lock; see dev/ghostty-app-plan.md (Upstream and patches)" >&2
+            exit 1
+        fi
+    done
 fi
 
 # --delete: a Swift file removed here must not linger in the build.
 rsync -a --delete app/macos/PCode/ "$src/macos/Sources/Features/PCode/"
 # The fuzzy-match cases pcode's own tests pin, so both ports test one file.
 rsync -a --delete app/macos/Tests/ tests/data/pick_fuzzy_cases.json "$src/macos/Tests/Features/PCode/"
+rsync -a --delete --exclude .build --exclude .swiftpm --exclude Package.resolved \
+    app/macos/Deps/ "$src/macos/PCodeDeps/"
+# Xcode reads pins only from the workspace's file, and drops every pin when its
+# originHash doesn't match the package graph, so pcode keeps the whole file
+# (upstream's Sparkle included) rather than merging pins into upstream's.
+pins="$src/macos/Ghostty.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+cp app/macos/Deps/Package.resolved "$pins"
 
 # shellcheck disable=SC2086
 (cd "$src" && zig build -Doptimize=ReleaseFast \
@@ -89,6 +113,10 @@ rsync -a --delete app/macos/Tests/ tests/data/pick_fuzzy_cases.json "$src/macos/
 
 built="$src/macos/build/ReleaseLocal/Ghostty.app"
 echo "built $built"
+if ! cmp -s app/macos/Deps/Package.resolved "$pins"; then
+    echo "note: Xcode re-resolved the Swift packages (a new library or upstream bump?);" \
+        "to pin what it chose: cp '$pins' app/macos/Deps/Package.resolved" >&2
+fi
 
 if [ -n "$out" ]; then
     rm -rf "$out"
