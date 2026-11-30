@@ -1,0 +1,240 @@
+import AppKit
+import Foundation
+
+/// One visited page in a browser profile's history.
+struct PCodeBrowserHistoryEntry: Codable, Equatable, Sendable {
+    /// The page's URL without its fragment, so `#section` links don't add rows.
+    var url: String
+    var title: String
+    var lastVisit: Date
+    var visitCount: Int
+}
+
+/// Per-profile visit history for the side-pane browser, feeding the address
+/// bar's suggestions.
+///
+/// Only http(s) main-frame commits should be recorded (others are ignored).
+/// Each profile is one JSON file, `<profile-id>.json`, in `directory`
+/// (`~/Library/Application Support/<bundle id>/browser-history` by default),
+/// loaded on first use and written a moment after the last change, and on quit.
+@MainActor
+final class PCodeBrowserHistory {
+    static let shared = PCodeBrowserHistory()
+    /// Entries kept per profile; the least recently visited go first.
+    static let cap = 5_000
+
+    nonisolated static var defaultDirectory: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+        return support
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "com.pcode.terminal")
+            .appendingPathComponent("browser-history")
+    }
+
+    let directory: URL
+    private let cap: Int
+    private let saveDelay: TimeInterval
+    private let now: () -> Date
+    /// Loaded profiles, keyed by URL.
+    private var profiles: [UUID: [String: PCodeBrowserHistoryEntry]] = [:]
+    private var dirty: Set<UUID> = []
+    private var pendingSave: DispatchWorkItem?
+    /// When the oldest unsaved change was made; a steady stream of changes
+    /// can't put the write off past `maxSaveDelay` from it.
+    private var dirtySince: Date?
+    private static let maxSaveDelay: TimeInterval = 10
+    private var terminateObserver: NSObjectProtocol?
+    private static let writeQueue = DispatchQueue(label: "pcode.browser-history.write", qos: .utility)
+
+    init(
+        directory: URL = PCodeBrowserHistory.defaultDirectory,
+        cap: Int = PCodeBrowserHistory.cap,
+        saveDelay: TimeInterval = 1.0,
+        now: @escaping () -> Date = Date.init
+    ) {
+        self.directory = directory
+        self.cap = cap
+        self.saveDelay = saveDelay
+        self.now = now
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.flush(synchronously: true) }
+    }
+
+    deinit {
+        if let terminateObserver { NotificationCenter.default.removeObserver(terminateObserver) }
+    }
+
+    /// The key a URL is stored under (no fragment, no `user:password@`), or
+    /// nil for non-http(s) URLs.
+    static func key(for url: URL) -> String? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        components.fragment = nil
+        components.user = nil
+        components.password = nil
+        return components.string
+    }
+
+    /// Records a visit: bumps the count and last-visit time of an existing
+    /// URL, or adds it. A non-empty `title` replaces the stored one.
+    func record(url: URL, title: String?, profileID: UUID) {
+        guard let key = Self.key(for: url) else { return }
+        var entries = load(profileID)
+        let title = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if var entry = entries[key] {
+            entry.visitCount += 1
+            entry.lastVisit = now()
+            if !title.isEmpty { entry.title = title }
+            entries[key] = entry
+        } else {
+            entries[key] = PCodeBrowserHistoryEntry(url: key, title: title, lastVisit: now(), visitCount: 1)
+            if entries.count > cap {
+                let overflow = entries.count - cap
+                for stale in entries.values.sorted(by: { $0.lastVisit < $1.lastVisit }).prefix(overflow) {
+                    entries[stale.url] = nil
+                }
+            }
+        }
+        store(entries, for: profileID)
+    }
+
+    /// Sets the title of an already recorded URL without counting a visit,
+    /// for titles that arrive after the commit.
+    func updateTitle(_ title: String, for url: URL, profileID: UUID) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let key = Self.key(for: url) else { return }
+        var entries = load(profileID)
+        guard var entry = entries[key], entry.title != title else { return }
+        entry.title = title
+        entries[key] = entry
+        store(entries, for: profileID)
+    }
+
+    /// Every entry, most recently visited first.
+    func entries(profileID: UUID) -> [PCodeBrowserHistoryEntry] {
+        load(profileID).values.sorted { $0.lastVisit > $1.lastVisit }
+    }
+
+    /// Forgets a profile's history and deletes its file.
+    func clear(profileID: UUID) {
+        profiles[profileID] = [:]
+        dirty.remove(profileID)
+        // On the write queue, so a write already queued can't bring the file back.
+        let file = fileURL(for: profileID)
+        Self.writeQueue.sync { try? FileManager.default.removeItem(at: file) }
+    }
+
+    // MARK: Suggestions
+
+    /// The best matches for address-bar input: every word of `query` must
+    /// match the URL (scheme and `www.` aside) or the title, as a substring
+    /// or as joined word prefixes (`PCodePickMatch.fuzzy`). Ranked by match
+    /// quality (URL prefix, then substring, then word prefixes), then visit
+    /// count, then recency. A blank query suggests nothing.
+    func suggestions(for query: String, profileID: UUID, limit: Int = 8) -> [PCodeBrowserHistoryEntry] {
+        let terms = PCodePickMatch.terms(query)
+        guard !terms.isEmpty, limit > 0 else { return [] }
+        var scored: [(score: Int, entry: PCodeBrowserHistoryEntry)] = []
+        for entry in load(profileID).values {
+            if let score = Self.score(terms: terms, entry: entry) { scored.append((score, entry)) }
+        }
+        scored.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score < rhs.score }
+            if lhs.entry.visitCount != rhs.entry.visitCount { return lhs.entry.visitCount > rhs.entry.visitCount }
+            if lhs.entry.lastVisit != rhs.entry.lastVisit { return lhs.entry.lastVisit > rhs.entry.lastVisit }
+            return lhs.entry.url < rhs.entry.url
+        }
+        return scored.prefix(limit).map(\.entry)
+    }
+
+    /// Lower is better; nil if some term matches neither URL nor title.
+    static func score(terms: [String], entry: PCodeBrowserHistoryEntry) -> Int? {
+        let url = PCodePickMatch.casefold(displayURL(entry.url))
+        let title = PCodePickMatch.casefold(entry.title)
+        let urlScalars = Array(url.unicodeScalars)
+        let titleScalars = Array(title.unicodeScalars)
+        var total = 0
+        for term in terms {
+            let termScalars = Array(term.unicodeScalars)
+            if url.hasPrefix(term) {
+                total += 0
+            } else if PCodePickMatch.contains(urlScalars, termScalars)
+                || PCodePickMatch.contains(titleScalars, termScalars) {
+                total += 1
+            } else if PCodePickMatch.fuzzy(term, url) || PCodePickMatch.fuzzy(term, title) {
+                total += 2
+            } else {
+                return nil
+            }
+        }
+        return total
+    }
+
+    /// `https://www.example.com/a` as matched and shown: `example.com/a`.
+    static func displayURL(_ url: String) -> String {
+        var text = Substring(url)
+        if let range = text.range(of: "://") { text = text[range.upperBound...] }
+        if text.lowercased().hasPrefix("www.") { text = text.dropFirst(4) }
+        return String(text)
+    }
+
+    // MARK: Persistence
+
+    private struct File: Codable {
+        var version = 1
+        var entries: [PCodeBrowserHistoryEntry]
+    }
+
+    func fileURL(for profileID: UUID) -> URL {
+        directory.appendingPathComponent(profileID.uuidString + ".json")
+    }
+
+    private func load(_ profileID: UUID) -> [String: PCodeBrowserHistoryEntry] {
+        if let loaded = profiles[profileID] { return loaded }
+        var entries: [String: PCodeBrowserHistoryEntry] = [:]
+        if let data = try? Data(contentsOf: fileURL(for: profileID)),
+           let file = try? JSONDecoder().decode(File.self, from: data) {
+            for entry in file.entries { entries[entry.url] = entry }
+        }
+        profiles[profileID] = entries
+        return entries
+    }
+
+    private func store(_ entries: [String: PCodeBrowserHistoryEntry], for profileID: UUID) {
+        profiles[profileID] = entries
+        dirty.insert(profileID)
+        let started = dirtySince ?? Date()
+        dirtySince = started
+        let delay = min(saveDelay, max(0, Self.maxSaveDelay - Date().timeIntervalSince(started)))
+        pendingSave?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.flush() }
+        pendingSave = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Writes changed profiles now. Writes go to a background queue unless
+    /// `synchronously` (quit, tests).
+    func flush(synchronously: Bool = false) {
+        pendingSave?.cancel()
+        pendingSave = nil
+        dirtySince = nil
+        let writes: [(URL, Data)] = dirty.compactMap { id in
+            let entries = (profiles[id] ?? [:]).values.sorted { $0.lastVisit > $1.lastVisit }
+            guard let data = try? JSONEncoder().encode(File(entries: entries)) else { return nil }
+            return (fileURL(for: id), data)
+        }
+        dirty.removeAll()
+        guard !writes.isEmpty else { return }
+        let directory = directory
+        let write = {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            for (url, data) in writes { try? data.write(to: url, options: .atomic) }
+        }
+        if synchronously {
+            Self.writeQueue.sync(execute: write)
+        } else {
+            Self.writeQueue.async(execute: write)
+        }
+    }
+}

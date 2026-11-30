@@ -81,7 +81,22 @@ struct PCodeSettingsView: View {
     @State private var allFamilies: [String] = []
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
 
+    /// The tab shown last, so Settings reopens where it was left.
+    @AppStorage("PCodeSettingsTab") private var selectedTab = "general"
+
     var body: some View {
+        TabView(selection: $selectedTab) {
+            generalTab
+                .tabItem { Label("General", systemImage: "gearshape") }
+                .tag("general")
+            PCodeBrowserSettingsPane()
+                .tabItem { Label("Browser", systemImage: "globe") }
+                .tag("browser")
+        }
+        .padding(.top, 8)
+    }
+
+    private var generalTab: some View {
         VStack(alignment: .leading, spacing: 18) {
             previewCard
 
@@ -302,14 +317,323 @@ struct PCodeSettingsView: View {
         _ label: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
+        PCodeSettingRow(label: label, content: content)
+    }
+}
+
+/// A right-aligned label and its control, as every settings tab lays them out.
+private struct PCodeSettingRow<Content: View>: View {
+    let label: String
+    let content: Content
+
+    init(label: String, @ViewBuilder content: () -> Content) {
+        self.label = label
+        self.content = content()
+    }
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(width: 82, alignment: .trailing)
-            content()
+            content
             Spacer(minLength: 0)
         }
+    }
+}
+
+// MARK: - Browser
+
+/// The side-pane browser's settings: profiles, which sites the agent may
+/// open, and the address bar's search engine (`PCodeBrowserSettingsStore`).
+private struct PCodeBrowserSettingsPane: View {
+    @ObservedObject var store: PCodeBrowserSettingsStore = .shared
+
+    @State private var renaming: PCodeBrowserProfile?
+    @State private var renameText = ""
+    @State private var pendingDelete: PCodeBrowserProfile?
+    @State private var pendingClear: PCodeBrowserProfile?
+    @State private var newTrusted = ""
+    @State private var newBlocked = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            PCodeSettingRow(label: "Profiles") { profiles }
+            Divider()
+            PCodeSettingRow(label: "Agent Sites") { trust }
+            Divider()
+            PCodeSettingRow(label: "Search") { search }
+        }
+        .padding(20)
+        .frame(width: 480)
+        .alert("Rename Profile", isPresented: isPresent($renaming), presenting: renaming) { profile in
+            TextField("Name", text: $renameText)
+            Button("Rename") { store.renameProfile(profile.id, to: renameText) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Delete “\(pendingDelete?.name ?? "")”?",
+            isPresented: isPresent($pendingDelete),
+            presenting: pendingDelete
+        ) { profile in
+            Button("Delete Profile", role: .destructive) { store.deleteProfile(profile.id) }
+        } message: { _ in
+            Text("Its cookies, site data and browsing history are deleted.")
+        }
+        .confirmationDialog(
+            "Clear browsing history for “\(pendingClear?.name ?? "")”?",
+            isPresented: isPresent($pendingClear),
+            presenting: pendingClear
+        ) { profile in
+            Button("Clear History", role: .destructive) {
+                PCodeBrowserHistory.shared.clear(profileID: profile.id)
+            }
+        } message: { _ in
+            Text("Address bar suggestions start over. Cookies and logins are kept.")
+        }
+    }
+
+    // MARK: Profiles
+
+    private var profiles: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(spacing: 0) {
+                ForEach(Array(store.profiles.enumerated()), id: \.element.id) { index, profile in
+                    if index > 0 { Divider() }
+                    profileRow(profile)
+                }
+            }
+            .frame(width: 330)
+            .background(listBackground)
+
+            Button("Add Profile") {
+                if let profile = store.addProfile(name: "") {
+                    startRename(profile)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!store.canCreateProfiles)
+
+            Text(store.canCreateProfiles
+                ? "Each profile keeps its own cookies, logins and history. Turn off Agent to keep the agent out of a profile's tabs."
+                : "Extra profiles need macOS 14 or later.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func profileRow(_ profile: PCodeBrowserProfile) -> some View {
+        HStack(spacing: 8) {
+            Text(profile.name)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if profile.isDefault {
+                Text("Built-in")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 4)
+            Toggle(
+                "Agent",
+                isOn: Binding(
+                    get: { store.profile(id: profile.id)?.allowAgent ?? true },
+                    set: { store.setAllowAgent($0, forProfile: profile.id) }
+                )
+            )
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .help("Let the agent control this profile's tabs")
+            Menu {
+                Button("Rename…") { startRename(profile) }
+                Button("Clear Browsing History…") { pendingClear = profile }
+                if !profile.isDefault {
+                    Divider()
+                    Button("Delete…", role: .destructive) { pendingDelete = profile }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+    }
+
+    private func startRename(_ profile: PCodeBrowserProfile) {
+        renameText = profile.name
+        renaming = profile
+    }
+
+    // MARK: Trusted sites
+
+    private var trust: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker(
+                "",
+                selection: Binding(get: { store.trust.mode }, set: { store.setTrustMode($0) })
+            ) {
+                ForEach(PCodeBrowserTrust.Mode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+
+            Text(store.trust.mode == .defaultUntrusted
+                ? "The agent asks before opening a site that isn't trusted. Your own browsing is never checked."
+                : "The agent opens any site except blocked ones, which ask first. Your own browsing is never checked.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            hostList(
+                "Trusted", entries: store.trust.trusted, text: $newTrusted,
+                add: { store.addTrusted($0) }, remove: { store.removeTrusted($0) })
+            hostList(
+                "Blocked", entries: store.trust.blocked, text: $newBlocked,
+                add: { store.addBlocked($0) }, remove: { store.removeBlocked($0) })
+
+            Text("An entry covers its subdomains. localhost, 127.0.0.1 and [::1] are always allowed.")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func hostList(
+        _ title: String,
+        entries: [String],
+        text: Binding<String>,
+        add: @escaping (String) -> Bool,
+        remove: @escaping (String) -> Void
+    ) -> some View {
+        let canAdd = PCodeBrowserTrust.normalizedEntry(text.wrappedValue) != nil
+        let submit = {
+            if add(text.wrappedValue) { text.wrappedValue = "" }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if entries.isEmpty {
+                        Text("None")
+                            .font(.callout)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                    }
+                    ForEach(entries, id: \.self) { entry in
+                        HStack {
+                            Text(entry)
+                                .font(.callout.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 4)
+                            Button {
+                                remove(entry)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Remove \(entry)")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(width: 330, height: entries.count > 3 ? 92 : nil)
+            .fixedSize(horizontal: false, vertical: entries.count <= 3)
+            .background(listBackground)
+            HStack(spacing: 6) {
+                TextField("example.com", text: text)
+                    .textFieldStyle(.roundedBorder)
+                    .controlSize(.small)
+                    .frame(width: 276)
+                    .onSubmit { if canAdd { submit() } }
+                Button("Add", action: submit)
+                    .controlSize(.small)
+                    .disabled(!canAdd)
+            }
+        }
+    }
+
+    // MARK: Search
+
+    private var search: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Picker(
+                "",
+                selection: Binding(
+                    get: { store.searchEngine.preset },
+                    set: { preset in
+                        var engine = store.searchEngine
+                        engine.preset = preset
+                        store.setSearchEngine(engine)
+                    }
+                )
+            ) {
+                ForEach(PCodeBrowserSearchEngine.Preset.allCases) { preset in
+                    Text(preset.label).tag(preset)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+
+            if store.searchEngine.preset == .custom {
+                TextField(
+                    "https://example.com/search?q=%s",
+                    text: Binding(
+                        get: { store.searchEngine.customTemplate },
+                        set: { template in
+                            var engine = store.searchEngine
+                            engine.customTemplate = template
+                            store.setSearchEngine(engine)
+                        }
+                    )
+                )
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+                .frame(width: 330)
+
+                let problem = PCodeBrowserSearchEngine.validationError(
+                    forTemplate: store.searchEngine.customTemplate)
+                Text(problem.map { "\($0) Searches use Google until it's fixed." }
+                    ?? "%s is replaced by your search terms.")
+                    .font(.caption)
+                    .foregroundStyle(problem == nil ? Color.secondary : Color.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Address bar text that isn't a URL searches here.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    private var listBackground: some View {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            )
+    }
+
+    private func isPresent<Item>(_ item: Binding<Item?>) -> Binding<Bool> {
+        Binding(get: { item.wrappedValue != nil }, set: { if !$0 { item.wrappedValue = nil } })
     }
 }
 
