@@ -2382,9 +2382,6 @@ class TerminalOutput:
         self._queued_transient: list[tuple[tuple, int]] = []
         # Absolute index of ``rows[0]``: rows written or dropped so far.
         self._row_base = 0
-        # The layout's drawn height and whether it was pinned (no filler rows),
-        # after the last render; and whether that render was a handoff's, whose
-        # scroll `flush` already sent.
         # Editor-only (`dock.EditorOnly`): nobody sees this transcript, so
         # queued writes, replays included, are dropped unrendered.
         self.discard = False
