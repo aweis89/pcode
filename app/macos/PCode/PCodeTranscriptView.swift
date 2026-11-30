@@ -491,10 +491,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     static let maxContentWidth: CGFloat = 800
     /// Prose measure, in average characters of real text (spaces included).
     static let proseCharactersPerLine: CGFloat = 84
-    /// Code columns a wide row (code, table, diff, tool card) fits before wrapping or scrolling.
+    /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.
     static let wideCodeColumns: CGFloat = 100
-    /// Horizontal padding inside a code card around its text.
-    static let wideCardChrome: CGFloat = 24
+    /// A code card's width beyond its text: insets on both sides plus the line slack.
+    static let wideCardChrome: CGFloat = PCodeCodeBlockView.textInsetX * 2 + PCodeCodeBlockView.lineSlack
     /// English-like sample for average advance (letter frequency and spaces of real prose).
     private static let measureSample =
         "When the cache misses, the loader reads the file from disk, parses each record, "
