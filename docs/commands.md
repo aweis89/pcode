@@ -18,7 +18,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 Type `/` to open the command menu, then narrow it by typing. Use Tab or the
 arrow keys to choose. Enter accepts a selected completion; another Enter runs it.
 
-In Ghostty Smooth (`popup_view auto`), this menu and the `@` file menu float
+In Pcode.app (`popup_view auto`), this menu and the `@` file menu float
 over the conversation as a native list instead of being drawn in the terminal,
 so a long menu never scrolls the conversation away. The keys stay the same,
 since the editor keeps the keyboard, and clicking a row accepts it.
@@ -196,7 +196,7 @@ since the editor keeps the keyboard, and clicking a row accepts it.
 - `/btw QUESTION` (alias `/side`): [ask a side question](side-questions.md) against the context the model
   is working with right now, without interrupting or queueing it. Answers open in a
   [viewer](side-questions.md#the-popup) by default (auto-opened when ready via
-  `btw_auto_open`), or with bare `/btw` or **Ctrl+Q** at any time; in Ghostty Smooth, a hosted session [opens threads in a drawer](side-questions.md#threads-in-a-drawer)
+  `btw_auto_open`), or with bare `/btw` or **Ctrl+Q** at any time; in Pcode.app, a hosted session [opens threads in a drawer](side-questions.md#threads-in-a-drawer)
   instead. You can send a [follow-up](side-questions.md#following-up) to
   the thread, or [keep it](side-questions.md#keeping-a-thread) in the conversation.
   `$PROVIDER:MODEL` words anywhere in the question (`/btw $openai:gpt-5 QUESTION`) ask
@@ -853,7 +853,7 @@ instead: Ctrl+B `y` copies.
 In the model picker, Esc clears the filter first, as in the other lists with a
 search line, and Ctrl+L, the key that opened it, closes it straight away.
 
-Where Ghostty Smooth draws `/model`, `/links` and `/attach` as native lists
+Where Pcode.app draws `/model`, `/links` and `/attach` as native lists
 (`popup_view overlay`), their shortcuts are Cmd and the letter instead (Cmd+N
 starts a new session from `/attach`), and Cmd+W closes the list. Cmd+X in
 `/attach` stops the selected session (twice) rather than cutting text from the

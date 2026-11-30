@@ -10,13 +10,13 @@ from prompt_toolkit.input.vt100 import Vt100Input
 from prompt_toolkit.input.vt100_parser import Vt100Parser
 
 # An OSC 11 background reply, a mode 2031 color-scheme report (1 dark, 2 light),
-# or a smooth-scroll, drawer, Kitty graphics or device attributes (the probe's
+# or a drawer, Kitty graphics or device attributes (the probe's
 # fence) reply the startup probe gave up waiting for (`pcode.theme`). Device
 # attributes replies are dropped all session: nothing else asks for one, so a
 # later `ESC[c` query would need its own route past this filter.
 _REPLY = re.compile(
     r"\x1b\]11;[^\x07\x1b]{0,64}(?:\x07|\x1b\\)|\x1b\[\?997;([12])n"
-    r"|(\x1b_(?:smooth|pcode);[^\x07\x1b]{0,32}\x1b\\|\x1b_Gi=31;[^\x07\x1b]{0,64}\x1b\\"
+    r"|(\x1b_pcode;[^\x07\x1b]{0,32}\x1b\\|\x1b_Gi=31;[^\x07\x1b]{0,64}\x1b\\"
     r"|\x1b\[\?[0-9;]{1,32}c)"
 )
 # A tail that may still become one of those: held until the next read. Only
@@ -25,9 +25,9 @@ _REPLY = re.compile(
 # `ESC[?` and digits cover both the color-scheme and device attributes replies.
 _OPEN = re.compile(
     r"\x1b\]11;[0-9A-Fa-f:/rgb]{0,40}\x1b?|\x1b\[\?[0-9;]{0,32}"
-    r"|\x1b_(?:smooth|pcode);[a-z0-9;]{0,32}\x1b?|\x1b_Gi=31;[A-Za-z0-9;:_-]{0,64}\x1b?"
+    r"|\x1b_pcode;[a-z0-9;]{0,32}\x1b?|\x1b_Gi=31;[A-Za-z0-9;:_-]{0,64}\x1b?"
 )
-_HEADERS = ("\x1b]11;", "\x1b[?997;", "\x1b_smooth;", "\x1b_pcode;", "\x1b_Gi=31;")
+_HEADERS = ("\x1b]11;", "\x1b[?997;", "\x1b_pcode;", "\x1b_Gi=31;")
 # A cursor position report, and a tail that may still become one.
 _CPR = re.compile(r"\x1b\[\d+;\d+R")
 _OPEN_CPR = re.compile(r"\x1b\[\d*;?\d*")
@@ -74,7 +74,7 @@ class TerminalReplyParser(Vt100Parser):
         from pcode.theme import background_theme
 
         if match.group(2):
-            return  # Too late to turn the glide on; only kept out of typing.
+            return  # Too late to act on; only kept out of typing.
         if match.group(1):
             detected = "dark" if match.group(1) == "1" else "light"
         else:

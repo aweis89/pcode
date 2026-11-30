@@ -3,7 +3,6 @@
 import asyncio
 import os
 import re
-import unicodedata
 from asyncio import Future
 from collections import Counter
 from collections.abc import Callable
@@ -51,7 +50,7 @@ from rich.table import Table
 from rich.text import Text
 from rich.theme import Theme
 
-from pcode import dock, glyphs, kitty_spinner, smooth_scroll
+from pcode import dock, glyphs, kitty_spinner
 from pcode.aside import typed_word
 from pcode.block import INDENT, RULE, RUNNING, block_heading
 from pcode.command_transcript import CommandTranscript
@@ -86,7 +85,6 @@ from pcode.preferences import (
 )
 from pcode.prefix_keys import PrefixKeys, shortcut_label
 from pcode.prompt_keys import PromptCallbacks, prompt_key_bindings
-from pcode.row_marks import marking, take_mark
 from pcode.runtime import (
     CacheBust,
     CommandOutput,
@@ -102,12 +100,7 @@ from pcode.syntax_colors import derive_colors
 from pcode.task_prompt import TaskPrompt
 from pcode.terminal_color import color_depth, true_color
 from pcode.terminal_text import safe_text
-from pcode.theme import (
-    detect_theme,
-    glide_supported,
-    marks_supported,
-    terminal_background,
-)
+from pcode.theme import detect_theme, terminal_background
 from pcode.theme_gallery import SyntaxGallery
 from pcode.thinking_markdown import ThinkingMarkdown
 from pcode.tool_display import (
@@ -2203,10 +2196,6 @@ class QueuedRow:
 
     text: str
     typed: bool = False
-    # The reader-mode mark on this row (`smooth_scroll.MARK_*`), if any, and
-    # whether to arm a park before it: the prompt of a turn just submitted.
-    mark: int | None = None
-    park: bool = False
 
     @cached_property
     def _plain(self) -> str:
@@ -2394,69 +2383,14 @@ class TerminalOutput:
         self._queued_transient: list[tuple[tuple, int]] = []
         # Absolute index of ``rows[0]``: rows written or dropped so far.
         self._row_base = 0
-        # Experimental glide (`pcode.smooth_scroll`). The typing row is then
-        # always reserved, the glide region's last visible row, with a blank
-        # reserved row below it as the region's hidden bottom row. Settled
-        # rows go to the terminal in batches (`_native_batch`), which paces
-        # them itself. ``_declared`` is the region last sent and when (None:
-        # cleared).
-        self.gliding = False
-        # SPIKE: the same glide with the editor docked on its own terminal
-        # (`pcode.dock`): pcode's pane then holds only scrollback, so the
-        # region is the whole pane and each batch glides in the frame that
-        # writes it (`_docked_frame`), with no editor render to hook.
-        self.docked_glide = False
-        self._docked_declared: tuple[tuple[int, int], float] | None = None
-        # The batch just written, `(rows, rows scrolled, runs)`, for
-        # `_track_layout` to announce in the same frame; see `_native_runs`.
-        self._native_commit: tuple[int, int, list[tuple[int, int, bool]]] | None = None
-        # pcode's estimate of the terminal's batch glide still to run.
-        self._native_backlog = 0.0
-        self._native_rate = smooth_scroll.BATCH_MIN_RATE
-        self._native_at = 0.0
-        # The layout's drawn height and whether it was pinned (no filler rows),
-        # after the last render; and whether that render was a handoff's, whose
-        # scroll `flush` already sent.
-        self._last_layout: tuple[int, bool] | None = None
-        # Each drawn window's top and bottom row, counted up from the screen's
-        # bottom edge (its last row is 1), after the last render.
-        self._last_spans: dict[int, tuple[int, int]] = {}
-        # The live panel's rows as `_row_keys` reads them, after the last render.
-        self._last_keys: dict[int, str] = {}
-        self._handoff_render = False
-        self._declared: tuple[tuple[int, int], float] | None = None
-        # The live panel's rows moving (`_glide_moves`, `_glide_panel`): pcode's
-        # copy of that glide, and whether its region is declared.
-        self._panel_glide = smooth_scroll.Glide()
-        self._panel_declared = False
-        # Reader mode (protocol 10): write each row's mark, and arm a park
-        # before the next submitted prompt (`begin_turn`) once it is rendered.
-        self.marks = False
-        self.park = False
-        # The submitted prompt's write, whose turn row takes the park.
-        self._park_entry = None
-        # The turn ended: once its last rows are written, end its park.
-        self._park_off = False
-        # Whether the pending replay keeps a reader's place (`regenerate`), and
-        # the marks written since the screen was last cleared, to tell the
-        # terminal how many a replay adds (`smooth_scroll.replay_end`).
-        self._same_content = False
-        self._marks_written = 0
         # Editor-only (`dock.EditorOnly`): nobody sees this transcript, so
         # queued writes, replays included, are dropped unrendered.
         self.discard = False
 
-    def regenerate(self, replay, *, same_content: bool = False) -> None:
-        """Clear the screen and write `replay()` on the next flush.
-
-        `same_content` says the replay rewrites what is there at another
-        size (a resize), so a reader scrolled back can be kept at their
-        place. A display toggle or a restored session moves the marks that
-        place is found by.
-        """
+    def regenerate(self, replay) -> None:
+        """Clear the screen and write `replay()` on the next flush."""
         # Coalesce requests. Snapshot only inside the handoff so arrivals during
         # the CPR await are included exactly once, including queued writes.
-        self._same_content = same_content and (self._regenerate is None or self._same_content)
         self._regenerate = replay
         self.changed.set()
 
@@ -2470,23 +2404,7 @@ class TerminalOutput:
     def begin_turn(self, prompt: str) -> None:
         # The live row shows the running tool, not the prompt, so the quote goes
         # to scrollback as soon as the turn starts rather than waiting for output.
-        self._park_off = False
-        start = len(self.pending)
         self.commit_user(prompt)
-        # The park belongs to this prompt's own write, not to whichever turn
-        # row is queued next (a steering prompt still pending, say).
-        self._park_entry = (
-            next(
-                (
-                    entry
-                    for entry in self.pending[start:]
-                    if any(isinstance(obj, TaskPrompt) for obj in entry[0])
-                ),
-                None,
-            )
-            if self.park
-            else None
-        )
 
     def user(self, prompt: str) -> None:
         self.print()
@@ -2500,7 +2418,6 @@ class TerminalOutput:
     def end_turn(self) -> None:
         self.finish_thinking(complete=True)
         self.finish()
-        self._park_off = self.park
 
     def _commit(self, source: str) -> None:
         if source.strip():
@@ -2615,9 +2532,6 @@ class TerminalOutput:
         """
         transient = [] if replay else self.transient_pending
         self.transient_pending = []
-        if replay:
-            # A submitted prompt not yet written is in the replay: no park for it.
-            self._park_entry = None
         pieces = [
             (entry, piece, self.typed and not replay and typed_prose(entry[0]))
             for entry, piece in zip(pending, self._render(pending, width), strict=True)
@@ -2629,33 +2543,14 @@ class TerminalOutput:
             for part in split_rows(piece):
                 text, typed = text + part, typed and piece_typed
                 if text.endswith("\n"):
-                    self._queue_row(text, typed, entry)
+                    self.rows.append(QueuedRow(text, typed))
                     text, typed = "", True
             if any(entry is note for note in transient):
                 # Its last character is in the open row, or the one just closed.
                 last = len(self.rows) + (1 if text else 0)
                 self._queued_transient.append((entry, self._row_base + last))
         if text:
-            self._queue_row(text, typed, pieces[-1][0])
-
-    def _queue_row(self, text: str, typed: bool, entry) -> None:
-        """Queue one rendered row, its reader-mode sentinel taken out into ``mark``."""
-        text, mark = take_mark(text)
-        park = (
-            self._park_entry is not None
-            and entry is self._park_entry
-            and mark == smooth_scroll.MARK_TURN
-        )
-        if park:
-            self._park_entry = None
-        self.rows.append(QueuedRow(text, typed, mark, park))
-
-    def _row_text(self, row: QueuedRow) -> str:
-        """A row as written to scrollback, led by its reader-mode mark when on."""
-        if not self.marks or row.mark is None:
-            return row.text
-        lead = smooth_scroll.PARK if row.park and self.park else ""
-        return lead + smooth_scroll.mark(row.mark) + row.text
+            self.rows.append(QueuedRow(text, typed))
 
     def _render(self, entries: list, width: int) -> list[str]:
         """Each write rendered on its own, as terminal text at ``width``."""
@@ -2663,9 +2558,7 @@ class TerminalOutput:
         pieces = []
         previous_file = self.console._file
         try:
-            # Only a terminal that takes marks gets sentinels: everyone else
-            # renders exactly as before.
-            with self.console.use_theme(self.rich_theme()), marking(self.marks):
+            with self.console.use_theme(self.rich_theme()):
                 for objects, end, soft_wrap in entries:
                     self.console.file = rendered = StringIO()
                     with self.console:
@@ -2720,23 +2613,13 @@ class TerminalOutput:
         async with self.lock:
             paced = self.paced and not drain
             due = typed = 0
-            if self.gliding and (drain or self._regenerate is not None):
-                # A popup or a rebuilt screen must not be drawn gliding.
-                self._reset_native_state()
-                self._declare(None)
-            # The layout's drawn height before this write, to work out how far
-            # the write scrolls the screen (see `_scrolled`).
-            drawn = self._drawn_height() if self.gliding and self._regenerate is None else None
             if paced and self._regenerate is None:
                 # Decide what this frame reveals before paying for a handoff: a
                 # frame that only types further repaints the live row instead.
                 if self.pending:
                     width = max(1, self._screen_size().columns)
                     self._enqueue(self._take_pending(), width)
-                if self.gliding or self.docked_glide:
-                    # The terminal paces and reveals the batch itself.
-                    due = self._native_batch()
-                elif self.rows:
+                if self.rows:
                     due, typed = self._advance()
                 if not due and typed != self._typed:
                     self._typed = typed
@@ -2750,13 +2633,9 @@ class TerminalOutput:
                         # Snapshot after entering: input/model events can arrive while
                         # the handoff waits for CPR, but not during these sync writes.
                         width = max(1, self._screen_size().columns)
-                        rebuilt = keep_place = False
-                        marks_before = 0
+                        rebuilt = False
                         if self._regenerate is not None:
                             rebuilt = True
-                            if self.gliding:
-                                self._reset_native_state()
-                                self._declare(None)
                             # Transient writes are not in the replay; keep those
                             # still queued as rows as well as those not rendered.
                             notes = [entry for entry, _ in self._queued_transient]
@@ -2769,21 +2648,9 @@ class TerminalOutput:
                             # The handoff has erased the editor. Clear the
                             # normal-screen history and home before replay; its
                             # exit will request fresh CPR and restore the draft.
-                            # With marks, the terminal keeps a reader scrolled
-                            # back where they were (`REPLAY_BEGIN`).
-                            keep_place = self.marks and self._same_content
-                            self._same_content = False
-                            marks_before, self._marks_written = self._marks_written, 0
-                            begin = smooth_scroll.REPLAY_BEGIN if keep_place else ""
-                            clear = begin + "\x1b[H\x1b[2J\x1b[3J"
+                            clear = "\x1b[H\x1b[2J\x1b[3J"
                             if dock.active() is not None:
                                 # SPIKE: the transcript's terminal, not the editor's dock.
-                                if self.docked_glide:
-                                    # A rebuilt screen must not be drawn gliding,
-                                    # nor finish a glide queued before it.
-                                    region = smooth_scroll.REGION_ID
-                                    clear = smooth_scroll.region_off(region) + clear
-                                    self._docked_declared = None
                                 self.console.file.write(clear)
                                 self.console.file.flush()
                             else:
@@ -2802,44 +2669,12 @@ class TerminalOutput:
                         self._written(due)
                         self._typed = typed
                         counter = RowCounter(self.console.file)
-                        written = "".join(self._row_text(row) for row in chunk)
-                        if self.marks:
-                            self._marks_written += sum(row.mark is not None for row in chunk)
-                        if rebuilt and keep_place:
-                            # Rows that were still queued are on screen for the
-                            # first time, their marks with them.
-                            added = max(0, self._marks_written - marks_before)
-                            written += smooth_scroll.replay_end(added)
-                        if self._park_off and not self.rows and not self.pending:
-                            written += smooth_scroll.PARK_OFF
-                            self._park_off = False
+                        written = "".join(row.text for row in chunk)
                         if (docked := dock.active()) is not None:
-                            written = self._docked_frame(
-                                docked,
-                                written,
-                                self._native_runs(chunk),
-                                rebuilt=rebuilt,
-                                glide=self.docked_glide and paced and not rebuilt,
-                            )
+                            written = self._docked_frame(docked, written, rebuilt=rebuilt)
                         counter.write(written)
                         counter.flush()
                         handoff.rows_written = counter.rows
-                        scrolled = self._scrolled(drawn, counter.rows)
-                        # The exit repaint's growth is in ``scrolled`` already.
-                        self._handoff_render = True
-                        if (
-                            not rebuilt
-                            and self.gliding
-                            and paced
-                            and self._declared is not None
-                            and counter.rows > 0
-                        ):
-                            # Sent in `_track_layout` right after the editor
-                            # redraws and before SYNC_END so the terminal sees
-                            # the final committed rows when scanning reveal spans.
-                            self._native_commit = (counter.rows, scrolled, self._native_runs(chunk))
-                # Ensure a commit never leaks past this handoff if `_track_layout` skipped it.
-                self._native_commit = None
                 # The handoff already repainted the editor on exit.
             self.changed.clear()
             if self.rows:
@@ -2849,492 +2684,34 @@ class TerminalOutput:
                 self._typed = 0
                 self._pacer.reset()
 
-    def _drop_settled_regions(self, app) -> None:
-        """Clear the panel region once its glide has settled.
-
-        Left declared, a region outlives the rows it was for: the layout
-        moves on, and where it then covers the typing row or the transcript
-        region's hidden row it wins there (the innermost region does), so
-        those rows stop gliding with the transcript and the hidden row shows.
-        """
-        now = monotonic()
-        if self._panel_declared and not self._panel_glide.remaining(now):
-            self._end_panel()
-
-    def _end_panel(self) -> None:
-        """Drop the panel region: its glide settled, or the transcript scrolls."""
-        if self._panel_declared:
-            self._panel_declared = False
-            self._panel_glide = smooth_scroll.Glide()
-            self.app.output.write_raw(smooth_scroll.region_off(smooth_scroll.PANEL_ID))
-
-    def _glide_panel_region(self, app, top: int, bottom: int, distance: int) -> None:
-        """Declare the panel region over rows ``top`` to ``bottom`` and glide it ``distance``."""
-        columns = app.output.get_size().columns
-        app.output.write_raw(
-            smooth_scroll.visible_declaration(smooth_scroll.PANEL_ID, top, bottom, columns)
-            + smooth_scroll.advance(distance, smooth_scroll.PANEL_ID)
-        )
-        self._panel_glide.advance(distance, monotonic())
-        self._panel_declared = True
-
-    def _declare(self, bottom: int | None) -> None:
-        """Declare the glide region down to row ``bottom`` (0-based), or clear it.
-
-        Re-sent at least every second, since switching to the alternate
-        screen (a popup) clears it on the terminal's side.
-        """
-        columns = self.app.output.get_size().columns
-        key = None if bottom is None or bottom < 1 else (bottom, columns)
-        now = monotonic()
-        if key is None:
-            if self._declared is None:
-                return
-            self._declared = None
-            self._reset_native_state()
-            self._panel_declared = False
-            self._panel_glide = smooth_scroll.Glide()
-            self.app.output.write_raw(smooth_scroll.OFF)
-        else:
-            if self._declared is not None and self._declared[0] == key:
-                if now - self._declared[1] < 1.0:
-                    return
-            self._declared = (key, now)
-            self.app.output.write_raw(smooth_scroll.declaration(bottom, columns))
-        self.app.output.flush()
-
-    def release_screen(self) -> None:
-        """Clear the glide regions before a popup or program takes the screen.
-
-        A region hides its bottom row; whatever draws there next must show.
-        The next render declares it again.
-        """
-        if self.gliding and isinstance(self.app, Application):
-            self._declare(None)
-
-    def _editor_pinned(self, *, just_drawn: bool = False) -> bool:
-        """Whether the editor sits at the bottom, so written rows scroll the screen.
-
-        The layout's filler takes any rows left below scrollback; none are
-        left once the drawn height is no more than the layout needs.
-        ``just_drawn``, right after a render, reuses the height that render
-        measured (`_MeasuredSplit`) rather than measuring the layout again.
-        """
-        renderer = self.app.renderer
-        screen = renderer._last_screen
-        if screen is None or renderer._in_alternate_screen or not self.app._is_running:
-            return False
-        size = self.app.output.get_size()
-        root = self.app.layout.container
-        drawn = getattr(root, "drawn", None) if just_drawn else None
-        if drawn is not None and drawn[:2] == (size.columns, size.rows):
-            needed = drawn[2]
-        else:
-            needed = root.preferred_height(size.columns, size.rows).preferred
-        return screen.height <= needed
-
-    def _drawn_height(self) -> int | None:
-        """Rows the layout was last drawn over, from the bottom of the screen."""
-        renderer = self.app.renderer
-        screen = renderer._last_screen
-        if screen is None or renderer._in_alternate_screen or not self.app._is_running:
-            return None
-        return screen.height
-
-    def _scrolled(self, drawn: int | None, written: int) -> int:
-        """How far writing ``written`` rows scrolls the screen, by this frame's end.
-
-        The layout always reaches the bottom row, so scrollback ends where it
-        was drawn from. The rows and the layout's new height scroll whatever
-        does not fit. Not every row written scrolls: one written as the live
-        panel shrinks (a finished command's row leaving it) fills the space
-        the panel gave up, and gliding it would draw it below its place.
-        """
-        if drawn is None or not written:
-            return 0
-        size = self.app.output.get_size()
-        needed = self.app.layout.container.preferred_height(size.columns, size.rows).preferred
-        # Rows written, plus any the live panel grew by in the same frame.
-        scrolled = max(0, min(size.rows, written + min(needed, size.rows) - drawn))
-        return scrolled
-
     def _before_render(self, app) -> None:
-        """Hold the terminal's frame for the repaint and what `_after_render` adds.
+        """Hold the terminal's frame for the repaint, until `_after_render` ends it.
 
         Every repaint hides the cursor, moves it to the rows that changed (the
         spinner, the typing row) and back, then shows it again. Unsynchronized,
         a terminal such as iTerm2 can draw a frame mid-sequence, so the cursor
         visibly blinks and jumps on every spinner tick and typed step.
-
-        Gliding, a region declaration or a glide for a scroll the repaint
-        caused must also land in the same frame as the repaint, or the
-        terminal draws the moved rows unglided for a frame first.
         """
         app.output.write_raw(SYNC_START)
 
     def _after_render(self, app) -> None:
-        """Keep the glide region's bottom on the reserved row, glide panel growth, end the frame.
+        """End the frame `_before_render` began."""
+        app.output.write_raw(SYNC_END)
+        app.output.flush()
 
-        The layout starts with the typing row (0-based row ``top - 1``) and
-        the reserved row under it, the region's hidden bottom row.
-        """
-        try:
-            if self.gliding:
-                self._track_layout(app)
-        finally:
-            app.output.write_raw(SYNC_END)
-            app.output.flush()
-
-    def _reset_native_state(self) -> None:
-        self._native_commit = None
-        self._native_backlog = 0.0
-
-    def _drain_native_backlog(self, now: float) -> float:
-        """pcode's estimate of the batch glide the terminal still has to run at ``now``."""
-        elapsed = max(0.0, now - self._native_at)
-        self._native_backlog = max(0.0, self._native_backlog - elapsed * self._native_rate)
-        self._native_at = now
-        return self._native_backlog
-
-    @staticmethod
-    def _native_runs(chunk: list[QueuedRow]) -> list[tuple[int, int, bool]]:
-        """Group committed rows into contiguous `(offset, count, is_prose)` runs.
-
-        Blank rows join the run they sit in, so the gap between paragraphs
-        does not split a sweep.
-        """
-        runs: list[tuple[int, int, bool]] = []
-        if not chunk:
-            return runs
-        first_vis = next((r for r in chunk if r.visible), None)
-        cur_prose = bool(first_vis.typed) if first_vis is not None else False
-        cur_start = 0
-        for idx, row in enumerate(chunk):
-            if row.visible and bool(row.typed) != cur_prose:
-                if idx > cur_start:
-                    runs.append((cur_start, idx - cur_start, cur_prose))
-                cur_prose = bool(row.typed)
-                cur_start = idx
-        if len(chunk) > cur_start:
-            runs.append((cur_start, len(chunk) - cur_start, cur_prose))
-        return runs
-
-    def _docked_frame(
-        self,
-        docked,
-        written: str,
-        runs: list[tuple[int, int, bool]],
-        *,
-        rebuilt: bool,
-        glide: bool,
-    ) -> str:
-        """SPIKE: ``written``, for pcode's pane with the editor docked, with its glide.
+    def _docked_frame(self, docked, written: str, *, rebuilt: bool) -> str:
+        """SPIKE: ``written``, for pcode's pane with the editor docked.
 
         The pane holds only scrollback, so its cursor sits on the row after
-        the last one written (`Dock.pane_row`) and that row is blank. The
-        rows scroll in a region that stops above the docked card
-        (`Dock.reserve`), so that row is the last above the card, while the
-        glide region is the whole pane, its last row (under the card) the
-        hidden bottom: rows gliding in come up from under the card.
-        The rows, the region, the glide and the reveals go out as one
-        synchronized frame, so no frame shows the rows unglided.
+        the last one written (`Dock.pane_row`) and that row is blank.
         """
         rows = written.count("\n")
-        pane_rows = docked.pane_rows()
+        # Notices a resize first, so the pane's row is asked again (`Dock.raw_pane_rows`).
+        docked.pane_rows()
         # A replay cleared and homed the pane: its scroll region goes again first.
         written = docked.homed() + written if rebuilt else written
-        before = docked.pane_row
         docked.wrote(rows)
-        if rebuilt:
-            self._native_backlog = 0.0
-        if not glide or before is None or rows == 0 or pane_rows < 2:
-            return written
-        now = monotonic()
-        head = SYNC_START + self._docked_declaration(docked, now)
-        bottom = pane_rows - 1
-        scrolled = max(0, before + rows - bottom)
-        end_row = min(bottom, before + rows) - 1
-        reach = smooth_scroll.MAX_BATCH_GLIDE
-        floor = 0
-        tail = ""
-        if scrolled:
-            backlog = min(self._drain_native_backlog(now) + scrolled, float(reach))
-            self._native_backlog = backlog
-            self._native_rate = smooth_scroll.batch_rate(backlog)
-            flags = smooth_scroll.ADVANCE_BATCH | smooth_scroll.ADVANCE_FADE
-            tail += smooth_scroll.advance(scrolled, flags=flags)
-            floor = -reach
-            if not self.typed:
-                # `rows` mode: the glide and fade are the reveal, except for
-                # rows that landed in place before the pane filled.
-                in_place = rows - scrolled
-                runs = [(0, in_place, False)] if in_place > 0 else []
-        base_row = end_row - rows + 1
-        for offset, length, prose in runs:
-            start = base_row + offset
-            end = min(start + length, end_row + 1)
-            if end <= floor:
-                continue
-            start = max(floor, start)
-            count = min(end - start, reach)
-            if count > 0:
-                flags = smooth_scroll.REVEAL_SWEEP if prose else smooth_scroll.REVEAL_CURTAIN
-                tail += smooth_scroll.reveal(start, count, flags=flags)
-        return head + written + tail + SYNC_END
-
-    def _docked_declaration(self, docked, now: float) -> str:
-        """SPIKE: the docked glide region over pcode's whole pane, when it is due."""
-        columns = max(1, self._screen_size().columns)
-        raw = docked.raw_pane_rows()
-        key = (raw, columns)
-        # Re-sent every second, as `_declare` does, in case the terminal dropped it.
-        if (
-            self._docked_declared is not None
-            and self._docked_declared[0] == key
-            and now - self._docked_declared[1] < 1.0
-        ):
-            return ""
-        self._docked_declared = (key, now)
-        return smooth_scroll.declaration(raw - 1, columns)
-
-    def _docked_room(self, rows: int) -> tuple[str, str]:
-        """SPIKE: the glide for ``rows`` the pane scrolls to make room for the
-        docked card growing (`Dock.glide`): the text before and after the scroll.
-
-        A plain advance, like any scroll of a few rows; while a batch glide
-        runs, the terminal adds the rows to it, and so does pcode's estimate.
-        """
-        docked = dock.active()
-        if not self.docked_glide or docked is None or rows <= 0:
-            return "", ""
-        now = monotonic()
-        if self._drain_native_backlog(now) > 0:
-            self._native_backlog += rows
-        return self._docked_declaration(docked, now), smooth_scroll.advance(rows)
-
-    def _native_batch_cap(self) -> int:
-        """Most rows one handoff may write.
-
-        Pinned, every row scrolls into the batch glide, which reaches back
-        `MAX_BATCH_GLIDE` rows. Before the screen fills, rows land in place
-        instead, so no more than the transcript rows that can be seen.
-        """
-        if self.docked_glide:
-            # SPIKE: docked, the pane is full once its cursor reaches the bottom.
-            docked = dock.active()
-            row = docked.pane_row if docked is not None else None
-            pane_rows = docked.pane_rows() if docked is not None else 0
-            if row is None or row >= pane_rows - 1:
-                return smooth_scroll.MAX_BATCH_GLIDE
-            return max(1, min(smooth_scroll.MAX_BATCH_GLIDE, pane_rows - 1 - row))
-        if self._editor_pinned():
-            return smooth_scroll.MAX_BATCH_GLIDE
-        size_rows = max(1, self.app.output.get_size().rows)
-        if self._declared is not None:
-            vis_cap = max(1, self._declared[0][0] - 1)
-        else:
-            vis_cap = max(1, size_rows - 4)
-        return min(smooth_scroll.MAX_BATCH_GLIDE, vis_cap, size_rows)
-
-    def _native_batch(self) -> int:
-        """Queued rows to hand to the terminal now, mixed prose and code alike.
-
-        Waits while the terminal's glide is too far behind to take a useful
-        batch, rather than trickling a row or two at a time.
-        """
-        if not self.rows:
-            return 0
-        backlog = self._drain_native_backlog(monotonic())
-        cap = self._native_batch_cap()
-        room = min(cap, int(smooth_scroll.MAX_BATCH_GLIDE - backlog))
-        if room <= 0:
-            return 0
-        total = len(self.rows)
-        if total > room and room < min(16, max(1, cap // 2)):
-            return 0
-        return min(total, room)
-
-    def _emit_native_commit(self, app) -> None:
-        """Send the batch glide and reveals for the rows just committed.
-
-        The rows end on the transcript's last row (`end_row`). Scrolled rows
-        glide in on the terminal's conveyor; reveals may start above the
-        region (negative rows) as far back as the glide reaches. In `rows`
-        mode, scrolled rows get no reveal beyond a curtain over the rows that
-        filled the space above the editor.
-        """
-        commit, self._native_commit = self._native_commit, None
-        if commit is None or self._declared is None:
-            return
-        written, scrolled, runs = commit
-        end_row = self._declared[0][0] - 2
-        if end_row < 0:
-            return
-        reach = smooth_scroll.MAX_BATCH_GLIDE
-        base_row = end_row - written + 1
-        floor = 0
-        if scrolled > 0:
-            self._end_panel()
-            backlog = min(self._drain_native_backlog(monotonic()) + scrolled, float(reach))
-            self._native_backlog = backlog
-            self._native_rate = smooth_scroll.batch_rate(backlog)
-            flags = smooth_scroll.ADVANCE_BATCH | smooth_scroll.ADVANCE_FADE
-            app.output.write_raw(smooth_scroll.advance(scrolled, flags=flags))
-            floor = -reach
-            if not self.typed:
-                # `rows` mode: the glide and fade are the reveal, except for
-                # rows that filled the space above the editor.
-                in_place = written - scrolled
-                runs = [(0, in_place, False)] if in_place > 0 else []
-        for offset, length, prose in runs:
-            start = base_row + offset
-            end = min(start + length, end_row + 1)
-            if end <= floor:
-                continue
-            start = max(floor, start)
-            count = min(end - start, reach)
-            if count > 0:
-                flags = smooth_scroll.REVEAL_SWEEP if prose else smooth_scroll.REVEAL_CURTAIN
-                app.output.write_raw(smooth_scroll.reveal(start, count, flags=flags))
-
-    def _track_layout(self, app) -> None:
-        top = layout_top_row(app)
-        screen = app.renderer._last_screen
-        pinned = self._editor_pinned(just_drawn=True)
-        if top is not None and screen is not None and pinned:
-            # Pinned, the layout fills the bottom ``screen.height`` rows. Not
-            # `layout_top_row`: after a write that scrolled, it rests on the
-            # handoff's guess, one row off until the cursor report lands, and
-            # a bottom flipping in and out under the typing row jolts it.
-            top = app.output.get_size().rows - screen.height + 1
-        if top is not None and not app._running_in_terminal:
-            self._drop_settled_regions(app)
-            self._declare(top)
-            self._emit_native_commit(app)
-        else:
-            self._native_commit = None
-        self._glide_growth(app, pinned)
-
-    def _glide_growth(self, app, pinned: bool) -> None:
-        """Glide the transcript up when the live panel grows while pinned.
-
-        A pinned layout has no filler rows to grow into, so a command or task
-        row appearing scrolls the transcript up, which the terminal would show
-        as a jump. Only growth from pinned to pinned counts: a layout with
-        filler rows (or a height that only reflects a corrected cursor report)
-        moves nothing on screen.
-        """
-        screen = app.renderer._last_screen
-        handoff, self._handoff_render = self._handoff_render, False
-        if screen is None or app.renderer._in_alternate_screen:
-            self._last_layout = None
-            self._last_spans = {}
-            self._last_keys = {}
-            return
-        last, self._last_layout = self._last_layout, (screen.height, pinned)
-        spans = {
-            id(window): (screen.height - pos.ypos, screen.height - pos.ypos - pos.height + 1)
-            for window, pos in screen.visible_windows_to_write_positions.items()
-            if pos.height > 0
-        }
-        last_spans, self._last_spans = self._last_spans, spans
-        keys = _row_keys(screen)
-        last_keys, self._last_keys = self._last_keys, keys
-        if handoff or last is None or self._declared is None:
-            return
-        grown = screen.height - last[0]
-        if not (pinned and last[1] and grown > 0):
-            # Nothing scrolled: rows may still have moved within the panel.
-            self._glide_moves(app, screen.height, keys, last_keys, grown=grown)
-            return
-        app.output.write_raw(smooth_scroll.advance(grown))
-        self._glide_panel(app, screen.height, grown, spans, last_spans)
-
-    def _glide_moves(
-        self,
-        app,
-        height: int,
-        keys,
-        last_keys,
-        shaded: set[int] | frozenset[int] | None = None,
-        grown: int = 0,
-    ) -> None:
-        """Glide live panel rows that moved up or down since the last render.
-
-        ``shaded`` defaults to the last screen's `_shaded_rows`, worked out only
-        once rows did move: it resolves a style per row, and this runs after
-        nearly every render.
-
-        A row leaving the panel drops the rows above it into its place, and
-        one arriving while the screen has room lifts them. Rows are matched by
-        text (`_row_keys`), counted up from the bottom, which the layout always
-        reaches. The rows that moved by the most common distance glide by it,
-        unless something between them changed or stayed: then it is not one
-        block moving, and the rows land at once as before.
-        """
-        move = _block_move(keys, last_keys)
-        if move is None:
-            if grown:
-                self._end_panel()
-            return
-        distance, low, high = move
-        if shaded is None:
-            shaded = _shaded_rows(app.renderer._last_screen, getattr(app, "_merged_style", None))
-        rows = app.output.get_size().rows
-        top, bottom = rows - high, rows - low  # 0-based screen rows, where they are now
-        floor = rows - height + 2
-        if distance > 0:
-            bottom += distance  # what lifted them: rows that rise in below
-            # Pull unkeyed shaded rows (blank top border, top gap) into an
-            # upward glide so the uncovered top edge opens above the box.
-            while (
-                top > floor
-                and (rows - top) in shaded
-                and (rows - (top - 1)) in shaded
-                and (rows - (top - 1)) not in keys
-            ):
-                top -= 1
-        else:
-            top += distance  # the rows they left, now empty
-        # Never over the typing and hidden rows: what starts there comes in
-        # from the region's top edge instead.
-        top = max(top, floor)
-        if bottom >= rows or bottom < top:
-            if grown:
-                self._end_panel()
-            return
-        # Ghostty fills the edge a glide uncovers (top when rising, bottom when
-        # dropping) with the terminal's default background. If that edge lies
-        # inside a shaded box, gliding paints a scrollback-colored stripe across
-        # the box and splits it in two; snap instead.
-        if (distance > 0 and (rows - top) in shaded and (rows - (top - 1)) in shaded) or (
-            distance < 0 and (rows - bottom) in shaded and (rows - (bottom + 1)) in shaded
-        ):
-            self._end_panel()
-            return
-        self._glide_panel_region(app, top, bottom, distance)
-
-    def _glide_panel(self, app, height: int, grown: int, spans, last_spans) -> None:
-        """Glide the live panel's rows above the ones just added, and those rows in.
-
-        Everything above the new rows moved up ``grown``; everything below
-        them (the status line, the editor) stayed. The new rows end at the
-        lowest window that is new or whose top rose by ``grown``. The panel
-        region runs from under the transcript region's hidden row to there.
-        """
-        risen = [
-            bottom
-            for window, (top, bottom) in spans.items()
-            if window not in last_spans or last_spans[window][0] + grown == top
-        ]
-        if not risen:
-            return
-        rows = app.output.get_size().rows
-        last_row = rows - min(risen)
-        first_row = rows - height + 2  # below the typing row and the hidden row
-        if last_row < first_row:
-            return
-        self._glide_panel_region(app, first_row, last_row, grown)
+        return written
 
     async def run(self) -> None:
         if not isinstance(self.app, Application):
@@ -3347,7 +2724,6 @@ class TerminalOutput:
         finally:
             self.app.before_render -= self._before_render
             self.app.after_render -= self._after_render
-            self._declare(None)
 
     def _screen_size(self):
         """The transcript's terminal: the editor's, unless the editor is docked (SPIKE)."""
@@ -3383,7 +2759,7 @@ class TerminalOutput:
                 if current != size:
                     size, resized_at = current, monotonic()
                 elif resized_at is not None and monotonic() - resized_at >= 0.25:
-                    self.regenerate(self.resize_replay, same_content=True)
+                    self.regenerate(self.resize_replay)
                     resized_at = None
             await asyncio.sleep(1 / 30)
             await self.flush()
@@ -3453,9 +2829,9 @@ class _MeasuredSplit(HSplit):
     """The layout root, remembering the height it was measured at for its last frame.
 
     The renderer measures the root and then draws it. Code that runs right
-    after a render (`TerminalOutput._track_layout`, on every frame while
-    gliding) reads that measurement from `drawn` instead of walking the whole
-    layout again, uncached once the redraw is over.
+    after a render (the dock's row report) reads that measurement from
+    `drawn` instead of walking the whole layout again, uncached once the
+    redraw is over.
     """
 
     _measured: tuple[int, int, int] | None = None
@@ -3487,96 +2863,6 @@ def _preview_body(diff: bool, body: str, width: int, theme: str):
             Console(width=width), width, overflow="fold", no_wrap=False
         )
     ]
-
-
-# A row's leading mark: one or two symbol characters before a space, such as
-# `√` (a math symbol, not stripped as `So`) or an ASCII spinner's frame.
-_LEADING_MARK = re.compile(r"^[^\w\s$]{1,2}\s+")
-
-
-def _row_keys(screen) -> dict[int, str]:
-    """The live layout's rows under the typing and hidden rows, by their text.
-
-    Keyed by row counted up from the bottom (the last row is 1), the edge the
-    layout always reaches. Symbols are left out, and so is a leading mark,
-    so a spinner's frame or a call's mark turning `√` does not make a row
-    look like a different one. Blank rows are left out.
-    """
-    keys = {}
-    for y in range(2, screen.height):
-        cells = screen.data_buffer.get(y)
-        if not cells:
-            continue
-        text = "".join(
-            cell.char
-            for _, cell in sorted(cells.items())
-            if unicodedata.category(cell.char[:1] or " ") not in ("So", "Co")
-        ).strip()
-        text = _LEADING_MARK.sub("", text)
-        if text:
-            keys[screen.height - y] = text
-    return keys
-
-
-def _shaded_rows(screen, style) -> set[int]:
-    """Live layout rows (counted up from the bottom) painted with a surface shade.
-
-    Matches `_row_keys`'s coordinate system (`screen.height - y`). Rows on the
-    terminal's default background (or `bottom-toolbar`, which sets `bg:default`)
-    are omitted.
-    """
-    if style is None:
-        return set()
-    shaded = set()
-    for y in range(2, screen.height):
-        cells = screen.data_buffer.get(y)
-        if not cells:
-            continue
-        cell = cells.get(0)
-        if cell is None or not cell.style:
-            continue
-        bg = style.get_attrs_for_style_str(cell.style).bgcolor
-        if bg and bg != "default":
-            shaded.add(screen.height - y)
-    return shaded
-
-
-def _block_move(keys: dict[int, str], last_keys: dict[int, str]) -> tuple[int, int, int] | None:
-    """Rows that moved together since `last_keys`: (distance up, lowest, highest).
-
-    Rows count up from the bottom; a negative distance moved them down. The
-    distance is the one most moved rows agree on, and every row between the
-    lowest and highest of them must have moved by it, so a block that only
-    partly moved, or a row in it that changed, does not glide. At most
-    `smooth_scroll.MAX_GLIDE` rows: the terminal jumps the rest anyway.
-    Only rows whose text is unique in both frames vote on the distance; a
-    repeated row (the same command twice) counts as moved if it fits it.
-    """
-    where: dict[str, list[int]] = {}
-    for row, key in last_keys.items():
-        where.setdefault(key, []).append(row)
-    counts = Counter(keys.values())
-    candidates = {
-        row: {row - old for old in where.get(key, ())}
-        for row, key in keys.items()
-        if last_keys.get(row) != key
-    }
-    votes = Counter(
-        d
-        for row, distances in candidates.items()
-        if counts[keys[row]] == 1 and len(where.get(keys[row], ())) == 1
-        for d in distances
-    )
-    if not votes:
-        return None
-    distance = votes.most_common(1)[0][0]
-    moved = [row for row, distances in candidates.items() if distance in distances]
-    low, high = min(moved), max(moved)
-    if abs(distance) > smooth_scroll.MAX_GLIDE or len(moved) != sum(
-        low <= row <= high for row in keys
-    ):
-        return None
-    return distance, low, high
 
 
 def _spinner_rows(fragments, height) -> VSplit:
@@ -3644,7 +2930,7 @@ class PromptLayout:
         self.thought_max_rows = parse_height(load_preferences().get("thinking_max_lines")) or float(
             THOUGHT_ROWS
         )
-        # The terminal's own completion list, where it draws one (Ghostty Smooth).
+        # The terminal's own completion list, where it draws one (Pcode.app).
         self.native = self._native_completions()
         self.native_style: tuple[object, dict[str, str]] | None = None
         # The completions the terminal's list last showed.
@@ -4139,11 +3425,9 @@ class PromptLayout:
         the layout calculation.
         """
         transcript = self.transcript
-        if transcript is None or self.gliding() or dock.active() is not None:
-            # Gliding, the reserved row below the typing row is the gap. One
-            # that came and went with each line would resize the layout
-            # under the glide region and jolt it. Docked, the card is already
-            # separate from scrollback on its own surface.
+        if transcript is None or dock.active() is not None:
+            # Docked, the card is already separate from scrollback on its own
+            # surface.
             return False
         if not transcript.ends_blank:
             return True
@@ -4164,8 +3448,7 @@ class PromptLayout:
         # Attached (or native Swift transcript), the thought never sits above the box.
         unboxed = not self.activity.attach_activity and not native_transcript_active()
         return (
-            # Gliding, the typing row and the reserved row are always there.
-            (2 if self.gliding() else bool(self.typing_row()))
+            bool(self.typing_row())
             + (len(self.thought_rows()) if unboxed else 0)
             + len(self.tool_rows())
             + len(self.group_rows())
@@ -4549,13 +3832,6 @@ class PromptLayout:
             ),
         )
 
-    def glide_reserve(self) -> ConditionalContainer:
-        """Gliding, a blank row under the typing row: the region's hidden bottom row."""
-        return ConditionalContainer(
-            Window(height=1, dont_extend_height=True),
-            filter=Condition(self.gliding),
-        )
-
     def typing(self) -> ConditionalContainer:
         # Flush left like the scrollback row it becomes, and placed above the
         # layout's justifying filler so it sits directly beneath scrollback rather
@@ -4567,14 +3843,8 @@ class PromptLayout:
                 wrap_lines=False,
                 dont_extend_height=True,
             ),
-            # Gliding, the row is always reserved, so the layout's height
-            # never changes under the region.
-            filter=Condition(lambda: bool(self.typing_row()) or self.gliding()),
+            filter=Condition(lambda: bool(self.typing_row())),
         )
-
-    def gliding(self) -> bool:
-        output = self.transcript.output if self.transcript is not None else None
-        return output is not None and output.gliding
 
     def session_name(self) -> str:
         """The session's /rename name or model-given title, on one line; else empty.
@@ -5029,7 +4299,7 @@ class PromptLayout:
         ]
         docked = dock.active() is not None
         if self.transcript is not None and not docked:
-            children[:0] = [self.typing(), self.glide_reserve(), Window()]
+            children[:0] = [self.typing(), Window()]
         if self.session.bottom_toolbar is not None:
             children.append(
                 ConditionalContainer(
@@ -5519,8 +4789,11 @@ def create_prompt(
         app._on_resize = repaint_docked
     elif transcript is None or not transcript.replays_on_resize:
         install_reflow_renderer(session.app)
-    elif smooth_scroll.worth_asking():
-        install_nowrap_editor(session.app)
+    else:
+        from pcode.drawer import maybe_ghostty
+
+        if maybe_ghostty():  # Ghostty, which reflows before SIGWINCH.
+            install_nowrap_editor(session.app)
 
     return session
 
@@ -5564,12 +4837,12 @@ class Transcript:
         detected_theme: str | None = None,
         probe_width: bool = False,
         probe_cursor: bool = False,
-        probe_glide: bool = False,
+        probe_capabilities: bool = False,
     ) -> None:
         # `probe_width`: also measure the terminal's ambiguous-width glyphs
         # (`pcode.theme`), for the editor's terminal only: its late replies
-        # need the editor's input to take them out. `probe_glide`, the same
-        # for whether it glides (the ``smooth_scroll`` setting).
+        # need the editor's input to take them out. `probe_capabilities`, the
+        # same for the drawer, popups and Kitty graphics.
         preferences = load_preferences() if preferences is None else preferences
         self.error_scrollback_lines = int(preferences.get("error_scrollback_lines", "20"))
         self.tool_error_scrollback = preferences.get("tool_error_scrollback", "off") == "on"
@@ -5587,18 +4860,13 @@ class Transcript:
         self.activity = activity
         self.console = console
         self.theme = theme
-        # Experimental, and only for Ghostty Smooth, which the probe asks after.
-        self.smooth_scroll = preferences.get("smooth_scroll", SETTINGS["smooth_scroll"].default)
         self.detected_theme = (
             detect_theme(
                 probe_width=probe_width,
                 probe_cursor=probe_cursor,
-                # Reader mode marks need the answer too, glide or not; the
-                # drawer query already makes this Ghostty-only round trip.
-                probe_glide=probe_glide,
                 # Asked whatever `popup_view` says, so turning it on needs no restart.
-                probe_drawer=probe_glide,
-                probe_kitty=probe_glide
+                probe_drawer=probe_capabilities,
+                probe_kitty=probe_capabilities
                 and preferences.get("smooth_spinner", SETTINGS["smooth_spinner"].default) == "auto",
             )
             if detected_theme is None
@@ -5612,7 +4880,6 @@ class Transcript:
         self.paced_scrollback = preferences.get(
             "paced_scrollback", SETTINGS["paced_scrollback"].default
         )
-        self.reader_park = preferences.get("reader_park", SETTINGS["reader_park"].default)
         self.log = TranscriptLog(
             max_chars=int(
                 preferences.get("transcript_max_chars", SETTINGS["transcript_max_chars"].default)
@@ -5651,27 +4918,16 @@ class Transcript:
                 and self.console.is_terminal
                 and isinstance(output.app, Application)
             )
-            output.gliding = output.paced and self.smooth_scroll == "auto" and glide_supported()
-            output.typed = output.paced and self.paced_scrollback == "typed"
-            if (docked := dock.active()) is not None:
-                # SPIKE: the glide moves to pcode's own pane (`docked_glide`);
-                # without it, typing would draw into the live panel, on the dock.
-                output.docked_glide = output.gliding
-                output.gliding = False
-                docked.glide = output._docked_room
-                if not output.docked_glide:
-                    output.typed = False
-            output.marks = self.console.is_terminal and marks_supported()
-            output.park = output.marks and self.reader_park == "on"
+            # SPIKE: docked, typing would draw into the live panel, on the dock.
+            docked = dock.active()
+            output.typed = output.paced and self.paced_scrollback == "typed" and docked is None
             if self.replays_on_resize:
                 output.resize_replay = self.replay
             if docked is not None and docked.owns_tty:
-                # Editor-only: the transcript is shown elsewhere; nothing to pace or glide.
+                # Editor-only: the transcript is shown elsewhere; nothing to pace.
                 output.discard = True
-                output.paced = output.gliding = output.docked_glide = output.typed = False
-                output.marks = output.park = False
+                output.paced = output.typed = False
                 output.resize_replay = None
-                docked.glide = None
 
     @recorded
     def print(self, *objects, end="\n", tool_line: bool = False) -> None:

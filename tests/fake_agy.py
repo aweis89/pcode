@@ -355,8 +355,8 @@ def prompt(request):
                     "toolCallId": "review-edit-1",
                     "name": "edit_file",
                     "kind": "edit",
-                    "title": "File tests/test_smooth_scroll.py",
-                    "rawInput": {"Path": "tests/test_smooth_scroll.py"},
+                    "title": "File tests/test_example.py",
+                    "rawInput": {"Path": "tests/test_example.py"},
                 }
                 update(
                     session, {"sessionUpdate": "tool_call", "status": "in_progress", **edit_call}
@@ -368,7 +368,7 @@ def prompt(request):
                         "toolCallId": "review-edit-1",
                         "status": "completed",
                         "content": [
-                            {"type": "diff", "path": "tests/test_smooth_scroll.py", "newText": "ok"}
+                            {"type": "diff", "path": "tests/test_example.py", "newText": "ok"}
                         ],
                     },
                 )

@@ -502,15 +502,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
     /// Horizontal reading column. Rows are `proseWidth` wide; code, tables and diffs grow
     /// to fit their content up to `wideWidth`. All start at `originX`, so a wider row's
-    /// extra width goes to the right.
+    /// extra width goes to the right, until it would pass `maxX` (`minX(forWidth:)`).
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat
         let wideWidth: CGFloat
+        /// Right edge rows stay inside: the window less `horizontalPadding`.
+        let maxX: CGFloat
 
         /// Width for a row whose content asks for `natural` points.
         func width(fitting natural: CGFloat) -> CGFloat {
             min(wideWidth, max(proseWidth, natural))
+        }
+
+        /// Left edge of a row `width` wide: the column's, unless that would run the row
+        /// past `maxX`, in which case it slides left just enough to fit.
+        func minX(forWidth width: CGFloat) -> CGFloat {
+            max(PCodeTranscriptDocumentView.horizontalPadding, min(originX, maxX - width))
         }
     }
 
@@ -539,15 +547,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         return columnMetrics(forAvailableWidth: availableWidth, proseMeasure: measures.prose, wideMeasure: measures.wide)
     }
 
-    /// The wide column is centered, so code cards sit square under the composer, and prose
-    /// takes its left part: centering prose instead pushes every wide row off to the right.
-    /// Both clamp to the window and never start before `horizontalPadding`.
+    /// The prose column is centered, so replies and tool cards sit square under the
+    /// composer; wider rows share its left edge and grow right (see `Column.minX`). Both
+    /// clamp to the window and never start before `horizontalPadding`.
     static func columnMetrics(forAvailableWidth availableWidth: CGFloat, proseMeasure: CGFloat, wideMeasure: CGFloat) -> Column {
         let usable = max(1, availableWidth - horizontalPadding * 2)
         let prose = min(usable, proseMeasure)
         let wide = min(usable, max(prose, wideMeasure))
-        let originX = max(horizontalPadding, floor((availableWidth - wide) * 0.5))
-        return Column(originX: originX, proseWidth: prose, wideWidth: wide)
+        let originX = max(horizontalPadding, floor((availableWidth - prose) * 0.5))
+        return Column(originX: originX, proseWidth: prose, wideWidth: wide, maxX: horizontalPadding + usable)
     }
 
     func columnMetrics(forAvailableWidth availableWidth: CGFloat) -> Column {
@@ -568,10 +576,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     ) -> (x: CGFloat, width: CGFloat) {
         if isFullBleedBand(item) { return (0, availableWidth) }
         let indent = item.leadingIndent(typography: typography)
-        let width = item.usesWideMeasure
-            ? column.width(fitting: naturalWidth(for: item) + indent)
-            : column.proseWidth
-        return (column.originX + indent, max(1, width - indent))
+        guard item.usesWideMeasure else {
+            return (column.originX + indent, max(1, column.proseWidth - indent))
+        }
+        let width = column.width(fitting: naturalWidth(for: item) + indent)
+        if indent > 0 {
+            // Nested rows (lists, quotes, sub-agents) keep the column's edge, so their
+            // indent and quote bars line up with the prose around them; they scroll instead.
+            return (column.originX + indent, max(1, min(width, column.maxX - column.originX) - indent))
+        }
+        return (column.minX(forWidth: width), width)
     }
 
     /// Width a code, table or diff row needs to show its content without scrolling

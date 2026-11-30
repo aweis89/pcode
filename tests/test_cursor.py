@@ -44,7 +44,7 @@ def test_handoff_suppresses_reset_cursor_until_editor_is_restored(fail):
     assert terminal.shows == 1
 
 
-def test_every_editor_repaint_is_synchronized_without_the_glide():
+def test_every_editor_repaint_is_synchronized():
     """iTerm2 drew repaints mid-way (cursor hidden, moved to the spinner) otherwise."""
     import asyncio
 
@@ -66,7 +66,6 @@ def test_every_editor_repaint_is_synchronized_without_the_glide():
             terminal = Raw()
             app = Application(input=pipe, output=terminal)
             output = TerminalOutput(Console(force_terminal=True, width=80), app)
-            assert not output.gliding
             task = asyncio.ensure_future(output.run())
             await asyncio.sleep(0)
             app.before_render.fire()

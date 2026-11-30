@@ -1,0 +1,215 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Mon, 30 Nov 2026 15:04:19 -0700
+Subject: [PATCH 1/5] pcode: hand pcode; APCs to the apprt as a pcode_event
+ action
+
+The macOS app's pcode features (drawer, popups, pick lists, toasts) are
+driven by `ESC _ pcode;... ESC \`. The termio stream answers the
+capability queries (pcode;? and pcode;popup?) itself and forwards every
+other payload, prefix stripped, to the apprt as one opaque string, so new
+commands need no Zig changes. Unknown APCs may now carry up to 4 KiB, since
+pcode's base64 payloads (hint lists, popup titles) outgrew 128 bytes.
+
+Only the embedded apprt claims the drawer; GTK logs the action as
+unimplemented.
+---
+ include/ghostty.h                   |  7 ++++++
+ src/Surface.zig                     | 16 +++++++++++++
+ src/apprt/action.zig                | 26 ++++++++++++++++++++
+ src/apprt/gtk/class/application.zig |  1 +
+ src/apprt/surface.zig               |  3 +++
+ src/termio/stream_handler.zig       | 37 +++++++++++++++++++++++++++--
+ 6 files changed, 88 insertions(+), 2 deletions(-)
+
+diff --git a/include/ghostty.h b/include/ghostty.h
+index 439195c75..471eb78d9 100644
+--- a/include/ghostty.h
++++ b/include/ghostty.h
+@@ -743,6 +743,11 @@ typedef struct {
+   const char* pwd;
+ } ghostty_action_pwd_s;
+ 
++// apprt.action.PcodeEvent.C
++typedef struct {
++  const char* payload;
++} ghostty_action_pcode_event_s;
++
+ // apprt.action.OpenConfig
+ typedef enum {
+   // Open the config in the OS default editor.
+@@ -1041,6 +1046,7 @@ typedef enum {
+   GHOSTTY_ACTION_MOVE_TAB_TO_NEW_WINDOW,
+   GHOSTTY_ACTION_RESIZE_WINDOW,
+   GHOSTTY_ACTION_SET_WINDOW_THEME,
++  GHOSTTY_ACTION_PCODE_EVENT,
+ } ghostty_action_tag_e;
+ 
+ typedef union {
+@@ -1086,6 +1092,7 @@ typedef union {
+   ghostty_action_readonly_e readonly;
+   ghostty_action_open_config_e open_config;
+   ghostty_action_window_theme_e set_window_theme;
++  ghostty_action_pcode_event_s pcode_event;
+ } ghostty_action_u;
+ 
+ typedef struct {
+diff --git a/src/Surface.zig b/src/Surface.zig
+index 7f7b1df88..ab570d9f8 100644
+--- a/src/Surface.zig
++++ b/src/Surface.zig
+@@ -1136,6 +1136,22 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
+             );
+         },
+ 
++        .pcode_event => |w| {
++            defer w.deinit();
++
++            var stack_buf: [256]u8 = undefined;
++            var stack: std.heap.BufferFirstAllocator = .init(&stack_buf, self.alloc);
++            const alloc = stack.allocator();
++            const str = try alloc.dupeSentinel(u8, w.slice(), 0);
++            defer alloc.free(str);
++
++            _ = try self.rt_app.performAction(
++                .{ .surface = self },
++                .pcode_event,
++                .{ .payload = str },
++            );
++        },
++
+         .close => self.close(),
+ 
+         .child_exited => |v| self.childExited(v),
+diff --git a/src/apprt/action.zig b/src/apprt/action.zig
+index 0cacc0492..127a310a1 100644
+--- a/src/apprt/action.zig
++++ b/src/apprt/action.zig
+@@ -367,6 +367,9 @@ pub const Action = union(Key) {
+     /// Set the application window theme for this session.
+     set_window_theme: WindowTheme,
+ 
++    /// A pcode drawer command for the target surface (Pcode.app).
++    pcode_event: PcodeEvent,
++
+     /// Sync with: ghostty_action_tag_e
+     pub const Key = enum(c_int) {
+         quit,
+@@ -440,6 +443,7 @@ pub const Action = union(Key) {
+         move_tab_to_new_window,
+         resize_window,
+         set_window_theme,
++        pcode_event,
+ 
+         test "ghostty.h Action.Key" {
+             try lib.checkGhosttyHEnum(Key, "GHOSTTY_ACTION_");
+@@ -789,6 +793,28 @@ pub const SetTitle = struct {
+     }
+ };
+ 
++pub const PcodeEvent = struct {
++    payload: [:0]const u8,
++
++    // Sync with: ghostty_action_pcode_event_s
++    pub const C = extern struct {
++        payload: [*:0]const u8,
++    };
++
++    pub fn cval(self: PcodeEvent) C {
++        return .{ .payload = self.payload.ptr };
++    }
++
++    pub fn format(
++        value: @This(),
++        comptime _: []const u8,
++        _: std.fmt.Options,
++        writer: *std.Io.Writer,
++    ) !void {
++        try writer.print("{s}{{ {s} }}", .{ @typeName(@This()), value.payload });
++    }
++};
++
+ pub const Pwd = struct {
+     pwd: [:0]const u8,
+ 
+diff --git a/src/apprt/gtk/class/application.zig b/src/apprt/gtk/class/application.zig
+index 18786bad1..79706d533 100644
+--- a/src/apprt/gtk/class/application.zig
++++ b/src/apprt/gtk/class/application.zig
+@@ -823,6 +823,7 @@ pub const Application = extern struct {
+             .check_for_updates,
+             .undo,
+             .redo,
++            .pcode_event,
+             => {
+                 log.warn("unimplemented action={}", .{action});
+                 return false;
+diff --git a/src/apprt/surface.zig b/src/apprt/surface.zig
+index 3b1a04d8a..5bcd54f51 100644
+--- a/src/apprt/surface.zig
++++ b/src/apprt/surface.zig
+@@ -134,6 +134,9 @@ pub const Message = union(enum) {
+     /// The terminal has reported a change in the working directory.
+     pwd_change: WriteReq,
+ 
++    /// A pcode drawer command (`ESC _ pcode;... ESC \`), without the prefix.
++    pcode_event: WriteReq,
++
+     /// The terminal encountered a bell character.
+     ring_bell,
+ 
+diff --git a/src/termio/stream_handler.zig b/src/termio/stream_handler.zig
+index 6aa36c49b..44fd521a0 100644
+--- a/src/termio/stream_handler.zig
++++ b/src/termio/stream_handler.zig
+@@ -66,7 +66,11 @@ pub const StreamHandler = struct {
+     /// CSI or OSC, but it is a private escape sequence that is used
+     /// to send commands to the terminal emulator. This is used by
+     /// the kitty graphics protocol.
+-    apc: terminal.apc.Handler = .{},
++    ///
++    /// Unknown APCs longer than this are dropped whole. pcode's carry base64
++    /// payloads: a popup title (up to 200 characters), a toast, or a key hint
++    /// list (`pcode;hints;…`, about 1 KiB), so 128 bytes silently lost them.
++    apc: terminal.apc.Handler = .{ .unknown_max_bytes = 4096 },
+ 
+     /// The DCS handler maintains DCS state. DCS is like CSI or OSC,
+     /// but requires more stateful parsing. This is used by functionality
+@@ -519,7 +523,36 @@ pub const StreamHandler = struct {
+ 
+         // log.warn("APC command: {}", .{result});
+         switch (result) {
+-            .unknown => return,
++            .unknown => |*unknown| {
++                if (unknown.truncated) return;
++                // pcode drawer commands: answered here or handed to the apprt
++                // as one opaque string, so new commands need no Zig changes.
++                const pcode_prefix = "pcode;";
++                // Only the embedded apprt (the macOS app) has a drawer; GTK
++                // must not claim one, so pcode keeps drawing threads itself.
++                const has_drawer = comptime build_config.app_runtime == .none;
++                if (!has_drawer or !std.mem.startsWith(u8, unknown.content, pcode_prefix)) return;
++                const payload = unknown.content[pcode_prefix.len..];
++                if (std.mem.eql(u8, payload, "?")) {
++                    self.messageWriter(.{ .write_stable = "\x1b_pcode;ok;1\x1b\\" });
++                    return;
++                }
++                // Overlay popups have their own version, so pcode can
++                // tell a drawer-only build from one with popups: 1 has
++                // terminal popups, 2 native pick lists too, 3 a native
++                // completion list for the editor as well, 4 native key
++                // hint footers below popups and the drawer, 5 toasts for
++                // pcode's brief confirmations (`PCodeToast`).
++                if (std.mem.eql(u8, payload, "popup?")) {
++                    self.messageWriter(.{ .write_stable = "\x1b_pcode;popup;5\x1b\\" });
++                    return;
++                }
++                if (apprt.surface.Message.WriteReq.init(self.alloc, payload)) |req| {
++                    self.surfaceMessageWriter(.{ .pcode_event = req });
++                } else |err| {
++                    log.warn("error sending pcode event err={}", .{err});
++                }
++            },
+             .kitty => |*kitty_cmd| {
+                 if (self.terminal.kittyGraphics(global.io(), self.alloc, kitty_cmd)) |resp| {
+                     var buf: [1024]u8 = undefined;

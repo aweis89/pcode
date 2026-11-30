@@ -12,7 +12,7 @@ A shortcut's entry shows how it is pressed under the user's `key_prefix`
 Where the hints are drawn depends on the popup:
 
 - `HintBar`, the last row of a prompt_toolkit popup, draws them as keycaps.
-  On a Ghostty Smooth overlay that draws hint footers (popup protocol 4) it
+  On a Pcode.app overlay that draws hint footers (popup protocol 4) it
   draws nothing and hands them to the terminal (`popup_surface.set_hints`),
   which draws them natively below the popup's terminal.
 - A native pick list gets them in its payload (`pick_ui.payload`).
@@ -127,7 +127,7 @@ POPUPS: dict[str, tuple[Entry, ...]] = {
         esc("Back"),
         shortcut("q", "Close", role=Role.LEAVE),
     ),
-    # /btw in Ghostty Smooth's drawer, answered from pcode's editor (`btw_tail`).
+    # /btw in Pcode.app's drawer, answered from pcode's editor (`btw_tail`).
     "btw_drawer": (
         enter("Reply in editor", when="!docked"),
         shortcut("\\", "Next thread", when="others"),
@@ -283,7 +283,7 @@ def terminal_keycap(key: str) -> str:
 MAX_HINTS = 12
 KEY_MAX = 16
 LABEL_MAX = 40
-# Ghostty Smooth drops a longer APC whole (`unknown_max_bytes`, 4096).
+# Pcode.app drops a longer APC whole (`unknown_max_bytes`, 4096).
 APC_MAX = 4000
 
 

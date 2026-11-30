@@ -1,6 +1,6 @@
 """The editor's completion menu, drawn natively by the terminal (popup protocol 3).
 
-In Ghostty Smooth the `/` and `@` menus need not be drawn in the terminal
+In Pcode.app the `/` and `@` menus need not be drawn in the terminal
 grid, where a tall one scrolls the conversation away (`replay_after_menu`).
 The terminal draws them as a floating list over its pane instead. The list is
 display only: it never takes the keyboard, so typing, arrows, Tab, Enter and

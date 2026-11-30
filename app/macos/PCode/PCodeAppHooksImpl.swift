@@ -1,10 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// pcode's side of the fork's `PCodeAppHooks`: every upstream file reaches
-/// pcode's code through here. The fork finds this class by its Objective-C
-/// name, so the fork builds without it and pcode's code can live elsewhere.
-@objc(PCodeAppHooksImpl)
+/// pcode's side of `PCodeAppHooks`: every patched upstream file reaches
+/// pcode's code through here.
 final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     // MARK: App
 
@@ -141,7 +139,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     }
 
     // No-op since panes run on one surface (no dock handoff); removing the
-    // hook from the fork's seam is pending, `dev/native-app-plan.md` step 7.
+    // hook from PCodeHooks is pending, `dev/native-app-plan.md` step 7.
     func clicksThroughOnFocus(_ view: Ghostty.SurfaceView) -> Bool {
         false
     }

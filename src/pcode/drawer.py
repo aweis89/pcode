@@ -1,8 +1,8 @@
 """Experimental: /btw threads in a drawer beside the terminal (`popup_view auto`).
 
-Ghostty Smooth (the pcode fork of Ghostty) can lay a second terminal over the
-right of a pane. pcode asks for it with one short APC, which names what to
-show and never carries it:
+Pcode.app (the macOS app, built from upstream Ghostty plus pcode's patches)
+can lay a second terminal over the right of a pane. pcode asks for it with
+one short APC, which names what to show and never carries it:
 
     ESC _ pcode;?  ESC \\                    probe; the terminal answers `pcode;ok;1`
     ESC _ pcode;btw;<host>;<thread> ESC \\   show this host's /btw thread
@@ -67,6 +67,19 @@ _ID = re.compile(r"[0-9a-f]{8}")
 _THREAD = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
+def maybe_ghostty(env=os.environ) -> bool:
+    """Whether the terminal may be Ghostty, so the drawer and popup queries are worth sending.
+
+    Only Ghostty is asked: an unknown terminal might echo a query, and a
+    reply that arrives after the startup probe gives up would otherwise be
+    typed into the editor. tmux does not relay the sequences.
+    """
+    if env.get("TMUX"):
+        return False
+    # Not GHOSTTY_RESOURCES_DIR: terminals started from a Ghostty shell inherit it.
+    return env.get("TERM") == "xterm-ghostty" or env.get("TERM_PROGRAM") == "ghostty"
+
+
 def valid_host(host: str) -> bool:
     return _ID.fullmatch(host) is not None
 
@@ -120,7 +133,7 @@ def host_marker(identity: str | None) -> str:
 
 
 class PaneSession:
-    """Keep Ghostty Smooth told of the session on screen (a `Reconciler` item).
+    """Keep Pcode.app told of the session on screen (a `Reconciler` item).
 
     `source` is read each tick, so /attach, /resume and /new need no hook.
     On close the marker is cleared: a pane whose pcode quit reopens a shell.
@@ -151,7 +164,7 @@ class PaneSession:
 
 
 class PaneHost(PaneSession):
-    """Keep Ghostty Smooth told of the session host this pane is attached to."""
+    """Keep Pcode.app told of the session host this pane is attached to."""
 
     marker = staticmethod(host_marker)
 

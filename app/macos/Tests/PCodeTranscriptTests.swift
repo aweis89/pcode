@@ -2353,17 +2353,25 @@ struct PCodeTranscriptTests {
         typealias Doc = PCodeTranscriptDocumentView
         let pad = Doc.horizontalPadding
 
-        // Roomy window: the wide column is centered; prose shares its left edge.
+        // Roomy window: prose is centered; wider rows share its left edge and grow right.
         let roomy = Doc.columnMetrics(forAvailableWidth: 1600, proseMeasure: 540, wideMeasure: 800)
         #expect(roomy.proseWidth == 540)
         #expect(roomy.wideWidth == 800)
-        #expect(roomy.originX == 400)
+        #expect(roomy.originX == 530)
+        #expect(roomy.maxX == 1600 - pad)
+        #expect(roomy.minX(forWidth: 540) == 530)
+        #expect(roomy.minX(forWidth: 800) == 530)
 
-        // Medium window: still centered, and wide rows stay inside the padding.
+        // Medium window: prose stays centered; a row that would pass the right padding
+        // slides left just enough, and no further than the left padding.
         let medium = Doc.columnMetrics(forAvailableWidth: 1000, proseMeasure: 540, wideMeasure: 800)
         #expect(medium.wideWidth == 800)
-        #expect(medium.originX == 100)
-        #expect(medium.originX + medium.wideWidth <= 1000 - pad)
+        #expect(medium.originX == 230)
+        #expect(medium.minX(forWidth: 540) == 230)
+        #expect(medium.minX(forWidth: 700) == 230)
+        #expect(medium.minX(forWidth: 760) == 1000 - pad - 760)
+        #expect(medium.minX(forWidth: 800) == 1000 - pad - 800)
+        #expect(medium.minX(forWidth: 800) >= pad)
 
         // Window narrower than the prose measure: both clamp to the usable width.
         let narrow = Doc.columnMetrics(forAvailableWidth: 500, proseMeasure: 540, wideMeasure: 800)
@@ -2498,6 +2506,30 @@ struct PCodeTranscriptTests {
         #expect(doc.rowSpan(at: 5).width == column.proseWidth)
         #expect(doc.rowSpan(at: 6).width == column.proseWidth)
         #expect(Set((0..<7).map { doc.rowSpan(at: $0).x }).count == 1)
+        #expect(doc.rowSpan(at: 0).x == floor((doc.bounds.width - column.proseWidth) * 0.5))
+
+        // Medium window: prose stays centered; a full-width code row slides left to fit,
+        // while a nested one keeps the column's edge and is capped at the right padding.
+        doc.setItems([
+            code("prose-width", "let x = 1"),
+            code("long", long),
+            PCodeTranscriptItem(id: "nested", payload: .codeBlock(language: nil, code: long, fullCopyCode: long, showHeader: false, groupID: nil), spacingAfter: 10, depth: 1),
+        ], pinToBottom: true)
+        // Usable width between `wideWidth` (so it isn't clamped) and `2 * wide - prose`
+        // (past which the centered prose column leaves room for a wide row on its right).
+        let usable = column.wideWidth + floor((column.wideWidth - column.proseWidth) * 0.5)
+        scrollView.frame = CGRect(x: 0, y: 0, width: usable + PCodeTranscriptDocumentView.horizontalPadding * 2, height: 900)
+        scrollView.layoutSubtreeIfNeeded()
+        let medium = doc.columnMetrics(forAvailableWidth: doc.bounds.width)
+        #expect(medium.originX > PCodeTranscriptDocumentView.horizontalPadding)
+        #expect(doc.rowSpan(at: 0).x == medium.originX)
+        let wide = doc.rowSpan(at: 1)
+        #expect(wide.width == medium.wideWidth)
+        #expect(wide.x < medium.originX)
+        #expect(wide.x + wide.width == medium.maxX)
+        let nested = doc.rowSpan(at: 2)
+        #expect(nested.x == medium.originX + 16)
+        #expect(nested.x + nested.width == medium.maxX)
     }
 
     @Test @MainActor func stackedSettledToolsCollapseGapsAndRestoreOnExpand() {
