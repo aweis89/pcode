@@ -40,15 +40,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
     private(set) var isClosed = false
 
-    /// Called on every committed main-frame document (any picker or fill status is stale).
-    var onDocumentCommitted: (() -> Void)?
+    /// Called on every committed main-frame document (any picker or fill status is stale),
+    /// with the URL it committed at.
+    var onDocumentCommitted: ((URL?) -> Void)?
+    /// The URL of the main-frame document on screen: captured when WebKit commits it, so
+    /// unlike `webView.url` it never shows a provisional navigation's URL. Same-document
+    /// changes (`pushState`, fragments) keep the origin, which is all trust checks read.
+    private(set) var committedURL: URL?
     /// Whether to look for a login form after each load (only when a password manager exists).
     var detectsLoginForms: () -> Bool = { false }
-    /// Set by the store: the trusted-sites gate for a main-frame navigation to `url`. Returns
+    /// Set by the store: the trusted-sites gate for a main-frame navigation to `url`, with the
+    /// origin of the frame that started it (what an `about:blank` document inherits). Returns
     /// nil to allow it at once (no agent action running here, or the site is trusted), or a
     /// task that resolves to whether the user allowed it. Evaluated synchronously when
     /// WebKit asks, so "is an agent action running" is answered at that moment.
-    var agentNavigationGate: ((URL) -> Task<Bool, Never>?)?
+    var agentNavigationGate: ((_ url: URL, _ initiatorOrigin: URL?) -> Task<Bool, Never>?)?
     /// Set by the store: whether an agent action's scope is open on this tab. The scope
     /// outlasts the action itself until the page it set off settles.
     var isInAgentScope: () -> Bool = { false }
@@ -73,6 +79,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private var _webView: WKWebView?
+    /// Whether this tab has built its web view (tests check a closed tab never rebuilds one).
+    var hasWebView: Bool { _webView != nil }
     private var messageProxy: ScriptMessageProxy?
     private var frameMessageProxy: ScriptMessageProxy?
     /// Subframe documents the bridge registered, keyed by their per-document token.
@@ -94,6 +102,19 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// agent was acting here. Its commit can land after the action returns, so it's judged
     /// at decision time; history only keeps pages the user went to.
     private var mainFrameNavigationByAgent = false
+    /// Whether that navigation was one the user started from the chrome (`pendingUserLoad`).
+    private var mainFrameNavigationByUser = false
+
+    /// A main-frame load the user started from the pane's chrome (address bar, suggestion,
+    /// back/forward, reload) that WebKit hasn't asked about yet. It is never gated and is
+    /// recorded in history even while an agent action runs on the tab.
+    private enum UserLoad {
+        case load(URL)
+        case backForward
+        case reload
+    }
+
+    private var pendingUserLoad: UserLoad?
 
     /// Whether the agent is acting on this tab right now.
     private var agentIsActing: Bool { activeAgentActions > 0 || isInAgentScope() }
@@ -115,9 +136,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var historyProfileID: UUID { profileID ?? PCodeBrowserProfile.defaultID }
 
     /// Lazily constructed so sessions that never open the Browser tab pay zero WebKit startup cost.
+    /// A closed tab never builds a real one again (its profile's data store may be gone):
+    /// a stray caller gets an unattached, non-persistent web view.
     var webView: WKWebView {
         if let existing = _webView {
             return existing
+        }
+        if isClosed {
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            return WKWebView(frame: .zero, configuration: config)
         }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
@@ -216,6 +244,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         screenshotMaskDepth = 0
         isClosed = true
         onDocumentCommitted = nil
+        pendingUserLoad = nil
+        recordedURL = nil
     }
 
     // MARK: - User Chrome Controls
@@ -224,14 +254,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// the configured engine. Returns what it loaded, nil for blank input.
     @discardableResult
     func loadAddressBar(_ text: String? = nil) -> URL? {
-        guard let url = settings.destination(for: text ?? addressBarText) else { return nil }
+        guard !isClosed, let url = settings.destination(for: text ?? addressBarText) else { return nil }
         open(url)
         return url
     }
 
     /// Loads a URL the user picked (an address-bar suggestion).
     func open(_ url: URL) {
+        guard !isClosed else { return }
         addressBarText = url.absoluteString
+        pendingUserLoad = .load(url)
         _ = webView.load(URLRequest(url: url))
     }
 
@@ -247,19 +279,42 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     func goBack() {
+        guard !isClosed, webView.canGoBack else { return }
+        pendingUserLoad = .backForward
         webView.goBack()
     }
 
     func goForward() {
+        guard !isClosed, webView.canGoForward else { return }
+        pendingUserLoad = .backForward
         webView.goForward()
     }
 
     func reloadOrStop() {
+        guard !isClosed else { return }
         if isLoading {
             webView.stopLoading()
             resolveNavigation(.failure(BrowserError.cancelled))
         } else {
+            pendingUserLoad = .reload
             webView.reload()
+        }
+    }
+
+    /// Whether WebKit's main-frame `navigationAction` is the load the user just started from
+    /// the pane's chrome. Consumes the mark either way: it only ever covers the next decision.
+    private func takeUserLoad(_ navigationAction: WKNavigationAction) -> Bool {
+        guard let pending = pendingUserLoad else { return false }
+        pendingUserLoad = nil
+        switch (pending, navigationAction.navigationType) {
+        case (.backForward, .backForward), (.reload, .reload):
+            return true
+        case (.load(let url), .other):
+            // WebKit canonicalizes the URL (a trailing slash, case), so match on the site.
+            guard let requested = navigationAction.request.url else { return false }
+            return PCodeInspectorBrowserStore.trustKey(for: requested) == PCodeInspectorBrowserStore.trustKey(for: url)
+        default:
+            return false
         }
     }
 
@@ -491,6 +546,19 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             // Fail closed: a bridge that doesn't say its origin is real counts as opaque.
             opaqueOrigin: (raw["opaque"] as? Bool) ?? true
         )
+    }
+
+    /// What trust checks judge the shown document by: the URL it committed at (never a
+    /// provisional one), or for a `blob:` / `about:` document the origin it carries or
+    /// inherited. Nil when nothing has committed.
+    func currentTrustURL() async -> URL? {
+        guard !isClosed, let url = committedURL, url.scheme != nil else { return nil }
+        guard url.scheme?.lowercased() == "about" else { return PCodeBrowserTrust.trustURL(for: url) }
+        // `about:blank` inherits its creator's origin, which only the document knows.
+        let raw = await evalBridge("location.origin", arguments: [:], in: nil, timeoutSeconds: 2)
+        guard !isClosed, committedURL == url else { return committedURL.map { PCodeBrowserTrust.trustURL(for: $0) } }
+        let origin = (raw["value"] as? String).flatMap { $0 == "null" ? nil : URL(string: $0) }
+        return PCodeBrowserTrust.trustURL(for: url, origin: origin)
     }
 
     /// Wait for a click-triggered navigation or SPA render to settle before looking for a form.
@@ -886,7 +954,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// navigation can't swap in another page). Its title usually arrives later
     /// (`titleDidChange`), so a revisit keeps the stored title until then.
     private func recordCommittedPage(_ url: URL?, byAgent: Bool) {
-        guard !byAgent, let url, PCodeBrowserHistory.key(for: url) != nil else {
+        guard !isClosed, !byAgent, let url, PCodeBrowserHistory.key(for: url) != nil else {
             recordedURL = nil
             return
         }
@@ -897,7 +965,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private func titleDidChange() {
-        guard let webView = _webView else { return }
+        guard !isClosed, let webView = _webView else { return }
         pageTitle = webView.title ?? ""
         updateRecordedTitle()
     }
@@ -906,7 +974,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// arrive out of order, so it only applies while the web view still shows the recorded
     /// page: the next page's title never lands on the previous entry.
     private func updateRecordedTitle() {
-        guard let url = recordedURL, let webView = _webView, let current = webView.url,
+        guard !isClosed, let url = recordedURL, let webView = _webView, let current = webView.url,
               PCodeBrowserHistory.key(for: current) == PCodeBrowserHistory.key(for: url),
               let title = webView.title, !title.isEmpty else { return }
         history.updateTitle(title, for: url, profileID: historyProfileID)
@@ -1019,10 +1087,29 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     ) {
         MainActor.assumeIsolated {
             if navigationAction.targetFrame?.isMainFrame ?? true {
+                let byUser = self.takeUserLoad(navigationAction)
+                self.mainFrameNavigationByUser = byUser
+                if byUser {
+                    // The user's own load from the chrome: never gated, kept in history.
+                    self.mainFrameNavigationByAgent = false
+                    decisionHandler(self.isClosed ? .cancel : .allow)
+                    return
+                }
                 self.mainFrameNavigationByAgent = self.agentIsActing
             }
             self.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
         }
+    }
+
+    /// The origin of the frame that started a navigation, as a URL. `sourceFrame` is declared
+    /// non-null but is nil for loads the app starts, so it is read without trusting that.
+    static func initiatorOrigin(of navigationAction: WKNavigationAction) -> URL? {
+        guard let frame = navigationAction.value(forKey: "sourceFrame") as? WKFrameInfo else { return nil }
+        let origin = frame.securityOrigin
+        guard !origin.host.isEmpty,
+              let string = originString(scheme: origin.protocol, host: origin.host, port: origin.port)
+        else { return nil }
+        return URL(string: string)
     }
 
     /// Shared by this tab's web view and its popups (which act for the same tab and profile).
@@ -1032,7 +1119,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     ) {
         guard navigationAction.targetFrame?.isMainFrame ?? true,
               let url = navigationAction.request.url,
-              let check = agentNavigationGate?(url)
+              let check = agentNavigationGate?(url, Self.initiatorOrigin(of: navigationAction))
         else {
             decisionHandler(.allow)
             return
@@ -1067,14 +1154,19 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         // URL and agent flag recorded in history are this navigation's).
         let (url, byAgent) = MainActor.assumeIsolated {
             self.clearFrameRegistry()
-            return (webView.url, self.mainFrameNavigationByAgent || self.agentIsActing)
+            self.committedURL = webView.url
+            let byAgent = self.mainFrameNavigationByAgent
+                || (self.agentIsActing && !self.mainFrameNavigationByUser)
+            return (webView.url, byAgent)
         }
         Task { @MainActor in
+            // A tab closed since: nothing to show, and nothing goes into history.
+            guard !self.isClosed else { return }
             self.syncNavigationState()
             self.recordCommittedPage(url, byAgent: byAgent)
             // A new document: any picker or fill status belongs to the old page.
             self.pageHasLoginForm = false
-            self.onDocumentCommitted?()
+            self.onDocumentCommitted?(url)
         }
     }
 

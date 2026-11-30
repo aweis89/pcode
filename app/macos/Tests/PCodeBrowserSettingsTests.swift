@@ -48,6 +48,25 @@ struct PCodeBrowserSettingsTests {
         #expect(trust.decision(forHost: "") == .prompt)
     }
 
+    @Test func blobAndAboutDocumentsAreJudgedByTheirOrigin() {
+        let trust = PCodeBrowserTrust(trusted: ["good.example"])
+        #expect(trust.decision(for: URL(string: "blob:https://evil.example/1234")!) == .prompt)
+        #expect(trust.decision(for: URL(string: "blob:https://good.example/1234")!) == .allowed)
+        #expect(trust.decision(for: URL(string: "blob:http://localhost:3000/1234")!) == .allowed)
+        // An opaque origin (`blob:null/...`) or a fresh `about:blank` has no site to ask about.
+        #expect(trust.decision(for: URL(string: "blob:null/1234")!) == .allowed)
+        #expect(trust.decision(for: URL(string: "about:blank")!) == .allowed)
+        let evil = URL(string: "https://evil.example")!
+        let inherited = PCodeBrowserTrust.trustURL(for: URL(string: "about:blank")!, origin: evil)
+        #expect(trust.decision(for: inherited) == .prompt)
+        #expect(PCodeBrowserTrust.trustURL(for: URL(string: "https://a.example/")!, origin: evil).host == "a.example")
+
+        typealias Store = PCodeInspectorBrowserStore
+        #expect(Store.trustKey(for: URL(string: "blob:https://Evil.example/1")!) == "evil.example")
+        #expect(Store.trustKey(for: URL(string: "about:srcdoc")!, origin: evil) == "evil.example")
+        #expect(Store.trustKey(for: URL(string: "about:blank")!) == "about:")
+    }
+
     @Test func urlDecisionsAllowNonHTTP() {
         let trust = PCodeBrowserTrust()
         #expect(trust.decision(for: URL(string: "about:blank")!) == .allowed)
