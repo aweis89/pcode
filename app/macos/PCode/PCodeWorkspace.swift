@@ -1036,6 +1036,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         self.projectPath = PCodeWorkspace.normalizePath(projectPath ?? directory)
         self.resuming = sessionID != nil || restoringHost
         self.sessionID = sessionID
+        let browserProject = self.projectPath
         let inspectorBundle = MainActor.assumeIsolated {
             // One sequencer between the two, so the Activity tab can order them together.
             let activitySequencer = PCodeActivitySequencer()
@@ -1046,7 +1047,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 PCodeInspectorAgentsStore(sequencer: activitySequencer),
                 PCodeInspectorCommandsStore(sequencer: activitySequencer),
                 PCodeConversationTreeStore(sessionID: sessionID),
-                PCodeInspectorBrowserStore()
+                PCodeInspectorBrowserStore(projectPath: browserProject)
             )
         }
         self.inspectorState = inspectorBundle.0

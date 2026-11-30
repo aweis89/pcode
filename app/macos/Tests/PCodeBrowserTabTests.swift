@@ -7,17 +7,17 @@ import WebKit
 struct PCodeBrowserTabTests {
     @Test @MainActor
     func storeStartsWithOneActiveTab() {
-        let store = PCodeInspectorBrowserStore()
+        let store = Self.makeStore()
         #expect(store.tabs.count == 1)
         #expect(store.activeTabID == store.tabs[0].id)
-        #expect(store.activeTab.profileID == nil)
+        #expect(store.activeTab.profileID == PCodeBrowserProfile.defaultID)
     }
 
     @Test @MainActor
-    func newTabSelectAndCloseKeepAValidActiveTab() {
-        let store = PCodeInspectorBrowserStore()
+    func newTabSelectAndCloseKeepAValidActiveTab() throws {
+        let store = Self.makeStore()
         let first = store.activeTab
-        let profile = UUID()
+        let profile = try #require(store.settings.addProfile(name: "Work")).id
         let second = store.newTab(profileID: profile)
         let third = store.newTab()
         #expect(store.tabs.map(\.id) == [first.id, second.id, third.id])
@@ -49,7 +49,7 @@ struct PCodeBrowserTabTests {
 
     @Test @MainActor
     func teardownLeavesOneBlankTab() {
-        let store = PCodeInspectorBrowserStore()
+        let store = Self.makeStore()
         store.newTab()
         store.newTab()
         store.teardown()
@@ -59,7 +59,7 @@ struct PCodeBrowserTabTests {
 
     @Test @MainActor
     func rpcTabActionsListSwitchAndClose() async {
-        let store = PCodeInspectorBrowserStore()
+        let store = Self.makeStore()
         let first = store.activeTab.id.uuidString
 
         let created = await store.performRPCAction("new_tab", params: [:])
@@ -98,7 +98,7 @@ struct PCodeBrowserTabTests {
 
     @Test @MainActor
     func rpcActionsTargetTabIDOrDefaultToActiveTab() async throws {
-        let store = PCodeInspectorBrowserStore()
+        let store = Self.makeStore()
         let docs = store.activeTab
         let app = store.newTab()
         try await load(docs, "<h1>Docs page</h1>")
@@ -116,7 +116,7 @@ struct PCodeBrowserTabTests {
 
     @Test @MainActor
     func pauseGateHoldsTabActionsPaneWide() async {
-        let store = PCodeInspectorBrowserStore()
+        let store = Self.makeStore()
         store.takeControl()
         let task = Task { @MainActor in
             await store.performRPCAction("new_tab", params: [:])
@@ -131,7 +131,7 @@ struct PCodeBrowserTabTests {
 
     @Test @MainActor
     func closedTabRefusesPageWork() async {
-        let store = PCodeInspectorBrowserStore()
+        let store = Self.makeStore()
         let background = store.activeTab
         store.newTab()
         store.closeTab(background.id)
@@ -139,6 +139,12 @@ struct PCodeBrowserTabTests {
         let result = await background.performAgentAction("snapshot", params: [:])
         #expect(result["ok"] as? Bool == false)
         #expect((result["error"] as? String)?.contains("closed") == true)
+    }
+
+    /// A store with its own settings (never the user's) and a prompt that blocks.
+    @MainActor
+    static func makeStore() -> PCodeInspectorBrowserStore {
+        PCodeBrowserProfileTrustTests.makeStore().0
     }
 
     @MainActor

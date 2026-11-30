@@ -244,6 +244,90 @@ def test_pane_browser_tab_tools_dispatch_and_format():
     ]
 
 
+def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
+    blocked_profile = "This tab's profile (Banking) doesn't allow agent control."
+    fake_action = AsyncMock(
+        side_effect=[
+            {
+                "ok": True,
+                "tabs": [
+                    {
+                        "id": "A",
+                        "title": "Docs",
+                        "url": "https://example.com/",
+                        "profile": "Default",
+                        "agent_allowed": True,
+                        "active": False,
+                    },
+                    {
+                        "id": "B",
+                        "title": "Bank",
+                        "url": "https://bank.example/",
+                        "profile": "Banking",
+                        "agent_allowed": False,
+                        "active": True,
+                    },
+                    {
+                        "id": "C",
+                        "title": "",
+                        "url": "",
+                        "profile": "Work",
+                        "agent_allowed": True,
+                        "active": False,
+                    },
+                ],
+            },
+            {"ok": False, "error": blocked_profile},
+            {
+                "ok": False,
+                "error": "The user blocked navigation to evil.example.",
+                "blocked_host": "evil.example",
+            },
+            {
+                "ok": False,
+                "error": "The user blocked navigation to evil.example.",
+                "url": "https://example.com/",
+            },
+            {
+                "ok": False,
+                "error": "The user blocked navigation to evil.example.",
+                "tab_id": "D",
+            },
+        ]
+    )
+    ui = ExtensionUI(browser_action=fake_action)
+    tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
+
+    async def scenario():
+        listing = await tools["browser_tabs"].function()
+        assert listing.splitlines() == [
+            "A: Docs — https://example.com/",
+            "B (active): Bank — https://bank.example/ [profile: Banking; agent control off]",
+            "C: (untitled) — about:blank [profile: Work]",
+        ]
+
+        switched = await tools["browser_switch_tab"].function("B")
+        assert switched == f"Error: {blocked_profile}"
+
+        nav = await tools["browser_navigate"].function("https://evil.example")
+        assert nav == "Error: The user blocked navigation to evil.example."
+
+        click = await tools["browser_click"].function("@e1")
+        assert click == "Error: The user blocked navigation to evil.example."
+
+        opened = await tools["browser_new_tab"].function("evil.example")
+        assert opened.startswith("Error: The user blocked navigation to evil.example.")
+
+    asyncio.run(scenario())
+
+
+def test_pane_browser_instructions_cover_profiles_and_trust():
+    text = browser_state.PANE_BROWSER_INSTRUCTIONS
+    assert "agent control" in text
+    assert "trusted" in text
+    assert "don't retry" in text
+
+
 def test_pane_browser_tools_report_auth_wall_pauses():
     fake_action = AsyncMock(
         side_effect=[

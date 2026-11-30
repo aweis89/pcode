@@ -37,6 +37,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     var onDocumentCommitted: (() -> Void)?
     /// Whether to look for a login form after each load (only when a password manager exists).
     var detectsLoginForms: () -> Bool = { false }
+    /// Set by the store: the trusted-sites gate for a main-frame navigation to `url`. Returns
+    /// nil to allow it at once (no agent action running here, or the site is trusted), or a
+    /// task that resolves to whether the user allowed it. Evaluated synchronously when
+    /// WebKit asks, so "is an agent action running" is answered at that moment.
+    var agentNavigationGate: ((URL) -> Task<Bool, Never>?)?
+    /// Trusted-sites prompts still waiting for the user on this tab.
+    private(set) var pendingNavigationChecks = 0
 
     var errorCount: Int {
         consoleEntries.reduce(0) { count, entry in
@@ -59,6 +66,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var messageProxy: ScriptMessageProxy?
     private var popupWindows: [NSWindow] = []
     private var popupCloseObservers: [ObjectIdentifier: NSObjectProtocol] = [:]
+    /// Navigation delegates of open popups, by web view (WebKit holds delegates weakly).
+    private var popupGates: [ObjectIdentifier: NSObject] = [:]
     private var activeNavigation: WKNavigation?
     private var navigationContinuation: CheckedContinuation<Result<Void, Error>, Never>?
     private var navigationTimeoutTask: Task<Void, Never>?
@@ -129,6 +138,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             window.close()
         }
         popupWindows.removeAll()
+        popupGates.removeAll()
         if let view = _webView {
             view.stopLoading()
             view.navigationDelegate = nil
@@ -256,6 +266,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                     try await Task.sleep(nanoseconds: UInt64(Self.navigationTimeoutSeconds * 1_000_000_000))
                 } catch {
                     return
+                }
+                // A trusted-sites prompt (say, for a redirect) waits for the user, not the clock.
+                while let self, self.activeNavigation === nav, self.pendingNavigationChecks > 0 {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
                 }
                 guard let self, self.activeNavigation === nav else { return }
                 self.resolveNavigation(.failure(BrowserError.timeout))
@@ -390,11 +404,20 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     /// Wait for a click-triggered navigation or SPA render to settle before looking for a form.
+    /// A trusted-sites prompt the navigation raised is waited out first (the user may take a
+    /// while), and so is the load the user allowed, including redirects that prompt again.
     func waitForPageToSettle() async {
         try? await Task.sleep(nanoseconds: 300_000_000)
-        for _ in 0..<50 where !isClosed && webView.isLoading {
-            try? await Task.sleep(nanoseconds: 100_000_000)
-        }
+        var rounds = 0
+        repeat {
+            while !isClosed && pendingNavigationChecks > 0 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            for _ in 0..<50 where !isClosed && webView.isLoading {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            rounds += 1
+        } while !isClosed && pendingNavigationChecks > 0 && rounds < 10
     }
 
     /// Injects a credential into the loaded page. The bridge refuses unless `location.origin`
@@ -481,6 +504,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         case cancelled
         case superseded
         case contentProcessTerminated
+        case blockedByUser(String)
 
         var errorDescription: String? {
             switch self {
@@ -488,6 +512,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
             case .cancelled: return "Navigation cancelled."
             case .superseded: return "Navigation superseded by a newer request."
             case .contentProcessTerminated: return "Browser WebContent process terminated."
+            case .blockedByUser(let host): return PCodeInspectorBrowserStore.blockedNavigationMessage(host)
             }
         }
     }
@@ -509,6 +534,49 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 // MARK: - WKNavigationDelegate
 
 extension PCodeBrowserTab: WKNavigationDelegate {
+    /// Trusted-sites gate for navigations the agent causes. Only the main frame is checked;
+    /// subframes load freely. WebKit's own `request.url` is what gets checked, so a URL the
+    /// agent wrote can't parse one way here and another way in WebKit.
+    nonisolated func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            self.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
+        }
+    }
+
+    /// Shared by this tab's web view and its popups (which act for the same tab and profile).
+    func decideAgentNavigation(
+        _ navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        guard navigationAction.targetFrame?.isMainFrame ?? true,
+              let url = navigationAction.request.url,
+              let check = agentNavigationGate?(url)
+        else {
+            decisionHandler(.allow)
+            return
+        }
+        pendingNavigationChecks += 1
+        Task { @MainActor [weak self] in
+            let allowed = await check.value
+            guard let self else {
+                decisionHandler(.cancel)
+                return
+            }
+            self.pendingNavigationChecks = max(0, self.pendingNavigationChecks - 1)
+            if !allowed {
+                // An agent `navigate` waiting on this load ends now with the block, rather
+                // than on a timeout (WebKit doesn't always report a policy cancel).
+                let host = PCodeInspectorBrowserStore.trustKey(for: url)
+                self.resolveNavigation(.failure(BrowserError.blockedByUser(host)))
+            }
+            decisionHandler(allowed && !self.isClosed ? .allow : .cancel)
+        }
+    }
+
     nonisolated func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         Task { @MainActor in
             self.syncNavigationState()
@@ -594,6 +662,11 @@ extension PCodeBrowserTab: WKUIDelegate {
                 configuration: configuration
             )
             popupWebView.uiDelegate = self
+            // Popups (OAuth, window.open) navigate for this tab: a page the agent drives can't
+            // reach an untrusted site by opening one and steering it there.
+            let gate = PopupNavigationGate(tab: self)
+            popupWebView.navigationDelegate = gate
+            self.popupGates[ObjectIdentifier(popupWebView)] = gate
             let window = NSWindow(
                 contentRect: NSRect(x: 0, y: 0, width: width, height: height),
                 styleMask: [.titled, .closable, .resizable],
@@ -637,6 +710,33 @@ extension PCodeBrowserTab: WKUIDelegate {
         if let observer = popupCloseObservers.removeValue(forKey: key) {
             NotificationCenter.default.removeObserver(observer)
         }
+        if let view = window.contentView {
+            popupGates[ObjectIdentifier(view)] = nil
+        }
         popupWindows.removeAll(where: { $0 === window })
+    }
+}
+
+/// A popup's navigation delegate: runs the owning tab's trusted-sites gate. Without a tab
+/// (closed), page-started navigations in the popup are cancelled.
+private final class PopupNavigationGate: NSObject, WKNavigationDelegate {
+    weak var tab: PCodeBrowserTab?
+
+    init(tab: PCodeBrowserTab) {
+        self.tab = tab
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            guard let tab, !tab.isClosed else {
+                decisionHandler(.cancel)
+                return
+            }
+            tab.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
+        }
     }
 }
