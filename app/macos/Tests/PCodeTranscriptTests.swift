@@ -1364,6 +1364,17 @@ struct PCodeTranscriptTests {
         #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "PlanPreview", fields: planFields) == nil)
     }
 
+    @Test func runWarningDecodesAsAWarningLiveAndFromTheJournal() {
+        let text = "The provider's content filter cut this reply off."
+        #expect(PCodeHostEventDecoder.decodeJournalRecord(["kind": "RunWarning", "text": text]) == .warning(text))
+        let live = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_event",
+            args: [["$event": ["kind": "RunWarning", "fields": ["text": text]]]],
+            kwargs: [:])
+        #expect(live == .warning(text))
+        #expect(PCodeHostEventDecoder.decodeJournalRecord(["kind": "RunWarning", "text": ""]) == nil)
+    }
+
     @Test func thinkingAccessibilityTitleFormatsDuration() {
         func title(_ streaming: Bool, _ seconds: Double?) -> String {
             PCodeThinkingCardView.accessibilityTitle(for: PCodeThinkingPayload(text: "x", isStreaming: streaming, elapsedSeconds: seconds))

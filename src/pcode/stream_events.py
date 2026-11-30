@@ -59,6 +59,7 @@ from pcode.runtime import (
     Message,
     PlanUpdated,
     RunStatus,
+    RunWarning,
     TextDelta,
     Thinking,
     ThinkingDelta,
@@ -92,6 +93,25 @@ from pcode.worker_channel import WorkerUpdate
 
 if TYPE_CHECKING:
     from pcode.live import AgentRuntime
+
+
+def filtered_notice(messages: list) -> RunWarning | None:
+    """Say so when the provider's content filter ended the run's last reply.
+
+    A filtered reply with no text fails the run (`ContentFilterError`), but one
+    with partial text becomes the output and the turn completes normally: on
+    screen it is a reply that stops mid-word, which reads as a rendering bug.
+    """
+    response = next((m for m in reversed(messages) if isinstance(m, ModelResponse)), None)
+    if response is None or response.finish_reason != "content_filter":
+        return None
+    details = response.provider_details or {}
+    text = "The provider's content filter cut this reply off."
+    reason = str(details.get("refusal") or "").strip()
+    category = str(details.get("refusal_category") or details.get("finish_reason") or "")
+    if reason or category:
+        text += "\n" + (f"{category}: " if category else "") + (reason or "no reason given")
+    return RunWarning(text + "\nResend the prompt; if it happens again, start a fresh session.")
 
 
 class EventTranslator:
@@ -597,6 +617,8 @@ class EventTranslator:
         result = event.result
         if result.output and not self.emitted_text:
             yield Message(str(result.output))
+        if (notice := filtered_notice(result.new_messages())) is not None:
+            yield notice
         # Full successful history. The outer persistence wrapper also
         # recovers settled tool-boundary snapshots after failures.
         self.context.history = result.all_messages()
