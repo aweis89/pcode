@@ -676,10 +676,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 throw PCodeCredentialError.bitwardenLocked
             }
             let session = try await PCodeCredentialService.shared.unlockBitwarden(password: answer.password)
-            if answer.rememberWithTouchID {
-                PCodeBitwardenTouchID.remember(session: session)
-            } else {
+            switch answer.rememberWithTouchID {
+            case true?:
+                if !PCodeBitwardenTouchID.remember(session: session) {
+                    fillStatus = "Couldn't save Bitwarden Touch ID unlock to the Keychain; you'll be asked for the password next time."
+                }
+            case false?:
                 PCodeBitwardenTouchID.forget()
+            case nil:
+                break
             }
             return try await PCodeCredentialService.shared.listItems(provider, pageURL: pageURL)
         }

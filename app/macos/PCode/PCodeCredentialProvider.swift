@@ -467,8 +467,9 @@ enum PCodeCredentialProcess {
 /// Native secure prompt for the Bitwarden master password.
 @MainActor
 enum PCodeBitwardenUnlockPrompt {
-    /// Returns the password and whether to save the session for Touch ID unlock next time.
-    static func askForPassword() -> (password: String, rememberWithTouchID: Bool)? {
+    /// Returns the password and the Touch ID checkbox: `true`/`false` when it was shown, `nil`
+    /// when Touch ID isn't available right now (so an existing saved unlock is left alone).
+    static func askForPassword() -> (password: String, rememberWithTouchID: Bool?)? {
         let touchID = PCodeBitwardenTouchID.isAvailable
         let alert = NSAlert()
         alert.messageText = "Unlock Bitwarden"
@@ -488,6 +489,6 @@ enum PCodeBitwardenUnlockPrompt {
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let password = field.stringValue
         guard !password.isEmpty else { return nil }
-        return (password, touchID && alert.suppressionButton?.state == .on)
+        return (password, touchID ? alert.suppressionButton?.state == .on : nil)
     }
 }

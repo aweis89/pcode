@@ -11,12 +11,16 @@ import Security
 /// `.biometryCurrentSet` needs the data-protection Keychain, which needs a keychain entitlement,
 /// and Pcode.app is ad-hoc signed (`SecItemAdd` fails with -34018). The login-Keychain item's
 /// default ACL trusts only the app that created it, so another process (including an agent's
-/// shell running `security find-generic-password`) gets a macOS permission dialog instead of the
-/// key. Because an ad-hoc signature changes with every build, the first read after a rebuild also
-/// shows that dialog once; "Always Allow" covers that build.
+/// shell running `security find-generic-password`) gets a macOS dialog asking for the login
+/// keychain password instead of the key. Because an ad-hoc signature changes with every build,
+/// Pcode's own first read after a rebuild shows that dialog too.
 ///
-/// It stores the session key, never the master password: the key only decrypts the vault already
-/// on this Mac and stops working after `bw lock` / `bw logout`.
+/// Limits: Touch ID here is enforced by this code, not by the Keychain. Code running as Pcode.app
+/// itself (it isn't built with the hardened runtime, so DYLD injection is possible), or a
+/// tampered `bw` binary the key is handed to, gets the key without a fingerprint.
+///
+/// It stores the session key, never the master password. With the CLI's `data.json` it reads the
+/// vault on this Mac until `bw lock` / `bw logout`; it can't sign in to the account elsewhere.
 enum PCodeBitwardenTouchID {
     static let keychainService = "com.pcode.bitwarden-unlock"
     private static let keychainAccount = "bw-session"
@@ -70,7 +74,13 @@ enum PCodeBitwardenTouchID {
         query[kSecValueData as String] = data
         query[kSecAttrLabel as String] = "Pcode Bitwarden unlock"
         query[kSecAttrDescription as String] = "Bitwarden CLI session key, read by Pcode after Touch ID"
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        let status = SecItemAdd(query as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            // The delete didn't take (e.g. a rebuilt app not yet trusted for the old item).
+            let update = [kSecValueData as String: data] as CFDictionary
+            return SecItemUpdate(baseQuery(service: service) as CFDictionary, update) == errSecSuccess
+        }
+        return status == errSecSuccess
     }
 
     static func read(service: String = keychainService) -> Saved? {
@@ -118,10 +128,11 @@ enum PCodeBitwardenTouchID {
 
     /// Saves `session` under the current fingerprint enrollment. No-op without Touch ID.
     @MainActor
-    static func remember(session: String) {
+    @discardableResult
+    static func remember(session: String) -> Bool {
         let context = LAContext()
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return }
-        save(Saved(session: session, domainState: enrollmentState(context)))
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else { return false }
+        return save(Saved(session: session, domainState: enrollmentState(context)))
     }
 
     /// Fingerprint-enrollment fingerprint; changes when a finger is added or removed.
