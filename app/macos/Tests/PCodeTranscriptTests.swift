@@ -3788,36 +3788,52 @@ struct PCodeTranscriptTests {
         doc.appendStreamingDelta(tableMarkdown, reveal: true)
         doc.finishStreamingMessage(reveal: true)
 
-        guard let tableItem = doc.items.first(where: { $0.kind == .table }) else {
+        guard let tableIdx = doc.items.firstIndex(where: { $0.kind == .table }) else {
             Issue.record("expected table item")
             window.contentView = nil
             return
         }
 
-        // Advance just enough for the table curtain to start revealing (~10% = header only).
-        for _ in 0..<4 {
+        // Advance until the table's curtain mask has actually progressed past 0 (partially revealed).
+        var tableView: PCodeTableBlockView?
+        var maskLead: Double = 0
+        for _ in 0..<40 {
             doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
+            tableView = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
+            if let grad = tableView?.layer?.mask as? CAGradientLayer,
+               let lead = grad.locations?.last?.doubleValue,
+               lead > 0.05 && lead < 0.95
+            {
+                maskLead = lead
+                break
+            }
         }
-        let tableView = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
         #expect(tableView != nil)
-        #expect(tableView?.layer?.mask != nil)
+        #expect(maskLead > 0.05 && maskLead < 0.95)
         #expect(doc.pendingRevealCount > 0)
 
-        // Now scroll up so the table is below visMaxY - 2, causing the display link to pause.
+        // Scroll up just above the table so its yOffset >= visMaxY - 2, then keep it mounted via
+        // overscan prepareContent so we verify stepDisplayLink clears the mask on a mounted view.
         doc.unpinFromBottom()
-        scrollView.contentView.scroll(to: .zero)
+        let tableY = doc.layoutEngine.entries[tableIdx].yOffset
+        let scrollY = max(0, tableY - scrollView.contentView.bounds.height + 1)
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: scrollY))
         scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.prepareContent(in: doc.visibleRect.insetBy(dx: 0, dy: -200))
+        let mountedTable = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
+        #expect(mountedTable != nil)
+        #expect(mountedTable?.layer?.mask != nil)
+
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
 
-        // The partially-revealed table must be completed immediately (no stranded curtain mask).
+        // The partially-revealed table must be completed immediately and its mask cleared in place.
         #expect(!doc.isDisplayLinkRunningForTesting)
-        #expect(tableView?.layer?.mask == nil)
+        #expect(mountedTable?.layer?.mask == nil)
         // Re-mounting the table at the bottom should also have no mask.
         doc.scrollToBottomAndPin()
         let remountedTable = doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first
         #expect(remountedTable != nil)
         #expect(remountedTable?.layer?.mask == nil)
-        _ = tableItem
         window.contentView = nil
     }
 
@@ -3855,17 +3871,16 @@ struct PCodeTranscriptTests {
         doc.appendStreamingDelta(tableMD, reveal: true)
         doc.finishStreamingMessage(reveal: true)
 
-        // One tick sees the queued table is offscreen at progress 0 and pauses the display link.
+        // Mount the queued table into the overscan band while still offscreen, then pause the display link.
+        doc.prepareContent(in: CGRect(x: 0, y: 0, width: 760, height: 1400))
         doc.stepDisplayLinkForTesting(dt: 1.0 / 60.0)
         #expect(!doc.isDisplayLinkRunningForTesting)
         #expect(doc.pendingRevealCount > 0)
 
-        // Growing the window height brings the queued table into visibleRect without a user scroll.
+        // Growing the window height while unpinned brings the already-mounted overscan row into
+        // visibleRect; layout() must wake the paused display link via wakeRevealIfVisible().
         window.setContentSize(CGSize(width: 760, height: 1400))
         scrollView.layoutSubtreeIfNeeded()
-        doc.prepareContent(in: doc.visibleRect)
-
-        // Mounting the now-visible queued reveal must wake the paused display link.
         #expect(doc.isDisplayLinkRunningForTesting)
         window.contentView = nil
     }
