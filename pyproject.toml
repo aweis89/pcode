@@ -46,9 +46,8 @@ dependencies = [
     "openai>=3.48.0,<4",
     "google-genai>=2.34.0,<3",
     "rich>=15,<16",
-    # Direct dependency for google-genai's live API and FastMCP's server extra.
-    # FastMCP's OAuth callback server runs with ws="none" since 4.2.6, so the
-    # callback flow no longer touches it. google-genai caps it below 18.
+    # Only google-genai needs it; this mirrors its <18 cap. FastMCP's OAuth
+    # callback server runs Uvicorn with ws="none", so it never touches websockets.
     "websockets>=15.0.1,<18",
 ]
 
