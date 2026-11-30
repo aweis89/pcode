@@ -24,7 +24,7 @@ With [Homebrew](https://brew.sh/) (includes `shfmt` and `delta` for richer comma
 brew install aweis89/tap/pcode         # add --HEAD to track master
 ```
 
-On Apple Silicon Macs, add `--cask` to also get **Pcode.app**, a Ghostty build where popups float over the conversation. Open it and run `pcode`:
+On Apple Silicon Macs, add `--cask` to also get **Pcode.app**, the macOS app (built from upstream Ghostty plus pcode's patches) where popups float over the conversation. Open it and run `pcode`:
 
 ```sh
 brew install --cask aweis89/tap/pcode  # Pcode.app plus the pcode CLI
@@ -82,7 +82,7 @@ Running one coding agent is easy. Running five or ten at once breaks down fast: 
 - **Inspectors that hide nothing.**
   - **`/tools`**: Every tool call's exact input, timing, and full output—live mid-turn and across resumed sessions—with failure/edit filters and one-key copy.
   - **`/diffs`**: Full git diff browser with persistent **`Since review`** checkpoints (`Ctrl+A`) and **inline line-anchored review notes** (`Ctrl+N`) that inject `path:line`, diff context, and your notes straight back into your prompt.
-  - **`/btw`**: Threaded side questions against the live running turn—supporting multi-model fan-out and an experimental Ghostty Smooth drawer—that you can `/summarize` or `/merge` back into the main thread.
+  - **`/btw`**: Threaded side questions against the live running turn—supporting multi-model fan-out and an experimental Pcode.app drawer—that you can `/summarize` or `/merge` back into the main thread.
   - **`/tree`**: Rewind to any earlier prompt, edit it, and branch without losing the path you left (inspired by [pi](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/docs/tree.md)).
 - **Vim mode & custom keybindings.** Full vi editing with a Space leader in normal mode, custom escape sequences like `jj`, and `/bind` to map keys to commands with arguments ([keybindings](https://aweis89.github.io/pcode/keybindings/)).
 

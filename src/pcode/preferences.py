@@ -1030,7 +1030,7 @@ def overlay_popups() -> bool:
     """Whether `popup_view` lets popups and /btw threads open as overlays.
 
     `auto` and `overlay` alike: either way the overlay needs a terminal that
-    answered the startup probe (Ghostty Smooth), which the caller checks.
+    answered the startup probe (Pcode.app), which the caller checks.
     """
     return load_preferences().get("popup_view", SETTINGS["popup_view"].default) != "popup"
 

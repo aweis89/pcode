@@ -1,6 +1,6 @@
 """Hands an overlay terminal to the pcode that asked for it (`pcode.popup_surface`).
 
-Ghostty Smooth runs this in a popup surface it laid over pcode's pane, as
+Pcode.app runs this in a popup surface it laid over pcode's pane, as
 `python -I -m pcode.popup_bridge <token>`. It connects to the socket pcode is
 listening on, passes its terminal (fd 0) across with SCM_RIGHTS, and then only
 waits: pcode reads the keys and draws the popup itself. While it waits it

@@ -1,11 +1,11 @@
 """Run the editor, tasks and status bar on a terminal docked under pcode's pane.
 
-Two modes share this module. The dock (`PCODE_DOCK=1`, a spike for the
-standalone Ghostty Smooth fork) is described first; editor-only, which
+Two modes share this module. The dock (`PCODE_DOCK=1`, a spike for
+Pcode.app) is described first; editor-only, which
 Pcode.app uses for every workspace pane, is at the end.
 
-Dock: opt in with `PCODE_DOCK=1` in Ghostty Smooth built from the matching
-spike branch. pcode asks the terminal for a dock (`pcode;dock;<token>`), and the
+Dock: opt in with `PCODE_DOCK=1` in a Pcode.app build from the matching spike
+branch. pcode asks the terminal for a dock (`pcode;dock;<token>`), and the
 terminal lays a second terminal in a styled card below pcode's pane. That
 terminal runs `pcode.popup_bridge <token>`, which hands its tty back here,
 the same way an overlay popup does (`popup_surface.overlay`). The prompt_toolkit

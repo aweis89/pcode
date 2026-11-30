@@ -1,8 +1,8 @@
 """Experimental: /btw threads in a drawer beside the terminal (`popup_view auto`).
 
-Ghostty Smooth (the pcode fork of Ghostty) can lay a second terminal over the
-right of a pane. pcode asks for it with one short APC, which names what to
-show and never carries it:
+Pcode.app (the macOS app, built from upstream Ghostty plus pcode's patches)
+can lay a second terminal over the right of a pane. pcode asks for it with
+one short APC, which names what to show and never carries it:
 
     ESC _ pcode;?  ESC \\                    probe; the terminal answers `pcode;ok;1`
     ESC _ pcode;btw;<host>;<thread> ESC \\   show this host's /btw thread
@@ -133,7 +133,7 @@ def host_marker(identity: str | None) -> str:
 
 
 class PaneSession:
-    """Keep Ghostty Smooth told of the session on screen (a `Reconciler` item).
+    """Keep Pcode.app told of the session on screen (a `Reconciler` item).
 
     `source` is read each tick, so /attach, /resume and /new need no hook.
     On close the marker is cleared: a pane whose pcode quit reopens a shell.
@@ -164,7 +164,7 @@ class PaneSession:
 
 
 class PaneHost(PaneSession):
-    """Keep Ghostty Smooth told of the session host this pane is attached to."""
+    """Keep Pcode.app told of the session host this pane is attached to."""
 
     marker = staticmethod(host_marker)
 

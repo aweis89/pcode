@@ -1,7 +1,7 @@
 """The completion menu drawn by the terminal (`pcode.native_completions`).
 
 The tests play the terminal: they connect to the socket pcode names in its
-APC, as Ghostty Smooth does, and read the menus it sends.
+APC, as Pcode.app does, and read the menus it sends.
 """
 
 import asyncio

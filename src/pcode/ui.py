@@ -2929,7 +2929,7 @@ class PromptLayout:
         self.thought_max_rows = parse_height(load_preferences().get("thinking_max_lines")) or float(
             THOUGHT_ROWS
         )
-        # The terminal's own completion list, where it draws one (Ghostty Smooth).
+        # The terminal's own completion list, where it draws one (Pcode.app).
         self.native = self._native_completions()
         self.native_style: tuple[object, dict[str, str]] | None = None
         # The completions the terminal's list last showed.

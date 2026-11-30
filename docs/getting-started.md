@@ -26,8 +26,8 @@ brew uninstall pcode && brew untap aweis89/tap
 
 ### Pcode.app (macOS)
 
-On Apple Silicon Macs, the cask of the same name installs Pcode.app (a Ghostty
-build that draws pcode's popups as native overlays) along with the CLI:
+On Apple Silicon Macs, the cask of the same name installs Pcode.app (the macOS app, built from upstream Ghostty plus pcode's
+patches, which draws pcode's popups as native overlays) along with the CLI:
 
 ```sh
 brew install --cask aweis89/tap/pcode

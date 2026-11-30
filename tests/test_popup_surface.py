@@ -1,7 +1,7 @@
 """Overlay popups (`pcode.popup_surface`) against a real pty and the real bridge.
 
 The test plays the terminal: when pcode asks for a popup it starts
-`pcode.popup_bridge` on a fresh pty, as Ghostty Smooth does in the overlay
+`pcode.popup_bridge` on a fresh pty, as Pcode.app does in the overlay
 surface, then types into and reads from the pty's other end.
 """
 
