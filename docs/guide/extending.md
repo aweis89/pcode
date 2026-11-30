@@ -62,8 +62,8 @@ Extensions are plain [Pydantic AI](https://ai.pydantic.dev/) underneath, so
 anything a Pydantic AI capability can do, an extension can do.
 
 Several of pcode's own features ship as bundled extensions—enabled by default
-are `conductor`, `reflect`, `plan_mode`, `web_research`, `browser`, `app_ui`,
-and `session_history`, while `sandbox`, `manager`, `workflows`, and `ponytail` are
+are `conductor`, `reflect`, `plan_mode`, `web_research`, `browser`, and
+`session_history`, while `sandbox`, `manager`, `workflows`, and `ponytail` are
 opt-in and turned on with `/extensions on NAME`. `/extensions` lists every extension with
 what it added, `/extensions off NAME` turns one off (bundled ones included),
 and a file of the same name in your extensions directory replaces a bundled

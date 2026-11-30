@@ -19,8 +19,8 @@ and drive it:
 - **When it's off:** with the variable unset, the socket costs nothing.
 - **The user's own Pcode.app:** Settings > Model Access opens the same socket
   at `~/.local/state/pcode/app-debug.sock` (View Only refuses input commands).
-  Reach it with `gdbg.py --live`, or the `pcode_app_snapshot` /
-  `pcode_app_command` tools listed while it is open. That app is the user's
+  Reach it with `gdbg.py --live`, or `pcode app-ui` (`--help` for the guide)
+  from any agent. That app is the user's
   live session: look freely, but drive it only when asked, and test builds
   still get their own bundle ID and socket (`launch` refuses `--live`).
 

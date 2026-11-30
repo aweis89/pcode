@@ -471,7 +471,11 @@ class Policy:
             hosts = str(host_dir())
             deny = [*deny, *profile.deny_read, hosts, "~/Library/Keychains"]
             services = list(remote_profile.KEYCHAIN_SERVICES)
-            sockets = [real(path) for path in (*profile.deny_read, hosts)]
+            from pcode.app_ui import socket_path as app_socket
+
+            # Pcode.app's socket, with Full Control, types into its unsandboxed
+            # terminals: a way out of this sandbox, like the session hosts'.
+            sockets = [real(path) for path in (*profile.deny_read, hosts, app_socket())]
             protected += profile_protected(base)
         return cls(
             write=_unique(

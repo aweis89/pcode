@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -365,6 +366,34 @@ def test_a_sandboxed_command_cannot_reach_a_session_host_socket(profile, host_di
         assert result.returncode != 0 and "not permitted" in result.stderr
     finally:
         server.close()
+
+
+@pytest.mark.skipif(sandbox.backend() != "seatbelt", reason="needs macOS sandbox-exec")
+def test_a_sandboxed_command_cannot_reach_pcode_app(profile, tmp_path, monkeypatch):
+    import shutil
+    import socket
+
+    from pcode import app_ui
+
+    # Full Control types into the app's unsandboxed terminals.
+    state = Path(tempfile.mkdtemp(prefix="pui", dir="/tmp"))  # tmp_path is too long for AF_UNIX
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
+    path = app_ui.socket_path()
+    path.parent.mkdir()
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(path))
+    server.listen()
+    try:
+        rules = sandbox.Policy.build([tmp_path], config={})
+        prefix = sandbox.command_prefix(rules, tmp_path)
+        code = f"import socket; socket.socket(socket.AF_UNIX).connect({str(path)!r})"
+        result = subprocess.run(
+            [*prefix, sys.executable, "-c", code], capture_output=True, text=True, timeout=30
+        )
+        assert result.returncode != 0 and "not permitted" in result.stderr
+    finally:
+        server.close()
+        shutil.rmtree(state, ignore_errors=True)
 
 
 def test_the_listeners_git_calls_ignore_config_that_runs_commands(tmp_path):

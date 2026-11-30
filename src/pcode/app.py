@@ -4075,7 +4075,10 @@ def main() -> None:
     install_library_log()
     parser = argparse.ArgumentParser(
         description="Streaming terminal with a Coder agent",
-        epilog=f"Global defaults, without starting a session: pcode {CONFIG_USAGE}",
+        epilog=(
+            f"Global defaults, without starting a session: pcode {CONFIG_USAGE}. "
+            "See or drive the running Pcode.app: pcode app-ui --help"
+        ),
     )
     # The workspace's `.pcode/preferences.json` overlays user defaults, so it has
     # to be known before the first load_preferences() (the --theme default).

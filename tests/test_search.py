@@ -64,7 +64,6 @@ def test_bundled_extension_is_discovered_last_and_shadowed_by_user_files(tmp_pat
     assert extension.path == BUNDLED_DIR / "web_research.py"
     assert extension.summary() == "2 tools"
     assert load_extensions(tmp_path).report(tmp_path) == [
-        "app_ui (bundled): 2 tools, 1 hooks",
         "browser (bundled): /browser",
         "conductor (bundled): 6 tools",
         "manager (bundled): off by default (/extensions on manager)",

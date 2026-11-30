@@ -1,21 +1,15 @@
-import asyncio
 import json
 import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
-from pydantic_ai import BinaryContent, ToolReturn
-from pydantic_ai.capabilities import Hooks
-from pydantic_ai.tools import ToolDefinition
 
-from pcode.ext import BUNDLED_DIR, Extension, ExtensionUI, load_extension
-from pcode.extensions import app_ui
-
-PNG = b"\x89PNG\r\n\x1a\nfake"
+from pcode import app_ui
 
 
 @pytest.fixture
@@ -31,9 +25,8 @@ def state(monkeypatch):
 class FakeApp:
     """Answers the debug-socket protocol: one JSON line each way per request."""
 
-    def __init__(self, path: Path, snap_dir: Path):
+    def __init__(self, path: Path):
         self.requests: list[dict] = []
-        self.snap_dir = snap_dir
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(path))
         self.server.listen(4)
@@ -49,24 +42,12 @@ class FakeApp:
                 for line in stream:
                     request = json.loads(line)
                     self.requests.append(request)
-                    stream.write(json.dumps(self._answer(request)).encode() + b"\n")
+                    if request["cmd"] == "key":
+                        reply = {"ok": False, "error": "key needs full access"}
+                    else:
+                        reply = {"ok": True, "access": "view"}
+                    stream.write(json.dumps(reply).encode() + b"\n")
                     stream.flush()
-
-    def _answer(self, request):
-        match request["cmd"]:
-            case "snap":
-                path = self.snap_dir / "snap.png"
-                path.write_bytes(PNG)
-                return {"ok": True, "path": str(path), "size": [800, 600], "on_screen": True}
-            case "dump":
-                return {"ok": True, "windows": [{"index": 0, "title": "Pcode"}]}
-            case "key":
-                return {
-                    "ok": False,
-                    "error": "key needs full access; this debug socket is view-only",
-                }
-            case _:
-                return {"ok": True, "access": "view"}
 
     def close(self):
         # Linux keeps a listener that a thread is blocked in accept on alive
@@ -80,66 +61,40 @@ class FakeApp:
 
 @pytest.fixture
 def app(state):
-    fake = FakeApp(app_ui.socket_path(), state)
+    fake = FakeApp(app_ui.socket_path())
     yield fake
     fake.close()
 
 
-def loaded(tmp_path):
-    result = load_extension(
-        Extension("app_ui", BUNDLED_DIR / "app_ui.py", "bundled"), tmp_path, ExtensionUI()
-    )
-    assert result.loaded, result.error
-    tools = {}
-    hooks = None
-    for capability in result.capabilities:
-        if isinstance(capability, Hooks):
-            hooks = capability
-        elif (toolset := capability.get_toolset()) is not None:
-            tools.update(toolset.tools)
-    return tools, hooks
+def test_off_exits_2_with_a_message_for_the_user(state, capsys):
+    assert app_ui.main(["ping"]) == 2
+    assert json.loads(capsys.readouterr().out)["error"] == app_ui.OFF_MESSAGE
 
 
-def visible(hooks):
-    defs = [ToolDefinition(name=name) for name in (*app_ui.TOOLS, "read_file")]
-    return [d.name for d in asyncio.run(hooks.prepare_tools(SimpleNamespace(), defs))]
+def test_commands_pass_arguments_and_report_refusals(app, capsys):
+    assert app_ui.main(["ping"]) == 0
+    assert json.loads(capsys.readouterr().out)["access"] == "view"
 
-
-def test_tools_hidden_until_the_app_opens_its_socket(tmp_path, state):
-    tools, hooks = loaded(tmp_path)
-    assert set(tools) == set(app_ui.TOOLS)
-    assert visible(hooks) == ["read_file"]
-    assert app_ui.request("ping")["error"] == app_ui.OFF_MESSAGE
-
-    fake = FakeApp(app_ui.socket_path(), state)
-    assert visible(hooks) == [*app_ui.TOOLS, "read_file"]
-    fake.close()
-    # A socket file nobody answers on reads as off...
-    assert not app_ui.available()
-    # ...but a session that has listed the tools keeps them, for its prompt cache.
-    assert visible(hooks) == [*app_ui.TOOLS, "read_file"]
-
-
-def test_snapshot_returns_the_png_and_layout_and_removes_the_file(tmp_path, app, state):
-    tools, _ = loaded(tmp_path)
-    result = asyncio.run(tools["pcode_app_snapshot"].function(window=1, rect=[0, 0, 10, 10]))
-
-    assert isinstance(result, ToolReturn)
-    assert result.content == [BinaryContent(data=PNG, media_type="image/png")]
-    assert "800x600" in result.return_value and '"title":"Pcode"' in result.return_value
-    assert not (state / "snap.png").exists()
-    assert app.requests[0] == {"cmd": "snap", "window": 1, "rect": [0, 0, 10, 10], "retina": False}
-
-
-def test_command_passes_through_and_reports_refusals(tmp_path, app):
-    tools, _ = loaded(tmp_path)
-    command = tools["pcode_app_command"].function
-
-    assert json.loads(asyncio.run(command(cmd="ping")))["access"] == "view"
-    refused = json.loads(asyncio.run(command(cmd="key", args={"keys": "cmd+q"})))
-    assert refused["ok"] is False and "view-only" in refused["error"]
+    assert app_ui.main(["key", '{"keys": "cmd+q"}']) == 1
+    assert "full access" in json.loads(capsys.readouterr().out)["error"]
     assert app.requests[-1] == {"cmd": "key", "keys": "cmd+q"}
-    assert "pcode_app_snapshot" in asyncio.run(command(cmd="snap"))
 
-    asyncio.run(command(cmd="wait", args={"pattern": "x", "timeout": 1e9}))
+    app_ui.main(["wait", '{"pattern": "x", "timeout": 1e9}'])
     assert app.requests[-1]["timeout"] == app_ui.MAX_WAIT_SECONDS
+
+
+def test_arguments_must_be_a_json_object(state):
+    with pytest.raises(SystemExit) as exit:
+        app_ui.main(["snap", "[1]"])
+    assert exit.value.code == 2
+
+
+def test_pcode_dispatches_app_ui_and_help_is_the_guide():
+    result = subprocess.run(
+        [sys.executable, "-m", "pcode.cli", "app-ui", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert "Model Access" in result.stdout and "Full Control only" in result.stdout
