@@ -751,6 +751,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         recordedURL = url
         history.record(url: url, title: nil, profileID: historyProfileID)
+        // The new document's title may already be in (its KVO hop can beat this one).
+        updateRecordedTitle()
     }
 
     private func titleDidChange() {
@@ -759,9 +761,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         updateRecordedTitle()
     }
 
+    /// Copies the page's current title onto its history entry. Delegate and KVO hops can
+    /// arrive out of order, so it only applies while the web view still shows the recorded
+    /// page: the next page's title never lands on the previous entry.
     private func updateRecordedTitle() {
-        guard let url = recordedURL, !pageTitle.isEmpty else { return }
-        history.updateTitle(pageTitle, for: url, profileID: historyProfileID)
+        guard let url = recordedURL, let webView = _webView, let current = webView.url,
+              PCodeBrowserHistory.key(for: current) == PCodeBrowserHistory.key(for: url),
+              let title = webView.title, !title.isEmpty else { return }
+        history.updateTitle(title, for: url, profileID: historyProfileID)
     }
 
     func syncNavigationState() {

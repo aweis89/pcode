@@ -179,7 +179,7 @@ final class PCodeBrowserHistory {
     }
 
     /// `https://www.example.com/a` as matched and shown: `example.com/a`.
-    static func displayURL(_ url: String) -> String {
+    nonisolated static func displayURL(_ url: String) -> String {
         var text = Substring(url)
         if let range = text.range(of: "://") { text = text[range.upperBound...] }
         if text.lowercased().hasPrefix("www.") { text = text.dropFirst(4) }

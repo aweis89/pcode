@@ -70,6 +70,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// The pane's project; picks the default profile for new tabs.
     let projectPath: String?
     let settings: PCodeBrowserSettingsStore
+    /// Where every tab records its visits (and the address bar's suggestions come from).
+    let history: PCodeBrowserHistory
 
     /// Answers a trusted-sites prompt: the host (or scheme for host-less URLs) the agent wants
     /// to open and the window to attach the sheet to.
@@ -102,20 +104,25 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// - Parameters:
     ///   - projectPath: The pane's project, for its default browser profile.
     ///   - settings: Browser settings; `.shared` unless a test passes its own.
+    ///   - history: Visit history; `.shared` unless a test passes its own.
     ///   - trustPrompt: Asks the user about an untrusted site; defaults to a sheet.
     init(
         projectPath: String? = nil,
         settings: PCodeBrowserSettingsStore? = nil,
+        history: PCodeBrowserHistory? = nil,
         trustPrompt: TrustPrompt? = nil
     ) {
         let settings = settings ?? .shared
+        let history = history ?? .shared
         self.projectPath = projectPath
         self.settings = settings
+        self.history = history
         self.trustPrompt = trustPrompt ?? { host, window in
             await PCodeInspectorBrowserStore.presentTrustPrompt(host: host, window: window)
         }
         let profile = settings.defaultProfile(forProject: projectPath)
-        let first = PCodeBrowserTab(dataStore: settings.dataStore(for: profile.id), profileID: profile.id)
+        let first = PCodeBrowserTab(
+            dataStore: settings.dataStore(for: profile.id), profileID: profile.id, history: history, settings: settings)
         activeTabID = first.id
         super.init()
         adopt(first)
@@ -193,7 +200,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     private func makeTab(profileID: UUID?) -> PCodeBrowserTab {
         let profile = profileForNewTab(profileID)
-        return PCodeBrowserTab(dataStore: settings.dataStore(for: profile.id), profileID: profile.id)
+        return PCodeBrowserTab(
+            dataStore: settings.dataStore(for: profile.id), profileID: profile.id, history: history, settings: settings)
     }
 
     /// The profile a tab belongs to. Tabs without one are Default. A profile that no longer

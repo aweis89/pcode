@@ -31,15 +31,27 @@ struct PCodeBrowserProfileTrustTests {
         return PCodeBrowserSettingsStore(defaults: defaults, profileDeleted: { _ in })
     }
 
+    /// History in a throwaway directory, never the user's.
+    @MainActor
+    static func makeHistory() -> PCodeBrowserHistory {
+        PCodeBrowserHistory(
+            directory: FileManager.default.temporaryDirectory
+                .appendingPathComponent("pcode-browser-history-test-\(UUID().uuidString)"),
+            saveDelay: 60
+        )
+    }
+
     @MainActor
     static func makeStore(
         project: String? = "/proj",
         settings: PCodeBrowserSettingsStore? = nil,
+        history: PCodeBrowserHistory? = nil,
         prompt: PromptRecorder? = nil
     ) -> (PCodeInspectorBrowserStore, PCodeBrowserSettingsStore, PromptRecorder) {
         let settings = settings ?? makeSettings()
         let recorder = prompt ?? PromptRecorder()
-        let store = PCodeInspectorBrowserStore(projectPath: project, settings: settings, trustPrompt: recorder.prompt)
+        let store = PCodeInspectorBrowserStore(
+            projectPath: project, settings: settings, history: history ?? makeHistory(), trustPrompt: recorder.prompt)
         return (store, settings, recorder)
     }
 

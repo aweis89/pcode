@@ -49,6 +49,13 @@ struct PCodeBrowserAddressSuggestions: Equatable {
     /// The highlighted row; nil means Return submits the typed text as-is.
     private(set) var selection: Int?
 
+    /// Whether the dropdown shows for the field's `text`: only once the user has typed
+    /// something other than the page's own URL.
+    static func shows(text: String, currentURL: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != currentURL
+    }
+
     init(query: String, history: [PCodeBrowserHistoryEntry], engine: PCodeBrowserSearchEngine) {
         self.query = query
         var rows = history.prefix(Self.historyLimit).map(Row.history)
@@ -82,6 +89,16 @@ struct PCodeBrowserAddressSuggestions: Equatable {
     mutating func select(_ index: Int?) {
         guard let index else { selection = nil; return }
         if rows.indices.contains(index) { selection = index }
+    }
+
+    /// The pointer entered (`inside`) or left row `index`. Leaving clears only that row's
+    /// highlight, so an exit arriving after the next row's enter doesn't undo it.
+    mutating func hover(_ index: Int, inside: Bool) {
+        if inside {
+            select(index)
+        } else if selection == index {
+            selection = nil
+        }
     }
 
     /// What Return opens: the selected row, or nil to submit the typed text as before.
@@ -192,7 +209,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
         func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             switch selector {
             case #selector(NSResponder.moveDown(_:)):
-                guard suggestions != nil else { return false }
+                if suggestions == nil {
+                    // ↓ after Esc reopens the dropdown (if there is anything to show).
+                    refreshSuggestions()
+                    return suggestions != nil
+                }
                 suggestions?.moveDown()
                 renderDropdown()
                 return true
@@ -253,8 +274,7 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 return
             }
             let text = field.stringValue
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  text != tab.currentURLString else {
+            guard PCodeBrowserAddressSuggestions.shows(text: text, currentURL: tab.currentURLString) else {
                 closeDropdown()
                 return
             }
@@ -281,9 +301,11 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
                 below: field,
                 in: window,
                 pick: { [weak self] index in self?.pick(index) },
-                hover: { [weak self] index in
-                    self?.suggestions?.select(index)
-                    self?.renderDropdown()
+                hover: { [weak self] index, inside in
+                    guard let self, self.suggestions != nil else { return }
+                    let before = self.suggestions?.selection
+                    self.suggestions?.hover(index, inside: inside)
+                    if self.suggestions?.selection != before { self.renderDropdown() }
                 }
             )
         }
@@ -314,10 +336,6 @@ struct PCodeBrowserAddressField: NSViewRepresentable {
     }
 }
 
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
-}
-
 // MARK: - Suggestion panel
 
 /// A borderless child window under the address field. A `WKWebView` is a native view that
@@ -344,7 +362,7 @@ private final class SuggestionPanel {
         window.isReleasedWhenClosed = false
         window.hidesOnDeactivate = true
         window.becomesKeyOnlyIfNeeded = true
-        host = FirstMouseHostingView(rootView: PCodeBrowserSuggestionList(model: nil, pick: { _ in }, hover: { _ in }))
+        host = FirstMouseHostingView(rootView: PCodeBrowserSuggestionList(model: nil, pick: { _ in }, hover: { _, _ in }))
         window.contentView = host
     }
 
@@ -353,7 +371,7 @@ private final class SuggestionPanel {
         below field: NSView,
         in parent: NSWindow,
         pick: @escaping (Int) -> Void,
-        hover: @escaping (Int?) -> Void
+        hover: @escaping (Int, Bool) -> Void
     ) {
         host.rootView = PCodeBrowserSuggestionList(model: model, pick: pick, hover: hover)
         let fieldRect = parent.convertToScreen(field.convert(field.bounds, to: nil))
@@ -393,7 +411,7 @@ private final class FirstMouseHostingView<Content: View>: NSHostingView<Content>
 private struct PCodeBrowserSuggestionList: View {
     let model: PCodeBrowserAddressSuggestions?
     let pick: (Int) -> Void
-    let hover: (Int?) -> Void
+    let hover: (Int, Bool) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -402,7 +420,7 @@ private struct PCodeBrowserSuggestionList: View {
                     rowView(row, selected: model.selection == index)
                         .contentShape(Rectangle())
                         .onTapGesture { pick(index) }
-                        .onHover { inside in hover(inside ? index : nil) }
+                        .onHover { inside in hover(index, inside) }
                 }
             }
         }

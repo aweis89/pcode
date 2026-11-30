@@ -111,31 +111,17 @@ private struct PCodeBrowserPageView: View {
             .buttonStyle(.plain)
             .help(tab.isLoading ? "Stop loading" : "Reload")
 
-            ZStack(alignment: .leading) {
-                if tab.addressBarText.isEmpty {
-                    Text("Enter URL (e.g. localhost:3000)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .allowsHitTesting(false)
-                }
-                TextField("", text: $tab.addressBarText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
-                    .lineLimit(1)
-                    .onSubmit {
-                        tab.loadAddressBar()
-                    }
-            }
-            .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(Color.primary.opacity(0.06))
-            )
-            .layoutPriority(1)
+            // One AppKit field (no separate placeholder view drawn over it); its suggestions
+            // float in a child window above the page.
+            PCodeBrowserAddressField(tab: tab)
+                .frame(minWidth: 80, maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                .layoutPriority(1)
 
             if !store.credentialProviders.isEmpty {
                 fillButton
