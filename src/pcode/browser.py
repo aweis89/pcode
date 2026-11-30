@@ -1181,7 +1181,8 @@ def pane_browser_capability(pcode: Any):
         result = await _tab_call("switch_tab", {"tab_id": tab_id})
         if not result.get("ok"):
             return _format_error(result)
-        pinned = tab_id
+        canonical = result.get("tab_id") or (result.get("tab") or {}).get("id")
+        pinned = canonical if isinstance(canonical, str) else tab_id
         return f"Switched to {_format_tab(result.get('tab') or {})}"
 
     async def browser_close_tab(tab_id: str) -> str:
@@ -1193,12 +1194,16 @@ def pane_browser_capability(pcode: Any):
         nonlocal pinned
         result = await _tab_call("close_tab", {"tab_id": tab_id})
         if not result.get("ok"):
+            if result.get("tab_closed") and pinned is not None:
+                if pinned.lower() == tab_id.strip().lower():
+                    pinned = None
             return _format_error(result)
-        if pinned == tab_id:
+        closed = result.get("closed")
+        if pinned is not None and (pinned == closed or pinned.lower() == tab_id.strip().lower()):
             # Later tools use the active tab (and stay on it) until you pick another.
             pinned = None
         active = _format_tab(result.get("active_tab") or {}, pinned)
-        return f"Closed tab {tab_id}. Active tab: {active}"
+        return f"Closed tab {closed or tab_id}. Active tab: {active}"
 
     return Capability(
         id="browser",

@@ -115,6 +115,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     private var pendingUserLoad: UserLoad?
+    /// True while a user-initiated chrome load is still provisional (before commit/failure),
+    /// so server redirects (301/302) stay marked as the user's rather than the agent's.
+    private var userLoadInFlight = false
 
     /// Whether the agent is acting on this tab right now.
     private var agentIsActing: Bool { activeAgentActions > 0 || isInAgentScope() }
@@ -293,6 +296,7 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     func reloadOrStop() {
         guard !isClosed else { return }
         if isLoading {
+            userLoadInFlight = false
             webView.stopLoading()
             resolveNavigation(.failure(BrowserError.cancelled))
         } else {
@@ -302,20 +306,29 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     }
 
     /// Whether WebKit's main-frame `navigationAction` is the load the user just started from
-    /// the pane's chrome. Consumes the mark either way: it only ever covers the next decision.
+    /// the pane's chrome. Consumes the mark only when it matches, so an unrelated in-flight
+    /// agent navigation can't steal it.
     private func takeUserLoad(_ navigationAction: WKNavigationAction) -> Bool {
         guard let pending = pendingUserLoad else { return false }
-        pendingUserLoad = nil
+        let matched: Bool
         switch (pending, navigationAction.navigationType) {
         case (.backForward, .backForward), (.reload, .reload):
-            return true
+            matched = true
         case (.load(let url), .other):
             // WebKit canonicalizes the URL (a trailing slash, case), so match on the site.
-            guard let requested = navigationAction.request.url else { return false }
-            return PCodeInspectorBrowserStore.trustKey(for: requested) == PCodeInspectorBrowserStore.trustKey(for: url)
+            if let requested = navigationAction.request.url {
+                matched = PCodeInspectorBrowserStore.trustKey(for: requested)
+                    == PCodeInspectorBrowserStore.trustKey(for: url)
+            } else {
+                matched = false
+            }
         default:
-            return false
+            matched = false
         }
+        if matched {
+            pendingUserLoad = nil
+        }
+        return matched
     }
 
     func clearConsole() {
@@ -556,7 +569,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard url.scheme?.lowercased() == "about" else { return PCodeBrowserTrust.trustURL(for: url) }
         // `about:blank` inherits its creator's origin, which only the document knows.
         let raw = await evalBridge("location.origin", arguments: [:], in: nil, timeoutSeconds: 2)
-        guard !isClosed, committedURL == url else { return committedURL.map { PCodeBrowserTrust.trustURL(for: $0) } }
+        guard !isClosed else { return nil }
+        guard committedURL == url else { return committedURL.map { PCodeBrowserTrust.trustURL(for: $0) } }
         let origin = (raw["value"] as? String).flatMap { $0 == "null" ? nil : URL(string: $0) }
         return PCodeBrowserTrust.trustURL(for: url, origin: origin)
     }
@@ -1088,13 +1102,17 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         MainActor.assumeIsolated {
             if navigationAction.targetFrame?.isMainFrame ?? true {
                 let byUser = self.takeUserLoad(navigationAction)
+                    || (self.userLoadInFlight && navigationAction.navigationType == .other)
                 self.mainFrameNavigationByUser = byUser
                 if byUser {
-                    // The user's own load from the chrome: never gated, kept in history.
+                    // The user's own load from the chrome (or its server redirect): never gated,
+                    // kept in history.
+                    self.userLoadInFlight = true
                     self.mainFrameNavigationByAgent = false
                     decisionHandler(self.isClosed ? .cancel : .allow)
                     return
                 }
+                self.userLoadInFlight = false
                 self.mainFrameNavigationByAgent = self.agentIsActing
             }
             self.decideAgentNavigation(navigationAction, decisionHandler: decisionHandler)
@@ -1118,9 +1136,13 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
         guard navigationAction.targetFrame?.isMainFrame ?? true,
-              let url = navigationAction.request.url,
-              let check = agentNavigationGate?(url, Self.initiatorOrigin(of: navigationAction))
+              let url = navigationAction.request.url
         else {
+            decisionHandler(.allow)
+            return
+        }
+        let initiatorOrigin = Self.initiatorOrigin(of: navigationAction)
+        guard let check = agentNavigationGate?(url, initiatorOrigin) else {
             decisionHandler(.allow)
             return
         }
@@ -1135,7 +1157,8 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             if !allowed {
                 // An agent `navigate` waiting on this load ends now with the block, rather
                 // than on a timeout (WebKit doesn't always report a policy cancel).
-                let host = PCodeInspectorBrowserStore.trustKey(for: url)
+                let effective = PCodeBrowserTrust.trustURL(for: url, origin: initiatorOrigin)
+                let host = PCodeInspectorBrowserStore.trustKey(for: effective)
                 self.resolveNavigation(.failure(BrowserError.blockedByUser(host)))
             }
             decisionHandler(allowed && !self.isClosed ? .allow : .cancel)
@@ -1154,6 +1177,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         // URL and agent flag recorded in history are this navigation's).
         let (url, byAgent) = MainActor.assumeIsolated {
             self.clearFrameRegistry()
+            self.userLoadInFlight = false
             self.committedURL = webView.url
             let byAgent = self.mainFrameNavigationByAgent
                 || (self.agentIsActing && !self.mainFrameNavigationByUser)
@@ -1183,6 +1207,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        MainActor.assumeIsolated { self.userLoadInFlight = false }
         Task { @MainActor in
             self.syncNavigationState()
             let nsError = error as NSError
@@ -1194,6 +1219,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
     }
 
     nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        MainActor.assumeIsolated { self.userLoadInFlight = false }
         Task { @MainActor in
             self.syncNavigationState()
             let nsError = error as NSError

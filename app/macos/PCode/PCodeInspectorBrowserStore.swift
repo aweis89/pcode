@@ -477,7 +477,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
             }
             var result = await runAgentAction("navigate", on: tab, params: ["url": url.absoluteString])
-            result["tab_id"] = tab.id.uuidString
+            if !tab.isClosed && self.tab(withID: tab.id) != nil {
+                result["tab_id"] = tab.id.uuidString
+            }
             return result
 
         case "switch_tab", "close_tab":
@@ -615,12 +617,27 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         // which shows a provisional navigation's URL before anything of it is on screen, and
         // not `currentURLString`, which is synced a beat later (stale right after a load).
         // A `blob:` or `about:` document is judged by its origin.
-        guard let url = await tab.currentTrustURL(), self.tab(withID: tab.id) != nil else { return nil }
-        let key = Self.trustKey(for: url)
-        if agentPageApproved[tab.id] == key { return nil }
-        guard let check = agentNavigationCheck(for: url, tabID: tab.id) else { return nil }
-        guard await check.value else { return key }
-        agentPageApproved[tab.id] = key
+        for _ in 0..<3 {
+            guard let url = await tab.currentTrustURL(),
+                  !tab.isClosed,
+                  self.tab(withID: tab.id) != nil
+            else { return nil }
+            let key = Self.trustKey(for: url)
+            if agentPageApproved[tab.id] == key { return nil }
+            guard let check = agentNavigationCheck(for: url, tabID: tab.id) else { return nil }
+            guard await check.value else { return key }
+            // Re-verify after awaiting: the tab may have closed or navigated to another host
+            // while the prompt was open.
+            guard !tab.isClosed, self.tab(withID: tab.id) != nil else { return key }
+            guard let current = await tab.currentTrustURL() else { return nil }
+            if Self.trustKey(for: current) == key {
+                agentPageApproved[tab.id] = key
+                return nil
+            }
+        }
+        if let current = await tab.currentTrustURL() {
+            return Self.trustKey(for: current)
+        }
         return nil
     }
 
