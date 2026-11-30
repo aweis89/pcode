@@ -1847,16 +1847,16 @@ struct PCodeTranscriptTests {
         #expect(reloaded.groupTools == false)
     }
 
-    @Test func promptStyleDefaultsToRightPillAndPersists() {
+    @Test func promptStyleDefaultsToBandAndPersists() {
         let suiteName = "com.pcode.test.prefs.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
         PCodeTranscriptPreferences(defaults: defaults).promptStyle = .leftWash
         #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .leftWash)
         defaults.set("bogus", forKey: "PCodeTranscriptPromptStyle")
-        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .rightPill)
+        #expect(PCodeTranscriptPreferences(defaults: defaults).promptStyle == .band)
     }
 
     @Test @MainActor func promptStylesFrameTheRowDifferently() {
