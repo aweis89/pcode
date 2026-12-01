@@ -13,10 +13,8 @@ enum PCodeNativeSheetPresenter {
     /// `presentation` as a sheet on `window`; with no window, a no-op (a picker is
     /// cancelled so its caller still gets an answer).
     static func present(_ presentation: PCodeNativeCommands.Presentation, in window: NSWindow?, ghostty: Ghostty.App?) {
-        if case .modelPicker(let picker) = presentation {
-            return present(.picker(title: "Choose model", picker), in: window, ghostty: ghostty)
-        }
         guard let window, let ghostty else {
+            if case .modelPicker(let picker) = presentation { picker.cancel() }
             if case .picker(_, let picker) = presentation { picker.cancel() }
             return
         }
@@ -31,31 +29,59 @@ enum PCodeNativeSheetPresenter {
         sheet.titlebarAppearsTransparent = true
         sheet.titleVisibility = .hidden
         sheet.isReleasedWhenClosed = false
+        // Light or dark as the pane's theme is, as its popovers are, whatever the
+        // system appearance.
+        sheet.appearance = NSAppearance(named: NSColor(ghostty.config.backgroundColor).isLightColor ? .aqua : .darkAqua)
         let dismiss: () -> Void = { [weak window, weak sheet] in
             guard let sheet else { return }
             if let window, window.attachedSheet === sheet { window.endSheet(sheet) } else { sheet.orderOut(nil) }
         }
         let content: AnyView
+        var size = NSSize(
+            width: min(640, max(480, window.frame.width * 0.6)), height: min(480, max(300, window.frame.height * 0.6)))
         switch presentation {
         case .sheet(let title, let build):
             content = AnyView(PCodeNativeSheetFrame(title: title, dismiss: dismiss) { build(dismiss) })
         case .picker(let title, let picker):
-            let previous = picker.onClosed
-            picker.onClosed = {
-                previous?()
-                dismiss()
-            }
-            content = AnyView(PCodeNativePickerSheet(title: title, picker: picker))
-        case .modelPicker:
-            return  // Shown as a `.picker` above.
+            closeSheet(dismiss, with: picker)
+            content = AnyView(PCodeNativePickerView(
+                picker: picker, title: title, icon: pickerIcons[title] ?? "list.bullet",
+                sizing: .fill, onClose: { picker.cancel() }
+            ).background(Color(nsColor: .windowBackgroundColor)))
+            size = pickerSheetSize
+        case .modelPicker(let picker):
+            // No model pill to drop down from (`PCodeNativeCommandsLive`): a sheet.
+            closeSheet(dismiss, with: picker)
+            content = AnyView(PCodeNativePickerView(
+                picker: picker, title: "Model", icon: "cpu", shortcut: "⌘L",
+                placeholder: "Search, or provider:model-id", showsNote: false, sizing: .fill,
+                onClose: { picker.cancel() }, rowText: PCodeNativePickerView.modelText
+            ).background(Color(nsColor: .windowBackgroundColor)))
+            size = pickerSheetSize
         }
         sheet.contentViewController = NSHostingController(rootView: content.environmentObject(ghostty))
-        sheet.setContentSize(NSSize(width: min(640, max(480, window.frame.width * 0.6)), height: min(480, max(300, window.frame.height * 0.6))))
+        sheet.setContentSize(size)
         window.beginSheet(sheet) { _ in
             // Closed by the window going away: a picker's caller still gets its nil.
-            if case .picker(_, let picker) = presentation { picker.cancel() }
+            switch presentation {
+            case .picker(_, let picker), .modelPicker(let picker): picker.cancel()
+            case .sheet: break
+            }
         }
     }
+
+    /// A picker's close (a pick, Esc, its close button) closes its sheet too.
+    private static func closeSheet(_ dismiss: @escaping () -> Void, with picker: PCodePicker) {
+        let previous = picker.onClosed
+        picker.onClosed = {
+            previous?()
+            dismiss()
+        }
+    }
+
+    /// The header icon for each picker sheet's title.
+    private static let pickerIcons = ["Links": "link", "Copy": "doc.on.doc"]
+    private static let pickerSheetSize = NSSize(width: 480, height: 440)
 
     static let sheetIdentifier = NSUserInterfaceItemIdentifier("PCodeNativeCommandSheet")
 }
@@ -80,35 +106,6 @@ struct PCodeNativeSheetFrame<Content: View>: View {
             content()
         }
         .frame(minWidth: 420, minHeight: 240)
-    }
-}
-
-/// A picker in a sheet, styled from the terminal's config when there is one.
-private struct PCodeNativePickerSheet: View {
-    @EnvironmentObject var ghostty: Ghostty.App
-    let title: String
-    @ObservedObject var picker: PCodePicker
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ZStack(alignment: .trailing) {
-                Text(title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity)
-                // The picker takes Esc itself; this is for the mouse.
-                Button("Cancel") { picker.cancel() }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 12))
-                    .padding(.trailing, 8)
-            }
-            .padding(.top, 10)
-            .padding(.bottom, 4)
-            PCodePickerView(picker: picker, config: ghostty.config, fonts: nil)
-        }
-        .padding(4)
-        .background(ghostty.config.backgroundColor)
-        .frame(minWidth: 420, minHeight: 260)
     }
 }
 
