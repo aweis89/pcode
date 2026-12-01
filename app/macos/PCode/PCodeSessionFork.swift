@@ -396,39 +396,264 @@ struct PCodeSidebarForkRail: View {
     }
 }
 
+// MARK: - Fork Turn Picker Model
+
+/// One selectable fork point in the Fork Session sheet.
+struct PCodeForkPointOption: Identifiable, Equatable {
+    static let latestPlaceholderID = "__latest__"
+
+    /// Stable row identity (`node.id` for real nodes, or `latestPlaceholderID` before/without turns).
+    let id: String
+    /// Passed as `--fork-turn` when non-nil; `nil` forks from the session's active tip.
+    let turnID: String?
+    /// 1-based turn number for normal turns (nil for compactions, asides, or placeholder).
+    let turnNumber: Int?
+    let title: String
+    let subtitle: String
+    let isLatest: Bool
+    let isActiveBranch: Bool
+    let kind: PCodeConversationTurnNode.Kind
+    let status: PCodeConversationTurnNode.Status
+    let toolCount: Int
+    let editCount: Int
+
+    /// Placeholder option shown immediately while `transcript.jsonl` loads (or when a session has no turns).
+    static func placeholder(for target: PCodeForkTarget) -> PCodeForkPointOption {
+        if let turnID = target.turnID, !turnID.isEmpty {
+            return PCodeForkPointOption(
+                id: turnID,
+                turnID: turnID,
+                turnNumber: target.turnNumber,
+                title: target.turnPromptExcerpt?.isEmpty == false ? target.turnPromptExcerpt! : "Selected turn",
+                subtitle: "",
+                isLatest: false,
+                isActiveBranch: true,
+                kind: .turn,
+                status: .completed,
+                toolCount: 0,
+                editCount: 0
+            )
+        }
+        return PCodeForkPointOption(
+            id: latestPlaceholderID,
+            turnID: nil,
+            turnNumber: nil,
+            title: "Latest (active tip)",
+            subtitle: "Current conversation state",
+            isLatest: true,
+            isActiveBranch: true,
+            kind: .turn,
+            status: .completed,
+            toolCount: 0,
+            editCount: 0
+        )
+    }
+}
+
+/// Pure builder + filter for the Fork Session sheet's "Fork from" turn list.
+enum PCodeForkTurnList {
+    private static let loadQueue = DispatchQueue(label: "com.pcode.fork-turns", qos: .userInitiated)
+
+    struct Snapshot: Equatable {
+        let options: [PCodeForkPointOption]
+        let hasInactiveBranches: Bool
+        let pinnedIsInactive: Bool
+    }
+
+    static func load(
+        sessionID: String,
+        completion: @escaping @MainActor (PCodeConversationTree?) -> Void
+    ) {
+        loadQueue.async {
+            let tree = PCodeConversationTree.loadFromDisk(sessionID: sessionID)
+            Task { @MainActor in completion(tree) }
+        }
+    }
+
+    /// Build newest-first fork points from `tree`.
+    ///
+    /// - The active tip appears first with `isLatest = true` and `turnID = nil` (standard bare fork).
+    /// - Other active-branch turns follow newest-first (`#N-1` down to `#1`) so recent turns are one
+    ///   arrow press away.
+    /// - `/btw` asides are excluded unless explicitly targeted via `pinnedNodeID`.
+    static func snapshot(
+        from tree: PCodeConversationTree,
+        includeInactiveBranches: Bool = false,
+        pinnedNodeID: String? = nil,
+        query: String = ""
+    ) -> Snapshot {
+        let rows = tree.flattenedRows(
+            includeAsides: pinnedNodeID != nil,
+            includeCompactions: true,
+            activeBranchOnly: false,
+            searchQuery: ""
+        )
+
+        var activeBranchOptions: [PCodeForkPointOption] = []
+        var inactiveBranchOptions: [PCodeForkPointOption] = []
+        var hasInactiveBranches = false
+        var pinnedIsInactive = false
+
+        for row in rows {
+            let node = row.node
+            guard !node.isSyntheticLive else { continue }
+            let isPinned = pinnedNodeID != nil && node.id == pinnedNodeID
+            if node.kind == .aside && !isPinned { continue }
+
+            if !row.isOnActivePath && node.kind != .aside {
+                hasInactiveBranches = true
+            }
+            if isPinned && !row.isOnActivePath {
+                pinnedIsInactive = true
+            }
+            if !row.isOnActivePath && !includeInactiveBranches && !isPinned {
+                continue
+            }
+
+            let isLatest = row.isActiveHead
+            let title: String
+            switch node.kind {
+            case .compaction:
+                title = "Compacted checkpoint"
+            case .aside:
+                title = node.promptExcerpt.isEmpty ? "Side question (/btw)" : node.promptExcerpt
+            case .turn:
+                title = node.promptExcerpt.isEmpty ? "Turn #\(row.turnNumber)" : node.promptExcerpt
+            }
+
+            let option = PCodeForkPointOption(
+                id: node.id,
+                turnID: isLatest ? nil : node.id,
+                turnNumber: node.kind == .turn ? row.turnNumber : nil,
+                title: title,
+                subtitle: node.responseExcerpt,
+                isLatest: isLatest,
+                isActiveBranch: row.isOnActivePath,
+                kind: node.kind,
+                status: node.status,
+                toolCount: node.toolCount,
+                editCount: node.editCount
+            )
+            if row.isOnActivePath {
+                activeBranchOptions.append(option)
+            } else {
+                inactiveBranchOptions.append(option)
+            }
+        }
+
+        // Order: active head first, then remaining nodes newest-first (by journal insertion order).
+        let orderByID = Dictionary(
+            uniqueKeysWithValues: tree.nodesByID.values.map { ($0.id, $0.order) }
+        )
+        let combined = activeBranchOptions + inactiveBranchOptions
+        let sorted = combined.sorted { lhs, rhs in
+            if lhs.isLatest != rhs.isLatest { return lhs.isLatest }
+            return (orderByID[lhs.id] ?? 0) > (orderByID[rhs.id] ?? 0)
+        }
+
+        let filtered = filter(sorted, query: query)
+        return Snapshot(
+            options: filtered,
+            hasInactiveBranches: hasInactiveBranches,
+            pinnedIsInactive: pinnedIsInactive
+        )
+    }
+
+    static func filter(_ options: [PCodeForkPointOption], query: String) -> [PCodeForkPointOption] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return options }
+        let terms = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        return options.filter { option in
+            let numberToken = option.turnNumber.map { "#\($0) \($0)" } ?? ""
+            let latestToken = option.isLatest ? "latest tip head" : ""
+            let kindToken = option.kind == .compaction ? "compacted checkpoint" : ""
+            let haystack = "\(numberToken) \(latestToken) \(kindToken) \(option.title) \(option.subtitle)".lowercased()
+            return terms.allSatisfy { haystack.contains($0) }
+        }
+    }
+}
+
 // MARK: - Fork Sheet UI
 
-/// Compact macOS sheet for forking a session (or a specific turn from the Conversation Tree).
+/// Compact macOS sheet for forking a session from any turn straight into a new session's composer.
 ///
-/// - Return with an empty prompt: **Fork & Switch** (2-keystroke bare fork).
-/// - Return with a prompt: **Fork in Background** (keeps current pane focused, matching CLI `/fork <prompt>`).
-/// - ⌘Return with a prompt: **Fork & Switch**.
-/// - ⇧Return / ⌥Return: inserts a newline.
-/// - Esc: cancels.
+/// - Defaults to the active tip (`Latest`), so `⌘⇧B` → `↩` is a 2-keystroke fork.
+/// - `↑` / `↓` selects an earlier turn; typing filters turns; `↩` (or double-click) forks from it.
+/// - `Esc` clears an active filter first, then cancels the sheet.
 struct PCodeForkSheetView: View {
     let target: PCodeForkTarget
     let onSubmit: (PCodeForkRequest) -> Void
     let onCancel: () -> Void
 
-    @State private var prompt: String = ""
+    @State private var tree: PCodeConversationTree?
+    @State private var loaded = false
+    @State private var includeInactiveBranches = false
+    @State private var query = ""
+    @State private var selectedID: String
+    @State private var focusTrigger = 0
     @State private var workspaceStatus: PCodeForkWorkspaceStatus = .checking
     @Environment(\.colorScheme) private var colorScheme
 
-    private var trimmedPrompt: String {
-        prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    init(
+        target: PCodeForkTarget,
+        onSubmit: @escaping (PCodeForkRequest) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.target = target
+        self.onSubmit = onSubmit
+        self.onCancel = onCancel
+        let initialID = (target.turnID?.isEmpty == false)
+            ? target.turnID!
+            : PCodeForkPointOption.latestPlaceholderID
+        _selectedID = State(initialValue: initialID)
     }
 
-    private var hasPrompt: Bool { !trimmedPrompt.isEmpty }
+    private var snapshot: PCodeForkTurnList.Snapshot {
+        guard let tree else {
+            return PCodeForkTurnList.Snapshot(
+                options: [PCodeForkPointOption.placeholder(for: target)],
+                hasInactiveBranches: false,
+                pinnedIsInactive: false
+            )
+        }
+        let snap = PCodeForkTurnList.snapshot(
+            from: tree,
+            includeInactiveBranches: includeInactiveBranches,
+            pinnedNodeID: target.turnID,
+            query: query
+        )
+        if snap.options.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return PCodeForkTurnList.Snapshot(
+                options: [PCodeForkPointOption.placeholder(for: target)],
+                hasInactiveBranches: snap.hasInactiveBranches,
+                pinnedIsInactive: snap.pinnedIsInactive
+            )
+        }
+        return snap
+    }
+
+    private var options: [PCodeForkPointOption] { snapshot.options }
+
+    private var selectedOption: PCodeForkPointOption? {
+        options.first(where: { $0.id == selectedID }) ?? options.first
+    }
+
+    private var forkButtonTitle: String {
+        guard let opt = selectedOption else { return "Fork" }
+        if opt.isLatest { return "Fork" }
+        if let n = opt.turnNumber { return "Fork from #\(n)" }
+        return "Fork from Point"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             header
             workspaceNotice
-            promptSection
+            turnPickerSection
             footer
         }
         .padding(16)
-        .frame(width: 470)
+        .frame(width: 490)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             PCodeForkWorkspaceProbe.inspect(
@@ -437,16 +662,42 @@ struct PCodeForkSheetView: View {
             ) { status in
                 workspaceStatus = status
             }
+            PCodeForkTurnList.load(sessionID: target.sourceSessionID) { loadedTree in
+                loaded = true
+                tree = loadedTree
+                guard let loadedTree else { return }
+                let probe = PCodeForkTurnList.snapshot(
+                    from: loadedTree,
+                    includeInactiveBranches: true,
+                    pinnedNodeID: target.turnID
+                )
+                if probe.pinnedIsInactive {
+                    includeInactiveBranches = true
+                }
+                if let pinned = target.turnID, !pinned.isEmpty,
+                   probe.options.contains(where: { $0.id == pinned }) {
+                    selectedID = pinned
+                } else if let first = snapshot.options.first {
+                    selectedID = first.id
+                }
+            }
+        }
+        .onChange(of: query) { _ in
+            reconcileSelection()
+        }
+        .onChange(of: includeInactiveBranches) { _ in
+            reconcileSelection()
+            focusTrigger += 1
         }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text(target.isTurnFork ? "Fork Session from Turn" : "Fork Session")
+                Text("Fork Session")
                     .font(.headline)
                 Spacer()
                 Button(action: onCancel) {
@@ -456,12 +707,11 @@ struct PCodeForkSheetView: View {
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
                 .help("Cancel (Esc)")
             }
 
             HStack(spacing: 5) {
-                Text("From")
+                Text("Source")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(target.sourceTitle)
@@ -469,29 +719,6 @@ struct PCodeForkSheetView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-            }
-
-            if target.isTurnFork {
-                HStack(spacing: 6) {
-                    if let num = target.turnNumber {
-                        Text("Turn #\(num)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.accentColor.opacity(0.14))
-                            )
-                    }
-                    if let excerpt = target.turnPromptExcerpt, !excerpt.isEmpty {
-                        Text("“\(excerpt)”")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                }
             }
         }
     }
@@ -528,210 +755,363 @@ struct PCodeForkSheetView: View {
         )
     }
 
-    private var promptSection: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ZStack(alignment: .topLeading) {
-                PCodeForkPromptTextView(
-                    text: $prompt,
-                    onReturn: { submitDefault() },
-                    onCommandReturn: { submit(switchToFork: true) },
-                    onEscape: onCancel
-                )
-                .frame(minHeight: 74, maxHeight: 130)
-
-                if prompt.isEmpty {
-                    Text("Optional prompt… leave blank to fork & switch, or type to run in background")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 8)
-                        .allowsHitTesting(false)
+    private var turnPickerSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("Fork from")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if snapshot.hasInactiveBranches {
+                    Toggle("All branches", isOn: $includeInactiveBranches)
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
+
+            // Keyboard-first search field: handles ↑/↓ selection, ↩ submit, Esc clear/cancel (IME-safe).
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                PCodeForkSearchField(
+                    text: $query,
+                    focusTrigger: focusTrigger,
+                    placeholder: "Filter turns by prompt, response, or #number…",
+                    onMoveUp: { moveSelection(delta: -1) },
+                    onMoveDown: { moveSelection(delta: 1) },
+                    onReturn: { submitSelected() },
+                    onEscape: {
+                        if !query.isEmpty {
+                            query = ""
+                        } else {
+                            onCancel()
+                        }
+                    }
+                )
+                .frame(height: 18)
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear filter")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Color(nsColor: .textBackgroundColor))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.18 : 0.14), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12), lineWidth: 1)
             )
 
-            Text(
-                hasPrompt
-                    ? "↩ runs in background · ⌘↩ forks & switches · ⇧↩ newline"
-                    : "↩ forks & switches immediately · type a prompt to run in background"
-            )
-            .font(.system(size: 10.5))
-            .foregroundStyle(.secondary)
+            // Turn list
+            ScrollViewReader { proxy in
+                ScrollView(.vertical) {
+                    if options.isEmpty {
+                        VStack(spacing: 4) {
+                            Text("No matching turns")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text("Clear the filter to see all turns.")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(options) { option in
+                                turnRow(option)
+                                    .id(option.id)
+                            }
+                        }
+                        .padding(4)
+                    }
+                }
+                .frame(height: 210)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor).opacity(colorScheme == .dark ? 0.6 : 0.85))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.1), lineWidth: 1)
+                )
+                .onChange(of: selectedID) { id in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+                .onChange(of: loaded) { _ in
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(selectedID, anchor: .center)
+                    }
+                }
+            }
+        }
+    }
+
+    private func turnRow(_ option: PCodeForkPointOption) -> some View {
+        let isSelected = selectedOption?.id == option.id
+        return HStack(alignment: .top, spacing: 8) {
+            turnBadge(option, isSelected: isSelected)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(option.title)
+                        .font(.system(size: 12, weight: isSelected || option.isLatest ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 4)
+
+                    if option.isLatest {
+                        Text("Latest")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(Color.accentColor.opacity(0.15))
+                            )
+                    } else if !option.isActiveBranch {
+                        Text("Other branch")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(
+                                Capsule().fill(Color.primary.opacity(0.08))
+                            )
+                    }
+                }
+
+                if !option.subtitle.isEmpty || option.toolCount > 0 || option.editCount > 0 {
+                    HStack(spacing: 6) {
+                        if !option.subtitle.isEmpty {
+                            Text(option.subtitle)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 4)
+                        if option.toolCount > 0 {
+                            Label("\(option.toolCount)", systemImage: "wrench")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .labelStyle(.titleAndIcon)
+                        }
+                        if option.editCount > 0 {
+                            Label("\(option.editCount)", systemImage: "doc.badge.plus")
+                                .font(.system(size: 9.5, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                                .labelStyle(.titleAndIcon)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.16) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(isSelected ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            selectedID = option.id
+            submit(option)
+        }
+        .onTapGesture(count: 1) {
+            selectedID = option.id
+        }
+    }
+
+    @ViewBuilder
+    private func turnBadge(_ option: PCodeForkPointOption, isSelected: Bool) -> some View {
+        if let n = option.turnNumber {
+            Text("#\(n)")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                .frame(minWidth: 26, alignment: .trailing)
+                .padding(.top, 1)
+        } else if option.kind == .compaction {
+            Image(systemName: "arrow.triangle.merge")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 26, alignment: .trailing)
+                .padding(.top, 2)
+        } else if option.kind == .aside {
+            Text("/btw")
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.purple)
+                .frame(minWidth: 26, alignment: .trailing)
+                .padding(.top, 2)
+        } else {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(minWidth: 26, alignment: .trailing)
+                .padding(.top, 2)
         }
     }
 
     private var footer: some View {
         HStack(spacing: 8) {
-            Button("Cancel", action: onCancel)
-                .controlSize(.regular)
+            Text("↑↓ choose turn · ↩ fork · Esc cancel")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
 
             Spacer()
 
-            if hasPrompt {
-                Button {
-                    submit(switchToFork: true)
-                } label: {
-                    Text("Fork & Switch")
-                }
-                .buttonStyle(.bordered)
-                .help("Fork, send prompt, and switch to the new session (⌘↩)")
+            Button("Cancel", action: onCancel)
+                .controlSize(.regular)
 
-                Button {
-                    submit(switchToFork: false)
-                } label: {
-                    Label("Fork in Background", systemImage: "arrow.triangle.branch")
-                }
-                .buttonStyle(.borderedProminent)
-                .help("Fork and run this prompt in the background while staying here (↩)")
-            } else {
-                Button {
-                    submit(switchToFork: true)
-                } label: {
-                    Label("Fork & Switch", systemImage: "arrow.triangle.branch")
-                }
-                .buttonStyle(.borderedProminent)
-                .help("Create a forked copy and switch to it (↩)")
+            Button {
+                submitSelected()
+            } label: {
+                Label(forkButtonTitle, systemImage: "arrow.triangle.branch")
             }
+            .buttonStyle(.borderedProminent)
+            .disabled(selectedOption == nil)
+            .help("Create forked session and open it in the composer (↩)")
         }
         .padding(.top, 2)
     }
 
-    private func submitDefault() {
-        submit(switchToFork: !hasPrompt)
+    private func moveSelection(delta: Int) {
+        let list = options
+        guard !list.isEmpty else { return }
+        let currentIndex = list.firstIndex(where: { $0.id == selectedID }) ?? 0
+        let nextIndex = min(max(0, currentIndex + delta), list.count - 1)
+        selectedID = list[nextIndex].id
     }
 
-    private func submit(switchToFork: Bool) {
+    private func reconcileSelection() {
+        if !options.contains(where: { $0.id == selectedID }), let first = options.first {
+            selectedID = first.id
+        }
+    }
+
+    private func submitSelected() {
+        guard let option = selectedOption else { return }
+        submit(option)
+    }
+
+    private func submit(_ option: PCodeForkPointOption) {
+        let resolvedTarget = PCodeForkTarget(
+            sourceSessionID: target.sourceSessionID,
+            sourceTitle: target.sourceTitle,
+            directory: target.directory,
+            projectPath: target.projectPath,
+            turnID: option.turnID,
+            turnNumber: option.turnNumber,
+            turnPromptExcerpt: option.title
+        )
         onSubmit(PCodeForkRequest(
-            target: target,
-            prompt: trimmedPrompt,
-            switchToFork: switchToFork
+            target: resolvedTarget,
+            prompt: "",
+            switchToFork: true
         ))
     }
 }
 
-/// Auto-focused multiline prompt input for the Fork sheet with Return / ⌘Return / Shift+Return / Esc handling.
-private struct PCodeForkPromptTextView: NSViewRepresentable {
+/// Auto-focused single-line search field for the Fork sheet using AppKit's IME-safe
+/// `control(_:textView:doCommandBy:)` for `↑`, `↓`, `↩`, and `Esc`.
+private struct PCodeForkSearchField: NSViewRepresentable {
     @Binding var text: String
+    let focusTrigger: Int
+    let placeholder: String
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
     let onReturn: () -> Void
-    let onCommandReturn: () -> Void
     let onEscape: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-
-        let tv = ForkKeyTextView()
-        tv.delegate = context.coordinator
-        tv.onReturn = { context.coordinator.parent.onReturn() }
-        tv.onCommandReturn = { context.coordinator.parent.onCommandReturn() }
-        tv.onEscape = { context.coordinator.parent.onEscape() }
-        tv.isRichText = false
-        tv.importsGraphics = false
-        tv.allowsUndo = true
-        tv.isAutomaticQuoteSubstitutionEnabled = false
-        tv.isAutomaticDashSubstitutionEnabled = false
-        tv.isAutomaticTextReplacementEnabled = false
-        tv.font = .systemFont(ofSize: 12.5)
-        tv.textColor = .labelColor
-        tv.insertionPointColor = .labelColor
-        tv.drawsBackground = false
-        tv.textContainerInset = NSSize(width: 5, height: 7)
-        tv.isVerticallyResizable = true
-        tv.isHorizontallyResizable = false
-        tv.autoresizingMask = [.width]
-        tv.textContainer?.widthTracksTextView = true
-        tv.string = text
-
-        scroll.documentView = tv
-
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.delegate = context.coordinator
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = .systemFont(ofSize: 12)
+        field.textColor = .labelColor
+        field.placeholderString = placeholder
+        field.lineBreakMode = .byTruncatingTail
+        field.usesSingleLineMode = true
+        field.stringValue = text
+        context.coordinator.lastFocusTrigger = focusTrigger
         DispatchQueue.main.async {
-            tv.window?.makeFirstResponder(tv)
+            field.window?.makeFirstResponder(field)
         }
-        return scroll
+        return field
     }
 
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
+    func updateNSView(_ nsView: NSTextField, context: Context) {
         context.coordinator.parent = self
-        guard let tv = nsView.documentView as? ForkKeyTextView else { return }
-        if tv.string != text {
-            tv.string = text
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+        if context.coordinator.lastFocusTrigger != focusTrigger {
+            context.coordinator.lastFocusTrigger = focusTrigger
+            DispatchQueue.main.async {
+                nsView.window?.makeFirstResponder(nsView)
+            }
         }
     }
 
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: PCodeForkPromptTextView
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PCodeForkSearchField
+        var lastFocusTrigger = 0
 
-        init(_ parent: PCodeForkPromptTextView) {
+        init(_ parent: PCodeForkSearchField) {
             self.parent = parent
         }
 
-        func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? NSTextView else { return }
-            parent.text = tv.string
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
         }
-    }
 
-    private final class ForkKeyTextView: NSTextView {
-        var onReturn: (() -> Void)?
-        var onCommandReturn: (() -> Void)?
-        var onEscape: (() -> Void)?
-
-        private static let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
-
-        override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            guard event.type == .keyDown,
-                  window?.firstResponder === self,
-                  !hasMarkedText()
-            else {
-                return super.performKeyEquivalent(with: event)
-            }
-            let mods = event.modifierFlags.intersection(Self.relevantModifiers)
-            if (event.keyCode == 36 || event.keyCode == 76), mods == .command {
-                onCommandReturn?()
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                parent.onMoveUp()
                 return true
+            case #selector(NSResponder.moveDown(_:)):
+                parent.onMoveDown()
+                return true
+            case #selector(NSResponder.insertNewline(_:)),
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+                parent.onReturn()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onEscape()
+                return true
+            default:
+                return false
             }
-            return super.performKeyEquivalent(with: event)
-        }
-
-        override func keyDown(with event: NSEvent) {
-            if hasMarkedText() {
-                super.keyDown(with: event)
-                return
-            }
-            let mods = event.modifierFlags.intersection(Self.relevantModifiers)
-            if event.keyCode == 53, mods.isEmpty { // Escape
-                onEscape?()
-                return
-            }
-            if event.keyCode == 36 || event.keyCode == 76 { // Return / Keypad Enter
-                if mods == .command {
-                    onCommandReturn?()
-                    return
-                }
-                if mods == .shift || mods == .option {
-                    insertNewline(nil)
-                    return
-                }
-                if mods.isEmpty {
-                    onReturn?()
-                    return
-                }
-            }
-            super.keyDown(with: event)
         }
     }
 }
@@ -755,7 +1135,7 @@ enum PCodeForkSheetPresenter {
         }
 
         let sheet = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 470, height: 260),
+            contentRect: NSRect(x: 0, y: 0, width: 490, height: 420),
             styleMask: [.titled, .fullSizeContentView],
             backing: .buffered,
             defer: false
@@ -796,8 +1176,8 @@ enum PCodeForkSheetPresenter {
         )
         let host = NSHostingController(rootView: root)
         sheet.contentViewController = host
-        let fitting = host.sizeThatFits(in: CGSize(width: 470, height: 420))
-        sheet.setContentSize(NSSize(width: 470, height: max(230, ceil(fitting.height))))
+        let fitting = host.sizeThatFits(in: CGSize(width: 490, height: 520))
+        sheet.setContentSize(NSSize(width: 490, height: max(360, ceil(fitting.height))))
         window.beginSheet(sheet)
     }
 }

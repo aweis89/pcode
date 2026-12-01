@@ -271,7 +271,7 @@ struct PCodeSessionForkTests {
 
     @Test @MainActor func forkMenuInstallsOnceAfterFindSessionWithShortcut() throws {
         let fileMenu = NSMenu(title: "File")
-        fileMenu.addItem(NSMenuItem(title: "New Session", action: Selector(("newTab:")), keyEquivalent: "n"))
+        fileMenu.addItem(NSMenuItem(title: "New Session", action: NSSelectorFromString("newTab:"), keyEquivalent: "n"))
         PCodeSessionSearchMenu.shared.install(in: fileMenu)
         PCodeForkMenu.shared.install(in: fileMenu)
         PCodeForkMenu.shared.install(in: fileMenu) // idempotent
@@ -285,5 +285,118 @@ struct PCodeSessionForkTests {
         let searchIndex = try #require(fileMenu.items.firstIndex { $0.title == PCodeSessionSearchMenu.title })
         let forkIndex = try #require(fileMenu.items.firstIndex { $0.title == PCodeForkMenu.title })
         #expect(forkIndex == searchIndex + 1)
+    }
+
+    // MARK: - Fork Turn Picker
+
+    private static func makeTree(records: [[String: Any]]) -> PCodeConversationTree {
+        var tree = PCodeConversationTree()
+        for record in records {
+            tree.consume(record: record)
+        }
+        return tree
+    }
+
+    @Test func forkTurnListOrdersNewestFirstWithLatestHeadAndNilTurnID() {
+        let tree = Self.makeTree(records: [
+            ["kind": "turn_started", "run_id": "t1", "prompt": "Initial setup"],
+            ["kind": "Message", "run_id": "t1", "markdown": "Set up project"],
+            ["kind": "turn_completed", "run_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2", "parent_id": "t1", "prompt": "Add sqlite cache"],
+            ["kind": "Message", "run_id": "t2", "markdown": "Implemented sqlite store"],
+            ["kind": "turn_completed", "run_id": "t2"],
+            ["kind": "turn_started", "run_id": "t3", "parent_id": "t2", "prompt": "Write unit tests"],
+            ["kind": "Message", "run_id": "t3", "markdown": "All tests pass"],
+            ["kind": "turn_completed", "run_id": "t3"],
+        ])
+
+        let snap = PCodeForkTurnList.snapshot(from: tree)
+        #expect(!snap.hasInactiveBranches)
+        #expect(snap.options.map(\.id) == ["t3", "t2", "t1"])
+        #expect(snap.options[0].isLatest)
+        #expect(snap.options[0].turnID == nil) // Active tip uses standard bare fork.
+        #expect(snap.options[0].turnNumber == 3)
+        #expect(!snap.options[1].isLatest)
+        #expect(snap.options[1].turnID == "t2")
+        #expect(snap.options[1].turnNumber == 2)
+        #expect(snap.options[2].turnID == "t1")
+        #expect(snap.options[2].turnNumber == 1)
+    }
+
+    @Test func forkTurnListHandlesInactiveBranchesAsidesCompactionAndSearch() {
+        let tree = Self.makeTree(records: [
+            ["kind": "turn_started", "run_id": "t1", "prompt": "Start refactor"],
+            ["kind": "Message", "run_id": "t1", "markdown": "Refactored core"],
+            ["kind": "turn_completed", "run_id": "t1"],
+            // Inactive branch off t1
+            ["kind": "turn_started", "run_id": "t2a", "parent_id": "t1", "prompt": "Redis experiment"],
+            ["kind": "Message", "run_id": "t2a", "markdown": "Tried Redis"],
+            ["kind": "turn_completed", "run_id": "t2a"],
+            // Rewind to t1 and continue on active branch
+            ["kind": "tree_selected", "node_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2b", "parent_id": "t1", "prompt": "SQLite path"],
+            ["kind": "Message", "run_id": "t2b", "markdown": "Used SQLite"],
+            ["kind": "turn_completed", "run_id": "t2b"],
+            // Side question (should be hidden unless pinned)
+            ["kind": "turn_started", "run_id": "side1", "parent_id": "t2b", "prompt": "Quick aside", "side": ["id": "a1"]],
+            ["kind": "turn_completed", "run_id": "side1"],
+            // Compaction checkpoint on active branch
+            ["kind": "compaction_checkpoint", "node_id": "c1", "parent_id": "t2b", "messages": []],
+            ["kind": "turn_started", "run_id": "t3", "parent_id": "c1", "prompt": "Final polish"],
+            ["kind": "Message", "run_id": "t3", "markdown": "Polished UI"],
+            ["kind": "turn_completed", "run_id": "t3"],
+        ])
+
+        // Active branch only by default: hides t2a and side1, keeps compaction c1.
+        let activeOnly = PCodeForkTurnList.snapshot(from: tree)
+        #expect(activeOnly.hasInactiveBranches)
+        #expect(!activeOnly.pinnedIsInactive)
+        #expect(activeOnly.options.map(\.id) == ["t3", "c1", "t2b", "t1"])
+        #expect(activeOnly.options[1].kind == .compaction)
+        #expect(activeOnly.options[1].title == "Compacted checkpoint")
+
+        // All branches toggle reveals t2a while still excluding /btw aside.
+        let allBranches = PCodeForkTurnList.snapshot(from: tree, includeInactiveBranches: true)
+        #expect(allBranches.options.map(\.id).contains("t2a"))
+        #expect(!allBranches.options.map(\.id).contains("side1"))
+        let inactive = allBranches.options.first { $0.id == "t2a" }
+        #expect(inactive?.isActiveBranch == false)
+        #expect(inactive?.turnID == "t2a")
+
+        // Pinning an inactive turn flags pinnedIsInactive and includes it.
+        let pinnedInactive = PCodeForkTurnList.snapshot(from: tree, includeInactiveBranches: false, pinnedNodeID: "t2a")
+        #expect(pinnedInactive.pinnedIsInactive)
+        #expect(pinnedInactive.options.map(\.id).contains("t2a"))
+
+        // Pinning a side question includes it explicitly.
+        let pinnedAside = PCodeForkTurnList.snapshot(from: tree, includeInactiveBranches: false, pinnedNodeID: "side1")
+        #expect(pinnedAside.options.map(\.id).contains("side1"))
+
+        // Search filters by #number, prompt, response, and "latest".
+        #expect(PCodeForkTurnList.snapshot(from: tree, includeInactiveBranches: true, query: "redis").options.map(\.id) == ["t2a"])
+        #expect(PCodeForkTurnList.snapshot(from: tree, query: "#1").options.map(\.id) == ["t1"])
+        #expect(PCodeForkTurnList.snapshot(from: tree, query: "latest").options.map(\.id) == ["t3"])
+        #expect(PCodeForkTurnList.snapshot(from: tree, query: "polished ui").options.map(\.id) == ["t3"])
+    }
+
+    @Test func forkPlaceholderReflectsBareOrPinnedTarget() {
+        let bare = PCodeForkTarget(
+            sourceSessionID: "s1", sourceTitle: "Session", directory: "/tmp", projectPath: "/tmp"
+        )
+        let bareOption = PCodeForkPointOption.placeholder(for: bare)
+        #expect(bareOption.id == PCodeForkPointOption.latestPlaceholderID)
+        #expect(bareOption.turnID == nil)
+        #expect(bareOption.isLatest)
+
+        let pinned = PCodeForkTarget(
+            sourceSessionID: "s1", sourceTitle: "Session", directory: "/tmp", projectPath: "/tmp",
+            turnID: "t2", turnNumber: 2, turnPromptExcerpt: "Try sqlite"
+        )
+        let pinnedOption = PCodeForkPointOption.placeholder(for: pinned)
+        #expect(pinnedOption.id == "t2")
+        #expect(pinnedOption.turnID == "t2")
+        #expect(pinnedOption.turnNumber == 2)
+        #expect(pinnedOption.title == "Try sqlite")
+        #expect(!pinnedOption.isLatest)
     }
 }
