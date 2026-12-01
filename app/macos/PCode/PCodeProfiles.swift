@@ -833,6 +833,9 @@ final class PCodeProfileStore: ObservableObject {
             }
             mcpStatusByProfile[profileID] = status
         }
+        // A refresh already in flight read the file before this change; drop it
+        // so it can't flip the toggle back. The command's own refresh follows.
+        mcpRefreshGeneration[profileID, default: 0] += 1
         let value = on.map { $0 ? "on" : "off" } ?? "inherit"
         return runMCPCommand(["mcp-default", server, value], profileID: profileID)
     }
@@ -854,9 +857,11 @@ final class PCodeProfileStore: ObservableObject {
     ) async -> String? {
         var args = ["mcp-add", name, url]
         if oauth { args.append("--oauth") }
-        if let clientID = Self.nonEmpty(clientID) { args += ["--client-id", clientID] }
-        if let secretVar = Self.nonEmpty(clientSecretVar) { args += ["--client-secret-var", secretVar] }
-        if let description = Self.nonEmpty(description) { args += ["--description", description] }
+        // Joined `--flag=value`: free text such as `--profile` or `--oauth` must
+        // stay a value, never be read as a flag of its own.
+        if let clientID = Self.nonEmpty(clientID) { args.append("--client-id=\(clientID)") }
+        if let secretVar = Self.nonEmpty(clientSecretVar) { args.append("--client-secret-var=\(secretVar)") }
+        if let description = Self.nonEmpty(description) { args.append("--description=\(description)") }
         return await runMCPCommand(args, profileID: profileID).value
     }
 
@@ -871,8 +876,9 @@ final class PCodeProfileStore: ObservableObject {
         clearMCPError(for: profileID)
         return Task { @MainActor [weak self] in
             guard let self else { return nil }
-            let output = await self.runProfileCLI(action, profileID: profileID)
+            let output = await self.runProfileCLI(action, profileID: profileID, serial: true)
             let error = output.status == 0 ? nil : (output.errorMessage ?? "\(action[0]) failed.")
+            guard self.profile(id: profileID) != nil else { return error }
             if let error { self.mcpErrorByProfile[profileID] = error }
             if self.profile(id: profileID) != nil {
                 await self.refreshMCPStatus(for: profileID).value
@@ -963,8 +969,9 @@ final class PCodeProfileStore: ObservableObject {
     /// Store `value` for `name`. The value reaches the CLI only through its stdin.
     /// Returns the CLI error, if any.
     func setEnvVar(name: String, value: String, shell: Bool, profileID: UUID) async -> String? {
-        var args = ["env-set", name]
-        if shell { args.append("--shell") }
+        // Always explicit: replacing an existing variable must not keep its old
+        // visibility when the sheet says otherwise.
+        let args = ["env-set", name, shell ? "--shell" : "--no-shell"]
         return await runEnvCommand(args, stdin: Data(value.utf8), profileID: profileID).value
     }
 
@@ -979,6 +986,7 @@ final class PCodeProfileStore: ObservableObject {
             vars[index].shell = visible
             envVarsByProfile[profileID] = vars
         }
+        envRefreshGeneration[profileID, default: 0] += 1  // As in `setMCPDefault`.
         return runEnvCommand(["env-shell", name, visible ? "on" : "off"], profileID: profileID)
     }
 
@@ -986,8 +994,9 @@ final class PCodeProfileStore: ObservableObject {
         clearEnvError(for: profileID)
         return Task { @MainActor [weak self] in
             guard let self else { return nil }
-            let output = await self.runProfileCLI(action, profileID: profileID, stdin: stdin)
+            let output = await self.runProfileCLI(action, profileID: profileID, stdin: stdin, serial: true)
             let error = output.status == 0 ? nil : (output.errorMessage ?? "\(action[0]) failed.")
+            guard self.profile(id: profileID) != nil else { return error }
             if let error { self.envErrorByProfile[profileID] = error }
             if self.profile(id: profileID) != nil {
                 await self.refreshEnvVars(for: profileID).value
@@ -1000,11 +1009,18 @@ final class PCodeProfileStore: ObservableObject {
     // MARK: - CLI plumbing
 
     /// Run `pcode --profile-auth <action> --profile <ID>` off the main thread.
-    private func runProfileCLI(_ action: [String], profileID: UUID, stdin: Data? = nil) async -> PCodeCLIOutput {
+    /// Mutations (`serial`) run one at a time in the order they were made, so two
+    /// quick clicks on one toggle can't land in the file in the wrong order.
+    private static let mutationQueue = DispatchQueue(label: "pcode.profile-settings.mutations", qos: .userInitiated)
+
+    private func runProfileCLI(
+        _ action: [String], profileID: UUID, stdin: Data? = nil, serial: Bool = false
+    ) async -> PCodeCLIOutput {
         let args = ["--profile-auth"] + action + ["--profile", profileID.uuidString]
         let runner = cliRunner
+        let queue = serial ? Self.mutationQueue : DispatchQueue.global(qos: .userInitiated)
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
+            queue.async {
                 continuation.resume(returning: runner(args, stdin))
             }
         }

@@ -223,8 +223,9 @@ def run(resolved: ResolvedProfile, action: str, args: list[str]) -> int | None:
                 return 0
             case "env-list", []:
                 return env_list(resolved)
-            case "env-set", [name] | [name, "--shell"]:
-                shell = True if len(args) == 2 else None
+            case "env-set", [name] | [name, "--shell" | "--no-shell"]:
+                # No flag keeps an existing variable's visibility (hidden if new).
+                shell = None if len(args) == 1 else args[1] == "--shell"
                 profile_secrets.set_variable(profile_id, name, _read_secret(), shell=shell)
                 return 0
             case "env-unset", [name]:

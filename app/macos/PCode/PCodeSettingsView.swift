@@ -907,7 +907,9 @@ private struct PCodeProfileMCPSection: View {
             }
 
             PCodeSectionFootnote(
-                "Server definitions are shared by all profiles. Sign-ins and which servers start on by default are per profile."
+                profile.isDefault
+                    ? "Server definitions are shared by all profiles. On Default, \"Default on\" edits mcp.json, which every profile without its own choice follows. Sign-ins are per profile."
+                    : "Server definitions are shared by all profiles. Sign-ins and which servers start on by default are per profile."
             )
         }
         .sheet(isPresented: $showingAdd) {

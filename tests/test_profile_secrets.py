@@ -338,3 +338,15 @@ def test_auto_deferred_survives_per_run_copies():
 
     toolset = mcp._auto_deferred()(SimpleNamespace())
     assert replace(toolset, wrapped=SimpleNamespace()).prepare_func is not None
+
+
+def test_settings_cli_explicit_visibility_and_flag_like_text(two_profiles):
+    write_servers({})
+    assert _cli("env-set", "T", "--shell", "--profile", WORK, stdin="a").returncode == 0
+    assert _cli("env-set", "T", "--no-shell", "--profile", WORK, stdin="b").returncode == 0
+    assert profile_secrets.load(WORK)["T"] == profile_secrets.Variable("b", shell=False)
+    added = _cli(
+        "mcp-add", "docs", "https://y.example.com", "--description=--profile=X", "--profile", WORK
+    )
+    assert added.returncode == 0, added.stderr
+    assert mcp.configured_servers()["docs"]["description"] == "--profile=X"

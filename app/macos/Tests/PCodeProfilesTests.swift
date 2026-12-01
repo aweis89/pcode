@@ -173,8 +173,15 @@ struct PCodeProfilesTests {
             clientSecretVar: "LINEAR_SECRET", description: "", profileID: work.id)
         #expect(addError == nil)
         #expect(cli.calls.contains {
-            $0.args == ["--profile-auth", "mcp-add", "linear", "https://x", "--oauth", "--client-id", "cid",
-                        "--client-secret-var", "LINEAR_SECRET", "--profile", id]
+            $0.args == ["--profile-auth", "mcp-add", "linear", "https://x", "--oauth", "--client-id=cid",
+                        "--client-secret-var=LINEAR_SECRET", "--profile", id]
+        })
+        // Free text that looks like a flag stays one argument with its own flag.
+        _ = await store.addMCPServer(
+            name: "docs", url: "https://y", oauth: false, clientID: nil,
+            clientSecretVar: nil, description: "--profile=X", profileID: work.id)
+        #expect(cli.calls.contains {
+            $0.args == ["--profile-auth", "mcp-add", "docs", "https://y", "--description=--profile=X", "--profile", id]
         })
 
         cli.respond(to: "mcp-remove", stdout: "", stderr: "Traceback\nerror: no server named 'nope'\n", status: 2)
@@ -196,6 +203,8 @@ struct PCodeProfilesTests {
         #expect(error == nil)
         let set = try #require(cli.calls.first { $0.args.contains("env-set") })
         #expect(set.args == ["--profile-auth", "env-set", "GITHUB_TOKEN", "--shell", "--profile", id])
+        _ = await store.setEnvVar(name: "GITHUB_TOKEN", value: "v2", shell: false, profileID: work.id)
+        #expect(cli.calls.contains { $0.args == ["--profile-auth", "env-set", "GITHUB_TOKEN", "--no-shell", "--profile", id] })
         #expect(set.stdin == Data("s3cr3t-value".utf8))
         #expect(!cli.calls.contains { $0.args.contains { $0.contains("s3cr3t") } })
         #expect(store.envVarsByProfile[work.id] == [PCodeProfileEnvVar(name: "GITHUB_TOKEN", shell: false)])
@@ -204,7 +213,7 @@ struct PCodeProfilesTests {
         #expect(cli.calls.contains { $0.args == ["--profile-auth", "env-shell", "GITHUB_TOKEN", "on", "--profile", id] })
         _ = await store.unsetEnvVar("GITHUB_TOKEN", profileID: work.id).value
         #expect(cli.calls.contains { $0.args == ["--profile-auth", "env-unset", "GITHUB_TOKEN", "--profile", id] })
-        #expect(cli.calls.filter { $0.stdin != nil }.count == 1)
+        #expect(cli.calls.filter { $0.stdin != nil }.count == 2)  // The two env-set calls.
     }
 
     @Test func runSubprocessPipesStdinAndClosesIt() {
