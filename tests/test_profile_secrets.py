@@ -291,3 +291,50 @@ def test_env_command_saves_a_masked_value(monkeypatch):
         assert "typed-value" not in output.getvalue()
     finally:
         profile_secrets.withdraw(os.environ)
+
+
+def test_markers_with_value_fingerprints_are_kept_from_commands(monkeypatch, tmp_path):
+    from pcode.agent import _job_shell
+
+    profile_secrets.set_variable(WORK, "PIN", "1234")
+    monkeypatch.delenv("PIN", raising=False)
+    profile_secrets.apply(WORK)
+    try:
+        env = profile_secrets.command_env()
+        assert profile_secrets.APPLIED_ENV not in env and profile_secrets.HIDDEN_ENV not in env
+        denied = _job_shell(tmp_path).denied_env_patterns
+        assert {profile_secrets.APPLIED_ENV, profile_secrets.HIDDEN_ENV} <= set(denied)
+    finally:
+        profile_secrets.withdraw(os.environ)
+
+
+def test_an_unreadable_store_is_never_overwritten():
+    profile_secrets.set_variable(WORK, "KEEP", "k")
+    path = profile_secrets.path(WORK)
+    path.write_text("{truncated")
+    with pytest.raises(ValueError, match="fix or remove"):
+        profile_secrets.set_variable(WORK, "NEW", "x")
+    assert path.read_text() == "{truncated"
+    assert profile_secrets.load(WORK) == {}  # Readers still degrade quietly.
+    write_servers({"a": {"command": "x"}})
+    defaults = mcp.profile_defaults_path(WORK)
+    defaults.write_text("not json")
+    with pytest.raises(ValueError, match="fix or remove"):
+        mcp.save_profile_default(WORK, "a", True)
+    assert defaults.read_text() == "not json"
+
+
+def test_mcp_status_prints_the_url_as_written(two_profiles, monkeypatch):
+    write_servers({"svc": {"url": "https://example.invalid/mcp?key=${SVC_KEY}", "auth": "oauth"}})
+    profile_secrets.set_variable(WORK, "SVC_KEY", "s3cr3t-value")
+    monkeypatch.delenv("SVC_KEY", raising=False)
+    result = _cli("mcp-status", "--profile", WORK)
+    assert "s3cr3t-value" not in result.stdout + result.stderr
+    assert json.loads(result.stdout)["servers"][0]["url"].endswith("${SVC_KEY}")
+
+
+def test_auto_deferred_survives_per_run_copies():
+    from dataclasses import replace
+
+    toolset = mcp._auto_deferred()(SimpleNamespace())
+    assert replace(toolset, wrapped=SimpleNamespace()).prepare_func is not None

@@ -140,6 +140,9 @@ pcode credentials. Set them in Pcode.app (**Settings > Profiles > Environment
 - **Commands the agent runs don't see them unless you mark them `--shell`.**
   This applies to its shell tool, commands run outside the sandbox, and
   Antigravity's own tools. Provider API keys stay hidden from commands either way.
+  This depends on the [sandbox](tools.md): with it off, a command can still read
+  the profile's file directly. Your own worktree setup script and git hooks see
+  every variable.
 - A variable already set in the environment wins, so a repository's `.envrc`
   can still override a profile. `/env` marks such a variable as overridden.
 - A session started in another profile's folder drops the first profile's

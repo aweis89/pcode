@@ -125,20 +125,28 @@ def profile_defaults_path(profile_id: str) -> Path:
     return profile_dir(profile_id) / "mcp-defaults.json"
 
 
-def profile_defaults(profile_id: str) -> dict[str, bool]:
+def profile_defaults(profile_id: str, *, strict: bool = False) -> dict[str, bool]:
     """A non-default profile's own on/off choices, overriding `"enabled"` in mcp.json.
 
     Server definitions are shared by every profile; which ones start on is not.
     The Default profile has no overrides: mcp.json's `"enabled"` is its choice.
+    `strict` (for writers) raises on an unreadable file rather than dropping it.
     """
     if _is_default_profile(profile_id):
         return {}
+    file = profile_defaults_path(profile_id)
     try:
-        data = json.loads(profile_defaults_path(profile_id).read_text(encoding="utf-8"))
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except OSError, ValueError:
+        if strict:
+            raise ValueError(f"Cannot read {file}; fix or remove it first.") from None
         return {}
     servers = data.get("servers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):
+        if strict:
+            raise ValueError(f"Unexpected contents in {file}; fix or remove it first.")
         return {}
     return {
         name: value
@@ -176,7 +184,7 @@ def save_profile_default(profile_id: str, name: str, enabled: bool | None) -> No
     path = profile_defaults_path(profile_id)
     ensure_private_dir(path.parent)
     with FileLock(str(path) + ".lock", timeout=5):
-        servers = profile_defaults(profile_id)
+        servers = profile_defaults(profile_id, strict=True)
         if enabled is None:
             servers.pop(name, None)
         else:
@@ -702,8 +710,9 @@ def _auto_deferred() -> type:
 
     @dataclass(init=False)
     class AutoDeferred(DeferredLoadingToolset):
-        def __init__(self, wrapped: Any):
-            super().__init__(wrapped)
+        # Takes `tool_names` too so `dataclasses.replace` (per-run copies) works.
+        def __init__(self, wrapped: Any, *, tool_names: frozenset[str] | None = None):
+            super().__init__(wrapped, tool_names=tool_names)
 
             async def mark(ctx, tool_defs):
                 if not _withholds_schemas(ctx.model) and (

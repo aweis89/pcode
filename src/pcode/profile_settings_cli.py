@@ -62,12 +62,15 @@ def _server_row(name: str, raw: Any, overrides: dict[str, bool]) -> dict:
     oauth = raw.get("auth") == "oauth"
     signed_in: bool | None = None
     if oauth and url:
+        # Sign-ins are keyed by the expanded URL, but only the URL as written is
+        # printed: a `${VAR}` in it may be a secret.
+        lookup = url
         try:
-            url = _config(name, raw).url or url  # Expanded, as sign-in keys it.
+            lookup = _config(name, raw).url or url
         except ValueError:
             pass  # A `${VAR}` this profile doesn't set: check the URL as written.
         try:
-            signed_in = asyncio.run(_signed_in(url))
+            signed_in = asyncio.run(_signed_in(lookup))
         except Exception:
             signed_in = None
     description = raw.get("description")

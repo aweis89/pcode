@@ -8,7 +8,10 @@ picker and `${VAR}` in `mcp.json` find them like any other variable.
 What the agent's commands see is separate. A variable is hidden from them
 unless it is marked `shell`: its name goes on the shell's denied list, and
 `agy` and `run_unsandboxed` drop it too. Stdio MCP servers already start from
-a short whitelist, so they get a value only when `mcp.json` names it.
+a short whitelist, so they get a value only when `mcp.json` names it. This
+covers commands the model starts; user-owned scripts pcode runs itself (the
+worktree setup script, git hooks) inherit the whole environment. With the
+sandbox off, a command can read `env.json` directly.
 
 The environment wins over a profile: a variable already set (by the shell,
 or a directory's `.envrc` through `direnv exec`) is left alone, because it is
@@ -68,14 +71,25 @@ def path(profile_id: str) -> Path:
     return profile_dir(profile_id) / "env.json"
 
 
-def load(profile_id: str) -> dict[str, Variable]:
-    """The profile's variables; a missing or unreadable file holds none."""
+def load(profile_id: str, *, strict: bool = False) -> dict[str, Variable]:
+    """The profile's variables; a missing or (unless `strict`) unreadable file holds none.
+
+    Writers load strictly: saving over a file that couldn't be read would
+    silently drop every variable in it.
+    """
+    file = path(profile_id)
     try:
-        data = json.loads(path(profile_id).read_text(encoding="utf-8"))
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
     except OSError, ValueError:
+        if strict:
+            raise ValueError(f"Cannot read {file}; fix or remove it first.") from None
         return {}
     raw = data.get("vars") if isinstance(data, dict) else None
     if not isinstance(raw, dict):
+        if strict:
+            raise ValueError(f"Unexpected contents in {file}; fix or remove it first.")
         return {}
     result = {}
     for name, entry in raw.items():
@@ -131,7 +145,7 @@ def set_variable(profile_id: str, name: str, value: str, *, shell: bool | None =
     if "\0" in value:
         raise ValueError("Values cannot contain NUL characters.")
     with _locked(profile_id):
-        variables = load(profile_id)
+        variables = load(profile_id, strict=True)
         previous = variables.get(name)
         keep = previous.shell if previous is not None else False
         variables[name] = Variable(value, shell=keep if shell is None else shell)
@@ -140,7 +154,7 @@ def set_variable(profile_id: str, name: str, value: str, *, shell: bool | None =
 
 def unset_variable(profile_id: str, name: str) -> bool:
     with _locked(profile_id):
-        variables = load(profile_id)
+        variables = load(profile_id, strict=True)
         if variables.pop(name, None) is None:
             return False
         _save(profile_id, variables)
@@ -149,7 +163,7 @@ def unset_variable(profile_id: str, name: str) -> bool:
 
 def set_shell(profile_id: str, name: str, shell: bool) -> None:
     with _locked(profile_id):
-        variables = load(profile_id)
+        variables = load(profile_id, strict=True)
         if name not in variables:
             raise ValueError(f"No variable named {name} in this profile.")
         variables[name] = Variable(variables[name].value, shell=shell)
@@ -212,6 +226,12 @@ def hidden_names(env: Mapping[str, str] | None = None) -> list[str]:
     return _names((os.environ if env is None else env).get(HIDDEN_ENV, ""))
 
 
+def denied_names(env: Mapping[str, str] | None = None) -> list[str]:
+    """Everything commands the agent runs must not see: hidden variables, and the
+    markers, whose value fingerprints would let a command test guesses offline."""
+    return [*hidden_names(env), APPLIED_ENV, HIDDEN_ENV]
+
+
 def command_env(
     env: Mapping[str, str] | None = None, *, extra_denied: Iterable[str] = ()
 ) -> dict[str, str]:
@@ -225,7 +245,7 @@ def command_env(
     from pydantic_ai_harness.shell import LLM_API_KEY_ENV_PATTERNS
 
     source = os.environ if env is None else env
-    hidden = set(hidden_names(source))
+    hidden = set(denied_names(source))
     patterns = [*LLM_API_KEY_ENV_PATTERNS, *extra_denied]
     return {
         name: value
