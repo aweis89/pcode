@@ -520,14 +520,15 @@ enum PCodeToolGrouper {
                 }
             }
 
+            let activeDepth = isExpanded ? runDepth + 1 : runDepth
             for (idx, a) in active.enumerated() {
                 let isLastInRun = (idx == active.count - 1)
                 out.append(PCodeTranscriptItem(
                     id: a.id,
                     payload: a.payload,
-                    spacingAfter: isLastInRun ? trailingSpacing : 5,
+                    spacingAfter: isLastInRun ? trailingSpacing : (isExpanded ? 4 : 5),
                     revision: a.revision,
-                    depth: runDepth))
+                    depth: activeDepth))
             }
         }
 

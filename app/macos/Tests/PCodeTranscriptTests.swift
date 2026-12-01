@@ -2829,6 +2829,77 @@ struct PCodeTranscriptTests {
         #expect(inlineExitAttr.string.components(separatedBy: "exit 1").count == 2)
     }
 
+    @Test @MainActor func expandedToolGroupStacksActiveSiblingsAndDiffsFlushWithoutSnap() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumLiveCardSeconds = 3.0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Edit and test", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", purpose: ""), reveal: true)
+
+        // Expand the group while t2 is running.
+        let groupID = doc.items[1].id
+        doc.toggleExpansionForAccessibility(id: groupID)
+        // prompt + group + t1(depth 1) + e1(diff, depth 1) + t2(running, depth 1)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .diff, .tool])
+        #expect(doc.items[2].depth == 1)
+        #expect(doc.items[3].depth == 1)
+        #expect(doc.items[4].depth == 1)
+        // t1 -> e1 -> t2 all stack flush (spacingAfter == 0) with no separate detached pill.
+        #expect(doc.items[2].spacingAfter == 0)
+        #expect(doc.items[3].spacingAfter == 0)
+        let runningYBefore = doc.layoutEngine.entries[4].yOffset
+
+        // Finish t2: stays at depth 1 and the exact same yOffset (no snap up or right, no absorb pulse).
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", failed: false, elapsedSeconds: 0.2, error: "", result: "ok", isBackgroundJob: false), reveal: true)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .diff, .tool])
+        #expect(doc.items[4].depth == 1)
+        #expect(doc.items[3].spacingAfter == 0)
+        #expect(abs(doc.layoutEngine.entries[4].yOffset - runningYBefore) < 0.5)
+        if case .toolGroup(let payload) = doc.items[1].payload {
+            #expect(payload.totalCount == 3)
+            #expect(payload.absorbPulse == 0)
+        } else {
+            Issue.record("Expected expanded toolGroup payload at index 1")
+        }
+    }
+
+    @Test @MainActor func slowSettlingToolAndSwitchedInSessionStillHoldBeforeFolding() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = true
+        doc.minimumLiveCardSeconds = 0.2
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // Seed an already-running tool via setItems (simulating switching into a live session).
+        let t0 = PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: "")
+        let t1 = PCodePeekToolCall(id: 2, name: "read_file", detail: "b.swift", failed: false, elapsedSeconds: 0.1, command: "")
+        let running = PCodePeekToolCall(id: 3, name: "shell", detail: "pytest", failed: false, elapsedSeconds: nil, command: "pytest", isRunning: true, startedAt: Date())
+        doc.setItems([
+            PCodeTranscriptItem(id: "call-t0", payload: .tool(t0, isExpanded: false), spacingAfter: 4),
+            PCodeTranscriptItem(id: "call-t1", payload: .tool(t1, isExpanded: false), spacingAfter: 4),
+            PCodeTranscriptItem(id: "call-t2", payload: .tool(running, isExpanded: false), spacingAfter: 5),
+        ], pinToBottom: true)
+
+        // Wait longer than minimumLiveCardSeconds while still running (slow command).
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        // Finish the slow command: it must hold briefly in settled state rather than snapping up immediately.
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", failed: false, elapsedSeconds: 4.2, error: "", result: "ok", isBackgroundJob: false), reveal: true)
+        #expect(doc.items.map(\.kind) == [.toolGroup, .tool])
+        #expect(doc.items[1].id == "call-t2")
+
+        try await Task.sleep(nanoseconds: 350_000_000)
+        #expect(doc.items.map(\.kind) == [.toolGroup])
+    }
+
     @Test func friendlyToolNamesAreConciseAndHumanReadable() {
         #expect(PCodePeekToolCall.friendlyToolName(for: "shell") == "$")
         #expect(PCodePeekToolCall.friendlyToolName(for: "bash") == "$")
