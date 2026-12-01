@@ -3165,6 +3165,16 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
 
+    static func settledIconSpec(
+        failed: Bool,
+        theme: PCodeTranscriptTheme
+    ) -> (symbol: String, label: String, weight: NSFont.Weight, tint: NSColor) {
+        if failed {
+            return ("xmark.circle", "Failed", .regular, theme.toolFailureForeground)
+        }
+        return ("checkmark.circle.fill", "Succeeded", .medium, theme.secondaryForeground.withAlphaComponent(0.8))
+    }
+
     static func attributedPatch(
         for payload: PCodeDiffPayload,
         typography: PCodeTypographySnapshot,
@@ -3249,13 +3259,11 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             spinnerView.stopAnimating()
             spinnerView.isHidden = true
             iconView.isHidden = false
-            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: payload.failed ? .regular : .medium)
-            let symbolName = payload.failed ? "xmark.circle" : "checkmark.circle.fill"
-            iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: payload.failed ? "Failed" : "Succeeded")?
+            let icon = Self.settledIconSpec(failed: payload.failed, theme: theme)
+            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: icon.weight)
+            iconView.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: icon.label)?
                 .withSymbolConfiguration(symCfg)
-            iconView.contentTintColor = payload.failed
-                ? theme.toolFailureForeground
-                : theme.secondaryForeground.withAlphaComponent(0.8)
+            iconView.contentTintColor = icon.tint
         }
 
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: Self.headerHeight)

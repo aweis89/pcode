@@ -227,7 +227,6 @@ struct PCodeToolGroupPayload: Equatable {
         let singular: String
         let plural: String
         let count: Int
-        let failedCount: Int
 
         var label: String {
             count == 1 ? singular : plural
@@ -291,16 +290,15 @@ struct PCodeToolGroupPayload: Equatable {
     /// Categories sorted by count descending, preserving first-seen order on ties.
     var categoryCounts: [CategoryCount] {
         var order: [String] = []
-        var counts: [String: (singular: String, plural: String, total: Int, failed: Int)] = [:]
+        var counts: [String: (singular: String, plural: String, total: Int)] = [:]
         for entry in entries {
             let cat = PCodeToolGrouper.categoryNames(for: entry.toolName)
             if var existing = counts[cat.key] {
                 existing.total += 1
-                if entry.failed { existing.failed += 1 }
                 counts[cat.key] = existing
             } else {
                 order.append(cat.key)
-                counts[cat.key] = (cat.singular, cat.plural, 1, entry.failed ? 1 : 0)
+                counts[cat.key] = (cat.singular, cat.plural, 1)
             }
         }
         let indexed = order.enumerated().compactMap { (idx, key) -> (Int, CategoryCount)? in
@@ -309,8 +307,7 @@ struct PCodeToolGroupPayload: Equatable {
                 key: key,
                 singular: info.singular,
                 plural: info.plural,
-                count: info.total,
-                failedCount: info.failed))
+                count: info.total))
         }
         return indexed
             .sorted { lhs, rhs in
