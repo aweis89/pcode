@@ -113,8 +113,39 @@ Sessions and other state still live under `XDG_STATE_HOME`; set
 PCODE_CONFIG_DIR=~/.config/pcode-work pcode      # separate login and settings
 ```
 
-`PCODE_CODEX_CREDENTIALS_FILE` and `PCODE_MCP_CONFIG`
-still win over the directory for their single file.
+`PCODE_CODEX_CREDENTIALS_FILE`, `PCODE_MCP_CREDENTIALS_FILE` and
+`PCODE_MCP_CONFIG` still win over the directory for their single file.
+
+## Profile variables and secrets
+
+A profile can carry its own environment variables, such as API keys or the
+tokens an MCP server's `${VAR}` refers to, so you don't need direnv to give
+pcode credentials. Set them in Pcode.app (**Settings > Profiles > Environment
+& Secrets**) or from a session:
+
+```text
+/env                          list names (never values)
+/env set GITHUB_TOKEN         prompts for the value, masked
+/env set AWS_PROFILE --shell  also visible to shell commands
+/env shell GITHUB_TOKEN on    change that later
+/env unset GITHUB_TOKEN
+```
+
+- Values are saved owner-only in the profile's folder under
+  `~/.config/pcode/profiles/`, which sandboxed commands can't read. Neither
+  the app nor `/env` ever shows a value again.
+- pcode itself always sees them. Provider keys (`ANTHROPIC_API_KEY`,
+  `GEMINI_API_KEY`, ...) and `${VAR}` in `mcp.json` work as if you had exported
+  them.
+- **Commands the agent runs don't see them unless you mark them `--shell`.**
+  This applies to its shell tool, commands run outside the sandbox, and
+  Antigravity's own tools. Provider API keys stay hidden from commands either way.
+- A variable already set in the environment wins, so a repository's `.envrc`
+  can still override a profile. `/env` marks such a variable as overridden.
+- A session started in another profile's folder drops the first profile's
+  variables rather than inheriting them.
+- pcode sees a change from `/env` right away. Shell commands see it from the
+  next session.
 
 ## Per-repository overrides
 

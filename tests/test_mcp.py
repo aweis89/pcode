@@ -444,7 +444,7 @@ def test_real_stdio_tools_only_on_enabled_turns(stdio_server):
 def test_tools_are_deferred_until_searched(stdio_server):
     """Default servers cost one search call instead of every schema, and stay callable."""
     servers = configured_servers()
-    del servers["local"]["direct"]
+    servers["local"]["direct"] = False  # Always searched, whatever the model.
     servers["local"]["env"] = {"PCODE_TEST_MCP_SPARE_TOOLS": "8"}
     write_config(servers)
     requests = []
@@ -488,7 +488,7 @@ def test_a_provider_that_rejects_hidden_schemas_keeps_the_session_working(stdio_
     from pydantic_ai.exceptions import ModelHTTPError
 
     servers = configured_servers()
-    del servers["local"]["direct"]
+    servers["local"]["direct"] = False  # Always searched, whatever the model.
     write_config(servers)
     requests = []
     notices = []

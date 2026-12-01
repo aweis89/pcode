@@ -7,7 +7,9 @@ pcode itself — delegation to workers on other providers (`delegate_task`,
 (`read_tool_result`, `grep_tool_result`), and pcode extensions that Antigravity
 doesn't replace (`/browser`, `session_history`, `conductor`, or any extension
 with `bridge_to_acp = True`) — is offered the ordinary ACP way, as a stdio MCP
-server in `session/new` and `session/resume`.
+server in `session/new` and `session/resume`. So is every tool of the MCP
+servers enabled with `/mcp enable`, deferred or not, so they share pcode's
+connections and sign-ins.
 
 A call runs through the current turn's tool manager, as any model's call would,
 so capability hooks (`Browser.before_tool_execute`, output limits, workspace
@@ -378,7 +380,32 @@ def _excluded_tools(*, side: bool = False, worker: bool = False) -> frozenset[st
     return frozenset(excluded)
 
 
-def _exposed_names(ctx: RunContext[Any], *, side: bool = False, worker: bool = False) -> list[str]:
+def _mcp_tool_names(ctx: RunContext[Any], servers: list[str] | None = None) -> list[str]:
+    """Every tool of the turn's enabled MCP servers (`mcp_<server>_<tool>`), sorted.
+
+    Deferred or not: `agy` keeps its own tool list, so pcode's tool search means
+    nothing there. `servers` defaults to those published for the current turn.
+    """
+    from pcode.mcp_notice import enabled_server_names
+
+    manager = ctx.tool_manager
+    if manager is None or not manager.tools:
+        return []
+    prefixes = tuple(
+        f"mcp_{server}_" for server in (enabled_server_names() if servers is None else servers)
+    )
+    if not prefixes:
+        return []
+    return sorted(name for name in manager.tools if name.startswith(prefixes))
+
+
+def _exposed_names(
+    ctx: RunContext[Any],
+    *,
+    side: bool = False,
+    worker: bool = False,
+    servers: list[str] | None = None,
+) -> list[str]:
     """Tool names bridged to Antigravity for `ctx`, in stable order."""
     manager = ctx.tool_manager
     if manager is None:
@@ -389,11 +416,30 @@ def _exposed_names(ctx: RunContext[Any], *, side: bool = False, worker: bool = F
         if not _is_bridged_capability(cap_id, capability):
             continue
         candidates.extend(_capability_tool_names(capability))
+    candidates.extend(_mcp_tool_names(ctx, servers))
     return [
         name
         for name in dict.fromkeys(candidates)
         if name not in excluded and manager.get_tool_def(name) is not None
     ]
+
+
+def _revealed(manager: Any, name: str) -> Any:
+    """`manager`, or a copy that treats deferred tool `name` as revealed.
+
+    Tool search hides a deferred MCP tool from pcode's own model until it is
+    found, and `handle_call` refuses it until then. `agy` was offered the tool
+    outright, so the call runs through a copy whose definition is undeferred;
+    validation, capability hooks and the toolset call are otherwise unchanged.
+    """
+    from dataclasses import replace
+
+    tool = (manager.tools or {}).get(name)
+    if tool is None or manager.ctx is None or manager.ctx.is_tool_available(tool.tool_def):
+        return manager
+    definition = replace(tool.tool_def, defer_loading=False, with_native=None)
+    tools = {**manager.tools, name: replace(tool, tool_def=definition)}
+    return replace(manager, tools=tools)
 
 
 def _bridge_instructions(ctx: RunContext[Any], exposed: list[str]) -> str:
@@ -476,7 +522,15 @@ class ToolBridge:
     def has_tools(self) -> bool:
         """Whether the current turn exposes any bridged pcode tools."""
         ctx = self.run_context
-        return bool(ctx is not None and _exposed_names(ctx, side=self._side, worker=self._worker))
+        return bool(ctx is not None and self._exposed(ctx))
+
+    def _exposed(self, ctx: RunContext[Any]) -> list[str]:
+        # MCP servers from the turn's own context: `tools/list` is answered on
+        # the connection's task, whose context belongs to whichever turn opened it.
+        from pcode.mcp_notice import enabled_server_names
+
+        servers = enabled_server_names(self._context)
+        return _exposed_names(ctx, side=self._side, worker=self._worker, servers=servers)
 
     async def servers(self) -> list[dict]:
         """The ACP `mcpServers` entry for a new or resumed session; none if it can't start."""
@@ -637,7 +691,7 @@ class ToolBridge:
         ctx = self.run_context
         if ctx is None or ctx.tool_manager is None:
             return self._instructions_text
-        text = _bridge_instructions(ctx, _exposed_names(ctx, side=self._side, worker=self._worker))
+        text = _bridge_instructions(ctx, self._exposed(ctx))
         self._instructions_text = text
         return text
 
@@ -651,7 +705,7 @@ class ToolBridge:
             return []
         has_browser = "browser" in (ctx.capabilities or {})
         tools = []
-        for name in _exposed_names(ctx, side=self._side, worker=self._worker):
+        for name in self._exposed(ctx):
             definition = manager.get_tool_def(name)
             if definition is None:
                 continue
@@ -702,11 +756,9 @@ class ToolBridge:
         if ctx is None or ctx.tool_manager is None:
             raise RuntimeError(NO_TURN)
         manager = ctx.tool_manager
-        if (
-            name not in _exposed_names(ctx, side=self._side, worker=self._worker)
-            or manager.get_tool_def(name) is None
-        ):
+        if name not in self._exposed(ctx) or manager.get_tool_def(name) is None:
             raise RuntimeError(f"pcode offers no tool named {name!r} here.")
+        manager = _revealed(manager, name)
         arguments = dict(arguments)
         if name == "delegate_task":
             arguments = _delegation_arguments(arguments)

@@ -16,6 +16,9 @@ configured servers for `enable`, active ones for `disable`, and OAuth servers fo
 at a time, or mark the ones you always want with `"enabled": true` (see
 [default-on servers](#default-on-servers)).
 
+Enabled servers also reach `antigravity:` models through pcode's bridge, using
+pcode's connections and sign-ins, so there is nothing to set up in Antigravity.
+
 Create `~/.config/pcode/mcp.json` (or `$XDG_CONFIG_HOME/pcode/mcp.json`):
 
 ```json
@@ -92,7 +95,8 @@ login.
   server's OAuth metadata and pcode picks the local callback port; neither can
   be set in `mcp.json`.
 - **Sign-ins are saved** in `~/.config/pcode/mcp-credentials.json` (owner-only),
-  keyed by server URL. Disabling and re-enabling, `/new`, resume, and restart
+  keyed by server URL. Each non-default [profile](#profiles) has its own file, so
+  the same server can be signed in as a different account per profile. Disabling and re-enabling, `/new`, resume, and restart
   reuse them, refreshing silently; the browser opens again only when the service
   rejects the refresh or after `/mcp logout NAME`. Nothing is written to
   `mcp.json` or session files, and there is no keychain integration.
@@ -161,6 +165,24 @@ later starts are silent. Queued prompts wait for default servers, Ctrl+C cancels
 and `/mcp disable NAME` still turns one off for the current conversation.
 `/mcp list` marks these servers `(default on)`.
 
+## Profiles
+
+Server definitions in `mcp.json` are shared by every profile. Two things are
+per profile:
+
+- **Sign-ins.** Signing in to a server under your work profile doesn't touch
+  the sign-in your personal profile holds for it.
+- **Which servers start on.** In a non-default profile, `/mcp enable NAME --save`
+  and `/mcp disable NAME --save` change that profile's choice instead of
+  `mcp.json`'s `"enabled"`. Servers it hasn't chosen follow `mcp.json`.
+  `/mcp list` says which servers a profile overrides.
+
+Pcode.app's **Settings > Profiles > MCP Servers** shows the same choices per
+profile. From there you can also sign in or out, add a remote server, or
+remove one. A secret such as an OAuth client secret can live in the profile's
+[variables](configuration.md#profile-variables-and-secrets), referred to as
+`${VAR}` in `mcp.json`.
+
 ## Tool search (`direct`)
 
 By default the model does not see every enabled server's tools up front. It gets
@@ -169,7 +191,14 @@ tools costs one search rather than fifty tool definitions in every request.
 Where the provider has no built-in tool search, pcode supplies its own, shown as
 **Find tools**.
 
-Set `"direct": true` to send a server's tools up front instead:
+On `claude:` and Gemini models, a found tool is new text ahead of the whole
+conversation, so the request after a search misses the prompt cache. There pcode
+sends a small server's tools up front instead (about 2,000 tokens of schemas or
+less), which costs less than that one miss. Large servers are still searched,
+and on Anthropic and OpenAI API models every server is.
+
+Set `"direct": true` to always send a server's tools up front, or
+`"direct": false` to always wait for a search:
 
 ```json
 {
@@ -209,12 +238,10 @@ Enabled MCP servers (replaces any earlier list):
 
 Changing the list does not invalidate the prompt cache, but enabling the first
 server whose tools are searched does, because it adds the search tool. On
-`claude:` models each search that finds new tools does too: the Claude Code CLI
-has no way to mark a tool as deferred, so a found tool's definition is sent for
-the first time, ahead of the whole cached conversation. Searching early in a
-conversation keeps that rewrite small; a server you use constantly can set
-[`"direct": true`](#tool-search-direct) instead, at the cost of sending all its
-schemas on every request.
+`claude:` and Gemini models each search that finds new tools does too, since a
+found tool's definition is sent for the first time ahead of the cached
+conversation. That is why small servers go [direct](#tool-search-direct) there
+by default.
 
 The name is often enough. Add a `description` when it is not:
 

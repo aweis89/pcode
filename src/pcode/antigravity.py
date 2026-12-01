@@ -413,10 +413,15 @@ def _record_turn(session_id: str, turn: int) -> None:
 
 
 def child_env() -> dict[str, str]:
+    from pcode.profile_secrets import hidden_names
+
+    # `agy` runs its own shell tool, so profile secrets kept from pcode's
+    # shell are kept from it too.
+    hidden = set(hidden_names())
     return {
         k: v
         for k, v in os.environ.items()
-        if k not in SCRUBBED_ENV and not k.startswith(SCRUBBED_PREFIXES)
+        if k not in SCRUBBED_ENV and not k.startswith(SCRUBBED_PREFIXES) and k not in hidden
     }
 
 

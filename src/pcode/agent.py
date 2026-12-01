@@ -276,7 +276,15 @@ def _job_shell(workspace: Path) -> JobShell:
     # provider credentials out of it. The env must be explicit: Harness applies
     # `denied_env_patterns` only to an explicit env, never to `None`.
     values["env"] = dict(os.environ)
-    values["denied_env_patterns"] = [*values["denied_env_patterns"], *LLM_API_KEY_ENV_PATTERNS]
+    from pcode.profile_secrets import hidden_names
+
+    # Profile secrets not marked visible to shell commands (names are plain
+    # identifiers, so each is an exact pattern).
+    values["denied_env_patterns"] = [
+        *values["denied_env_patterns"],
+        *LLM_API_KEY_ENV_PATTERNS,
+        *hidden_names(),
+    ]
     return JobShell(**values, workdir=workspace)
 
 

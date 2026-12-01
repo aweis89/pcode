@@ -207,9 +207,13 @@ def setup(pcode) -> None:
                 "Stay within the sandbox or ask the user to run it manually with `!command`."
             )
         pcode.ui.notify(f"Running outside sandbox: {command}", "info")
+        from pcode.profile_secrets import command_env
+
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=str(directory),
+            # What the shell tool's commands see: no LLM keys or hidden profile secrets.
+            env=command_env(),
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,

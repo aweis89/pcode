@@ -318,6 +318,10 @@ consequences:
   handles (`read_tool_result`, `grep_tool_result`), and any extension that sets
   `pcode.bridge_to_acp = True` — is offered to Antigravity through pcode's ACP
   MCP server whenever enabled.
+- **Your MCP servers come along.** Every server you turn on with `/mcp enable`
+  is offered to Antigravity through the same bridge, with all of its tools, and
+  calls use pcode's connection and sign-in. Enabling or disabling a server
+  mid-conversation takes effect on the next turn.
 - **It can delegate to pcode workers on its own model or other providers.** pcode
   offers Antigravity its `delegate_task`, `manage_worker`, and `task_worktree`
   tools, so Antigravity can spin up a worker on its own current model (when

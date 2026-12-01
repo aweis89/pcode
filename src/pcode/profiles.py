@@ -36,11 +36,14 @@ PROFILE_ID_ENV = "PCODE_PROFILE_ID"
 PROFILE_NAME_ENV = "PCODE_PROFILE_NAME"
 ANTIGRAVITY_APP_DATA_DIR_ENV = "PCODE_ANTIGRAVITY_APP_DATA_DIR"
 
+MCP_CREDENTIALS_ENV = "PCODE_MCP_CREDENTIALS_FILE"
+
 CREDENTIAL_ENV_VARS = (
     "CLAUDE_CONFIG_DIR",
     "PCODE_CODEX_CREDENTIALS_FILE",
     "CODEX_HOME",
     ANTIGRAVITY_APP_DATA_DIR_ENV,
+    MCP_CREDENTIALS_ENV,
 )
 
 AUTH_PROVIDERS = ("claude", "openai-codex", "antigravity")
@@ -335,6 +338,7 @@ def profile_env(profile: Profile) -> dict[str, str]:
         env["PCODE_CODEX_CREDENTIALS_FILE"] = str(base / "codex-credentials.json")
         env["CODEX_HOME"] = str(base / "codex")
         env[ANTIGRAVITY_APP_DATA_DIR_ENV] = str(base / "antigravity")
+        env[MCP_CREDENTIALS_ENV] = str(base / "mcp-credentials.json")
     return env
 
 
@@ -378,7 +382,17 @@ def apply_profile_env(
     else:
         for key, value in profile_env(resolved.profile).items():
             target_env[key] = value
+    from pcode import profile_secrets
+
+    # After the credential paths, and replacing any parent profile's variables.
+    profile_secrets.apply(resolved.profile.id, target_env)
     return resolved
+
+
+def active_profile_id(env: MutableMapping[str, str] | None = None) -> str:
+    """The profile this process runs as (Default when none was applied)."""
+    source = os.environ if env is None else env
+    return source.get(PROFILE_ID_ENV, "").strip().upper() or DEFAULT_PROFILE_ID
 
 
 def active_profile_name(env: MutableMapping[str, str] | None = None) -> str | None:
@@ -611,9 +625,16 @@ def run_profile_auth_cli(argv: list[str]) -> int:
         return asyncio.run(_run_profile_login(args[1], resolved.profile.is_default))
     if action == "logout" and len(args) == 2 and args[1] in AUTH_PROVIDERS:
         return _run_profile_logout(args[1], resolved.profile.is_default)
+    from pcode.profile_settings_cli import run
+
+    if (code := run(resolved, action, args[1:])) is not None:
+        return code
     print(
         f"Usage: pcode {PROFILE_AUTH_COMMAND} "
-        "<status|login <provider>|logout <provider>> [--profile <id>]",
+        "<status|login <provider>|logout <provider>|mcp-status|mcp-login NAME|"
+        "mcp-logout NAME|mcp-default NAME on|off|inherit|mcp-add NAME URL [...]|"
+        "mcp-remove NAME|env-list|env-set NAME [--shell]|env-unset NAME|"
+        "env-shell NAME on|off> [--profile <id>]",
         file=sys.stderr,
     )
     return 2

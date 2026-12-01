@@ -983,6 +983,16 @@ class SessionController:
                 group="Model",
             ),
             Command(
+                "/env",
+                "Profile variables and secrets: list / set NAME [--shell] / unset NAME / "
+                "shell NAME on|off",
+                self.profile_env,
+                ("list", "set", "unset", "shell"),
+                free_arguments=True,
+                argument_provider=self.profile_env_arguments,
+                group="Model",
+            ),
+            Command(
                 "/jobs",
                 "Browse shell jobs and their output; stop ID / stop all / watch ID / unwatch",
                 self.jobs,
@@ -2863,22 +2873,20 @@ class SessionController:
     # --- MCP servers ---
 
     def mcp_arguments(self) -> tuple[str, ...]:
-        from pcode.mcp import configured_servers
+        from pcode.mcp import configured_servers, default_servers
 
         state = getattr(self.runtime, "mcp", None)
         enabled = state.enabled if state else {}
         try:
             names = configured_servers()
+            default_on = set(default_servers())
         except ValueError:
-            names = {}
+            names, default_on = {}, set()
         oauth = [
             name
             for name, raw in sorted(names.items())
             if isinstance(raw, dict) and raw.get("auth") == "oauth"
         ]
-        default_on = {
-            name for name, raw in names.items() if isinstance(raw, dict) and raw.get("enabled")
-        }
         disable = []
         for name in sorted(enabled.keys() | default_on):
             if name in enabled:
@@ -2899,7 +2907,13 @@ class SessionController:
         )
 
     def mcp(self, argument: str) -> None:
-        from pcode.mcp import config_path, configured_servers
+        from pcode.mcp import (
+            active_profile_id,
+            config_path,
+            configured_servers,
+            default_state,
+            profile_defaults,
+        )
 
         parts = argument.split()
         save = parts[-1:] == ["--save"]
@@ -2914,11 +2928,18 @@ class SessionController:
             except ValueError as error:
                 self.view.error(str(error))
                 names = {}
+            overrides = profile_defaults(active_profile_id())
             for name in sorted(names.keys() | enabled.keys()):
                 status = "enabled" if name in enabled else "off"
-                raw = names.get(name)
-                if isinstance(raw, dict) and raw.get("enabled") is True:
-                    status += " (default on)"
+                on, source = default_state(names.get(name), name, overrides)
+                if on:
+                    status += (
+                        " (default on for this profile)"
+                        if source == "profile"
+                        else (" (default on)")
+                    )
+                elif source == "profile":
+                    status += " (default off for this profile)"
                 self.view.note(f"{name}: {status}")
             if not names and not enabled:
                 self.view.note("No MCP servers configured. Add an mcpServers object here.")
@@ -2965,16 +2986,19 @@ class SessionController:
             self.save_mcp_default(name, action == "enable")
 
     def save_mcp_default(self, name: str, enabled: bool) -> None:
-        from pcode.mcp import config_path, save_default
+        from pcode.mcp import save_default
+        from pcode.profiles import active_profile_name
 
         try:
-            save_default(name, enabled)
+            path = save_default(name, enabled)
         except Exception as error:
             # Best effort after the change itself succeeded: never report it as a failure.
             self.view.warning(f"Could not save the MCP default ({error}); this applies only here.")
             return
         default = "on in every new conversation" if enabled else "off by default"
-        self.view.note(f"MCP '{name}' is now {default} ({config_path()}).")
+        if profile := active_profile_name():
+            default += f" for profile {profile}"
+        self.view.note(f"MCP '{name}' is now {default} ({path}).")
 
     async def enable_mcp(self, name: str, *, save: bool = False) -> None:
         """Authorize outside the model loop; publish only a successfully enabled server."""
@@ -2986,6 +3010,82 @@ class SessionController:
         )
         if save:
             self.save_mcp_default(name, True)
+
+    # --- Profile variables and secrets ---
+
+    def profile_env_arguments(self) -> tuple[str, ...]:
+        from pcode import profile_secrets
+        from pcode.profiles import active_profile_id
+
+        names = sorted(profile_secrets.load(active_profile_id()))
+        return (
+            "list",
+            "set",
+            *(f"set {name}" for name in names),
+            *(f"unset {name}" for name in names),
+            *(f"shell {name} {value}" for name in names for value in ("on", "off")),
+        )
+
+    async def profile_env(self, argument: str) -> None:
+        """`/env`: the active profile's variables; values are typed masked, never shown."""
+        from pcode import profile_secrets
+        from pcode.profiles import active_profile_id, active_profile_name
+
+        profile_id = active_profile_id()
+        profile = active_profile_name() or "Default"
+        parts = argument.split()
+        if parts in ([], ["list"]):
+            rows = profile_secrets.describe(profile_id)
+            self.view.note(f"Profile {profile} variables: {profile_secrets.path(profile_id)}")
+            states = {
+                "active": "",
+                "overridden": ", overridden by the environment",
+                "inactive": ", from the next session",
+            }
+            for row in rows:
+                seen = "visible to shell commands" if row["shell"] else "hidden from commands"
+                self.view.note(f"{row['name']}: {seen}{states[row['state']]}")
+            if not rows:
+                self.view.note("No variables. Add one with /env set NAME (value typed masked).")
+            return
+        match parts:
+            case ["set", name] | ["set", name, "--shell"]:
+                profile_secrets.check_name(name)
+                if self.working() or self.activity.queued_prompts:
+                    raise ValueError(
+                        "Wait for active work and queued messages to finish before /env set "
+                        "(it opens a masked entry prompt)."
+                    )
+                value = await self.view.read_secret(
+                    f"{name} ({profile})",
+                    "Value: ",
+                    "Saved owner-only in this profile; never shown again or sent to the model.",
+                )
+                if not value:
+                    self.view.note("Nothing saved.")
+                    return
+                profile_secrets.set_variable(
+                    profile_id, name, value, shell=True if len(parts) == 3 else None
+                )
+                done = f"{name} saved for profile {profile}"
+            case ["unset", name]:
+                if not profile_secrets.unset_variable(profile_id, name):
+                    raise ValueError(f"No variable named {name} in profile {profile}.")
+                done = f"{name} removed from profile {profile}"
+            case ["shell", name, ("on" | "off") as value]:
+                profile_secrets.set_shell(profile_id, name, value == "on")
+                seen = "visible to" if value == "on" else "hidden from"
+                done = f"{name} is now {seen} shell commands"
+            case _:
+                raise ValueError(
+                    "Usage: /env [list] | /env set NAME [--shell] | /env unset NAME "
+                    "| /env shell NAME on|off"
+                )
+        # pcode itself (providers, `${VAR}` in mcp.json) reads the environment
+        # when it needs a value, so it sees the change now. The shell's
+        # environment was fixed when the session started.
+        profile_secrets.apply(profile_id)
+        self.view.note(f"{done}. Shell commands see the change from the next session.")
 
     def mid_turn(self) -> str:
         """Says when an MCP change reaches a turn already running."""

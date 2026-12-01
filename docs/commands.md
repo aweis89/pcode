@@ -7,7 +7,7 @@ Commands are grouped the same way `/help` lists them. See [Keys and layout](#key
 | Group | Commands |
 | --- | --- |
 | **App** | `/help` (`/commands`), `/config`, `/bind`, `/unbind`, `/quit` (`/exit`) |
-| **Model** | `/model`, `/effort`, `/advisor`, `/login`, `/logout`, `/mcp`, `/extensions`, `/subagents`, `/reload` |
+| **Model** | `/model`, `/effort`, `/advisor`, `/login`, `/logout`, `/mcp`, `/env`, `/extensions`, `/subagents`, `/reload` |
 | **Session** | `/new`, `/delete`, `/resume`, `/rename`, `/attach` (`/switch`), `/fork`, `/restart`, `/stop`, `/detach`, `/compact`, `/autocompact`, `/jobs`, `/continue` (`/retry`), `/worktree` |
 | **Inspect** | `/status`, `/usage`, `/tools`, `/diffs`, `/links`, `/copy`, `/paste-image`, `/tree`, `/btw` (`/side`), `/agents` |
 | **Display** | `/show-activity`, `/show-tasks`, `/autohide-tasks`, `/show-thinking`, `/show-edits`, `/show-commands`, `/group-tools`, `/theme`, `/syntax`, `/theme-preview`, `/redraw` |
@@ -67,6 +67,9 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   ([details](providers.md#advisor)).
 - `/mcp [list | enable NAME [--save] | enable-all | disable NAME [--save] | logout NAME]`:
   manage [MCP servers](mcp.md).
+- `/env [list | set NAME [--shell] | unset NAME | shell NAME on|off]`: the current
+  profile's [variables and secrets](configuration.md#profile-variables-and-secrets);
+  `set` prompts for the value, masked.
 - `/extensions [list | on NAME | off NAME]` and `/reload`: list or toggle extensions, and
   reload them without losing the conversation ([Extending pcode](guide/extending.md)).
 - `/subagents [MODEL ...|off]`: the models `delegate_task` suggests for running a sub-agent (any other `provider:model` also works); each

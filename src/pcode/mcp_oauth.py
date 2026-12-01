@@ -45,8 +45,6 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from uvicorn import Server
 
-from pcode.preferences import preferences_path
-
 _HOST = "127.0.0.1"
 logger = logging.getLogger(__name__)
 
@@ -73,7 +71,9 @@ sdk_oauth.validate_metadata_issuer = _validate_metadata_issuer
 
 
 def credentials_path() -> Path:
-    return preferences_path().with_name("mcp-credentials.json")
+    from pcode.mcp import credentials_path as path
+
+    return path()
 
 
 class CredentialStore(BaseStore):

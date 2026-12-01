@@ -46,6 +46,7 @@ def make_app(width=80, workspace=None):
                 "/effort",
                 "/advisor",
                 "/mcp",
+                "/env",
                 "/login",
                 "/logout",
                 "/accounts",

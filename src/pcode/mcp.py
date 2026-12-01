@@ -66,6 +66,21 @@ def config_path() -> Path:
     return Path(override).expanduser() if override else preferences_path().with_name("mcp.json")
 
 
+CREDENTIALS_ENV = "PCODE_MCP_CREDENTIALS_FILE"
+
+
+def credentials_path() -> Path:
+    """Saved OAuth sign-ins: the active profile's file, else the shared one.
+
+    Profiles set `PCODE_MCP_CREDENTIALS_FILE`, so a work and a personal profile
+    can each be signed in to the same server URL as a different account.
+    """
+    override = os.environ.get(CREDENTIALS_ENV, "").strip()
+    if override:
+        return Path(override).expanduser()
+    return preferences_path().with_name("mcp-credentials.json")
+
+
 def configured_servers() -> dict[str, Any]:
     """Read names without importing MCP, expanding secrets, or starting servers."""
     path = config_path()
@@ -92,39 +107,191 @@ def _servers(data: Any) -> dict[str, Any]:
     return servers
 
 
-def default_servers() -> list[str]:
-    """Names marked `"enabled": true`, without validating or expanding the rest."""
+def active_profile_id() -> str:
+    from pcode.profiles import active_profile_id
+
+    return active_profile_id()
+
+
+def _is_default_profile(profile_id: str) -> bool:
+    from pcode.profiles import DEFAULT_PROFILE_ID
+
+    return profile_id.strip().upper() == DEFAULT_PROFILE_ID
+
+
+def profile_defaults_path(profile_id: str) -> Path:
+    from pcode.profiles import profile_dir
+
+    return profile_dir(profile_id) / "mcp-defaults.json"
+
+
+def profile_defaults(profile_id: str) -> dict[str, bool]:
+    """A non-default profile's own on/off choices, overriding `"enabled"` in mcp.json.
+
+    Server definitions are shared by every profile; which ones start on is not.
+    The Default profile has no overrides: mcp.json's `"enabled"` is its choice.
+    """
+    if _is_default_profile(profile_id):
+        return {}
+    try:
+        data = json.loads(profile_defaults_path(profile_id).read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return {}
+    servers = data.get("servers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return {}
+    return {
+        name: value
+        for name, value in servers.items()
+        if isinstance(name, str) and isinstance(value, bool)
+    }
+
+
+def default_state(
+    raw: Any, name: str, overrides: dict[str, bool]
+) -> tuple[bool, Literal["global", "profile"]]:
+    """Whether a server starts on in a conversation, and who decided it."""
+    if name in overrides:
+        return overrides[name], "profile"
+    return isinstance(raw, dict) and raw.get("enabled") is True, "global"
+
+
+def default_servers(profile_id: str | None = None) -> list[str]:
+    """Servers that start on for the profile, without validating or expanding the rest."""
+    overrides = profile_defaults(profile_id or active_profile_id())
     return sorted(
-        name
-        for name, raw in configured_servers().items()
-        if isinstance(raw, dict) and raw.get("enabled") is True
+        name for name, raw in configured_servers().items() if default_state(raw, name, overrides)[0]
     )
 
 
-def save_default(name: str, enabled: bool) -> None:
-    """Set or clear a server's `"enabled": true`, leaving the rest of the file as is.
-
-    Off is the default, so turning one off drops the key rather than writing false.
-    """
+def save_profile_default(profile_id: str, name: str, enabled: bool | None) -> None:
+    """Set a non-default profile's override for `name`; `None` inherits mcp.json again."""
     from filelock import FileLock
 
     from pcode.preferences import write_json
+    from pcode.profiles import ensure_private_dir
 
-    # Write through a symlink (a dotfile-managed config) rather than replacing it.
-    path = config_path().resolve()
+    if name not in configured_servers():
+        raise ValueError(f"Unknown MCP server '{name}'. Use /mcp list.")
+    path = profile_defaults_path(profile_id)
+    ensure_private_dir(path.parent)
     with FileLock(str(path) + ".lock", timeout=5):
-        try:
-            data = json.loads(path.read_text())
-        except OSError, ValueError:
-            raise ValueError(f"Cannot read MCP configuration: {path} (expected JSON)") from None
-        server = _servers(data).get(name)
+        servers = profile_defaults(profile_id)
+        if enabled is None:
+            servers.pop(name, None)
+        else:
+            servers[name] = enabled
+        write_json(path, {"servers": dict(sorted(servers.items()))})
+
+
+def save_default(name: str, enabled: bool, profile_id: str | None = None) -> Path:
+    """Make `name` start on or off for the profile; returns the file that changed.
+
+    For a non-default profile this is the profile's override. For Default it sets
+    or clears the server's `"enabled": true` in mcp.json, leaving the rest of the
+    file as is; off is the default, so turning one off drops the key.
+    """
+    profile_id = profile_id or active_profile_id()
+    if not _is_default_profile(profile_id):
+        save_profile_default(profile_id, name, enabled)
+        return profile_defaults_path(profile_id)
+    with _editing_config() as data:
+        server = data["mcpServers"].get(name)
         if not isinstance(server, dict):
             raise ValueError(f"Unknown MCP server '{name}'. Use /mcp list.")
         if enabled:
             server["enabled"] = True
         else:
             server.pop("enabled", None)
-        write_json(path, data)
+    return config_path()
+
+
+class _editing_config:
+    """Read, change and rewrite mcp.json under its lock, through any symlink."""
+
+    def __enter__(self) -> dict:
+        from filelock import FileLock
+
+        # Write through a symlink (a dotfile-managed config) rather than replacing it.
+        self.path = config_path().resolve()
+        self.lock = FileLock(str(self.path) + ".lock", timeout=5)
+        self.lock.acquire()
+        try:
+            try:
+                self.data = json.loads(self.path.read_text())
+            except FileNotFoundError:
+                self.data = {"mcpServers": {}}
+            except OSError, ValueError:
+                raise ValueError(
+                    f"Cannot read MCP configuration: {self.path} (expected JSON)"
+                ) from None
+            _servers(self.data)
+        except BaseException:
+            self.lock.release()
+            raise
+        return self.data
+
+    def __exit__(self, kind, error, traceback) -> None:
+        from pcode.preferences import write_json
+
+        try:
+            if kind is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                write_json(self.path, self.data)
+        finally:
+            self.lock.release()
+
+
+def add_server(
+    name: str,
+    url: str,
+    *,
+    oauth: bool = False,
+    client_id: str | None = None,
+    client_secret_var: str | None = None,
+    description: str | None = None,
+) -> None:
+    """Add a remote server to mcp.json, validated the way `/mcp enable` validates it.
+
+    A client secret is never written: `client_secret_var` names an environment
+    variable (a profile secret, say) that mcp.json refers to as `${VAR}`.
+    """
+    if not _NAME.fullmatch(name):
+        raise ValueError(
+            "MCP server names must start with a letter and contain only letters, digits, "
+            "underscores or hyphens (up to 32 characters)."
+        )
+    entry: dict[str, Any] = {"url": url.strip()}
+    if oauth:
+        entry["auth"] = "oauth"
+    if client_id:
+        entry["client_id"] = client_id.strip()
+    if client_secret_var:
+        from pcode.profile_secrets import NAME as ENV_NAME
+
+        if not ENV_NAME.fullmatch(client_secret_var):
+            raise ValueError("The client secret variable must be an environment variable name.")
+        entry["client_secret"] = f"${{{client_secret_var}}}"
+    if description and description.strip():
+        entry["description"] = " ".join(description.split())
+    try:
+        # Unexpanded: a `${VAR}` secret need not be set to add the server.
+        ServerConfig.model_validate(entry)
+    except ValidationError:
+        raise ValueError(
+            "Invalid MCP server: give an http(s) URL; a client ID needs OAuth, and a "
+            "client secret needs a client ID."
+        ) from None
+    with _editing_config() as data:
+        if name in data["mcpServers"]:
+            raise ValueError(f"An MCP server named '{name}' already exists.")
+        data["mcpServers"][name] = entry
+
+
+def remove_server(name: str) -> None:
+    with _editing_config() as data:
+        if data["mcpServers"].pop(name, None) is None:
+            raise ValueError(f"Unknown MCP server '{name}'.")
 
 
 def _expand(value: Any) -> Any:
@@ -162,9 +329,10 @@ class ServerConfig(BaseModel):
     client_secret: str | None = None
     # Enable at startup, /new, and resume instead of waiting for /mcp enable.
     enabled: bool = False
-    # Off by default: a server's schemas otherwise sit in every request of the
-    # conversation, while tool search costs one call for the tools actually used.
-    direct: bool = False
+    # Unset means automatic (see `_auto_deferred`): a server's schemas otherwise
+    # sit in every request, while tool search costs one call for the tools used.
+    # `true` always sends them up front, `false` always waits for a search.
+    direct: bool | None = None
     # Off by default: confining stdio MCP servers in the repo Seatbelt/bwrap
     # profile breaks many servers (databases, Playwright, notes). Set true to
     # launch this stdio subprocess through `sandbox.command_prefix()`.
@@ -383,13 +551,14 @@ def unsandboxed_stdio_servers(mcp_state: "MCPState | None" = None) -> list[str]:
         return mcp_state.unsandboxed_stdio_servers()
     try:
         servers = configured_servers()
+        defaults = set(default_servers())
     except ValueError:
         return []
     return sorted(
         name
         for name, raw in servers.items()
         if isinstance(raw, dict)
-        and raw.get("enabled") is True
+        and name in defaults
         and isinstance(raw.get("command"), str)
         and raw.get("command").strip()
         and raw.get("sandbox") is not True
@@ -473,13 +642,79 @@ def build_toolset(name: str, raw: Any, *, interactive: bool = True, workspace: P
         toolset = _named_toolset()(toolset, server=name, config=config)
         # Hidden until Pydantic AI's auto-injected ToolSearch reveals them, so a
         # server's schemas cost one `search_tools` call instead of every request.
-        if not config.direct:
+        if config.direct is False:
             toolset = toolset.defer_loading()
+        elif config.direct is None:
+            toolset = _auto_deferred()(toolset)
         return toolset.prefixed(f"mcp_{name}")
     except ValueError, TypeError:
         raise ValueError(
             f"Cannot configure MCP server '{name}'; check its transport options."
         ) from None
+
+
+AUTO_DIRECT_TOKENS = 2_000
+"""A server whose schemas fit in this many tokens goes direct where reveals cost a cache miss."""
+
+
+def _withholds_schemas(model: Any) -> bool:
+    """Whether `model` can declare a tool and send its schema only once it is found.
+
+    Where it can (Anthropic and OpenAI APIs), a reveal leaves the cached prefix
+    alone. Where it cannot (`claude:`, Gemini), a found tool is a new tool
+    definition ahead of the whole conversation, so the next request is a cache miss.
+    A fallback chain follows its first model, which serves most requests.
+    """
+    for _ in range(8):
+        if (models := getattr(model, "models", None)) and isinstance(models, (list, tuple)):
+            model = models[0]
+        elif (wrapped := getattr(model, "wrapped", None)) is not None:
+            model = wrapped
+        else:
+            break
+    try:
+        return getattr(model, "tool_deferral_mode", None) is not None
+    except Exception:
+        return True  # Unknown: keep the default, deferred.
+
+
+def schema_tokens(tool_defs) -> int:
+    from pcode.context_breakdown import estimate_tokens
+
+    return sum(
+        estimate_tokens(json.dumps(td.parameters_json_schema) + (td.description or ""))
+        for td in tool_defs
+    )
+
+
+@functools.cache
+def _auto_deferred() -> type:
+    """Deferred loading, except for a small server on a model that can't withhold schemas.
+
+    There, one late search costs a full uncached request, which a few hundred
+    tokens of schemas sent every time would have avoided; a large server is
+    still searched. Decided per request from the run's model, so `/model`
+    switches follow.
+    """
+    from dataclasses import dataclass, replace
+
+    from pydantic_ai.toolsets.deferred_loading import DeferredLoadingToolset
+
+    @dataclass(init=False)
+    class AutoDeferred(DeferredLoadingToolset):
+        def __init__(self, wrapped: Any):
+            super().__init__(wrapped)
+
+            async def mark(ctx, tool_defs):
+                if not _withholds_schemas(ctx.model) and (
+                    schema_tokens(tool_defs) <= AUTO_DIRECT_TOKENS
+                ):
+                    return tool_defs
+                return [replace(td, defer_loading=True) for td in tool_defs]
+
+            self.prepare_func = mark
+
+    return AutoDeferred
 
 
 def deferred_schemas_rejected(error: BaseException) -> bool:
