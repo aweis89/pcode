@@ -4032,18 +4032,29 @@ def test_host_awaiting_user_publishes_waiting_for_user_flag(host_dir, tmp_path):
     saved = list_hosts(host_dir)
     assert len(saved) == 1 and saved[0].waiting_for_user is False
 
+    # Exiting a wait after host shutdown must not recreate the removed host entry file.
+    with host.awaiting_user():
+        host.stop()
+        remove_entry(host.entry.id, host_dir)
+    assert not (host_dir / f"{host.entry.id}.json").exists()
+    assert host.entry.waiting_for_user is False
+
 
 def test_shutdown_cancel_records_interrupted_while_user_cancel_records_cancelled(
     host_dir, tmp_path
 ):
-    async def run_case(*, shutdown: bool) -> str:
-        workspace = tmp_path / ("shutdown" if shutdown else "cancel")
+    async def run_case(*, shutdown: bool, stale_flag: bool = False) -> str:
+        workspace = tmp_path / (
+            "shutdown" if shutdown else ("cancel_stale" if stale_flag else "cancel")
+        )
         workspace.mkdir()
         script = Script()
         saved = SavedSession.create("function:script", workspace, workspace / "sessions")
-        host_id = "hstop01" if shutdown else "hstop02"
+        host_id = "hstop01" if shutdown else ("hstop03" if stale_flag else "hstop02")
         host = await start_host(host_id, workspace, script, saved=saved)
         try:
+            if stale_flag:
+                host.controller.runtime.interrupt_cancel = True
             host.controller.submit("hang forever", "queue")
             deadline = time.monotonic() + 5
             while not script.requests and time.monotonic() < deadline:
@@ -4061,3 +4072,4 @@ def test_shutdown_cancel_records_interrupted_while_user_cancel_records_cancelled
 
     assert asyncio.run(run_case(shutdown=True)) == "interrupted"
     assert asyncio.run(run_case(shutdown=False)) == "cancelled"
+    assert asyncio.run(run_case(shutdown=False, stale_flag=True)) == "cancelled"

@@ -1467,13 +1467,19 @@ class SessionHost:
         """Publish `waiting_for_user` in `HostEntry` while a prompt blocks on user input."""
         self._user_wait_count += 1
         if self._user_wait_count == 1 and not self.entry.waiting_for_user:
-            self.update(waiting_for_user=True, touch=False)
+            if not self.stopped.is_set():
+                self.update(waiting_for_user=True, touch=False)
+            else:
+                self.entry.waiting_for_user = True
         try:
             yield
         finally:
             self._user_wait_count = max(0, self._user_wait_count - 1)
             if self._user_wait_count == 0 and self.entry.waiting_for_user:
-                self.update(waiting_for_user=False, touch=False)
+                if not self.stopped.is_set():
+                    self.update(waiting_for_user=False, touch=False)
+                else:
+                    self.entry.waiting_for_user = False
 
     def turn_began(self, prompt: str) -> None:
         self.reset_buffer()
@@ -1510,8 +1516,11 @@ class SessionHost:
             self.activity.prompt_state, "done"
         )
         if outcome == "cancelled":
-            session = getattr(self.controller.runtime, "session", None)
-            if session is not None and session.info.status == "interrupted":
+            runtime = self.controller.runtime
+            session = getattr(runtime, "session", None)
+            if getattr(runtime, "last_turn_interrupted", False) or (
+                session is not None and session.info.status == "interrupted"
+            ):
                 outcome = "interrupted"
         self.active_at = time.monotonic()
         self.push_state()

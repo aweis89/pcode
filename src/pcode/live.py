@@ -267,6 +267,8 @@ class AgentRuntime:
         self._images_reported: set[str] = set()
         # Set by the controller when cancelling a turn due to shutdown/handoff rather than Ctrl+C.
         self.interrupt_cancel: bool = False
+        # Whether the last turn ended via shutdown/handoff interruption (also covers --no-save).
+        self.last_turn_interrupted: bool = False
         # Shell jobs outlive both the run and the conversation, so the registry
         # is not reset by `_clear`, `/new`, or conversation checkout.
         self.jobs = job_registry()
@@ -1429,6 +1431,8 @@ class AgentRuntime:
         context = self.context
         # Restored if this turn fails before sending anything, so the marker
         # never outlives the prompt it was added for.
+        self.interrupt_cancel = False
+        self.last_turn_interrupted = False
         unmarked = marked = context.history
         if send is not None:
             context.history = marked = mark_unanswered(context.history, self._last_turn())
@@ -1506,19 +1510,16 @@ class AgentRuntime:
                     yield event
         except BaseException as error:
             resend_blocked = tools_started and context.checkpoint.messages is None
+            cancelled = isinstance(
+                error, (asyncio.CancelledError, KeyboardInterrupt, GeneratorExit)
+            )
+            self.last_turn_interrupted = bool(cancelled and self.interrupt_cancel)
             # The model the failed request went to, which a `$MODEL` turn chose.
             ran_on = context.model or self.agent.model
             if saved:
                 self._save_totals(saved.info)
-            self.inspections.settle(
-                "interrupted"
-                if isinstance(error, (asyncio.CancelledError, KeyboardInterrupt, GeneratorExit))
-                else "unknown"
-            )
+            self.inspections.settle("interrupted" if cancelled else "unknown")
             if saved:
-                cancelled = isinstance(
-                    error, (asyncio.CancelledError, KeyboardInterrupt, GeneratorExit)
-                )
                 abandoned = (
                     {"abandoned_delegations": deepcopy(context.abandoned_delegations)}
                     if context.abandoned_delegations

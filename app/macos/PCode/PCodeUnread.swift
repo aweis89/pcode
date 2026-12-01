@@ -171,23 +171,34 @@ enum PCodeUnread {
                     updatedTurns[session.id] = session.turns
                 }
             }
-        } else {
-            for session in sessions {
-                if let seen = updatedTurns[session.id] {
-                    if session.turns > seen {
-                        if session.id == viewedSessionID && !currentUnseen.contains(session.id) {
-                            updatedTurns[session.id] = session.turns
-                        } else {
-                            newlyUnseen.insert(session.id)
-                        }
+            // Seed pre-existing stopped-host files without flooding unread on first upgrade.
+            for (id, updated) in stoppedUnseen {
+                updatedStopped[id] = updated
+            }
+            return TurnReconciliation(
+                newlyUnseen: newlyUnseen,
+                lastSeenTurns: updatedTurns,
+                stoppedAbsorbed: updatedStopped)
+        }
+
+        for session in sessions {
+            if let seen = updatedTurns[session.id] {
+                if session.turns > seen {
+                    if session.id == viewedSessionID && !currentUnseen.contains(session.id) {
+                        updatedTurns[session.id] = session.turns
+                    } else {
+                        newlyUnseen.insert(session.id)
                     }
-                } else {
-                    // First time seeing this session on disk (e.g. created in a standalone CLI):
-                    // record its baseline without spuriously flagging it unread.
-                    updatedTurns[session.id] = currentUnseen.contains(session.id)
-                        ? max(0, session.turns - 1)
-                        : session.turns
+                } else if session.turns < seen {
+                    // Branch switch (`/tree`) or rewind lowered the turn count: clamp baseline.
+                    updatedTurns[session.id] = session.turns
                 }
+            } else {
+                // First time seeing this session on disk (e.g. created in a standalone CLI):
+                // record its baseline without spuriously flagging it unread.
+                updatedTurns[session.id] = currentUnseen.contains(session.id)
+                    ? max(0, session.turns - 1)
+                    : session.turns
             }
         }
 
