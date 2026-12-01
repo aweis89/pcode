@@ -38,7 +38,9 @@ brew uninstall --cask pcode              # leaves the CLI; `brew uninstall pcode
 It needs macOS 15 or later. It opens a normal shell; run `pcode` in any project. It installs beside stock
 Ghostty, reads your Ghostty config, and updates only through Homebrew. The app
 is ad-hoc signed rather than notarized, so the cask clears its quarantine flag
-on install; a copy downloaded by hand is blocked by Gatekeeper.
+on install; a copy downloaded by hand is blocked by Gatekeeper. Its Files
+editor also supports [language servers](language-servers.md) for jump to
+definition and completions.
 
 ### With uv
 

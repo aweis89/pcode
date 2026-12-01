@@ -34,6 +34,7 @@ nav = [
     { "Commands and keys" = "commands.md" },
     { "Keybindings" = "keybindings.md" },
     { "Terminal setup" = "terminal.md" },
+    { "Language servers (Pcode.app)" = "language-servers.md" },
     { "Tools and sandbox" = "tools.md" },
     { "MCP servers" = "mcp.md" },
     { "Working in a repository" = "workspace.md" },
