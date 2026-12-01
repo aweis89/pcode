@@ -81,7 +81,7 @@ struct PCodeCommandCatalogTests {
             "/help", "/commands", "/config", "/bind", "/unbind", "/quit", "/exit", "/status", "/tools",
             "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/attach", "/switch",
             "/fork", "/restart", "/stop", "/detach", "/show-activity", "/show-tasks", "/autohide-tasks",
-            "/show-thinking", "/show-edits", "/show-commands", "/group-tools", "/theme", "/syntax",
+            "/show-thinking", "/show-edits", "/show-commands", "/group-tools", "/prompt-style", "/theme", "/syntax",
             "/theme-preview", "/redraw",
         ]
         let offered = Set(PCodeCommandCatalog.builtInCommands.flatMap { [$0.name] + $0.aliases })

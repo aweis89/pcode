@@ -634,6 +634,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
     private var italicDepth = 0
     private var strikethroughDepth = 0
     private var blockquoteDepth = 0
+    private var linkDepth = 0
     private var activeLinkURL: URL?
     private var listStack: [ListState] = []
     private var pendingListPrefix: String?
@@ -711,7 +712,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     private var effectiveForeground: NSColor {
         if activeLinkURL != nil {
-            return theme.accent
+            return theme.linkColor
         }
         if inHeading && headingLevel >= 4 {
             return theme.secondaryForeground
@@ -1049,7 +1050,101 @@ private struct ProseAttributedRenderer: MarkupWalker {
     // MARK: - Inline Nodes
 
     mutating func visitText(_ text: Text) {
-        appendInlineText(text.string)
+        let string = text.string
+        guard linkDepth == 0,
+              activeLinkURL == nil,
+              string.contains("http://") || string.contains("https://")
+        else {
+            appendInlineText(string)
+            return
+        }
+        appendTextAutolinkingBareURLs(string)
+    }
+
+    /// Splits a plain text node around bare `http://` and `https://` URLs, attaching `.link`
+    /// only to validated URL runs while keeping trailing sentence punctuation outside the link.
+    private mutating func appendTextAutolinkingBareURLs(_ string: String) {
+        let ns = string as NSString
+        let fullRange = NSRange(location: 0, length: ns.length)
+        let matches = Self.bareURLRegex.matches(in: string, range: fullRange)
+        guard !matches.isEmpty else {
+            appendInlineText(string)
+            return
+        }
+        var cursor = 0
+        for match in matches {
+            let matchRange = match.range
+            guard matchRange.location >= cursor else { continue }
+            // Require a non-alphanumeric boundary before `http(s)://` so identifiers like
+            // `foohttp://bar` aren't split into links.
+            if let swiftRange = Range(matchRange, in: string), swiftRange.lowerBound > string.startIndex {
+                let prevChar = string[string.index(before: swiftRange.lowerBound)]
+                if prevChar.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) {
+                    continue
+                }
+            }
+            let rawCandidate = ns.substring(with: matchRange)
+            let trimmedCandidate = Self.stripTrailingURLPunctuation(rawCandidate)
+            guard let url = URL(string: trimmedCandidate),
+                  let host = url.host, !host.isEmpty,
+                  PCodeTranscriptMarkdown.isAllowedLinkURL(url)
+            else {
+                continue
+            }
+            if matchRange.location > cursor {
+                appendInlineText(ns.substring(with: NSRange(location: cursor, length: matchRange.location - cursor)))
+            }
+            activeLinkURL = url
+            appendInlineText(trimmedCandidate)
+            activeLinkURL = nil
+            cursor = matchRange.location + (trimmedCandidate as NSString).length
+        }
+        if cursor < ns.length {
+            appendInlineText(ns.substring(with: NSRange(location: cursor, length: ns.length - cursor)))
+        }
+    }
+
+    private static let bareURLRegex: NSRegularExpression = {
+        // Matches http:// or https:// followed by non-whitespace, non-delimiter characters.
+        try! NSRegularExpression(pattern: #"https?://[^\s<>"]+"#, options: [])
+    }()
+
+    /// Strips trailing sentence punctuation and unbalanced closing brackets from a bare URL.
+    private static func stripTrailingURLPunctuation(_ raw: String) -> String {
+        var result = raw
+        while let last = result.last {
+            switch last {
+            case ".", ",", ";", ":", "!", "?", "'", "\"", "\u{201D}", "\u{2019}":
+                result.removeLast()
+            case ")":
+                let opens = result.filter { $0 == "(" }.count
+                let closes = result.filter { $0 == ")" }.count
+                if closes > opens {
+                    result.removeLast()
+                } else {
+                    return result
+                }
+            case "]":
+                let opens = result.filter { $0 == "[" }.count
+                let closes = result.filter { $0 == "]" }.count
+                if closes > opens {
+                    result.removeLast()
+                } else {
+                    return result
+                }
+            case "}":
+                let opens = result.filter { $0 == "{" }.count
+                let closes = result.filter { $0 == "}" }.count
+                if closes > opens {
+                    result.removeLast()
+                } else {
+                    return result
+                }
+            default:
+                return result
+            }
+        }
+        return result
     }
 
     mutating func visitSoftBreak(_ softBreak: SoftBreak) {
@@ -1128,6 +1223,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitLink(_ link: Link) {
         let previous = activeLinkURL
+        linkDepth += 1
         if let dest = link.destination,
            let url = URL(string: dest),
            PCodeTranscriptMarkdown.isAllowedLinkURL(url)
@@ -1137,6 +1233,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
             activeLinkURL = nil
         }
         descendInto(link)
+        linkDepth -= 1
         activeLinkURL = previous
     }
 

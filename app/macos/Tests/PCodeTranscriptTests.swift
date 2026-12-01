@@ -739,9 +739,9 @@ struct PCodeTranscriptTests {
         #expect(attr.attribute(.link, at: localRange.location, effectiveRange: nil) as? URL == URL(string: "file:///repo/app.py#L10-L20"))
         #expect(attr.attribute(.link, at: localhostRange.location, effectiveRange: nil) as? URL == URL(string: "file://localhost/repo/b.py#L3"))
         #expect(attr.attribute(.link, at: codeLinkRange.location, effectiveRange: nil) as? URL == URL(string: "file:///repo/controller.py#L42"))
-        // Links are marked by accent colour alone; no permanent underline.
+        // Links are marked by dedicated link colour alone; no permanent underline.
         #expect(attr.attribute(.underlineStyle, at: localRange.location, effectiveRange: nil) == nil)
-        #expect(attr.attribute(.foregroundColor, at: localRange.location, effectiveRange: nil) as? NSColor == theme.accent)
+        #expect(attr.attribute(.foregroundColor, at: localRange.location, effectiveRange: nil) as? NSColor == theme.linkColor)
         #expect(attr.attribute(.link, at: remoteRange.location, effectiveRange: nil) == nil)
         #expect(attr.attribute(.link, at: relRange.location, effectiveRange: nil) == nil)
         #expect(attr.attribute(.link, at: badRange.location, effectiveRange: nil) == nil)
@@ -988,8 +988,8 @@ struct PCodeTranscriptTests {
         // Table copies plain text (no raw **markdown**).
         #expect(copied.contains("a\t1"))
         #expect(!copied.contains("**a**"))
-        // Tool & status copy exact rendered labels.
-        #expect(copied.contains("read_file  app/macos/PCode/PCodePeek.swift  (0.2s)"))
+        // Tool & status copy exact rendered labels (settled duration is right-aligned outside textView).
+        #expect(copied.contains("read_file  app/macos/PCode/PCodePeek.swift"))
         #expect(copied.contains("In progress"))
     }
 
@@ -3718,7 +3718,7 @@ struct PCodeTranscriptTests {
         let warnColor = warnAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         let errColor = errAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         #expect(infoColor == theme.secondaryForeground)
-        #expect(warnColor == .systemOrange)
+        #expect(warnColor == NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0))
         #expect(errColor == .systemRed)
 
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
@@ -4056,7 +4056,7 @@ struct PCodeTranscriptTests {
         }
 
         // Replaying a failed turn with partial streaming text flushes the text BEFORE the error note
-        // and places the error note BEFORE the `.status(.failed)` badge.
+        // and suppresses the redundant `.status(.failed)` badge since the error note already explains it.
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
         scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
@@ -4086,10 +4086,11 @@ struct PCodeTranscriptTests {
             if case .status(.failed) = $0.payload { return true }
             return false
         }
-        #expect(proseIdx != nil && errorIdx != nil && statusIdx != nil)
-        if let proseIdx, let errorIdx, let statusIdx {
+        #expect(proseIdx != nil && errorIdx != nil)
+        #expect(statusIdx == nil)
+        if let proseIdx, let errorIdx {
             #expect(proseIdx < errorIdx)
-            #expect(errorIdx < statusIdx)
+            #expect(doc.items[errorIdx].spacingAfter == 22)
         }
 
         // Live RPC `after_turn("failed")` leaves error nil so the separate `error` RPC isn't duplicated.
@@ -4134,6 +4135,234 @@ struct PCodeTranscriptTests {
             return false
         }
         #expect(completedErrors.isEmpty)
+    }
+
+    @Test @MainActor func settledCollapsedToolRightAlignsDurationInElapsedLabel() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let call = PCodePeekToolCall(
+            id: 1,
+            name: "shell",
+            detail: "git status --short",
+            failed: false,
+            elapsedSeconds: 1.4,
+            command: "git status --short",
+            output: "M file.swift\nM other.swift")
+
+        let collapsedText = PCodeToolCardView.attributedText(
+            for: call, isExpanded: false, typography: snap, theme: theme)
+        #expect(!collapsedText.string.contains("(1.4s)"))
+        #expect(collapsedText.string.contains("· 2 lines"))
+
+        let expandedText = PCodeToolCardView.attributedText(
+            for: call, isExpanded: true, typography: snap, theme: theme)
+        #expect(expandedText.string.contains("(1.4s)"))
+
+        let card = PCodeToolCardView()
+        _ = card.configure(
+            call: call,
+            isExpanded: false,
+            attributedText: collapsedText,
+            width: 520,
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {})
+        #expect(!card.elapsedLabel.isHidden)
+        #expect(card.elapsedLabel.stringValue == "1.4s")
+        #expect(card.elapsedLabel.frame.minX >= card.textView.frame.maxX)
+
+        // Expanded card hides the right-aligned settled elapsed label (duration lives in the header).
+        _ = card.configure(
+            call: call,
+            isExpanded: true,
+            attributedText: expandedText,
+            width: 520,
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {})
+        #expect(card.elapsedLabel.isHidden)
+    }
+
+    @Test @MainActor func mixedOutcomeToolGroupKeepsNeutralSurfaceAndStackPosition() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let okCall = PCodePeekToolCall(
+            id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.2, command: "", output: "ok")
+        let failCall = PCodePeekToolCall(
+            id: 2, name: "shell", detail: "exit 1", failed: true, elapsedSeconds: 0.5, command: "exit 1", output: "err")
+
+        let mixedPayload = PCodeToolGroupPayload(
+            entries: [
+                PCodeToolGroupEntry(id: "c1", content: .tool(okCall), depth: 0),
+                PCodeToolGroupEntry(id: "c2", content: .tool(failCall), depth: 0),
+            ],
+            isExpanded: false)
+        let mixedCard = PCodeToolGroupCardView()
+        let mixedAttr = PCodeToolGroupCardView.attributedText(for: mixedPayload, typography: snap, theme: theme)
+        _ = mixedCard.configure(
+            payload: mixedPayload,
+            attributedText: mixedAttr,
+            width: 500,
+            lineHeight: PCodeToolGroupCardView.lineHeight(snap),
+            theme: theme,
+            selectedRange: nil,
+            stackPosition: .top,
+            onToggle: {})
+        #expect(mixedCard.layer?.borderWidth == 0)
+        #expect(mixedCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
+        #expect(mixedAttr.string.contains("1 ok"))
+        #expect(mixedAttr.string.contains("1 failed"))
+
+        // All-failed group gets the red border and breaks out to standalone corners.
+        let allFailedPayload = PCodeToolGroupPayload(
+            entries: [PCodeToolGroupEntry(id: "c2", content: .tool(failCall), depth: 0)],
+            isExpanded: false)
+        let failCard = PCodeToolGroupCardView()
+        let failAttr = PCodeToolGroupCardView.attributedText(for: allFailedPayload, typography: snap, theme: theme)
+        _ = failCard.configure(
+            payload: allFailedPayload,
+            attributedText: failAttr,
+            width: 500,
+            lineHeight: PCodeToolGroupCardView.lineHeight(snap),
+            theme: theme,
+            selectedRange: nil,
+            stackPosition: .top,
+            onToggle: {})
+        #expect(failCard.layer?.borderWidth == 1)
+        #expect(failCard.layer?.maskedCorners == PCodeToolStackPosition.standalone.maskedCorners)
+    }
+
+    @Test @MainActor func reducerSuppressesDuplicateFailedBadgeWhenErrorNoteEmitted() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // Turn 1: `.error(...)` followed by `.turnEnded(status: .failed, error: nil)` -> no Failed badge.
+        reducer.apply(.turnStarted(prompt: "first", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.error("Connection reset"), reveal: false)
+        reducer.apply(.turnEnded(status: .failed, error: nil), reveal: false)
+        let failedStatusesAfterTurn1 = doc.items.filter {
+            if case .status(.failed) = $0.payload { return true }
+            return false
+        }
+        #expect(failedStatusesAfterTurn1.isEmpty)
+        #expect(doc.items.last?.spacingAfter == 22)
+
+        // Turn 2: fails with NO error note -> keeps Failed badge (proves flag reset on `.turnStarted`).
+        reducer.apply(.turnStarted(prompt: "second", isSide: false, runID: "r2"), reveal: false)
+        reducer.apply(.turnEnded(status: .failed, error: nil), reveal: false)
+        let failedStatusesAfterTurn2 = doc.items.filter {
+            if case .status(.failed) = $0.payload { return true }
+            return false
+        }
+        #expect(failedStatusesAfterTurn2.count == 1)
+
+        // Turn 3: cancelled even after an error note -> always keeps Cancelled badge.
+        reducer.apply(.turnStarted(prompt: "third", isSide: false, runID: "r3"), reveal: false)
+        reducer.apply(.error("Transient warning"), reveal: false)
+        reducer.apply(.turnEnded(status: .cancelled, error: nil), reveal: false)
+        let cancelledStatuses = doc.items.filter {
+            if case .status(.cancelled) = $0.payload { return true }
+            return false
+        }
+        #expect(cancelledStatuses.count == 1)
+    }
+
+    @Test func bareURLAutolinkingSkipsCodeAndStripsUnbalancedPunctuation() {
+        let darkTheme = PCodeTranscriptTheme.make(
+            background: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 1),
+            foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let markdown = """
+        See https://example.com/docs, (https://en.wikipedia.org/wiki/Foo_(bar)), and http://localhost:8080/test;.
+        Inline `https://code.example.com/ignored` stays literal.
+        """
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forProse: markdown, typography: snap, theme: darkTheme)
+
+        var links: [(String, URL)] = []
+        attr.enumerateAttribute(.link, in: NSRange(location: 0, length: attr.length)) { value, range, _ in
+            if let url = value as? URL {
+                links.append(((attr.string as NSString).substring(with: range), url))
+            }
+        }
+        #expect(links.map(\.0) == [
+            "https://example.com/docs",
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+            "http://localhost:8080/test",
+        ])
+        #expect(links.map(\.1.absoluteString) == [
+            "https://example.com/docs",
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+            "http://localhost:8080/test",
+        ])
+
+        // Dark-mode links use `theme.linkColor`, distinct from raw `.controlAccentColor`.
+        let firstLinkRange = (attr.string as NSString).range(of: "https://example.com/docs")
+        let linkFG = attr.attribute(.foregroundColor, at: firstLinkRange.location, effectiveRange: nil) as? NSColor
+        #expect(linkFG == darkTheme.linkColor)
+
+        // Fenced code blocks are split into `.codeBlock` items and never autolinked by prose renderer.
+        let fencedBlocks = PCodeTranscriptMarkdown.parseBlocks("```sh\ncurl https://fenced.example.com\n```")
+        #expect(fencedBlocks.count == 1)
+        if case .codeBlock(_, let code, _, _, _, _) = fencedBlocks[0] {
+            #expect(code.contains("https://fenced.example.com"))
+        } else {
+            Issue.record("Expected fenced code block")
+        }
+    }
+
+    @Test @MainActor func bandPromptUsesOnePixelHairlinesAndLightWarningUsesBurntAmber() {
+        let darkTheme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let lightTheme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let snap = PCodeTypography.shared.snapshot
+
+        let promptView = PCodePromptRowView()
+        let attr = NSAttributedString(string: "hello world", attributes: [.font: snap.proseNSFont()])
+        _ = promptView.configure(
+            attributedText: attr,
+            isSidePrompt: false,
+            style: .band,
+            width: 500,
+            theme: darkTheme,
+            selectedRange: nil)
+        let expectedScale = max(1.0, NSScreen.main?.backingScaleFactor ?? 2.0)
+        let expectedHairline = 1.0 / expectedScale
+        #expect(abs(promptView.topDivider.frame.height - expectedHairline) < 0.001)
+        #expect(abs(promptView.bottomDivider.frame.height - expectedHairline) < 0.001)
+
+        // Light-mode warning uses deeper burnt amber rather than raw `.systemOrange`.
+        let lightWarn = PCodeNoteRowView.attributedText(for: "Watch out", tone: .warning, typography: snap, theme: lightTheme)
+        let darkWarn = PCodeNoteRowView.attributedText(for: "Watch out", tone: .warning, typography: snap, theme: darkTheme)
+        let lightColor = lightWarn.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        let darkColor = darkWarn.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        #expect(darkColor == .systemOrange)
+        #expect(lightColor != .systemOrange)
+        #expect(lightColor == NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0))
+
+        // Idle copy icon is 0.35 alpha.
+        let actionsRow = PCodeAnswerActionsRowView()
+        _ = actionsRow.configure(copyMarkdown: "Answer", width: 400, theme: darkTheme)
+        #expect(abs(actionsRow.copyButton.alphaValue - 0.35) < 0.01)
+    }
+
+    @Test func promptStyleSlashCommandRoutesAndListsInCatalog() {
+        #expect(PCodeNativeCommands.route(for: "/prompt-style") == .promptStyle(nil))
+        #expect(PCodeNativeCommands.route(for: "/prompt-style band") == .promptStyle(.band))
+        #expect(PCodeNativeCommands.route(for: "/prompt-style left-wash") == .promptStyle(.leftWash))
+        #expect(PCodeNativeCommands.route(for: "/prompt-style right-pill") == .promptStyle(.rightPill))
+        #expect(PCodeNativeCommands.route(for: "/prompt-style bar") == .promptStyle(.bar))
+        if case .usage(let msg) = PCodeNativeCommands.route(for: "/prompt-style bogus") {
+            #expect(msg.contains("band|left-wash|right-pill|bar"))
+        } else {
+            Issue.record("Expected usage message for invalid /prompt-style argument")
+        }
+        let catalogEntry = PCodeCommandCatalog.builtInCommands.first { $0.name == "/prompt-style" }
+        #expect(catalogEntry != nil)
+        #expect(catalogEntry?.arguments == ["band", "left-wash", "right-pill", "bar"])
     }
 }
 

@@ -309,6 +309,9 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         PCodeCommand(
             "/group-tools", "Fold runs of tool calls into one transcript row: on / off; bare toggles",
             arguments: ["on", "off"], group: "Display", handling: .native),
+        PCodeCommand(
+            "/prompt-style", "Prompt framing in the transcript: band / left-wash / right-pill / bar; bare cycles",
+            arguments: ["band", "left-wash", "right-pill", "bar"], group: "Display", handling: .native),
     ]
 
     /// Terminal commands the app doesn't offer, because they do nothing here or
