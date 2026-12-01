@@ -426,6 +426,9 @@ class _Client:
     def watch_job(self, job_id) -> None:
         self.host.controller.watch_job(job_id)
 
+    def bind_task(self, task_id: str) -> None:
+        self.host.controller.bind_task(task_id)
+
     # Host calls
 
     def attach(self) -> dict:
@@ -2023,11 +2026,11 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, host.stop)
     print(f"serving {host.socket}", file=sys.stderr, flush=True)
-    # Before boot adopts what an earlier pcode left running.
-    host.own_jobs()
-    await host.boot()
     watcher = None
     try:
+        # Before boot adopts what an earlier pcode left running.
+        host.own_jobs()
+        await host.boot()
         idle_minutes = _idle_minutes(load_preferences(), SETTINGS)
         host.active_at = time.monotonic()  # A slow boot is not idle time.
         if idle_minutes is not None:

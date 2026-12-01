@@ -534,6 +534,9 @@ class RemoteController:
     def watch_job(self, job_id) -> None:
         self.peer.notify("watch_job", job_id)
 
+    def bind_task(self, task_id: str) -> None:
+        self.peer.notify("bind_task", task_id)
+
     async def query(self, name: str, *args):
         with self.activity.waiting("Waiting for the session host"):
             return await self.peer.request("query", name, *args)

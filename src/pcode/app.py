@@ -2613,6 +2613,7 @@ class PreviewApp:
             waiting = "Starting a session host"
         use_worktree = fork if worktree_flag is None else worktree_flag
         wait = self.activity.begin_wait(waiting)
+        process = None
         try:
             identity, process, log = await asyncio.to_thread(
                 spawn_host,
@@ -2641,7 +2642,9 @@ class PreviewApp:
                     identity, self, self.activity, process, log
                 )
         except BaseException:
-            if task_id:
+            # Release only if spawn never started or the child host already exited; a
+            # still-running host owns the claim and will bind or release it itself.
+            if task_id and (process is None or process.poll() is not None):
                 from pcode.tasks import TaskError, TaskStore
 
                 try:
@@ -3355,8 +3358,8 @@ class PreviewApp:
             elif chosen.id == "start":
                 if not self.model:
                     raise ValueError("Starting a task session needs a model.")
+                in_git = worktree.project_checkout(self.workspace) is not None
                 claimed = store.claim(task.id)
-                in_git = worktree.main_checkout(self.workspace) is not None
                 await self.start_host_session(
                     claimed.prompt_text(),
                     task_id=claimed.id,
@@ -5098,11 +5101,16 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.fork and args.attach is not None:
         parser.error("--fork cannot be combined with --attach")
     if args.task and (
-        args.resume or args.fork or args.attach is not None or args.theme_preview or args.sessions
+        args.resume
+        or args.fork
+        or args.attach is not None
+        or args.no_save
+        or args.theme_preview
+        or args.sessions
     ):
         parser.error(
             "--task cannot be combined with --continue, --fork, --attach, "
-            "--theme-preview, or --sessions"
+            "--no-save, --theme-preview, or --sessions"
         )
     if args.spawn_only is not None:
         from pcode.app_spawn import spawn_only

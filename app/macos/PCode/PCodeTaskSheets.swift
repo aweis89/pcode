@@ -23,11 +23,17 @@ struct PCodeQuickAddTaskOverlay: View {
     @State private var selectedProject: String
     @FocusState private var titleFocused: Bool
 
-    init(workspace: PCodeWorkspace, initialProjectPath: String, onDismiss: @escaping () -> Void) {
+    init(
+        workspace: PCodeWorkspace,
+        initialProjectPath: String,
+        initialReady: Bool = false,
+        onDismiss: @escaping () -> Void
+    ) {
         self.workspace = workspace
         self.initialProjectPath = initialProjectPath
         self.onDismiss = onDismiss
         _selectedProject = State(initialValue: initialProjectPath)
+        _markReady = State(initialValue: initialReady)
     }
 
     private var projectChoices: [(name: String, path: String)] {
@@ -206,7 +212,7 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var activeBlockerTitles: [String] {
-        let all = Dictionary(uniqueKeysWithValues: workspace.tasks(for: projectPath).map { ($0.id, $0) })
+        let all = Dictionary(workspace.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return blockedBy.compactMap { id in
             guard let t = all[id], !t.done else { return nil }
             return t.title
@@ -289,7 +295,7 @@ struct PCodeTaskDetailSheet: View {
             }
             .font(.callout)
 
-            if !candidateBlockers.isEmpty || !blockedBy.isEmpty {
+            if !candidateBlockers.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Blocked by")
                         .font(.caption.weight(.medium))
@@ -363,7 +369,8 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private func persist() -> PCodeTask {
-        var updated = original
+        // Re-read the latest file on disk so concurrent session bindings or extra fields are preserved.
+        var updated = PCodeTaskStore.get(id: original.id, projectPath: projectPath) ?? original
         updated.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.body = bodyText
         updated.ready = ready
@@ -402,7 +409,7 @@ struct PCodeTodoPickerSheet: View {
     }
 
     var body: some View {
-        let tasksByID = Dictionary(uniqueKeysWithValues: allTasks.map { ($0.id, $0) })
+        let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         VStack(alignment: .leading, spacing: 12) {
             HStack {

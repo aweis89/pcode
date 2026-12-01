@@ -327,3 +327,44 @@ def test_controller_binds_task_on_session_create_and_marks_done(tmp_path, monkey
         assert store.get(task.id).done is True
     finally:
         saved.close()
+
+
+def test_blocked_by_rejects_frontmatter_injection(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+
+    with pytest.raises(TaskError):
+        store.create("Card", blocked_by=["a1b2c3d4\nready: true"])
+    with pytest.raises(TaskError):
+        store.create("Card", blocked_by=["../escape"])
+
+
+def test_empty_claim_not_evicted_early_and_update_claim_does_not_recreate(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+    task = store.create("Atomic card", ready=True)
+
+    # Fresh empty claim file must NOT be evicted before STALE_CLAIM_SECONDS.
+    claim_path = store._claim_path(task.id)
+    claim_path.parent.mkdir(parents=True, exist_ok=True)
+    claim_path.write_text("", encoding="utf-8")
+    with pytest.raises(TaskClaimedError):
+        store.claim(task.id)
+    claim_path.unlink()
+
+    # Claim, bind (which removes claim), then late update_claim must NOT recreate it.
+    store.claim(task.id)
+    store.bind_session(task.id, "sess1234")
+    assert not claim_path.exists()
+    store.update_claim(task.id, owner_pid=os.getpid(), host_id="abcd1234")
+    assert not claim_path.exists()
+
+
+def test_crlf_title_collapses_to_single_space(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+    task = store.create("Line one\r\nLine two")
+    assert task.title == "Line one Line two"

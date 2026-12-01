@@ -174,6 +174,7 @@ INTENTS = frozenset(
         "stop_jobs",
         "watch_job",
         "cancel_asides",
+        "bind_task",
     }
 )
 QUERIES = frozenset(
@@ -3581,9 +3582,21 @@ class SessionController:
         session = getattr(self.runtime, "session", None)
         if session is not None and getattr(session, "info", None) is not None:
             self._bind_task_to_session(task_id, session.info.id)
+            if self.task_id and self.task_id != task_id:
+                self._release_task_claim(self.task_id)
             self.task_id = None
         else:
+            if self.task_id and self.task_id != task_id:
+                self._release_task_claim(self.task_id)
             self.task_id = task_id
+
+    def _release_task_claim(self, task_id: str) -> None:
+        from pcode.tasks import TaskError, TaskStore
+
+        try:
+            TaskStore(self.workspace).release_claim(task_id)
+        except OSError, TaskError:
+            pass
 
     def _bind_task_to_session(self, task_id: str, session_id: str) -> None:
         from pcode.tasks import TaskError, TaskStore

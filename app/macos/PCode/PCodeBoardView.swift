@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 // MARK: - Main Kanban Board View Mode
 
-/// Full Kanban board view mode inside the main Pcode.app window (`⌘⇧K`).
+/// Full Kanban board view mode inside the main Pcode.app window (`⌥⌘B`).
 ///
 /// Five columns:
 /// - Manual: `Backlog` and `Ready` (backed directly by local task files).
@@ -124,7 +124,7 @@ struct PCodeBoardView: View {
                     Menu {
                         ForEach(projectChoices, id: \.path) { item in
                             Button {
-                                workspace.boardProjectPath = item.path
+                                workspace.openBoard(for: item.path)
                             } label: {
                                 if item.pendingCount > 0 {
                                     Text("\(item.name) (\(item.pendingCount))")
@@ -205,7 +205,7 @@ struct PCodeBoardView: View {
                     .font(.caption)
             }
             .controlSize(.small)
-            .help("Return to session view (⌘⇧K)")
+            .help("Return to session view (⌥⌘B)")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -241,14 +241,14 @@ struct PCodeBoardView: View {
                 Spacer()
                 if column == .backlog || column == .ready {
                     Button {
-                        workspace.openQuickAddTask(for: activeProjectPath)
+                        workspace.openQuickAddTask(for: activeProjectPath, ready: column == .ready)
                     } label: {
                         Image(systemName: "plus")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Quick add task (⌘⇧T)")
+                    .help(column == .ready ? "Add task to Ready" : "Quick add task to Backlog (⌘⇧T)")
                 }
             }
             .padding(.horizontal, 10)
@@ -426,7 +426,7 @@ private struct PCodeBoardCardView: View {
         .onTapGesture { primaryClick() }
         .contextMenu { cardMenu }
 
-        if let task = card.task, task.sessionID.isEmpty || !task.done {
+        if let task = card.task, task.sessionID.isEmpty, card.column != .running {
             content.onDrag {
                 NSItemProvider(object: "task:\(task.id)" as NSString)
             }
@@ -684,7 +684,7 @@ struct PCodeSidebarBacklogSection: View {
     var body: some View {
         if !pendingTasks.isEmpty {
             let collapsed = workspace.collapsedBacklogFolders.contains(projectPath)
-            let tasksByID = Dictionary(uniqueKeysWithValues: allTasks.map { ($0.id, $0) })
+            let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -734,7 +734,7 @@ struct PCodeSidebarBacklogSection: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("Open project task board (⌘⇧K)")
+                    .help("Open project task board (⌥⌘B)")
                 }
                 .padding(.leading, PCodeSidebarLayout.rowTitleInset - 14)
                 .padding(.trailing, 8)
@@ -839,7 +839,7 @@ struct PCodeSidebarBacklogSection: View {
 
 // MARK: - App Menu Integration
 
-/// Installs `Task Board` (`⌘⇧K`) in View and `New Task…` (`⌘⇧T`) in File.
+/// Installs `Task Board` (`⌥⌘B`) in View and `New Task…` (`⌘⇧T`) in File.
 final class PCodeBoardMenu: NSObject {
     static let shared = PCodeBoardMenu()
 
@@ -860,8 +860,8 @@ final class PCodeBoardMenu: NSObject {
 
     func installInViewMenu(_ viewMenu: NSMenu) {
         guard !viewMenu.items.contains(where: { $0.action == #selector(toggleBoard(_:)) }) else { return }
-        let item = NSMenuItem(title: Self.boardTitle, action: #selector(toggleBoard(_:)), keyEquivalent: "k")
-        item.keyEquivalentModifierMask = [.command, .shift]
+        let item = NSMenuItem(title: Self.boardTitle, action: #selector(toggleBoard(_:)), keyEquivalent: "b")
+        item.keyEquivalentModifierMask = [.command, .option]
         item.target = self
         viewMenu.insertItem(item, at: 0)
     }

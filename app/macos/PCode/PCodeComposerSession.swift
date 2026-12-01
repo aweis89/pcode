@@ -259,7 +259,7 @@ final class PCodeComposerSession: ObservableObject {
     private var pendingFork: PCodeForkSpawnOptions?
     /// One-shot local task ID (`--task ID`) used on initial spawn; cleared once the session
     /// reports its ID so later relaunches resume the session instead of re-claiming the task.
-    private var pendingTaskID: String?
+    private(set) var pendingTaskID: String?
     /// A host already running for this pane (reopened after an app restart): attach,
     /// don't spawn.
     let existingHostID: String?
@@ -922,6 +922,19 @@ final class PCodeComposerSession: ObservableObject {
         guard !trimmed.isEmpty else { return }
         onUserSubmit?()
         send(.command(trimmed))
+    }
+
+    /// Send a literal prompt (for example, from a task card) directly to the model without
+    /// `/btw` interception, slash-command routing, or `!shell` execution.
+    @discardableResult
+    func submitPrompt(_ raw: String) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        onUserSubmit?()
+        let mode = nextSendMode
+        if sendModeOnce != nil { sendModeOnce = nil }
+        send(.submit(text: text, mode: mode))
+        return true
     }
 
     /// A prompt that starts with an absolute path (`/tmp/shot.png what is this?`, as

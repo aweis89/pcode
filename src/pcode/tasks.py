@@ -148,18 +148,22 @@ def project_key(project_path: str) -> str:
 
 
 def _clean_single_line(text: str) -> str:
-    return " ".join(text.replace("\r", "\n").splitlines()).strip()
+    return " ".join(text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
 
 
 def _parse_bool(value: str) -> bool:
     return value.strip().lower() == "true"
 
 
-def _parse_id_list(value: str) -> tuple[str, ...]:
+def _parse_id_list(value: str, *, strict: bool = False) -> tuple[str, ...]:
     seen: list[str] = []
     for raw in value.split(","):
-        item = raw.strip()
-        if item and item not in seen:
+        item = _clean_single_line(raw)
+        if not item:
+            continue
+        if strict and not TASK_ID_RE.match(item):
+            raise TaskError(f"Invalid task id in blocked_by: {raw!r}")
+        if item not in seen:
             seen.append(item)
     return tuple(seen)
 
@@ -245,7 +249,7 @@ def format_task(task: Task) -> str:
         lines.append(f"created_at: {created}")
     if updated := _clean_single_line(task.updated_at):
         lines.append(f"updated_at: {updated}")
-    blocked = _parse_id_list(",".join(task.blocked_by))
+    blocked = _parse_id_list(",".join(task.blocked_by), strict=True)
     if blocked:
         lines.append(f"blocked_by: {', '.join(blocked)}")
     if discovered := _clean_single_line(task.discovered_from):
@@ -379,7 +383,7 @@ class TaskStore:
             raise TaskError("Task title must not be empty.")
         existing_ids = {t.id for t in self.list(include_done=True)}
         now = utc_now()
-        clean_blockers = _parse_id_list(",".join(blocked_by))
+        clean_blockers = _parse_id_list(",".join(blocked_by), strict=True)
         task = Task(
             id=new_task_id(existing_ids),
             title=clean_title,
@@ -428,7 +432,7 @@ class TaskStore:
         if done is not None:
             changes["done"] = bool(done)
         if blocked_by is not None:
-            changes["blocked_by"] = _parse_id_list(",".join(blocked_by))
+            changes["blocked_by"] = _parse_id_list(",".join(blocked_by), strict=True)
         if discovered_from is not None:
             changes["discovered_from"] = _clean_single_line(discovered_from)
         if session_id is not None:
@@ -482,22 +486,29 @@ class TaskStore:
             }
         )
         for attempt in range(2):
+            # Write the full claim JSON to a private temp file first, then atomically
+            # publish it with `os.link` (which fails with FileExistsError if the claim
+            # already exists) so another starter can never observe a 0-byte claim file.
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{task.id}.", suffix=".claim.tmp", dir=self.claims_dir
+            )
+            tmp_path = Path(tmp_name)
             try:
-                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                if attempt == 0 and self._evict_stale_claim(path):
-                    continue
-                raise TaskClaimedError(
-                    f"Task {task.id} is already being started by another process."
-                ) from None
-            try:
+                os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(payload)
                     fh.flush()
-            except BaseException:
+                try:
+                    os.link(tmp_path, path)
+                except FileExistsError:
+                    if attempt == 0 and self._evict_stale_claim(path):
+                        continue
+                    raise TaskClaimedError(
+                        f"Task {task.id} is already being started by another process."
+                    ) from None
+            finally:
                 with _suppress_oserror():
-                    path.unlink()
-                raise
+                    tmp_path.unlink()
             # Re-check in case another process bound a session just before we created the claim.
             refreshed = self.get(task.id)
             if refreshed.session_id or refreshed.done:
@@ -513,7 +524,11 @@ class TaskStore:
     def _evict_stale_claim(self, path: Path) -> bool:
         try:
             raw = path.read_text(encoding="utf-8")
-            data = json.loads(raw) if raw.strip() else {}
+            if not raw.strip():
+                raise ValueError("empty claim file")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("non-object claim file")
         except FileNotFoundError:
             return True
         except OSError, ValueError:
@@ -535,7 +550,14 @@ class TaskStore:
 
     def update_claim(self, task_id: str, *, owner_pid: int, host_id: str = "") -> None:
         path = self._claim_path(task_id)
-        if not path.parent.is_dir():
+        if not path.is_file():
+            return
+        try:
+            task = self.get(task_id)
+        except TaskError:
+            return
+        if task.session_id or task.done:
+            self.release_claim(task_id)
             return
         payload = json.dumps(
             {

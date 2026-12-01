@@ -1790,10 +1790,11 @@ final class PCodeWorkspace: ObservableObject {
     @Published var boardProjectPath: String?
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
+    @Published var quickAddInitialReady = false
     @Published var editingTask: PCodeTaskEditTarget?
     @Published var collapsedBacklogFolders: Set<String> = []
     /// Tasks taken in a blank pane before its session ID was created; bound on first report.
-    private var pendingTakenTasks: [UUID: (project: String, taskID: String)] = [:]
+    private var pendingTakenTasks: [UUID: [(project: String, taskID: String)]] = [:]
 
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
@@ -2045,9 +2046,14 @@ final class PCodeWorkspace: ObservableObject {
     /// pcode reported the session and host a pane holds: from its terminal
     /// (`pcode;session;...`), or from a native composer's host.
     func sessionReported(_ pane: PCodeSessionPane, sessionID: String?, hostID: String?) {
-        if let sessionID, !sessionID.isEmpty, let pending = pendingTakenTasks.removeValue(forKey: pane.id) {
-            _ = try? PCodeTaskStore.bindSession(sessionID, id: pending.taskID, projectPath: pending.project)
-            taskWatcher.reload(projectPath: pending.project)
+        if let sessionID, !sessionID.isEmpty, let pendingList = pendingTakenTasks.removeValue(forKey: pane.id) {
+            var reloaded = Set<String>()
+            for pending in pendingList {
+                _ = try? PCodeTaskStore.bindSession(sessionID, id: pending.taskID, projectPath: pending.project)
+                if reloaded.insert(pending.project).inserted {
+                    taskWatcher.reload(projectPath: pending.project)
+                }
+            }
         }
         let old = pane.sessionID
         pane.sessionID = sessionID
@@ -3661,10 +3667,13 @@ final class PCodeWorkspace: ObservableObject {
 
     func tasks(for projectPath: String) -> [PCodeTask] {
         let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else { return [] }
         if let cached = tasksByProject[normalized] {
             return cached
         }
-        return PCodeTaskStore.list(projectPath: normalized, includeDone: true)
+        // Never perform synchronous disk I/O inside SwiftUI body: trigger an async watch/load.
+        taskWatcher.ensureWatched(normalized)
+        return []
     }
 
     func toggleBacklogCollapsed(_ projectPath: String) {
@@ -3704,10 +3713,11 @@ final class PCodeWorkspace: ObservableObject {
         showingBoard = false
     }
 
-    func openQuickAddTask(for projectPath: String? = nil) {
+    func openQuickAddTask(for projectPath: String? = nil, ready: Bool = false) {
         let target = projectPath.map(Self.normalizePath) ?? effectiveBoardProjectPath
         let resolved = target.isEmpty ? Self.normalizePath(NSHomeDirectory()) : target
         quickAddProjectPath = resolved
+        quickAddInitialReady = ready
         showingQuickAddTask = true
     }
 
@@ -3770,7 +3780,7 @@ final class PCodeWorkspace: ObservableObject {
             setTaskReady(true, id: id, projectPath: normalized)
         case .running:
             guard task.sessionID.isEmpty, !task.done else { return }
-            let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let blockers = PCodeTaskBoard.activeBlockers(for: task, in: byID)
             if !blockers.isEmpty {
                 selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
@@ -3791,41 +3801,52 @@ final class PCodeWorkspace: ObservableObject {
         switchToSession: Bool = true
     ) -> PCodeSessionPane? {
         let normalized = Self.normalizePath(projectPath)
+        // Re-read from disk so we never double-start a card that was already claimed or started.
+        let latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
         let all = tasks(for: normalized)
-        let byID = Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0) })
-        let blockers = PCodeTaskBoard.activeBlockers(for: task, in: byID)
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
         guard blockers.isEmpty else {
             selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
         }
-        guard task.sessionID.isEmpty, !task.done else {
-            if !task.sessionID.isEmpty {
-                openSessionByID(task.sessionID)
+        if panes.contains(where: { $0.composer?.pendingTaskID == latest.id }) {
+            selectedPane?.composer?.showToast("Task \(latest.id) is already starting.")
+            return nil
+        }
+        guard latest.sessionID.isEmpty, !latest.done else {
+            if !latest.sessionID.isEmpty {
+                _ = openSessionByID(latest.sessionID)
             }
+            return nil
+        }
+        if PCodeTaskStore.isClaimed(id: latest.id, projectPath: normalized) {
+            selectedPane?.composer?.showToast("Task \(latest.id) is already being started by another process.")
             return nil
         }
         hiddenFolders.remove(normalized)
         collapsedFolders.remove(normalized)
         showingDirectoryPicker = false
 
-        var args = ["--host", "--task", task.id]
-        if !PCodeNativeComposer.enabled, !task.promptText.isEmpty {
-            args += ["--", task.promptText]
+        var args = ["--host", "--task", latest.id]
+        if !PCodeNativeComposer.enabled, !latest.promptText.isEmpty {
+            args += ["--", latest.promptText]
         }
         guard let pane = makePane(
             args: args,
             directory: normalized,
             projectPath: normalized,
             sessionID: nil,
-            taskID: task.id
+            taskID: latest.id
         ) else { return nil }
-        pane.openedLabel = task.title
+        pane.openedLabel = latest.title
         adopt(pane)
         panes.insert(pane, at: 0)
         schedulePresize()
         saveOpen()
-        if !task.promptText.isEmpty {
-            _ = pane.composer?.submit(task.promptText)
+        if !latest.promptText.isEmpty {
+            // Literal prompt submission: never treat leading `/` or `!` as a slash/shell command.
+            _ = pane.composer?.submitPrompt(latest.promptText)
         }
         if switchToSession {
             showingBoard = false
@@ -3837,53 +3858,80 @@ final class PCodeWorkspace: ObservableObject {
 
     func takeTask(_ task: PCodeTask, in pane: PCodeSessionPane) {
         let project = projectPath(for: pane)
+        let latest = PCodeTaskStore.get(id: task.id, projectPath: project) ?? task
+        let all = tasks(for: project)
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        guard blockers.isEmpty else {
+            pane.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
+            return
+        }
+        guard latest.sessionID.isEmpty, !latest.done else {
+            pane.composer?.showToast("Task \(latest.id) is already started or done.")
+            return
+        }
+        if PCodeTaskStore.isClaimed(id: latest.id, projectPath: project) {
+            pane.composer?.showToast("Task \(latest.id) is already being started by another process.")
+            return
+        }
+        guard let composer = pane.composer else {
+            return
+        }
         if let sid = pane.sessionID, !sid.isEmpty {
-            _ = try? PCodeTaskStore.bindSession(sid, id: task.id, projectPath: project)
+            _ = try? PCodeTaskStore.bindSession(sid, id: latest.id, projectPath: project)
             taskWatcher.reload(projectPath: project)
         } else {
-            pendingTakenTasks[pane.id] = (project: project, taskID: task.id)
+            pendingTakenTasks[pane.id, default: []].append((project: project, taskID: latest.id))
         }
         showingBoard = false
         select(pane)
-        if !task.promptText.isEmpty {
-            _ = pane.composer?.submit(task.promptText)
+        if !latest.promptText.isEmpty {
+            _ = composer.submitPrompt(latest.promptText)
         }
     }
 
-    func openSessionByID(_ sessionID: String) {
+    @discardableResult
+    func openSessionByID(_ sessionID: String) -> PCodeSessionPane? {
         let needle = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return }
+        guard !needle.isEmpty else { return nil }
         if let pane = panes.first(where: { $0.sessionID == needle || ($0.sessionID?.hasPrefix(needle) ?? false) }) {
             showingBoard = false
             select(pane)
-            return
+            return pane
         }
         if let info = historyByID[needle] ?? allHistory.first(where: { $0.id == needle || $0.id.hasPrefix(needle) }) {
             showingBoard = false
             open(info, select: true)
-            return
+            return panes.first(where: { $0.sessionID == info.id })
         }
         selectedPane?.composer?.showToast("Session \(String(needle.prefix(8))) not found.")
+        return nil
     }
 
-    func openBoardCard(_ card: PCodeBoardCard) {
+    @discardableResult
+    func openBoardCard(_ card: PCodeBoardCard) -> PCodeSessionPane? {
         if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             showingBoard = false
             select(pane)
-            return
+            return pane
         }
         if let sid = card.sessionID {
-            openSessionByID(sid)
+            return openSessionByID(sid)
         }
+        return nil
     }
 
     func mergeBoardCard(_ card: PCodeBoardCard) {
-        openBoardCard(card)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let pane = self.selectedPane else { return }
-            if let composer = pane.composer {
-                _ = composer.submit("/worktree finish")
-            }
+        guard let targetSessionID = card.sessionID, !targetSessionID.isEmpty,
+              let pane = openBoardCard(card),
+              pane.sessionID == targetSessionID
+        else {
+            selectedPane?.composer?.showToast("Could not open the session for this card to merge.")
+            return
+        }
+        // Use `sendSessionCommand` so an open `/btw` drawer never intercepts `/worktree finish`.
+        DispatchQueue.main.async {
+            pane.composer?.sendSessionCommand("/worktree finish")
         }
     }
 
@@ -3982,7 +4030,11 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots)
+        let startingIDs = Set(
+            panes.filter { self.projectPath(for: $0) == normalized }
+                .compactMap { $0.composer?.pendingTaskID }
+        )
+        return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots, startingTaskIDs: startingIDs)
     }
 
     // MARK: Path & time helpers
@@ -5017,6 +5069,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Not from inside one of their callbacks.
     func close(_ pane: PCodeSessionPane) {
         peek.clearHover(paneID: pane.id)
+        pendingTakenTasks.removeValue(forKey: pane.id)
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
         if selected == pane.id {
             recordLastSeen(pane)
@@ -5599,6 +5652,7 @@ struct PCodeWorkspaceView: View {
                     PCodeQuickAddTaskOverlay(
                         workspace: workspace,
                         initialProjectPath: workspace.quickAddProjectPath ?? workspace.effectiveBoardProjectPath,
+                        initialReady: workspace.quickAddInitialReady,
                         onDismiss: { workspace.showingQuickAddTask = false }
                     )
                     .transition(.opacity)
@@ -5673,7 +5727,7 @@ struct PCodeWorkspaceView: View {
                 Button("") { workspace.toggleUsagePopover() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
                 Button("") { workspace.toggleBoard() }
-                    .keyboardShortcut("k", modifiers: [.command, .shift])
+                    .keyboardShortcut("b", modifiers: [.command, .option])
                 Button("") { workspace.openQuickAddTask() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
             }
@@ -5782,7 +5836,7 @@ struct PCodeWorkspaceView: View {
                 Image(systemName: "rectangle.3.group")
                     .foregroundStyle(workspace.showingBoard ? Color.accentColor : Color.primary)
             }
-            .help("Toggle Task Board (⌘⇧K)")
+            .help("Toggle Task Board (⌥⌘B)")
             Button { workspace.openBrowserFromToolbar() } label: { Image(systemName: "globe") }
                 .help("Open browser (⌥⌘4)")
             Button { workspace.toggleSidebarAutoHide() } label: {

@@ -190,7 +190,7 @@ enum PCodeTaskStore {
     }
 
     /// Resolve symlinks and linked git worktrees to the repository's main checkout,
-    /// mirroring Python's `worktree.repo_scope` without spawning `git`.
+    /// mirroring Python's `worktree.repo_scope` (`_read_main_checkout`) without spawning `git`.
     static func resolveMainCheckout(for path: String) -> String {
         let resolved = realpathString(path)
 
@@ -198,27 +198,57 @@ enum PCodeTaskStore {
         var current = URL(fileURLWithPath: resolved)
         while true {
             let dotGit = current.appendingPathComponent(".git")
-            var isDir: ObjCBool = false
-            if fm.fileExists(atPath: dotGit.path, isDirectory: &isDir) {
-                if isDir.boolValue {
+            var st = stat()
+            if lstat(dotGit.path, &st) == 0 {
+                let mode = st.st_mode & S_IFMT
+                if mode == S_IFDIR {
                     return realpathString(current.path)
                 }
-                // Linked worktree `.git` file -> `gitdir: <main>/.git/worktrees/<name>`.
-                if let content = try? String(contentsOf: dotGit, encoding: .utf8) {
-                    let line = content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if line.hasPrefix("gitdir:") {
-                        let rawGitDir = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
-                        let gitDirRawPath = rawGitDir.hasPrefix("/")
-                            ? rawGitDir
-                            : current.appendingPathComponent(rawGitDir).path
-                        let gitDirURL = URL(fileURLWithPath: realpathString(gitDirRawPath))
-                        let commonFile = gitDirURL.appendingPathComponent("commondir")
-                        if let rawCommon = try? String(contentsOf: commonFile, encoding: .utf8) {
-                            let trimmedCommon = rawCommon.trimmingCharacters(in: .whitespacesAndNewlines)
-                            let commonPath = realpathString(gitDirURL.appendingPathComponent(trimmedCommon).path)
-                            let commonURL = URL(fileURLWithPath: commonPath)
-                            if commonURL.lastPathComponent == ".git" {
-                                return realpathString(commonURL.deletingLastPathComponent().path)
+                if mode == S_IFREG || mode == S_IFLNK {
+                    let dirResolved = realpathString(current.path)
+                    let dotGitReal = realpathString(dotGit.path)
+                    // Reject escaping symlink `.git` pointing outside this checkout.
+                    if mode == S_IFLNK && !(dotGitReal == dirResolved || dotGitReal.hasPrefix(dirResolved + "/")) {
+                        return resolved
+                    }
+                    if let content = try? String(contentsOf: dotGit, encoding: .utf8) {
+                        let line = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if line.hasPrefix("gitdir:") {
+                            let rawGitDir = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+                            let gitDirRawPath = rawGitDir.hasPrefix("/")
+                                ? rawGitDir
+                                : current.appendingPathComponent(rawGitDir).path
+                            let gitDirPath = realpathString(gitDirRawPath)
+                            let gitDirURL = URL(fileURLWithPath: gitDirPath)
+                            let commonFile = gitDirURL.appendingPathComponent("commondir")
+                            if let rawCommon = try? String(contentsOf: commonFile, encoding: .utf8) {
+                                let trimmedCommon = rawCommon.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let commonRawPath = trimmedCommon.hasPrefix("/")
+                                    ? trimmedCommon
+                                    : gitDirURL.appendingPathComponent(trimmedCommon).path
+                                let commonPath = realpathString(commonRawPath)
+                                let commonURL = URL(fileURLWithPath: commonPath)
+                                let worktreesPath = realpathString(commonURL.appendingPathComponent("worktrees").path)
+                                let backrefFile = gitDirURL.appendingPathComponent("gitdir")
+                                // Require bidirectional worktree registration so an untrusted repo
+                                // cannot spoof a `.git` file pointing at another repository.
+                                if commonURL.lastPathComponent == ".git",
+                                   gitDirURL.deletingLastPathComponent().path == worktreesPath,
+                                   let rawBackref = try? String(contentsOf: backrefFile, encoding: .utf8)
+                                {
+                                    let trimmedBackref = rawBackref.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmedBackref.isEmpty {
+                                        let backrefRaw = trimmedBackref.hasPrefix("/")
+                                            ? trimmedBackref
+                                            : gitDirURL.appendingPathComponent(trimmedBackref).path
+                                        if realpathString(backrefRaw) == dotGitReal {
+                                            return realpathString(commonURL.deletingLastPathComponent().path)
+                                        }
+                                    }
+                                }
+                            } else {
+                                // Submodule `.git` file without `commondir`: root is the submodule checkout.
+                                return dirResolved
                             }
                         }
                     }
@@ -321,13 +351,17 @@ enum PCodeTaskStore {
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func parseIDList(_ raw: String) -> [String] {
+    private static func parseIDList(_ raw: String, strict: Bool = false) throws -> [String] {
         var result: [String] = []
         var seen = Set<String>()
         for part in raw.split(separator: ",", omittingEmptySubsequences: false) {
-            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
-                result.append(trimmed)
+            let cleaned = cleanSingleLine(String(part))
+            if cleaned.isEmpty { continue }
+            if strict && !isValidTaskID(cleaned) {
+                throw PCodeTaskStoreError.invalidID(cleaned)
+            }
+            if seen.insert(cleaned).inserted {
+                result.append(cleaned)
             }
         }
         return result
@@ -397,7 +431,7 @@ enum PCodeTaskStore {
             done: (fields["done"] ?? "false").trimmingCharacters(in: .whitespaces).lowercased() == "true",
             createdAt: (fields["created_at"] ?? "").trimmingCharacters(in: .whitespaces),
             updatedAt: (fields["updated_at"] ?? "").trimmingCharacters(in: .whitespaces),
-            blockedBy: parseIDList(fields["blocked_by"] ?? ""),
+            blockedBy: (try? parseIDList(fields["blocked_by"] ?? "")) ?? [],
             discoveredFrom: (fields["discovered_from"] ?? "").trimmingCharacters(in: .whitespaces),
             sessionID: (fields["session_id"] ?? "").trimmingCharacters(in: .whitespaces),
             extra: extra
@@ -424,7 +458,7 @@ enum PCodeTaskStore {
         if !created.isEmpty { lines.append("created_at: \(created)") }
         let updated = cleanSingleLine(task.updatedAt)
         if !updated.isEmpty { lines.append("updated_at: \(updated)") }
-        let blocked = parseIDList(task.blockedBy.joined(separator: ","))
+        let blocked = try parseIDList(task.blockedBy.joined(separator: ","), strict: true)
         if !blocked.isEmpty { lines.append("blocked_by: \(blocked.joined(separator: ", "))") }
         let discovered = cleanSingleLine(task.discoveredFrom)
         if !discovered.isEmpty { lines.append("discovered_from: \(discovered)") }
@@ -522,14 +556,18 @@ enum PCodeTaskStore {
             return []
         }
         var tasks: [PCodeTask] = []
-        for url in urls {
+        var seenIDs = Set<String>()
+        for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let name = url.lastPathComponent
             if name.hasPrefix(".") || url.pathExtension != "md" { continue }
             var st = stat()
             guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            let stem = url.deletingPathExtension().lastPathComponent
             guard let text = try? String(contentsOf: url, encoding: .utf8),
-                  let task = try? parse(text, fallbackID: url.deletingPathExtension().lastPathComponent)
+                  let task = try? parse(text, fallbackID: stem)
             else { continue }
+            // Deduplicate if two files declare the same ID on disk (e.g., manual copy).
+            guard seenIDs.insert(task.id).inserted else { continue }
             if includeDone || !task.done {
                 tasks.append(task)
             }
@@ -546,19 +584,46 @@ enum PCodeTaskStore {
         root: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> PCodeTask? {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return nil }
         let dir = projectDirectory(for: projectPath, root: root, environment: environment)
-        if isValidTaskID(id) {
-            let file = dir.appendingPathComponent("\(id).md")
-            if let text = try? String(contentsOf: file, encoding: .utf8),
-               let task = try? parse(text, fallbackID: id) {
+        if isValidTaskID(lower) {
+            let file = dir.appendingPathComponent("\(lower).md")
+            var st = stat()
+            if lstat(file.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG,
+               let text = try? String(contentsOf: file, encoding: .utf8),
+               let task = try? parse(text, fallbackID: lower)
+            {
                 return task
             }
         }
-        let lower = id.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !lower.isEmpty else { return nil }
         let matches = list(projectPath: projectPath, includeDone: true, root: root, environment: environment)
             .filter { $0.id.hasPrefix(lower) }
         return matches.count == 1 ? matches[0] : nil
+    }
+
+    /// True if a live process currently holds a start claim on `id`.
+    static func isClaimed(
+        id: String,
+        projectPath: String,
+        root: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isValidTaskID(lower) else { return false }
+        let claim = projectDirectory(for: projectPath, root: root, environment: environment)
+            .appendingPathComponent(".claims/\(lower).json")
+        var st = stat()
+        guard lstat(claim.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return false }
+        guard let data = try? Data(contentsOf: claim),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let pid = obj["pid"] as? Int32, pid > 0
+        else {
+            // Treat a fresh unreadable/empty claim as active until stale (60s).
+            let age = Date().timeIntervalSince1970 - TimeInterval(st.st_mtimespec.tv_sec)
+            return age < 60
+        }
+        return kill(pid, 0) == 0 || errno == EPERM
     }
 
     @discardableResult
@@ -589,7 +654,7 @@ enum PCodeTaskStore {
             done: false,
             createdAt: now,
             updatedAt: now,
-            blockedBy: parseIDList(blockedBy.joined(separator: ",")),
+            blockedBy: try parseIDList(blockedBy.joined(separator: ","), strict: true),
             discoveredFrom: cleanSingleLine(discoveredFrom),
             sessionID: cleanSingleLine(sessionID)
         )
@@ -628,7 +693,7 @@ enum PCodeTaskStore {
             throw PCodeTaskStoreError.notFound(id)
         }
         task.ready = ready
-        if ready { task.done = false }
+        task.done = false
         return try save(task, projectPath: projectPath, root: root, environment: environment)
     }
 
@@ -725,10 +790,14 @@ final class PCodeTaskWatcher: ObservableObject {
         }
     }
 
-    func reload(projectPath: String) {
+    func ensureWatched(_ projectPath: String) {
         let normalized = PCodeWorkspace.normalizePath(projectPath)
+        guard !normalized.isEmpty else { return }
         queue.async { [weak self] in
             guard let self else { return }
+            if !self.watchedProjects.contains(normalized) {
+                self.watchedProjects = (self.watchedProjects + [normalized]).sorted()
+            }
             self.openSourceIfNeeded(for: normalized)
             let list = PCodeTaskStore.list(projectPath: normalized, includeDone: true, root: self.root)
             DispatchQueue.main.async { [weak self] in
@@ -738,6 +807,10 @@ final class PCodeTaskWatcher: ObservableObject {
                 }
             }
         }
+    }
+
+    func reload(projectPath: String) {
+        ensureWatched(projectPath)
     }
 
     private func startTimer() {
@@ -876,12 +949,13 @@ enum PCodeTaskBoard {
 
     static func buildColumns(
         tasks: [PCodeTask],
-        sessions: [PCodeBoardSessionSnapshot]
+        sessions: [PCodeBoardSessionSnapshot],
+        startingTaskIDs: Set<String> = []
     ) -> [PCodeTaskColumn: [PCodeBoardCard]] {
         var columns: [PCodeTaskColumn: [PCodeBoardCard]] = Dictionary(
             uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) }
         )
-        let tasksByID = Dictionary(uniqueKeysWithValues: tasks.map { ($0.id, $0) })
+        let tasksByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sessionsByID = Dictionary(sessions.map { ($0.sessionID, $0) }, uniquingKeysWith: { first, _ in first })
         var claimedSessions = Set<String>()
 
@@ -905,6 +979,9 @@ enum PCodeTaskBoard {
                     column = .needsYou
                     reason = needsYouReason(for: linkedSession)
                 }
+            } else if startingTaskIDs.contains(task.id) {
+                column = .running
+                reason = nil
             } else if task.ready {
                 column = .ready
                 reason = nil

@@ -206,5 +206,52 @@ struct PCodeTaskStoreTests {
         #expect(columns[.needsYou]?.last?.canMerge == true)
 
         #expect(columns[.done]?.map(\.task?.id) == ["don00001"])
+
+        // Starting a Ready card moves it into Running immediately while the host boots.
+        let starting = PCodeTaskBoard.buildColumns(
+            tasks: [readyFree],
+            sessions: [],
+            startingTaskIDs: ["rdy00002"]
+        )
+        #expect(starting[.running]?.map(\.task?.id) == ["rdy00002"])
+        #expect(starting[.ready]?.isEmpty == true)
+    }
+
+    @Test func duplicateIDsBlockedByInjectionAndCaseInsensitiveLookup() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-sec-\(UUID().uuidString)")
+        let project = tmp.appendingPathComponent("repo")
+        let root = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // Frontmatter injection in blockedBy must be rejected.
+        #expect(throws: Error.self) {
+            _ = try PCodeTaskStore.create(
+                projectPath: project.path,
+                title: "Bad blocker",
+                blockedBy: ["a1b2c3d4\nready: true"],
+                root: root
+            )
+        }
+
+        // Duplicate IDs across two files on disk must deduplicate without crashing.
+        let dir = PCodeTaskStore.projectDirectory(for: project.path, root: root)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let card = "---\nid: abcd1234\ntitle: Original\nready: false\ndone: true\n---\n"
+        try card.write(to: dir.appendingPathComponent("abcd1234.md"), atomically: true, encoding: .utf8)
+        try card.write(to: dir.appendingPathComponent("abcd1234-copy.md"), atomically: true, encoding: .utf8)
+
+        let listed = PCodeTaskStore.list(projectPath: project.path, root: root)
+        #expect(listed.count == 1)
+        let cols = PCodeTaskBoard.buildColumns(tasks: listed, sessions: [])
+        #expect(cols[.done]?.count == 1)
+
+        // Case-insensitive exact lookup works.
+        #expect(PCodeTaskStore.get(id: "ABCD1234", projectPath: project.path, root: root)?.id == "abcd1234")
+
+        // Moving a Done card back to Backlog clears done.
+        let reopened = try PCodeTaskStore.setReady(false, id: "abcd1234", projectPath: project.path, root: root)
+        #expect(reopened.done == false)
+        #expect(reopened.ready == false)
     }
 }
