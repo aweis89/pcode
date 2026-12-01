@@ -483,7 +483,9 @@ struct PCodeInspectorFilesTabView: View {
                     if let buffer = filesStore.activeBuffer, buffer.isMarkdown && buffer.canEdit {
                         Toggle("Markdown Reader View", isOn: $filesStore.markdownReaderMode)
                     }
-                    Toggle("Wrap Lines", isOn: $filesStore.wrapLines)
+                    if !(filesStore.activeBuffer?.isMarkdown == true && filesStore.markdownReaderMode) {
+                        Toggle("Wrap Lines", isOn: $filesStore.wrapSourceLines)
+                    }
                     Toggle("Follow Files the Agent Reads", isOn: $filesStore.followReads)
                 }
                 if let buffer = filesStore.activeBuffer {
