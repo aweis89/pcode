@@ -553,6 +553,102 @@ struct PCodeHostStateTests {
         #expect(emptyStore.errorByProvider["claude"] == "No Claude Code subscription login.")
     }
 
+    @Test @MainActor func usageStoreMovesHiddenProvidersToBottomInPopoverAndPersistsEmail() throws {
+        let scratch = PCodeScratchDefaults("usageStoreEmailOrder")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+
+        let withEmailJSON = """
+        {"provider":"claude","windows":[{"key":"5h","label":"5h","used_percent":12}],"email":"  dev@example.com  "}
+        """
+        let decodedWithEmail = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(withEmailJSON.utf8))
+        #expect(decodedWithEmail.displayEmail == "dev@example.com")
+
+        let blankEmailJSON = """
+        {"provider":"openai-codex","windows":[{"key":"5h","label":"5h","used_percent":5}],"email":"   "}
+        """
+        let decodedBlankEmail = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(blankEmailJSON.utf8))
+        #expect(decodedBlankEmail.displayEmail == nil)
+
+        let noEmailJSON = """
+        {"provider":"antigravity","windows":[{"key":"5h","label":"5h","used_percent":8}]}
+        """
+        let decodedNoEmail = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(noEmailJSON.utf8))
+        #expect(decodedNoEmail.email == nil)
+        #expect(decodedNoEmail.displayEmail == nil)
+
+        let store = PCodeUsageStore(
+            ttl: 180,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache"
+        ) { provider, _, done in
+            let email = provider == "claude" ? "claude@example.com" : nil
+            done(.success(PCodeProviderUsage(
+                provider: provider,
+                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
+                groups: nil,
+                email: email)))
+        }
+
+        // Default canonical order when nothing is hidden.
+        #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity"])
+
+        // Hiding a single provider moves it to the bottom; others keep canonical order.
+        store.toggleHidden("claude")
+        #expect(store.popoverProviders == ["openai-codex", "antigravity", "claude"])
+
+        // Hiding a second provider keeps visible first, hidden at bottom in canonical order.
+        store.toggleHidden("openai-codex")
+        #expect(store.popoverProviders == ["antigravity", "claude", "openai-codex"])
+
+        // Unhiding restores the provider to its canonical slot.
+        store.toggleHidden("claude")
+        #expect(store.popoverProviders == ["claude", "antigravity", "openai-codex"])
+
+        // Hiding all providers preserves canonical order.
+        store.toggleHidden("claude")
+        store.toggleHidden("antigravity")
+        #expect(store.popoverProviders == ["claude", "openai-codex", "antigravity"])
+
+        // Email persists across store reloads.
+        let t0 = Date(timeIntervalSince1970: 20_000)
+        store.refreshAll(directory: "/tmp", force: true, now: t0)
+        #expect(store.usageByProvider["claude"]?.displayEmail == "claude@example.com")
+        #expect(store.usageByProvider["openai-codex"]?.displayEmail == nil)
+
+        let reloaded = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloaded.usageByProvider["claude"]?.displayEmail == "claude@example.com")
+        #expect(reloaded.usageByProvider["openai-codex"]?.displayEmail == nil)
+
+        // Eviction on logout clears cached email both in memory and in persisted cache.
+        var failClaudeLoggedOut = false
+        let logoutStore = PCodeUsageStore(
+            ttl: 180,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache"
+        ) { provider, _, done in
+            if provider == "claude", failClaudeLoggedOut {
+                done(.failure("Not logged in"))
+            } else {
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
+                    groups: nil,
+                    email: provider == "claude" ? "claude@example.com" : nil)))
+            }
+        }
+        #expect(logoutStore.usageByProvider["claude"]?.displayEmail == "claude@example.com")
+        failClaudeLoggedOut = true
+        logoutStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
+        #expect(logoutStore.usageByProvider["claude"] == nil)
+        let afterLogout = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(afterLogout.usageByProvider["claude"] == nil)
+    }
+
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
         let json = """
         {"busy":true,"phase":"Thinking","send_mode":"steering","send_mode_once":true,"starting":false,"steering_pending":1,"queued":2,"jobs":0,"btw_running":0,"btw_ready":1,"cache_note":""}

@@ -165,6 +165,25 @@ struct PCodeProviderUsage: Equatable, Codable {
     let provider: String
     let windows: [PCodeUsageWindow]
     let groups: [PCodeUsageGroup]?
+    let email: String?
+
+    init(
+        provider: String,
+        windows: [PCodeUsageWindow],
+        groups: [PCodeUsageGroup]? = nil,
+        email: String? = nil
+    ) {
+        self.provider = provider
+        self.windows = windows
+        self.groups = groups
+        self.email = email
+    }
+
+    var displayEmail: String? {
+        guard let email else { return nil }
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     var hasLimits: Bool {
         if !windows.isEmpty { return true }
@@ -366,6 +385,14 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
+    /// Providers to display in the usage popover in canonical order, with any hidden
+    /// providers moved to the bottom (preserving canonical order within each group).
+    var popoverProviders: [String] {
+        let visible = Self.orderedProviders.filter { !hiddenProviders.contains($0) }
+        let hidden = Self.orderedProviders.filter { hiddenProviders.contains($0) }
+        return visible + hidden
+    }
+
     func windows(forModel model: String) -> [PCodeUsageWindow] {
         guard let provider = Self.provider(forModel: model) else { return [] }
         return windows(forProvider: provider, activeModel: model)
@@ -502,6 +529,9 @@ final class PCodeUsageStore: ObservableObject {
                             bucket.lastUpdatedByProvider[provider] = now
                             bucket.errorByProvider.removeValue(forKey: provider)
                             self.bucketsByProfile[requestProfileID] = bucket
+                            if requestProfileID == PCodeProfile.defaultID {
+                                self.saveCache()
+                            }
                         }
                     } else if isCurrent {
                         self.evictProvider(provider, ifUsedAtOrBefore: now)
@@ -512,6 +542,9 @@ final class PCodeUsageStore: ObservableObject {
                         bucket.lastUpdatedByProvider.removeValue(forKey: provider)
                         bucket.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
                         self.bucketsByProfile[requestProfileID] = bucket
+                        if requestProfileID == PCodeProfile.defaultID {
+                            self.saveCache()
+                        }
                     }
                 case .failure(let message):
                     if isCurrent {
@@ -525,7 +558,8 @@ final class PCodeUsageStore: ObservableObject {
                         }
                     } else {
                         var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
-                        if Self.isLoggedOutError(message) {
+                        let loggedOut = Self.isLoggedOutError(message)
+                        if loggedOut {
                             bucket.usageByProvider.removeValue(forKey: provider)
                             bucket.lastUpdatedByProvider.removeValue(forKey: provider)
                         }
@@ -535,6 +569,9 @@ final class PCodeUsageStore: ObservableObject {
                             bucket.errorByProvider[provider] = "Unavailable"
                         }
                         self.bucketsByProfile[requestProfileID] = bucket
+                        if loggedOut && requestProfileID == PCodeProfile.defaultID {
+                            self.saveCache()
+                        }
                     }
                 }
             }
