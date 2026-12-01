@@ -164,12 +164,54 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// output is that sub-agent's Markdown report.
     var isDelegate: Bool { PCodeToolGrouper.isDelegateTool(name) }
 
-    /// The row's title. Matches the Swift app's lowercase tool names (`shell` for
-    /// job waits, paired with `asyncBadgeText` to mark them as async).
+    /// Human-friendly short label for a tool name (`read_file` -> `"read"`, `edit_file` -> `"edit"`,
+    /// shell tools -> `"$"`). Shared by tool cards, diff rows, and nested group windows.
+    static func friendlyToolName(for rawName: String, isShellLike: Bool = false) -> String {
+        if PCodeToolGrouper.isDelegateTool(rawName) { return "Sub-agent" }
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        switch lower {
+        case "shell", "run_command", "bash", "wait_for_job": return "$"
+        case "read_file", "read": return "read"
+        case "edit_file", "edit": return "edit"
+        case "write_file", "write", "create": return "write"
+        case "search_files", "grep", "search": return "search"
+        case "find_files", "list_files", "find": return "find"
+        case "list_directory": return "list"
+        case "create_directory": return "mkdir"
+        case "file_info": return "file info"
+        case "read_tool_result": return "read output"
+        case "grep_tool_result": return "search output"
+        case "run_code": return "run code"
+        case "run_workflow": return "workflow"
+        case "write_plan": return "plan"
+        case "search_sessions": return "search sessions"
+        case "read_session": return "read session"
+        case "web_search": return "web search"
+        case "get_page", "fetch_url": return "fetch"
+        case "search_tools": return "search tools"
+        case "start_command": return "start"
+        case "check_command": return "check"
+        case "stop_command", "stop_job": return "stop"
+        case "job_output": return "job output"
+        default:
+            if isShellLike { return "$" }
+            if trimmed.isEmpty { return rawName }
+            let withoutMCP = lower.hasPrefix("mcp_") ? String(trimmed.dropFirst(4)) : trimmed
+            return withoutMCP.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+
+    /// The row's title: `"$"` for shell/job-wait calls, `"Sub-agent"` for delegates,
+    /// and concise human-friendly labels (`read`, `edit`, `search`, …) for other tools.
     var displayName: String {
-        if isDelegate { return "Sub-agent" }
-        if isJobWait { return "shell" }
-        return name
+        Self.friendlyToolName(for: name, isShellLike: isShellLike)
+    }
+
+    /// Word-based label for contexts where `"$"` reads poorly (VoiceOver, tool count breakdowns).
+    var spokenDisplayName: String {
+        let label = displayName
+        return label == "$" ? "shell" : label
     }
 
     /// A `wait_for_job` call: it streams a running job's output like a `shell` row.

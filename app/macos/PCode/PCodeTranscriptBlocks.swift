@@ -1580,8 +1580,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
-    private var lastIsRunning = false
-    private var lastIsFailed = false
     private var lastIsExpanded = false
     private var lastHovered = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
@@ -1666,7 +1664,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
     func resetForTranscriptReuse() {
         lastHovered = false
-        lastIsFailed = false
         lastStackPosition = .standalone
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
@@ -1683,7 +1680,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         onToggle = nil
         onInspect = nil
         currentCall = nil
-        lastIsRunning = false
         lastIsExpanded = false
         textToCopy = ""
         bottomCollapseButton.isHidden = true
@@ -1738,11 +1734,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return text.count > 200 ? String(text.prefix(200)) + "…" : text
     }
 
-    /// The settled row's mark: a check, a red cross for a hard failure, or a small dot for a
-    /// command that ran and exited non-zero in the ordinary way (mirrors pcode's `nonzero` icon).
+    /// The settled row's mark: a check, a subtle red cross for a hard failure, or an amber
+    /// exclamation for a command that ran and exited non-zero (matching the Activity panel).
     static func settledMark(for call: PCodePeekToolCall) -> (symbol: String, label: String, pointSize: CGFloat) {
         if call.failed { return ("xmark.circle.fill", "Failed", 10) }
-        if call.exitedNonZero { return ("circle.fill", "Exited \(call.exitCode ?? 0)", 5) }
+        if call.exitedNonZero { return ("exclamationmark.circle.fill", "Exited \(call.exitCode ?? 0)", 10) }
         return ("checkmark.circle.fill", "Succeeded", 10)
     }
 
@@ -1760,28 +1756,30 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = isExpanded ? .byWordWrapping : .byTruncatingTail
 
-        let nameColor: NSColor
-        if call.isRunning {
-            nameColor = theme.accent
-        } else if call.failed {
-            nameColor = .systemRed
-        } else {
-            nameColor = theme.secondaryForeground
-        }
+        let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
+        let rawDisplayName = call.displayName
+        let isShellPrompt = rawDisplayName == "$"
+        // Keep `"$"` for compact one-line commands; use `"shell"` when expanded (line 1 sits
+        // above the command) or when no command/badge text is present yet.
+        let displayName = (isShellPrompt && (isExpanded || (summary.isEmpty && call.asyncBadgeText == nil)))
+            ? "shell"
+            : rawDisplayName
+        let nameColor: NSColor = call.isRunning ? theme.accent : theme.secondaryForeground
         out.append(NSAttributedString(
-            string: call.displayName,
+            string: displayName,
             attributes: [
                 .font: typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight),
                 .foregroundColor: nameColor,
                 .paragraphStyle: style,
             ]))
 
+        let leadSeparator = displayName == "$" ? " " : "  "
         if let badge = call.asyncBadgeText {
             let badgeColor = call.isRunning
                 ? theme.accent.withAlphaComponent(0.78)
                 : theme.secondaryForeground.withAlphaComponent(0.68)
             out.append(NSAttributedString(
-                string: "  " + badge,
+                string: leadSeparator + badge,
                 attributes: [
                     .font: typography.codeNSFont(scale: 0.78, weight: .medium),
                     .foregroundColor: badgeColor,
@@ -1789,14 +1787,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ]))
         }
 
-        let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
         if !summary.isEmpty {
             let displaySummary: String
             if isExpanded {
                 displaySummary = "\n" + summary
             } else {
                 let firstLine = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? summary
-                displaySummary = "  " + (firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine)
+                let sep = call.asyncBadgeText != nil ? "  " : leadSeparator
+                displaySummary = sep + (firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine)
             }
             out.append(NSAttributedString(
                 string: displaySummary,
@@ -1807,14 +1805,37 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ]))
         }
 
-        if isExpanded, !call.isRunning, let elapsed = call.formattedElapsed {
-            out.append(NSAttributedString(
-                string: "  (\(elapsed))",
-                attributes: [
-                    .font: typography.codeNSFont(scale: 0.78),
-                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
-                    .paragraphStyle: style,
-                ]))
+        let exitTagCode: Int? = {
+            guard !call.isRunning, let code = call.exitCode, code != 0 else { return nil }
+            let marker = "exit \(code)"
+            if summary.contains(marker) || (call.asyncBadgeText?.contains(marker) == true) {
+                return nil
+            }
+            return code
+        }()
+
+        if isExpanded, !call.isRunning {
+            if let code = exitTagCode {
+                let exitColor = call.failed
+                    ? NSColor.systemRed.withAlphaComponent(0.82)
+                    : NSColor.systemOrange.withAlphaComponent(0.85)
+                out.append(NSAttributedString(
+                    string: "  · exit \(code)",
+                    attributes: [
+                        .font: typography.codeNSFont(scale: 0.78, weight: .medium),
+                        .foregroundColor: exitColor,
+                        .paragraphStyle: style,
+                    ]))
+            }
+            if let elapsed = call.formattedElapsed {
+                out.append(NSAttributedString(
+                    string: "  (\(elapsed))",
+                    attributes: [
+                        .font: typography.codeNSFont(scale: 0.78),
+                        .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
+                        .paragraphStyle: style,
+                    ]))
+            }
         }
 
         if !isExpanded {
@@ -1842,24 +1863,38 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                             .foregroundColor: theme.foreground.withAlphaComponent(0.84),
                             .paragraphStyle: liveStyle,
                         ]))
-                } else {
+                } else if lineCount > 0 {
                     out.append(NSAttributedString(
-                        string: lineCount > 0 ? "  · live · \(lines)" : "  · running",
+                        string: "  · \(lines)",
                         attributes: [
                             .font: typography.codeNSFont(scale: 0.78),
                             .foregroundColor: theme.accent.withAlphaComponent(0.85),
                             .paragraphStyle: style,
                         ]))
                 }
-            } else if lineCount > 0 {
-                let label = lineCount == 1 ? "1 line" : "\(lineCount) lines"
-                out.append(NSAttributedString(
-                    string: "  · \(label)",
-                    attributes: [
-                        .font: typography.codeNSFont(scale: 0.78),
-                        .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
-                        .paragraphStyle: style,
-                    ]))
+            } else {
+                if let code = exitTagCode {
+                    let exitColor = call.failed
+                        ? NSColor.systemRed.withAlphaComponent(0.82)
+                        : NSColor.systemOrange.withAlphaComponent(0.85)
+                    out.append(NSAttributedString(
+                        string: "  · exit \(code)",
+                        attributes: [
+                            .font: typography.codeNSFont(scale: 0.78, weight: .medium),
+                            .foregroundColor: exitColor,
+                            .paragraphStyle: style,
+                        ]))
+                }
+                if lineCount > 0 {
+                    let label = lineCount == 1 ? "1 line" : "\(lineCount) lines"
+                    out.append(NSAttributedString(
+                        string: "  · \(label)",
+                        attributes: [
+                            .font: typography.codeNSFont(scale: 0.78),
+                            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
+                            .paragraphStyle: style,
+                        ]))
+                }
             }
         }
 
@@ -1905,8 +1940,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         self.onToggle = onToggle
         self.onInspect = onInspect
         self.lastTheme = theme
-        self.lastIsRunning = call.isRunning
-        self.lastIsFailed = call.failed
         self.lastIsExpanded = isExpanded
         self.lastStackPosition = stackPosition
         self.currentCall = call
@@ -1928,12 +1961,18 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             let cfg = NSImage.SymbolConfiguration(pointSize: mark.pointSize, weight: .medium)
             iconView.image = NSImage(systemSymbolName: mark.symbol, accessibilityDescription: mark.label)?
                 .withSymbolConfiguration(cfg)
-            iconView.contentTintColor = call.failed ? .systemRed : theme.secondaryForeground.withAlphaComponent(0.8)
+            if call.failed {
+                iconView.contentTintColor = NSColor.systemRed.withAlphaComponent(0.82)
+            } else if call.exitedNonZero {
+                iconView.contentTintColor = NSColor.systemOrange.withAlphaComponent(0.85)
+            } else {
+                iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.8)
+            }
         }
 
         let showLiveElapsed = call.isRunning && call.startedAt != nil
         let settledElapsedText: String? = (!call.isRunning && !isExpanded) ? call.formattedElapsed : nil
-        let elapsedWidth: CGFloat = showLiveElapsed ? 54 : (settledElapsedText != nil ? 48 : 0)
+        let elapsedWidth: CGFloat = (showLiveElapsed || settledElapsedText != nil) ? 54 : 0
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
         let chevronWidth: CGFloat = canExpand ? 26 : 10
@@ -2004,7 +2043,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
             elapsedLabel.textColor = theme.accent.withAlphaComponent(0.85)
             cursorX -= elapsedWidth
-            elapsedLabel.frame = CGRect(x: max(leftPad, cursorX), y: 5, width: elapsedWidth, height: 16)
+            elapsedLabel.frame = CGRect(
+                x: max(leftPad, cursorX),
+                y: floor((min(contentHeight, 26) - 15) * 0.5),
+                width: elapsedWidth,
+                height: 15)
             updateLiveElapsed()
         } else if let settledElapsedText {
             elapsedLabel.stringValue = settledElapsedText
@@ -2062,15 +2105,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let bgColor: NSColor?
         let borderWidth: CGFloat
         let borderColor: NSColor?
-        if lastIsRunning {
-            bgColor = theme.toolBackground
-            borderWidth = 1
-            borderColor = theme.accent.withAlphaComponent(theme.isDark ? 0.36 : 0.28)
-        } else if lastIsFailed {
-            bgColor = NSColor.systemRed.withAlphaComponent(theme.isDark ? 0.08 : 0.055)
-            borderWidth = 1
-            borderColor = NSColor.systemRed.withAlphaComponent(theme.isDark ? 0.30 : 0.24)
-        } else if lastIsExpanded {
+        if lastIsExpanded {
             bgColor = theme.toolBackground
             borderWidth = 1
             borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.09 : 0.08)
@@ -2079,14 +2114,15 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             borderWidth = 0
             borderColor = nil
         } else {
-            // Settled, collapsed tool rows use a soft borderless fill at rest so they
-            // separate cleanly from prose without adding heavy boxed borders.
+            // Collapsed tool rows (running, settled, non-zero, or failed) share the same
+            // soft borderless fill so transitioning from running to settled causes no border
+            // flash or container shift, and non-zero/failed outcomes stay calm like Activity.
             bgColor = theme.foreground.withAlphaComponent(0.052)
             borderWidth = 0
             borderColor = nil
         }
 
-        let effectiveStack: PCodeToolStackPosition = (lastIsRunning || lastIsFailed || lastIsExpanded) ? .standalone : lastStackPosition
+        let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -2153,9 +2189,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     private var onInspect: (() -> Void)?
     private var inspectAlwaysVisible = false
     private var lastTheme: PCodeTranscriptTheme?
-    private var lastIsRunning = false
     private var lastIsExpanded = false
-    private var lastAllFailed = false
     private var lastHovered = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
     private var lastConfiguredGroupID: String?
@@ -2246,9 +2280,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         onToggle = nil
         onInspect = nil
         inspectAlwaysVisible = false
-        lastIsRunning = false
         lastIsExpanded = false
-        lastAllFailed = false
         hasConfigured = false
     }
 
@@ -2371,11 +2403,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     /// A window row's status glyph: running, failed, ran but exited non-zero, or ok.
-    /// Only a hard failure is red; a non-zero exit gets the card's muted dot.
+    /// Hard failures get a subtle red cross; non-zero exits get an amber dot.
     static func windowGlyph(for entry: PCodeToolGroupEntry, theme: PCodeTranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", theme.accent) }
-        if entry.failed { return ("✗", .systemRed) }
-        if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.8)) }
+        if entry.failed { return ("✗", NSColor.systemRed.withAlphaComponent(0.82)) }
+        if entry.exitedNonZero { return ("•", NSColor.systemOrange.withAlphaComponent(0.85)) }
         return ("✓", NSColor.systemGreen.withAlphaComponent(theme.isDark ? 0.80 : 0.75))
     }
 
@@ -2465,9 +2497,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.onInspect = onInspect
         self.inspectAlwaysVisible = inspectAlwaysVisible
         self.lastTheme = theme
-        self.lastIsRunning = payload.runningCount > 0
         self.lastIsExpanded = payload.isExpanded
-        self.lastAllFailed = payload.failedCount > 0 && payload.succeededCount == 0 && payload.runningCount == 0
         self.lastStackPosition = stackPosition
         self.lastConfiguredGroupID = groupIdentity
         self.lastAbsorbPulse = payload.absorbPulse
@@ -2626,15 +2656,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         let bgColor: NSColor?
         let borderWidth: CGFloat
         let borderColor: NSColor?
-        if lastAllFailed {
-            bgColor = NSColor.systemRed.withAlphaComponent(theme.isDark ? 0.08 : 0.055)
-            borderWidth = 1
-            borderColor = NSColor.systemRed.withAlphaComponent(theme.isDark ? 0.30 : 0.24)
-        } else if lastIsRunning {
-            bgColor = theme.toolBackground
-            borderWidth = 1
-            borderColor = theme.accent.withAlphaComponent(theme.isDark ? 0.36 : 0.28)
-        } else if lastIsExpanded {
+        if lastIsExpanded {
             bgColor = theme.foreground.withAlphaComponent(
                 lastHovered ? (theme.isDark ? 0.085 : 0.062) : (theme.isDark ? 0.055 : 0.042))
             borderWidth = 1
@@ -2644,14 +2666,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             borderWidth = 0
             borderColor = nil
         } else {
-            // Collapsed, settled tool groups use a soft borderless fill at rest so they
-            // separate cleanly from prose without heavy boxed borders.
+            // Collapsed tool groups use a soft borderless fill at rest so they stack
+            // seamlessly with adjacent running or settled tool rows without border flashes.
             bgColor = theme.foreground.withAlphaComponent(0.052)
             borderWidth = 0
             borderColor = nil
         }
 
-        let effectiveStack: PCodeToolStackPosition = (lastIsRunning || lastIsExpanded || lastAllFailed) ? .standalone : lastStackPosition
+        let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
