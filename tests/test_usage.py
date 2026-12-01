@@ -645,3 +645,161 @@ def test_print_usage_json(monkeypatch, capsys):
     monkeypatch.setattr(usage, "codex_usage_summary", broken)
     assert usage.print_usage_json(["openai-codex"]) == 1
     assert "not logged in" in capsys.readouterr().err
+
+
+def test_usage_summaries_include_email_when_available():
+    assert usage.claude_summary(CLI_REPORT, email="  dev@example.com  ")["email"] == (
+        "dev@example.com"
+    )
+    for invalid in ("not-an-email", "@", "@example.com", "user@", "a@b@c", "a b@example.com"):
+        assert "email" not in usage.claude_summary(CLI_REPORT, email=invalid)
+        assert "email" not in usage.codex_summary({**CODEX_BODY, "email": invalid})
+    assert "email" not in usage.claude_summary("Total cost: $0.00", email="dev@example.com")
+
+    assert usage.codex_summary({**CODEX_BODY, "email": "codex@example.com"})["email"] == (
+        "codex@example.com"
+    )
+    assert "email" not in usage.codex_summary({**CODEX_BODY, "email": "   "})
+    assert "email" not in usage.codex_summary({**CODEX_BODY, "email": 123})
+
+    assert usage.antigravity_summary({**ANTIGRAVITY_BODY, "email": "agy@example.com"})["email"] == (
+        "agy@example.com"
+    )
+    nested = {
+        "command": {
+            "data": {
+                "email": "nested@example.com",
+                "groups": ANTIGRAVITY_BODY["command"]["data"]["groups"],
+            }
+        }
+    }
+    assert usage.antigravity_summary(nested)["email"] == "nested@example.com"
+
+
+class _FakeAuthProc:
+    def __init__(self, stdout="", *, timeout=False, running=True):
+        self._stdout = stdout
+        self._timeout = timeout
+        self._running = running
+        self.killed = False
+        self.waited = False
+        self.stdout = SimpleNamespace(closed=False, close=self._close_stdout)
+
+    def _close_stdout(self):
+        self.stdout.closed = True
+
+    def communicate(self, timeout=None):
+        if self._timeout:
+            raise subprocess.TimeoutExpired("claude", timeout or 2)
+        self._running = False
+        return self._stdout, None
+
+    def poll(self):
+        return None if self._running else 0
+
+    def kill(self):
+        self.killed = True
+        self._running = False
+
+    def wait(self, timeout=None):
+        self.waited = True
+        return 0
+
+
+def test_claude_usage_summary_fetches_email_best_effort(monkeypatch):
+    run_calls = []
+    popen_calls = []
+    report_stdout = cli_json(CLI_REPORT)
+    report_error = None
+    next_proc = None
+
+    def run(args, **kwargs):
+        run_calls.append((args, kwargs))
+        if report_error is not None:
+            raise report_error
+        return SimpleNamespace(stdout=report_stdout, stderr="", returncode=0)
+
+    def popen(args, **kwargs):
+        popen_calls.append((args, kwargs))
+        if isinstance(next_proc, Exception):
+            raise next_proc
+        return next_proc
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/bin/claude")
+    monkeypatch.setattr(usage.subprocess, "run", run)
+    monkeypatch.setattr(usage.subprocess, "Popen", popen)
+
+    # Happy path: email attached, env scrubbed for both commands, stdout closed.
+    proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "claude@example.com"}))
+    next_proc = proc
+    summary = usage.claude_usage_summary()
+    assert summary["email"] == "claude@example.com"
+    assert [w["key"] for w in summary["windows"]] == ["5h", "weekly"]
+    assert run_calls[-1][1]["env"]["ANTHROPIC_API_KEY"] == ""
+    assert popen_calls[-1][0] == ["/bin/claude", "auth", "status", "--json"]
+    assert popen_calls[-1][1]["env"]["ANTHROPIC_API_KEY"] == ""
+    assert not proc.killed
+    assert proc.waited
+    assert proc.stdout.closed
+
+    # Timeout on auth status kills & reaps child without breaking usage.
+    proc = _FakeAuthProc(timeout=True)
+    next_proc = proc
+    summary_timeout = usage.claude_usage_summary()
+    assert "email" not in summary_timeout
+    assert [w["key"] for w in summary_timeout["windows"]] == ["5h", "weekly"]
+    assert proc.killed and proc.waited and proc.stdout.closed
+
+    # Invalid JSON, non-bool loggedIn, loggedIn=False, and spawn OSError omit email cleanly.
+    for candidate in (
+        _FakeAuthProc("not json"),
+        _FakeAuthProc(json.dumps({"loggedIn": "true", "email": "x@example.com"})),
+        _FakeAuthProc(json.dumps({"loggedIn": False, "email": "stale@example.com"})),
+        OSError("spawn failed"),
+    ):
+        next_proc = candidate
+        assert "email" not in usage.claude_usage_summary()
+
+    # Empty windows ("Total cost:") kills & reaps the auth status process.
+    report_stdout = cli_json("Total cost: $0.00")
+    proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "claude@example.com"}))
+    next_proc = proc
+    assert usage.claude_usage_summary() == {"provider": "claude", "windows": []}
+    assert proc.killed and proc.waited and proc.stdout.closed
+
+    # Failure in /usage still kills & reaps the auth status process.
+    report_error = subprocess.TimeoutExpired("claude", 30)
+    proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "claude@example.com"}))
+    next_proc = proc
+    with pytest.raises(usage.UsageUnavailable, match="did not answer"):
+        usage.claude_usage_summary()
+    assert proc.killed and proc.waited and proc.stdout.closed
+
+
+def test_print_usage_json_forwards_profile_env_to_claude_auth_status(monkeypatch, tmp_path, capsys):
+    from pcode import profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    work = profiles.Profile(id="11111111-1111-1111-1111-111111111111", name="Work")
+    profiles.save_profiles(profiles.ProfilesConfig(profiles=[profiles.default_profile(), work]))
+
+    seen_auth_env = {}
+
+    def run(args, **kwargs):
+        return SimpleNamespace(stdout=cli_json(CLI_REPORT), stderr="", returncode=0)
+
+    def popen(args, **kwargs):
+        seen_auth_env.update(kwargs["env"])
+        return _FakeAuthProc(json.dumps({"loggedIn": True, "email": "work@company.example"}))
+
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/bin/claude")
+    monkeypatch.setattr(usage.subprocess, "run", run)
+    monkeypatch.setattr(usage.subprocess, "Popen", popen)
+
+    assert usage.print_usage_json(["claude", "--profile", work.id]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["email"] == "work@company.example"
+    assert seen_auth_env["CLAUDE_CONFIG_DIR"] == str(profiles.profile_dir(work.id) / "claude")

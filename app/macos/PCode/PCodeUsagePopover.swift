@@ -224,9 +224,13 @@ struct PCodeUsagePopoverView: View {
         PCodeUsageStore.provider(forModel: activeModel)
     }
 
-    /// Fixed canonical order, independent of the active pane, so cards don't move.
+    private var profileRefreshKey: String {
+        "\(profileStore.profile(forProject: directory).id.uuidString):\(directory)"
+    }
+
+    /// Canonical order with hidden providers moved to the bottom (no other reordering).
     private var providers: [String] {
-        PCodeUsageStore.orderedProviders
+        usageStore.popoverProviders
     }
 
     var body: some View {
@@ -260,6 +264,10 @@ struct PCodeUsagePopoverView: View {
         }
         .frame(width: 320)
         .onAppear {
+            clock = Date()
+            usageStore.refreshAll(directory: directory, force: false)
+        }
+        .onChange(of: profileRefreshKey) {
             clock = Date()
             usageStore.refreshAll(directory: directory, force: false)
         }
@@ -345,43 +353,54 @@ struct PCodeUsagePopoverView: View {
         let error = usageStore.errorByProvider[provider]
 
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(PCodeUsageStore.displayName(for: provider))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(isHidden ? .secondary : .primary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(PCodeUsageStore.displayName(for: provider))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(isHidden ? .secondary : .primary)
 
-                if isActive {
-                    Text("Active")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 5.5)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
-                        )
+                    if isActive {
+                        Text("Active")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 5.5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color.accentColor.opacity(0.14))
+                            )
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                    }
+
+                    Button {
+                        usageStore.toggleHidden(provider)
+                    } label: {
+                        Image(systemName: isHidden ? "eye.slash" : "eye")
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundStyle(isHidden ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.85))
+                            .frame(width: 20, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isHidden ? "Show in titlebar" : "Hide from titlebar")
+                    .accessibilityLabel(isHidden ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar" : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar")
                 }
 
-                Spacer(minLength: 8)
-
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.75)
+                if let email = usage?.displayEmail {
+                    Text(email)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(isHidden ? Color.secondary.opacity(0.75) : Color.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(email)
                 }
-
-                Button {
-                    usageStore.toggleHidden(provider)
-                } label: {
-                    Image(systemName: isHidden ? "eye.slash" : "eye")
-                        .font(.system(size: 10.5, weight: .regular))
-                        .foregroundStyle(isHidden ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.85))
-                        .frame(width: 20, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(isHidden ? "Show in titlebar" : "Hide from titlebar")
-                .accessibilityLabel(isHidden ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar" : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar")
             }
 
             if let usage {

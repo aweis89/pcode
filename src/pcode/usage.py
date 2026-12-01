@@ -12,6 +12,7 @@ All three come from the logins pcode already runs on, so no admin key is involve
 """
 
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -33,6 +34,7 @@ CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 TIMEOUT = httpx2.Timeout(15, connect=5)
 CLAUDE_USAGE_ARGS = ("-p", "/usage", "--output-format", "json", "--no-session-persistence")
 CLAUDE_USAGE_TIMEOUT = 30
+CLAUDE_AUTH_STATUS_TIMEOUT = 2.0
 ANTIGRAVITY_USAGE_ARGS = ("-p", "/usage", "--output-format", "json")
 ANTIGRAVITY_USAGE_TIMEOUT = 15
 ANTIGRAVITY_WINDOW_LABELS = {"5h": "5h", "weekly": "Weekly"}
@@ -199,8 +201,19 @@ def _parse_claude_reset(line: str, now: float | None = None) -> float | None:
     return None
 
 
-def _fetch_claude_report() -> str:
-    """Run `claude -p /usage` headless and return its raw report text."""
+def _clean_email(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+    local, sep, domain = cleaned.partition("@")
+    if not sep or not local or not domain or "@" in domain:
+        return None
+    return cleaned
+
+
+def _claude_executable() -> tuple[str, dict[str, str]]:
     from pcode.models import claude_sdk_installed
 
     if not claude_sdk_installed():
@@ -212,6 +225,18 @@ def _fetch_claude_report() -> str:
     executable = cli_path()
     if executable is None:
         raise UsageUnavailable("Claude Code (`claude`) was not found.")
+    # Scrubbed as `claude:` requests are, so an API key cannot answer for the
+    # plan; and a `claude` found on PATH must not update itself mid-command.
+    env = {**os.environ, **LOGIN_ENV, "DISABLE_AUTOUPDATER": "1"}
+    return executable, env
+
+
+def _fetch_claude_report(
+    *, executable: str | None = None, env: dict[str, str] | None = None
+) -> str:
+    """Run `claude -p /usage` headless and return its raw report text."""
+    if executable is None or env is None:
+        executable, env = _claude_executable()
     try:
         result = subprocess.run(
             # No setting sources: a user or project hook has no business here.
@@ -221,9 +246,7 @@ def _fetch_claude_report() -> str:
             timeout=CLAUDE_USAGE_TIMEOUT,
             stdin=subprocess.DEVNULL,
             cwd=tempfile.gettempdir(),
-            # Scrubbed as `claude:` requests are, so an API key cannot answer for the
-            # plan; and a `claude` found on PATH must not update itself mid-command.
-            env={**os.environ, **LOGIN_ENV, "DISABLE_AUTOUPDATER": "1"},
+            env=env,
         )
     except subprocess.TimeoutExpired:
         raise UsageUnavailable("Claude Code did not answer in time.") from None
@@ -243,6 +266,49 @@ def _fetch_claude_report() -> str:
     return data["result"]
 
 
+def _start_claude_auth_status(executable: str, env: dict[str, str]) -> subprocess.Popen[str] | None:
+    """Launch `claude auth status --json` in parallel; returns None if spawn fails."""
+    try:
+        return subprocess.Popen(
+            [executable, "auth", "status", "--json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            cwd=tempfile.gettempdir(),
+            env=env,
+        )
+    except OSError:
+        return None
+
+
+def _read_claude_email(process: subprocess.Popen[str]) -> str | None:
+    """Collect the logged-in email from a running `claude auth status --json` process."""
+    try:
+        stdout, _ = process.communicate(timeout=CLAUDE_AUTH_STATUS_TIMEOUT)
+        data = json.loads(stdout)
+    except OSError, subprocess.SubprocessError, ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("loggedIn") is not True:
+        return None
+    return _clean_email(data.get("email"))
+
+
+def _reap_process(process: subprocess.Popen[str] | None) -> None:
+    if process is None:
+        return
+    try:
+        if process.poll() is None:
+            with contextlib.suppress(OSError):
+                process.kill()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            process.wait(timeout=1.0)
+    finally:
+        if process.stdout is not None:
+            with contextlib.suppress(OSError):
+                process.stdout.close()
+
+
 def claude_usage() -> list[str]:
     """The plan limits Claude Code's own `/usage` reports, run headless.
 
@@ -252,7 +318,7 @@ def claude_usage() -> list[str]:
     return claude_lines(_fetch_claude_report())
 
 
-def claude_summary(report: str, now: float | None = None) -> dict:
+def claude_summary(report: str, now: float | None = None, *, email: str | None = None) -> dict:
     """Structured session/weekly percentage summary from Claude Code's `/usage` text."""
     if report.lstrip().startswith("Total cost:"):
         return {"provider": "claude", "windows": []}
@@ -291,11 +357,24 @@ def claude_summary(report: str, now: float | None = None) -> dict:
         if weekly_reset is not None:
             item["reset_at"] = weekly_reset
         windows.append(item)
-    return {"provider": "claude", "windows": windows}
+    summary: dict = {"provider": "claude", "windows": windows}
+    if windows and (cleaned_email := _clean_email(email)):
+        summary["email"] = cleaned_email
+    return summary
 
 
 def claude_usage_summary() -> dict:
-    return claude_summary(_fetch_claude_report())
+    executable, env = _claude_executable()
+    auth_proc = _start_claude_auth_status(executable, env)
+    try:
+        report = _fetch_claude_report(executable=executable, env=env)
+        summary = claude_summary(report)
+        if summary["windows"] and auth_proc is not None:
+            if email := _read_claude_email(auth_proc):
+                summary["email"] = email
+        return summary
+    finally:
+        _reap_process(auth_proc)
 
 
 def claude_lines(report: str) -> list[str]:
@@ -369,7 +448,10 @@ def codex_summary(data: dict) -> dict:
             ):
                 item["reset_at"] = float(reset_at)
             windows.append(item)
-    return {"provider": "openai-codex", "windows": windows}
+    summary: dict = {"provider": "openai-codex", "windows": windows}
+    if email := _clean_email(data.get("email")):
+        summary["email"] = email
+    return summary
 
 
 def codex_usage_summary() -> dict:
@@ -550,11 +632,12 @@ _WINDOW_ORDER = {"5h": 0, "weekly": 1}
 def antigravity_summary(data: dict) -> dict:
     """Structured per-group quota summary from `agy -p /usage --output-format json`."""
     command = data.get("command")
-    raw_groups = (
-        command.get("data", {}).get("groups")
+    command_data = (
+        command.get("data")
         if isinstance(command, dict) and isinstance(command.get("data"), dict)
         else None
     )
+    raw_groups = command_data.get("groups") if command_data is not None else None
     groups: list[dict] = []
     if isinstance(raw_groups, list):
         for group in raw_groups:
@@ -591,7 +674,13 @@ def antigravity_summary(data: dict) -> dict:
             if windows:
                 groups.append({"name": group_name, "windows": windows})
     default_windows = groups[0]["windows"] if groups else []
-    return {"provider": "antigravity", "windows": default_windows, "groups": groups}
+    summary: dict = {"provider": "antigravity", "windows": default_windows, "groups": groups}
+    email = _clean_email(data.get("email")) or (
+        _clean_email(command_data.get("email")) if command_data is not None else None
+    )
+    if email:
+        summary["email"] = email
+    return summary
 
 
 def antigravity_usage_summary() -> dict:
