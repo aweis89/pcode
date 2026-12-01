@@ -34,6 +34,33 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
     let isActive: Bool
     let lastActivityAt: Date
     let sequence: Int
+    /// Sequence when this entry first appeared, keeping active cards in stable start order.
+    let createdSequence: Int
+    let turnID: String?
+    let turnIndex: Int?
+    let turnTitle: String?
+
+    init(
+        kind: Kind,
+        itemID: String,
+        isActive: Bool,
+        lastActivityAt: Date,
+        sequence: Int,
+        createdSequence: Int? = nil,
+        turnID: String? = nil,
+        turnIndex: Int? = nil,
+        turnTitle: String? = nil
+    ) {
+        self.kind = kind
+        self.itemID = itemID
+        self.isActive = isActive
+        self.lastActivityAt = lastActivityAt
+        self.sequence = sequence
+        self.createdSequence = createdSequence ?? sequence
+        self.turnID = turnID
+        self.turnIndex = turnIndex
+        self.turnTitle = turnTitle
+    }
 
     var id: String {
         switch kind {
@@ -45,39 +72,129 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
     static func id(agent: String) -> String { "agent:\(agent)" }
     static func id(command: String) -> String { "command:\(command)" }
 
-    /// The session's activity as one list: what is still running first, then newest first.
+    /// A turn's settled entries, in chronological execution order.
+    struct TurnGroup: Identifiable, Equatable, Sendable {
+        let turnIndex: Int?
+        let turnID: String?
+        let turnTitle: String?
+        let entries: [PCodeActivityEntry]
+
+        var id: String {
+            if let turnIndex { return "turn-\(turnIndex)" }
+            return "turn-ungrouped"
+        }
+    }
+
+    /// The session's activity as one list: active entries pinned in stable start order
+    /// (`createdSequence` ascending), followed by settled entries grouped newest turn first
+    /// (chronological within each turn).
     /// `agents` are the root agents; a nested one is shown inside its parent.
     static func merged(
         agents: [PCodeInspectorAgentItem],
         commands: [PCodeInspectorCommandItem],
-        filter: PCodeActivityFilter = .all
+        filter: PCodeActivityFilter = .all,
+        includeWorkerCommands: Bool = false
     ) -> [PCodeActivityEntry] {
         var entries: [PCodeActivityEntry] = []
         if filter != .commands {
             entries += agents.map {
                 PCodeActivityEntry(
-                    kind: .agent, itemID: $0.id, isActive: $0.isActive,
-                    lastActivityAt: $0.lastActivityAt, sequence: $0.sequence)
+                    kind: .agent,
+                    itemID: $0.id,
+                    isActive: $0.isActive,
+                    lastActivityAt: $0.lastActivityAt,
+                    sequence: $0.sequence,
+                    createdSequence: $0.createdSequence,
+                    turnID: $0.turnID,
+                    turnIndex: $0.turnIndex,
+                    turnTitle: $0.turnTitle)
             }
         }
         if filter != .agents {
-            entries += commands.map {
+            let visibleCommands: [PCodeInspectorCommandItem]
+            switch filter {
+            case .all:
+                visibleCommands = commands.filter { $0.parentCallID.isEmpty }
+            case .commands:
+                visibleCommands = includeWorkerCommands
+                    ? commands
+                    : commands.filter { $0.parentCallID.isEmpty }
+            case .agents:
+                visibleCommands = []
+            }
+            entries += visibleCommands.map {
                 PCodeActivityEntry(
-                    kind: .command, itemID: $0.id, isActive: $0.isRunning,
-                    lastActivityAt: $0.lastActivityAt, sequence: $0.sequence)
+                    kind: .command,
+                    itemID: $0.id,
+                    isActive: $0.isRunning,
+                    lastActivityAt: $0.lastActivityAt,
+                    sequence: $0.sequence,
+                    createdSequence: $0.createdSequence,
+                    turnID: $0.turnID,
+                    turnIndex: $0.turnIndex,
+                    turnTitle: $0.turnTitle)
             }
         }
         return entries.sorted { lhs, rhs in
             if lhs.isActive != rhs.isActive { return lhs.isActive }
+            if lhs.isActive && rhs.isActive {
+                if lhs.createdSequence != rhs.createdSequence {
+                    return lhs.createdSequence < rhs.createdSequence
+                }
+                return lhs.id < rhs.id
+            }
+            if lhs.turnIndex != rhs.turnIndex {
+                switch (lhs.turnIndex, rhs.turnIndex) {
+                case (let l?, let r?):
+                    return l > r
+                case (_?, nil):
+                    return true
+                case (nil, _?):
+                    return false
+                case (nil, nil):
+                    break
+                }
+            }
+            if lhs.turnIndex != nil {
+                if lhs.createdSequence != rhs.createdSequence {
+                    return lhs.createdSequence < rhs.createdSequence
+                }
+                return lhs.id < rhs.id
+            }
             if lhs.lastActivityAt != rhs.lastActivityAt { return lhs.lastActivityAt > rhs.lastActivityAt }
             if lhs.sequence != rhs.sequence { return lhs.sequence > rhs.sequence }
             return lhs.id < rhs.id
         }
     }
 
+    /// Groups already-sorted settled entries by turn (preserving newest-turn-first order).
+    static func turnGroups(from settledEntries: [PCodeActivityEntry]) -> [TurnGroup] {
+        var groups: [TurnGroup] = []
+        for entry in settledEntries {
+            if let last = groups.last, last.turnIndex == entry.turnIndex {
+                let updated = TurnGroup(
+                    turnIndex: last.turnIndex,
+                    turnID: last.turnID ?? entry.turnID,
+                    turnTitle: last.turnTitle ?? entry.turnTitle,
+                    entries: last.entries + [entry]
+                )
+                groups[groups.count - 1] = updated
+            } else {
+                groups.append(TurnGroup(
+                    turnIndex: entry.turnIndex,
+                    turnID: entry.turnID,
+                    turnTitle: entry.turnTitle,
+                    entries: [entry]
+                ))
+            }
+        }
+        return groups
+    }
+
     /// How many agents and commands are still going: the tab's running indicator.
     static func activeCount(agents: [PCodeInspectorAgentItem], commands: [PCodeInspectorCommandItem]) -> Int {
-        agents.reduce(0) { $0 + ($1.isActive ? 1 : 0) } + commands.reduce(0) { $0 + ($1.isRunning ? 1 : 0) }
+        agents.reduce(0) { $0 + ($1.isActive ? 1 : 0) }
+            + commands.reduce(0) { $0 + ($1.isRunning && $1.parentCallID.isEmpty ? 1 : 0) }
     }
 }
 
@@ -239,6 +356,7 @@ struct PCodeInspectorActivityView: View {
 
     // Agents (used by the extension in PCodeInspectorAgents.swift).
     @State var expandedAgentIDs: Set<String> = []
+    @State var expandedPromptAgentIDs: Set<String> = []
     @State var expandedToolListAgentIDs: Set<String> = []
     @State var expandedNestedCallKeys: Set<String> = []
     @State var draftMessages: [String: String] = [:]
@@ -249,11 +367,13 @@ struct PCodeInspectorActivityView: View {
     @State var workerFeedbackByAgentID: [String: (token: UUID, text: String, isError: Bool)] = [:]
     @State var inFlightWorkerAgentIDs: Set<String> = []
 
-    // Commands (used by the extension in PCodeInspectorCommands.swift). One command's
-    // output is open at a time, so its tail-following state is a single value.
-    @State var expandedCommandID: String?
-    @State var isFollowingTail: Bool = true
-    @State var scrollToBottomToken: Int = 0
+    // Commands (used by the extension in PCodeInspectorCommands.swift).
+    @State var expandedCommandIDs: Set<String> = []
+    @State var followingTailCommandIDs: Set<String> = []
+    @State var scrollToBottomTokens: [String: Int] = [:]
+    @State var includeWorkerCommands: Bool = false
+    @State var resolvedSpilledCommandOutputs: [String: String] = [:]
+    @State var failedSpilledCommandIDs: Set<String> = []
     @State var copiedCommandID: String?
     @State var copiedCommandLineID: String?
 
@@ -284,11 +404,18 @@ struct PCodeInspectorActivityView: View {
 
     private var entries: [PCodeActivityEntry] {
         PCodeActivityEntry.merged(
-            agents: agentsStore.rootAgents, commands: commandsStore.commands, filter: state.activityFilter)
+            agents: agentsStore.rootAgents,
+            commands: commandsStore.commands,
+            filter: state.activityFilter,
+            includeWorkerCommands: includeWorkerCommands)
     }
 
     private var activeCount: Int {
         PCodeActivityEntry.activeCount(agents: agentsStore.agents, commands: commandsStore.commands)
+    }
+
+    private var commandsBadgeCount: Int {
+        includeWorkerCommands ? commandsStore.commands.count : commandsStore.mainSessionCommands.count
     }
 
     var body: some View {
@@ -300,6 +427,10 @@ struct PCodeInspectorActivityView: View {
                 if let composer {
                     // Above the list whatever the filter: the filter is about agents and commands.
                     PCodeInspectorPlanSection(state: state, session: composer, tabHeight: geometry.size.height)
+                }
+                if state.activityFilter == .commands && commandsStore.workerCommandsCount > 0 {
+                    workerCommandsFilterBar
+                    Divider().opacity(0.4)
                 }
                 content
             }
@@ -313,7 +444,12 @@ struct PCodeInspectorActivityView: View {
         .onChange(of: state.focusedCommandID) { focusCommand($0) }
         .onChange(of: agentsStore.agents.map(\.id)) { reconcileAgents(for: $0) }
         .onChange(of: commandsStore.commands.map(\.id)) { ids in
-            if let expanded = expandedCommandID, !ids.contains(expanded) { expandedCommandID = nil }
+            let valid = Set(ids)
+            expandedCommandIDs = expandedCommandIDs.intersection(valid)
+            followingTailCommandIDs = followingTailCommandIDs.intersection(valid)
+            scrollToBottomTokens = scrollToBottomTokens.filter { valid.contains($0.key) }
+            resolvedSpilledCommandOutputs = resolvedSpilledCommandOutputs.filter { valid.contains($0.key) }
+            failedSpilledCommandIDs = failedSpilledCommandIDs.intersection(valid)
             if let focused = state.focusedCommandID,
                pendingFocusEntryID == PCodeActivityEntry.id(command: focused) {
                 focusCommand(focused)
@@ -323,17 +459,47 @@ struct PCodeInspectorActivityView: View {
 
     // MARK: - Toolbar
 
+    private var workerCommandsFilterBar: some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    includeWorkerCommands.toggle()
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: includeWorkerCommands ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(includeWorkerCommands ? Color.accentColor : Color.secondary)
+                    Text("Include Sub-agent Commands (\(commandsStore.workerCommandsCount))")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(includeWorkerCommands ? .primary : .secondary)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule()
+                        .fill(Color.primary.opacity(includeWorkerCommands ? (isDark ? 0.12 : 0.08) : (isDark ? 0.05 : 0.03)))
+                )
+            }
+            .buttonStyle(.plain)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+    }
+
     private var toolbar: some View {
-        HStack(spacing: 8) {
+        let visibleEntries = entries
+        return HStack(spacing: 8) {
             PCodeInspectorSegments(
                 segments: [
                     .init(value: PCodeActivityFilter.all, title: "All"),
                     .init(
                         value: PCodeActivityFilter.agents, title: "Agents",
-                        badge: agentsStore.agents.isEmpty ? nil : "\(agentsStore.rootAgents.count)"),
+                        badge: agentsStore.rootAgents.isEmpty ? nil : "\(agentsStore.rootAgents.count)"),
                     .init(
                         value: PCodeActivityFilter.commands, title: "Commands",
-                        badge: commandsStore.commands.isEmpty ? nil : "\(commandsStore.commands.count)"),
+                        badge: commandsBadgeCount == 0 ? nil : "\(commandsBadgeCount)"),
                 ],
                 selection: $state.activityFilter,
                 accessibilityLabel: "Activity filter")
@@ -353,18 +519,30 @@ struct PCodeInspectorActivityView: View {
                 .accessibilityElement(children: .combine)
             }
 
-            if !entries.isEmpty {
+            if !visibleEntries.isEmpty {
                 Menu {
-                    Button("Expand All Agents") {
+                    Button("Expand All") {
                         withAnimation(.easeOut(duration: 0.14)) {
-                            expandedAgentIDs = Set(agentsStore.agents.map(\.id))
+                            for entry in visibleEntries {
+                                switch entry.kind {
+                                case .agent:
+                                    expandedAgentIDs.insert(entry.itemID)
+                                case .command:
+                                    expandedCommandIDs.insert(entry.itemID)
+                                }
+                            }
                         }
                     }
-                    .disabled(agentsStore.agents.isEmpty)
                     Button("Collapse All") {
                         withAnimation(.easeOut(duration: 0.14)) {
-                            expandedAgentIDs.removeAll()
-                            expandedCommandID = nil
+                            for entry in visibleEntries {
+                                switch entry.kind {
+                                case .agent:
+                                    expandedAgentIDs.remove(entry.itemID)
+                                case .command:
+                                    expandedCommandIDs.remove(entry.itemID)
+                                }
+                            }
                         }
                     }
                 } label: {
@@ -394,12 +572,40 @@ struct PCodeInspectorActivityView: View {
         if entries.isEmpty {
             emptyState
         } else {
+            let activeEntries = entries.filter(\.isActive)
+            let settledEntries = entries.filter { !$0.isActive }
+            let turnGroups = PCodeActivityEntry.turnGroups(from: settledEntries)
+            let showTurnHeaders = turnGroups.filter { $0.turnIndex != nil }.count > 1
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(entries) { entry in
-                            row(for: entry)
-                                .id(entry.id)
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        if !activeEntries.isEmpty {
+                            if !settledEntries.isEmpty {
+                                Text("Active")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 2)
+                                    .padding(.top, 2)
+                            }
+                            ForEach(activeEntries) { entry in
+                                row(for: entry)
+                                    .id(entry.id)
+                            }
+                        }
+
+                        ForEach(turnGroups) { group in
+                            if showTurnHeaders, let turnIndex = group.turnIndex {
+                                turnGroupHeader(
+                                    turnIndex: turnIndex,
+                                    turnTitle: group.turnTitle,
+                                    turnID: group.turnID
+                                )
+                            }
+                            ForEach(group.entries) { entry in
+                                row(for: entry)
+                                    .id(entry.id)
+                            }
                         }
                     }
                     .padding(8)
@@ -418,6 +624,43 @@ struct PCodeInspectorActivityView: View {
                     scroll(proxy, to: selectedEntryID, animated: true)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func turnGroupHeader(turnIndex: Int, turnTitle: String?, turnID: String?) -> some View {
+        let label: String = {
+            if let turnTitle, !turnTitle.isEmpty {
+                return "Turn \(turnIndex) · \(turnTitle)"
+            }
+            return "Turn \(turnIndex)"
+        }()
+        if let turnID, !turnID.isEmpty {
+            Button {
+                actions.scrollToTurn(turnID)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(label)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 2)
+                .padding(.top, 6)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Scroll transcript to Turn \(turnIndex)")
+        } else {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .padding(.horizontal, 2)
+                .padding(.top, 6)
         }
     }
 
@@ -446,7 +689,10 @@ struct PCodeInspectorActivityView: View {
     }
 
     private func commandCard(_ item: PCodeInspectorCommandItem) -> some View {
-        let isExpanded = expandedCommandID == item.id
+        let isExpanded = expandedCommandIDs.contains(item.id)
+        let parentWorkerID: String? = item.parentCallID.isEmpty
+            ? nil
+            : agentsStore.agent(for: item.parentCallID)?.workerID
         return PCodeActivityCard(
             isSelected: selectedEntryID == PCodeActivityEntry.id(command: item.id),
             isNested: false,
@@ -462,6 +708,9 @@ struct PCodeInspectorActivityView: View {
                 isExpanded: isExpanded,
                 status: { commandStatusIcon(for: item.status) },
                 trailing: {
+                    if let parentWorkerID, !parentWorkerID.isEmpty {
+                        PCodeActivityChip(text: parentWorkerID)
+                    }
                     if item.isBackgroundJob {
                         PCodeActivityChip(text: "BG")
                     }
@@ -475,6 +724,7 @@ struct PCodeInspectorActivityView: View {
             // The title is cut to one line: hovering shows the whole command, and the menu copies it.
             .help(Self.fullCommand(item))
             .contextMenu {
+                Button("Show in Transcript") { actions.revealInTranscript(item.id) }
                 Button("Copy Command") { actions.copyToClipboard(Self.fullCommand(item)) }
             }
         } detail: {
@@ -494,12 +744,16 @@ struct PCodeInspectorActivityView: View {
     private func toggleCommand(_ item: PCodeInspectorCommandItem) {
         withAnimation(.easeOut(duration: 0.14)) {
             selectedEntryID = PCodeActivityEntry.id(command: item.id)
-            if expandedCommandID == item.id {
-                expandedCommandID = nil
+            if expandedCommandIDs.contains(item.id) {
+                expandedCommandIDs.remove(item.id)
             } else {
-                expandedCommandID = item.id
-                isFollowingTail = item.isRunning
-                if item.isRunning { scrollToBottomToken &+= 1 }
+                expandedCommandIDs.insert(item.id)
+                if item.isRunning {
+                    followingTailCommandIDs.insert(item.id)
+                    scrollToBottomTokens[item.id, default: 0] &+= 1
+                } else {
+                    followingTailCommandIDs.remove(item.id)
+                }
             }
         }
         if state.focusedCommandID != item.id {
@@ -560,11 +814,16 @@ struct PCodeInspectorActivityView: View {
             pendingFocusEntryID = PCodeActivityEntry.id(command: targetID)
             return
         }
+        if !command.parentCallID.isEmpty && state.activityFilter == .commands {
+            includeWorkerCommands = true
+        }
         pendingFocusEntryID = nil
         selectedEntryID = PCodeActivityEntry.id(command: targetID)
-        if expandedCommandID != targetID {
-            expandedCommandID = targetID
-            isFollowingTail = command.isRunning
+        if !expandedCommandIDs.contains(targetID) {
+            expandedCommandIDs.insert(targetID)
+            if command.isRunning {
+                followingTailCommandIDs.insert(targetID)
+            }
         }
     }
 
@@ -572,6 +831,7 @@ struct PCodeInspectorActivityView: View {
     private func reconcileAgents(for ids: [String]) {
         let validIDs = Set(ids)
         expandedAgentIDs = expandedAgentIDs.intersection(validIDs)
+        expandedPromptAgentIDs = expandedPromptAgentIDs.intersection(validIDs)
         draftMessages = draftMessages.filter { validIDs.contains($0.key) }
         reportLineLimits = reportLineLimits.filter { validIDs.contains($0.key) }
         workerFeedbackByAgentID = workerFeedbackByAgentID.filter { validIDs.contains($0.key) }

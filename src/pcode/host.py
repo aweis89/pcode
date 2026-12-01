@@ -52,6 +52,8 @@ from pcode.host_protocol import (
 from pcode.jobs import registry as job_registry
 from pcode.rpc import Peer, broadcast
 from pcode.runtime import (
+    ChildPlan,
+    ChildText,
     CommandOutput,
     EditPreview,
     PlanUpdated,
@@ -70,7 +72,7 @@ DELTA_EVENTS = (TextDelta, ThinkingDelta)
 IDLE_GRACE_SECONDS = 15.0
 # How often drawers watching the side questions hear of changes (`pcode.drawer`).
 OBSERVER_INTERVAL = 0.08
-SNAPSHOT_EVENTS = (CommandOutput, EditPreview)
+SNAPSHOT_EVENTS = (CommandOutput, EditPreview, ChildPlan)
 
 # Read-only transcript observer handshake version and the data-only view calls
 # forwarded to it (terminal-only calls like `redraw`, `flash`, pickers are excluded).
@@ -122,7 +124,6 @@ OBSERVER_SKIPPED_KINDS = frozenset(
         "PlanPreview",
         "ChildText",
         "ChildPlan",
-        "WorkerStatus",
         "CacheBust",
         "compaction_checkpoint",
         "request",
@@ -131,9 +132,11 @@ OBSERVER_SKIPPED_KINDS = frozenset(
 )
 # Fields an observer never reads; a tool's arguments can be most of a journal.
 # File-edit tools keep `arguments` so observers can synthesize diffs when a
-# backend records ToolStarted/ToolSummary without emitting EditCompleted.
+# backend records ToolStarted/ToolSummary without emitting EditCompleted, and
+# `delegate_task` keeps `arguments` so observers recover model/isolation/prompt.
 OBSERVER_DROPPED_FIELDS = {"ToolStarted": ("arguments",)}
 OBSERVER_EDIT_ARGUMENT_TOOLS = frozenset({"edit_file", "write_file", "edit", "write"})
+OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {"delegate_task"}
 # Where a journal line names its kind: right after its version and time.
 _JOURNAL_KIND = re.compile(rb'"kind": "([^"]+)"')
 
@@ -175,7 +178,7 @@ def observer_history(journal, limit: int | None = None) -> list[dict]:
         keep_arguments = (
             kind == "ToolStarted"
             and isinstance(obj.get("name"), str)
-            and obj["name"].lower() in OBSERVER_EDIT_ARGUMENT_TOOLS
+            and obj["name"].lower() in OBSERVER_KEPT_ARGUMENT_TOOLS
         )
         for name in OBSERVER_DROPPED_FIELDS.get(kind, ()):
             if name == "arguments" and keep_arguments:
@@ -1317,6 +1320,21 @@ class SessionHost:
             event, before = args[0], previous[1][0]
             if type(event) is type(before) and isinstance(event, DELTA_EVENTS):
                 merged = type(event)(before.text + event.text)
+                self.buffer[-1] = ("turn_event", (merged,), previous[2])
+                return
+            if (
+                type(event) is ChildText
+                and type(before) is ChildText
+                and not event.start
+                and event.call_id == before.call_id
+                and event.thinking == before.thinking
+            ):
+                merged = ChildText(
+                    call_id=before.call_id,
+                    text=before.text + event.text,
+                    thinking=before.thinking,
+                    start=before.start,
+                )
                 self.buffer[-1] = ("turn_event", (merged,), previous[2])
                 return
             if (

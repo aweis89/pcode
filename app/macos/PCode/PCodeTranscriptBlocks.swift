@@ -2113,16 +2113,22 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     let textView = PCodeTextKit2BlockView()
     private let iconView = NSImageView()
     private let elapsedLabel = NSTextField(labelWithString: "")
+    private let inspectButton = NSButton()
     private let chevronContainer = NSView()
     private let chevronView = NSImageView()
     private let tapButton = PCodeContextMenuForwardingButton()
+    private let pulseLayer = CALayer()
     private var onToggle: (() -> Void)?
+    private var onInspect: (() -> Void)?
+    private var inspectAlwaysVisible = false
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsRunning = false
     private var lastIsExpanded = false
     private var lastHasFailures = false
     private var lastHovered = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
+    private var lastConfiguredGroupID: String?
+    private var lastAbsorbPulse: UInt64 = 0
     private var hasConfigured = false
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
@@ -2160,6 +2166,18 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         tapButton.target = self
         tapButton.action = #selector(togglePressed)
         addSubview(tapButton)
+
+        inspectButton.isBordered = false
+        inspectButton.title = ""
+        inspectButton.imagePosition = .imageOnly
+        inspectButton.target = self
+        inspectButton.action = #selector(inspectPressed)
+        inspectButton.isHidden = true
+        addSubview(inspectButton)
+
+        pulseLayer.opacity = 0
+        pulseLayer.zPosition = 10
+        layer?.addSublayer(pulseLayer)
     }
 
     @available(*, unavailable)
@@ -2174,25 +2192,46 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
+        inspectButton.isHidden = (onInspect == nil) || !(inspectAlwaysVisible || hovered)
         applyLayerColors(animated: true)
     }
 
     func resetForTranscriptReuse() {
         lastHovered = false
         lastStackPosition = .standalone
+        lastConfiguredGroupID = nil
+        lastAbsorbPulse = 0
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         primaryTextView?.inkSweepFrontier = nil
         layer?.removeAllAnimations()
+        pulseLayer.removeAllAnimations()
+        pulseLayer.opacity = 0
         chevronContainer.layer?.removeAllAnimations()
         chevronContainer.layer?.transform = CATransform3DIdentity
         elapsedLabel.isHidden = true
         elapsedLabel.stringValue = ""
+        inspectButton.isHidden = true
         onToggle = nil
+        onInspect = nil
+        inspectAlwaysVisible = false
         lastIsRunning = false
         lastIsExpanded = false
         lastHasFailures = false
         hasConfigured = false
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard onInspect != nil else { return super.menu(for: event) }
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "Show in Activity", action: #selector(inspectPressed), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func inspectPressed() {
+        onInspect?()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -2221,67 +2260,78 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             .paragraphStyle: style,
         ]
 
-        if payload.failedCount == 0 {
-            let head = payload.totalCount == 1 ? "1 tool" : "\(payload.totalCount) tools"
+        let categories = payload.categoryCounts
+        if categories.count == 1 && payload.failedCount == 0 && payload.runningCount == 0 {
+            let cat = categories[0]
             out.append(NSAttributedString(
-                string: head,
+                string: "\(cat.count) \(cat.label)",
                 attributes: [
                     .font: headFont,
                     .foregroundColor: theme.foreground.withAlphaComponent(0.74),
                     .paragraphStyle: style,
                 ]))
         } else {
-            if payload.succeededCount > 0 {
+            if payload.failedCount == 0 {
+                let head = payload.totalCount == 1 ? "1 tool" : "\(payload.totalCount) tools"
                 out.append(NSAttributedString(
-                    string: "\(payload.succeededCount) ok",
+                    string: head,
                     attributes: [
                         .font: headFont,
-                        .foregroundColor: theme.foreground.withAlphaComponent(0.84),
+                        .foregroundColor: theme.foreground.withAlphaComponent(0.74),
                         .paragraphStyle: style,
                     ]))
-                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-            }
-            out.append(NSAttributedString(
-                string: "\(payload.failedCount) failed",
-                attributes: [
-                    .font: headFont,
-                    .foregroundColor: NSColor.systemRed,
-                    .paragraphStyle: style,
-                ]))
-        }
-        if payload.runningCount > 0 {
-            out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-            out.append(NSAttributedString(
-                string: "\(payload.runningCount) running",
-                attributes: [
-                    .font: headFont,
-                    .foregroundColor: theme.accent,
-                    .paragraphStyle: style,
-                ]))
-        }
-
-        let categories = payload.categoryCounts
-        if !categories.isEmpty {
-            out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-            for (idx, cat) in categories.enumerated() {
-                if idx > 0 {
+            } else {
+                if payload.succeededCount > 0 {
+                    out.append(NSAttributedString(
+                        string: "\(payload.succeededCount) ok",
+                        attributes: [
+                            .font: headFont,
+                            .foregroundColor: theme.foreground.withAlphaComponent(0.84),
+                            .paragraphStyle: style,
+                        ]))
                     out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
                 }
                 out.append(NSAttributedString(
-                    string: "\(cat.count) \(cat.label)",
+                    string: "\(payload.failedCount) failed",
                     attributes: [
-                        .font: bodyFont,
-                        .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
+                        .font: headFont,
+                        .foregroundColor: NSColor.systemRed,
                         .paragraphStyle: style,
                     ]))
-                if cat.failedCount > 0 {
+            }
+            if payload.runningCount > 0 {
+                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                out.append(NSAttributedString(
+                    string: "\(payload.runningCount) running",
+                    attributes: [
+                        .font: headFont,
+                        .foregroundColor: theme.accent,
+                        .paragraphStyle: style,
+                    ]))
+            }
+
+            if !categories.isEmpty {
+                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                for (idx, cat) in categories.enumerated() {
+                    if idx > 0 {
+                        out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+                    }
                     out.append(NSAttributedString(
-                        string: " (\(cat.failedCount) failed)",
+                        string: "\(cat.count) \(cat.label)",
                         attributes: [
                             .font: bodyFont,
-                            .foregroundColor: NSColor.systemRed.withAlphaComponent(0.9),
+                            .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
                             .paragraphStyle: style,
                         ]))
+                    if cat.failedCount > 0 {
+                        out.append(NSAttributedString(
+                            string: " (\(cat.failedCount) failed)",
+                            attributes: [
+                                .font: bodyFont,
+                                .foregroundColor: NSColor.systemRed.withAlphaComponent(0.9),
+                                .paragraphStyle: style,
+                            ]))
+                    }
                 }
             }
         }
@@ -2363,23 +2413,36 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
     func configure(
         payload: PCodeToolGroupPayload,
+        groupID: String = "",
         attributedText: NSAttributedString,
         width: CGFloat,
         lineHeight: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
         stackPosition: PCodeToolStackPosition = .standalone,
-        onToggle: @escaping () -> Void
+        onToggle: @escaping () -> Void,
+        onInspect: (() -> Void)? = nil,
+        inspectTooltip: String? = nil,
+        inspectAlwaysVisible: Bool = false
     ) -> CGFloat {
         let wasConfigured = hasConfigured
         let expansionChanged = wasConfigured && (lastIsExpanded != payload.isExpanded)
+        let groupIdentity = groupID.isEmpty ? (payload.entries.first?.id ?? "") : groupID
+        let shouldPulseAbsorb = wasConfigured
+            && lastConfiguredGroupID == groupIdentity
+            && payload.absorbPulse > lastAbsorbPulse
+            && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 
         self.onToggle = onToggle
+        self.onInspect = onInspect
+        self.inspectAlwaysVisible = inspectAlwaysVisible
         self.lastTheme = theme
         self.lastIsRunning = payload.runningCount > 0
         self.lastIsExpanded = payload.isExpanded
         self.lastHasFailures = payload.failedCount > 0
         self.lastStackPosition = stackPosition
+        self.lastConfiguredGroupID = groupIdentity
+        self.lastAbsorbPulse = payload.absorbPulse
         self.hasConfigured = true
 
         let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
@@ -2399,8 +2462,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         let elapsedText = payload.formattedTotalElapsed
         let elapsedWidth: CGFloat = elapsedText != nil ? 48 : 0
+        let inspectWidth: CGFloat = onInspect != nil ? 20 : 0
         let chevronWidth: CGFloat = 24
-        let rightControlsWidth = chevronWidth + (elapsedWidth > 0 ? elapsedWidth + 4 : 0)
+        let rightControlsWidth = chevronWidth
+            + (inspectWidth > 0 ? inspectWidth + 2 : 0)
+            + (elapsedWidth > 0 ? elapsedWidth + 4 : 0)
 
         let leftPad: CGFloat = 26
         let topPad: CGFloat = 5
@@ -2428,13 +2494,32 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         iconView.frame = CGRect(x: 9, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
 
+        var cursorX = width - chevronWidth
+        if onInspect != nil {
+            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+            inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Show in Activity")?
+                .withSymbolConfiguration(symCfg)
+            inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
+            inspectButton.contentTintColor = theme.secondaryForeground
+            cursorX -= inspectWidth
+            inspectButton.frame = CGRect(
+                x: max(leftPad, cursorX),
+                y: floor((headerHeight - 20) * 0.5),
+                width: inspectWidth,
+                height: 20)
+            inspectButton.isHidden = !(inspectAlwaysVisible || lastHovered)
+            cursorX -= 2
+        } else {
+            inspectButton.isHidden = true
+        }
+
         if let elapsedText {
             elapsedLabel.stringValue = elapsedText
             elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
             elapsedLabel.textColor = theme.secondaryForeground.withAlphaComponent(0.58)
             elapsedLabel.isHidden = false
             elapsedLabel.frame = CGRect(
-                x: max(leftPad, width - chevronWidth - elapsedWidth - 4),
+                x: max(leftPad, cursorX - elapsedWidth - 4),
                 y: floor((headerHeight - 15) * 0.5),
                 width: elapsedWidth,
                 height: 15)
@@ -2450,6 +2535,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         CATransaction.setDisableActions(true)
         chevronContainer.frame = CGRect(origin: chevOrigin, size: CGSize(width: chevSize, height: chevSize))
         chevronView.frame = chevronContainer.bounds
+        pulseLayer.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
         CATransaction.commit()
         updateChevronRotation(isExpanded: payload.isExpanded, animated: expansionChanged)
 
@@ -2457,7 +2543,22 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         tapButton.toolTip = payload.isExpanded ? "Collapse tool group" : "Expand \(payload.totalCount) tool calls"
 
         applyLayerColors(animated: false)
+        if shouldPulseAbsorb {
+            runAbsorbPulse(theme: theme)
+        }
         return totalHeight
+    }
+
+    private func runAbsorbPulse(theme: PCodeTranscriptTheme) {
+        pulseLayer.removeAllAnimations()
+        pulseLayer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.14 : 0.10).cgColor
+        pulseLayer.opacity = 0
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.0
+        anim.duration = 0.22
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        pulseLayer.add(anim, forKey: "pcode.group.absorbPulse")
     }
 
     private func updateChevronRotation(isExpanded: Bool, animated: Bool) {

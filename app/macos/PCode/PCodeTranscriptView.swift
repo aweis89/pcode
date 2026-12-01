@@ -1444,6 +1444,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
+    /// Synchronously folds any held-open tool cards that aren't currently expanded or selected,
+    /// so prose streaming below never jumps upward seconds later when `minimumLiveCardSeconds` expires.
+    func flushHeldOpenToolFolds() {
+        guard !heldOpenTokens.isEmpty, groupTools else { return }
+        var flushedIDs: [String] = []
+        for rawItemID in Array(heldOpenTokens.keys) {
+            if let rawIdx = rawItemIndexByID[rawItemID],
+               rawItems.indices.contains(rawIdx),
+               isInUse(rawItem: rawItems[rawIdx])
+            {
+                continue
+            }
+            heldOpenTokens.removeValue(forKey: rawItemID)
+            flushedIDs.append(rawItemID)
+        }
+        guard !flushedIDs.isEmpty else { return }
+        let firstID = flushedIDs.first
+        let snapshot = firstID.flatMap { captureFoldSnapshot(for: $0) }
+        syncProjectedItems(
+            revealNewIDs: [],
+            foldSnapshot: snapshot,
+            pulseForRawItemID: firstID,
+            animateShift: true)
+    }
+
     private func isInUse(rawItem: PCodeTranscriptItem) -> Bool {
         switch rawItem.payload {
         case .tool(_, true), .diff(_, true):
@@ -2096,6 +2121,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
     private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
         guard var stream = activeStream, !blocks.isEmpty else { return }
+        flushHeldOpenToolFolds()
         var activeCodeGroupID: String?
         var appended: [PCodeTranscriptItem] = []
         appended.reserveCapacity(blocks.count)
@@ -2210,6 +2236,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
     /// Finalize the current streaming turn with its terminal status.
     func finishStreamingTurn(status: PCodePeekTurn.Status, reveal: Bool = true) {
+        flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)
         let answer = lastTurnAnswer
         lastTurnAnswer = nil
@@ -2486,6 +2513,77 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         return true
     }
 
+    /// Reveals a tool call row (auto-expanding its collapsed tool group if needed), scrolls it into
+    /// the unobstructed viewport, and pulses a brief accent highlight on the mounted row view.
+    @discardableResult
+    func revealItem(callID: String) -> Bool {
+        guard !callID.isEmpty else { return false }
+        let prefixed = callID.hasPrefix("call-") ? callID : "call-\(callID)"
+        let targetID: String
+        if rawItemIndexByID[prefixed] != nil || itemIndexByID[prefixed] != nil {
+            targetID = prefixed
+        } else if rawItemIndexByID[callID] != nil || itemIndexByID[callID] != nil {
+            targetID = callID
+        } else {
+            return false
+        }
+
+        if rawItemIndexByID[targetID] != nil,
+           let groupID = groupIDByRawItemID[targetID],
+           !expandedGroupIDs.contains(groupID)
+        {
+            expandedGroupIDs.insert(groupID)
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+        }
+
+        guard let index = itemIndexByID[targetID] else { return false }
+        cancelResumingDwellTimer()
+        resetSmoothGlide()
+        unpinFromBottom()
+        newDividerScrollPending = false
+        newDividerWantsScroll = false
+
+        scrollItemToVisible(at: index)
+        mountViews(in: visibleRect)
+        flashHighlightedRow(id: targetID)
+        refreshJumpToBottomVisibility()
+        return true
+    }
+
+    private func flashHighlightedRow(id: String) {
+        guard let rowView = mountedViews[id] else { return }
+        rowView.wantsLayer = true
+        guard let hostLayer = rowView.layer else { return }
+
+        let overlay = CALayer()
+        overlay.frame = rowView.bounds
+        overlay.cornerRadius = hostLayer.cornerRadius > 0 ? hostLayer.cornerRadius : 6
+        overlay.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.24 : 0.16).cgColor
+        overlay.zPosition = 50
+        overlay.opacity = 0
+        hostLayer.addSublayer(overlay)
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            overlay.opacity = 1
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.65) {
+                overlay.removeFromSuperlayer()
+            }
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setCompletionBlock {
+            overlay.removeFromSuperlayer()
+        }
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.0
+        anim.duration = 0.65
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        overlay.add(anim, forKey: "pcode.row.revealFlash")
+        CATransaction.commit()
+    }
+
     /// Compute which tagged turn currently owns the visible viewport.
     func currentVisibleTurnID() -> String? {
         guard let scrollView = enclosingScrollView, !taggedTurnIndices.isEmpty else { return nil }
@@ -2540,7 +2638,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             unpinFromBottom()
             return
         }
-        let dist = enclosingScrollView.map { distanceFromBottom(in: $0) } ?? 0
+        let dist = enclosingScrollView.map { contentDistanceFromBottom(in: $0) } ?? 0
         if !hasUnreadStreamingContent {
             // Nothing new arrived while away; any gap from bottom is purely a viewport resize
             // or rewrap (e.g. opening ⌘J shell or a split), so snap cleanly back without dwelling.
@@ -2641,7 +2739,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         guard stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell,
               let scrollView = enclosingScrollView
         else { return }
-        if distanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold {
+        if contentDistanceFromBottom(in: scrollView) > stickyBottom.bottomThreshold {
             setHasUnreadStreamingContent(true)
         }
     }
@@ -3199,8 +3297,52 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         case (let view as PCodeToolGroupCardView, .toolGroup(let payload)):
             let attr = cachedToolGroupAttributedString(for: item.id, payload: payload)
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
+            var groupInspectAction: (() -> Void)? = nil
+            var groupInspectTooltip: String? = nil
+            var groupInspectAlwaysVisible = false
+            if payload.windowRows != nil, let onInspectAgent {
+                var parentCallID: String?
+                var scan = index - 1
+                while scan >= 0 {
+                    let candidate = items[scan]
+                    if candidate.depth == 0 {
+                        if case .tool(let parentCall, _) = candidate.payload, parentCall.isDelegate {
+                            parentCallID = candidate.id.hasPrefix("call-")
+                                ? String(candidate.id.dropFirst(5))
+                                : candidate.id
+                        }
+                        break
+                    }
+                    scan -= 1
+                }
+                if let parentCallID, !parentCallID.isEmpty {
+                    groupInspectAction = { onInspectAgent(parentCallID) }
+                    groupInspectTooltip = "Open agent in Activity"
+                    groupInspectAlwaysVisible = true
+                }
+            } else if let onInspectCommand {
+                let targetEntry = payload.entries.last(where: { entry in
+                    if case .tool(let call) = entry.content {
+                        return call.isShellLike && !call.isDelegate && (call.failed || call.exitedNonZero)
+                    }
+                    return false
+                }) ?? payload.entries.last(where: { entry in
+                    if case .tool(let call) = entry.content {
+                        return call.isShellLike && !call.isDelegate
+                    }
+                    return false
+                })
+                if let targetEntry, case .tool(let call) = targetEntry.content {
+                    let rawCallID = targetEntry.id.hasPrefix("call-")
+                        ? String(targetEntry.id.dropFirst(5))
+                        : targetEntry.id
+                    groupInspectAction = { onInspectCommand(rawCallID, call.command) }
+                    groupInspectTooltip = "Show in Activity"
+                }
+            }
             return view.configure(
                 payload: payload,
+                groupID: item.id,
                 attributedText: attr,
                 width: width,
                 lineHeight: PCodeToolGroupCardView.lineHeight(typography),
@@ -3209,7 +3351,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 stackPosition: stackPosition,
                 onToggle: { [weak self] in
                     self?.toggleToolGroupExpansion(id: item.id)
-                })
+                },
+                onInspect: groupInspectAction,
+                inspectTooltip: groupInspectTooltip,
+                inspectAlwaysVisible: groupInspectAlwaysVisible)
 
         case (let view as PCodeDiffCardView, .diff(let payload, let isExpanded)):
             let attr = isExpanded
@@ -3538,6 +3683,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         PCodeStickyBottomState.distanceFromBottom(
             clipOriginY: scrollView.contentView.bounds.origin.y,
             documentHeight: frame.size.height,
+            clipHeight: scrollView.contentView.bounds.height,
+            topInset: scrollView.contentInsets.top,
+            bottomInset: scrollView.contentInsets.bottom)
+    }
+
+    /// Distance from the real content bottom (`layoutEngine.totalHeight`), excluding temporary
+    /// `bottomSlack` padding left behind by a post-fold shrink so empty slack never triggers
+    /// unread / "Jump to bottom" state.
+    func contentDistanceFromBottom(in scrollView: NSScrollView) -> CGFloat {
+        let contentHeight = max(layoutEngine.totalHeight, unobstructedViewportHeight(in: scrollView))
+        return PCodeStickyBottomState.distanceFromBottom(
+            clipOriginY: scrollView.contentView.bounds.origin.y,
+            documentHeight: contentHeight,
             clipHeight: scrollView.contentView.bounds.height,
             topInset: scrollView.contentInsets.top,
             bottomInset: scrollView.contentInsets.bottom)

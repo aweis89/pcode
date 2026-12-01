@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 import SwiftUI
 
@@ -11,6 +12,16 @@ import SwiftUI
 final class PCodeInspectorCommandsStore: ObservableObject {
     @Published private(set) var commands: [PCodeInspectorCommandItem] = []
 
+    /// Main-session commands (excluding commands executed inside delegated sub-agents).
+    var mainSessionCommands: [PCodeInspectorCommandItem] {
+        commands.filter { $0.parentCallID.isEmpty }
+    }
+
+    /// Number of commands belonging to delegated sub-agents.
+    var workerCommandsCount: Int {
+        commands.reduce(0) { $0 + ($1.parentCallID.isEmpty ? 0 : 1) }
+    }
+
     /// Number of currently running commands/jobs, used for the Inspector tab badge.
     var runningCount: Int {
         commands.reduce(0) { $0 + ($1.isRunning ? 1 : 0) }
@@ -18,6 +29,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
     private struct CommandRecord {
         let id: String
+        var parentCallID: String
         var command: String
         var detail: String
         var output: String
@@ -28,12 +40,17 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         var elapsedSeconds: Double?
         var lastActivityAt: Date
         var sequence: Int
+        var createdSequence: Int
         /// The registry job (`j3`) this call left running, so its later output and exit land here.
         var jobID: String? = nil
+        var turnID: String? = nil
+        var turnIndex: Int? = nil
+        var turnTitle: String? = nil
 
         func makeItem() -> PCodeInspectorCommandItem {
             PCodeInspectorCommandItem(
                 id: id,
+                parentCallID: parentCallID,
                 command: command,
                 detail: detail,
                 output: output,
@@ -44,7 +61,11 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 elapsedSeconds: elapsedSeconds,
                 lastActivityAt: lastActivityAt,
                 sequence: sequence,
-                jobID: jobID
+                createdSequence: createdSequence,
+                jobID: jobID,
+                turnID: turnID,
+                turnIndex: turnIndex,
+                turnTitle: turnTitle
             )
         }
     }
@@ -53,6 +74,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     private var activeShellModeCallID: String?
     private var syntheticCounter: Int = 0
     private var sequence: Int = 0
+    private var currentTurnIndex: Int = 0
+    private var currentTurnID: String?
+    private var currentTurnTitle: String?
 
     /// Orders this store's records among the session's other activity (the pane hands its
     /// agents and commands stores one sequencer between them).
@@ -81,12 +105,29 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
     private func applyInternal(_ event: PCodeHostEvent, now: Date, replayingHistory: Bool) {
         switch event {
+        case .turnStarted(let prompt, let isSide, let runID):
+            guard !isSide else { return }
+            currentTurnIndex += 1
+            currentTurnID = runID.isEmpty ? nil : runID
+            currentTurnTitle = PCodeInspectorAgentsStore.firstLineSnippet(prompt)
+
+        case .user(let text):
+            if currentTurnIndex == 0 {
+                currentTurnIndex = 1
+            }
+            if currentTurnTitle == nil || currentTurnTitle?.isEmpty == true {
+                currentTurnTitle = PCodeInspectorAgentsStore.firstLineSnippet(text)
+            }
+
         case .toolStarted(
             let callID,
-            _,
+            let parentCallID,
             let name,
             let detail,
             let command,
+            _,
+            _,
+            _,
             _,
             _
         ):
@@ -101,6 +142,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             sequence = sequencer.next()
             let existing = recordsByID[callID]
+            let resolvedParentCallID = !parentCallID.isEmpty ? parentCallID : (existing?.parentCallID ?? "")
             let resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : detail)
             let resolvedDetail = !detail.isEmpty ? detail : (existing?.detail ?? "")
             let isBackground = (existing?.isBackgroundJob ?? false)
@@ -108,6 +150,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             recordsByID[callID] = CommandRecord(
                 id: callID,
+                parentCallID: resolvedParentCallID,
                 command: resolvedCommand,
                 detail: resolvedDetail,
                 output: existing?.output ?? "",
@@ -117,7 +160,12 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 startedAt: existing?.startedAt ?? (replayingHistory ? nil : now),
                 elapsedSeconds: nil,
                 lastActivityAt: now,
-                sequence: sequence
+                sequence: sequence,
+                createdSequence: existing?.createdSequence ?? sequence,
+                jobID: existing?.jobID,
+                turnID: existing?.turnID ?? currentTurnID,
+                turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
+                turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
 
             if !replayingHistory {
@@ -146,6 +194,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             recordsByID[callID] = CommandRecord(
                 id: callID,
+                parentCallID: existing?.parentCallID ?? "",
                 command: resolvedCommand,
                 detail: resolvedDetail,
                 output: output,
@@ -156,7 +205,11 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 elapsedSeconds: existing?.elapsedSeconds,
                 lastActivityAt: now,
                 sequence: sequence,
-                jobID: existing?.jobID
+                createdSequence: existing?.createdSequence ?? sequence,
+                jobID: existing?.jobID,
+                turnID: existing?.turnID ?? currentTurnID,
+                turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
+                turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
 
             if !replayingHistory {
@@ -165,7 +218,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
         case .toolSummary(
             let callID,
-            _,
+            let parentCallID,
             let name,
             let detail,
             let command,
@@ -201,6 +254,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             sequence = sequencer.next()
             let existing = recordsByID[key]
+            let resolvedParentCallID = !parentCallID.isEmpty ? parentCallID : (existing?.parentCallID ?? "")
             let resolvedCommand: String
             if !command.isEmpty {
                 resolvedCommand = command
@@ -230,7 +284,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 resolvedOutput = ""
             }
 
-            let resolvedExitCode = exitCode ?? existing?.exitCode
+            let resolvedExitCode = exitCode
+                ?? existing?.exitCode
+                ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
             // A call that handed back a still-running job (`background=true`, or a wait that
             // ended first) stays running until the job's own `JobFinished` settles it.
             // Only the call that launched the command: a `wait_for_job` that timed out reports
@@ -253,6 +309,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             recordsByID[key] = CommandRecord(
                 id: key,
+                parentCallID: resolvedParentCallID,
                 command: resolvedCommand,
                 detail: resolvedDetail,
                 output: resolvedOutput,
@@ -266,7 +323,11 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 elapsedSeconds: resolvedElapsed,
                 lastActivityAt: now,
                 sequence: sequence,
-                jobID: leftRunningJobID ?? existing?.jobID
+                createdSequence: existing?.createdSequence ?? sequence,
+                jobID: leftRunningJobID ?? existing?.jobID,
+                turnID: existing?.turnID ?? currentTurnID,
+                turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
+                turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
 
             if !replayingHistory {
@@ -291,6 +352,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             recordsByID[key] = CommandRecord(
                 id: key,
+                parentCallID: existing?.parentCallID ?? "",
                 command: resolvedCommand,
                 detail: resolvedCommand.isEmpty ? (existing?.detail ?? "") : resolvedCommand,
                 output: resolvedOutput,
@@ -300,7 +362,12 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 startedAt: existing?.startedAt,
                 elapsedSeconds: resolvedElapsed,
                 lastActivityAt: now,
-                sequence: sequence
+                sequence: sequence,
+                createdSequence: existing?.createdSequence ?? sequence,
+                jobID: existing?.jobID,
+                turnID: existing?.turnID ?? currentTurnID,
+                turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
+                turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
 
             if !replayingHistory {
@@ -368,6 +435,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         activeShellModeCallID = nil
         syntheticCounter = 0
         sequence = 0
+        currentTurnIndex = 0
+        currentTurnID = nil
+        currentTurnTitle = nil
     }
 
     private func settleRunningCommands(
@@ -648,48 +718,92 @@ extension PCodeInspectorActivityView {
         let isCopied = copiedCommandID == item.id
         let fullCommand = Self.fullCommand(item)
         let isCommandCopied = copiedCommandLineID == item.id
+        let showExpandedCommand = fullCommand.contains("\n")
+            || fullCommand.count > 64
+            || fullCommand != item.displayTitle
+        let showStatusPill = item.status != .succeeded || item.isBackgroundJob || item.jobID != nil
+        let isFollowingTail = followingTailCommandIDs.contains(item.id)
+        let followBinding = Binding<Bool>(
+            get: { followingTailCommandIDs.contains(item.id) },
+            set: { following in
+                if following {
+                    followingTailCommandIDs.insert(item.id)
+                } else {
+                    followingTailCommandIDs.remove(item.id)
+                }
+            }
+        )
+        let scrollToken = scrollToBottomTokens[item.id] ?? 0
+
+        let rawOutput = resolvedSpilledCommandOutputs[item.id] ?? item.output
+        let pcodeSpill = resolvedSpilledCommandOutputs[item.id] == nil
+            ? PCodeAgentReportResolver.parseSpill(item.output)
+            : nil
+        let antigravitySpillPath = resolvedSpilledCommandOutputs[item.id] == nil
+            ? Self.parseAntigravitySpillPath(item.output)
+            : nil
+        let spillFailed = failedSpilledCommandIDs.contains(item.id)
 
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                // The row above already shows the command cut to one line; here it is whole.
-                HStack(alignment: .top, spacing: 6) {
-                    Text(fullCommand)
-                        .font(Font(resolvedCodeFont as CTFont))
-                        .foregroundStyle(.primary)
-                        .lineLimit(Self.commandLineLimit)
-                        .truncationMode(.tail)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button {
-                        actions.copyToClipboard(fullCommand)
-                        copiedCommandLineID = item.id
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                            if copiedCommandLineID == item.id {
-                                copiedCommandLineID = nil
+                if showExpandedCommand {
+                    // The row above cuts long/multiline commands to one line; here it is whole.
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(fullCommand)
+                            .font(Font(resolvedCodeFont as CTFont))
+                            .foregroundStyle(.primary)
+                            .lineLimit(Self.commandLineLimit)
+                            .truncationMode(.tail)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button {
+                            actions.copyToClipboard(fullCommand)
+                            copiedCommandLineID = item.id
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                if copiedCommandLineID == item.id {
+                                    copiedCommandLineID = nil
+                                }
                             }
+                        } label: {
+                            Image(systemName: isCommandCopied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(isCommandCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                                .frame(width: 16, height: 16)
+                                .contentShape(Rectangle())
                         }
-                    } label: {
-                        Image(systemName: isCommandCopied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(isCommandCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
-                            .frame(width: 16, height: 16)
-                            .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .help("Copy command")
+                        .accessibilityLabel("Copy command")
                     }
-                    .buttonStyle(.plain)
-                    .help("Copy command")
-                    .accessibilityLabel("Copy command")
                 }
 
-                HStack(spacing: 6) {
-                    statusPill(for: item)
+                HStack(spacing: 5) {
+                    if showStatusPill {
+                        statusPill(for: item)
+                    }
+
+                    if let jobID = item.jobID, !jobID.isEmpty {
+                        PCodeActivityChip(text: jobID)
+                    }
 
                     Spacer(minLength: 4)
 
+                    Button {
+                        state.wrapCommandOutput.toggle()
+                    } label: {
+                        Label("Wrap", systemImage: "text.word.spacing")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(state.wrapCommandOutput ? .accentColor : nil)
+                    .controlSize(.mini)
+                    .help(state.wrapCommandOutput ? "Disable line wrapping" : "Wrap long output lines")
+
                     if item.isRunning && !isFollowingTail {
                         Button {
-                            isFollowingTail = true
-                            scrollToBottomToken &+= 1
+                            followingTailCommandIDs.insert(item.id)
+                            scrollToBottomTokens[item.id, default: 0] &+= 1
                         } label: {
                             Label("Tail", systemImage: "arrow.down.to.line")
                                 .font(.system(size: 10.5, weight: .medium))
@@ -712,8 +826,26 @@ extension PCodeInspectorActivityView {
                         .help("Stop running background job")
                     }
 
+                    if !showExpandedCommand {
+                        Button {
+                            actions.copyToClipboard(fullCommand)
+                            copiedCommandLineID = item.id
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                if copiedCommandLineID == item.id {
+                                    copiedCommandLineID = nil
+                                }
+                            }
+                        } label: {
+                            Label(isCommandCopied ? "Copied" : "Copy Cmd", systemImage: isCommandCopied ? "checkmark" : "terminal")
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Copy command")
+                    }
+
                     Button {
-                        actions.copyToClipboard(item.output)
+                        actions.copyToClipboard(rawOutput)
                         copiedCommandID = item.id
                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                             if copiedCommandID == item.id {
@@ -721,12 +853,12 @@ extension PCodeInspectorActivityView {
                             }
                         }
                     } label: {
-                        Label(isCopied ? "Copied" : "Copy", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        Label(isCopied ? "Copied" : "Copy Output", systemImage: isCopied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-                    .disabled(item.output.isEmpty)
+                    .disabled(rawOutput.isEmpty)
                     .help("Copy command output")
 
                     Button {
@@ -738,15 +870,28 @@ extension PCodeInspectorActivityView {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .help("Reference command and output in prompt")
+
+                    Button {
+                        actions.revealInTranscript(item.id)
+                    } label: {
+                        Image(systemName: "arrow.up.backward.square")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show in Transcript")
+                    .accessibilityLabel("Show in Transcript")
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .background(Color.primary.opacity(isDark ? 0.03 : 0.025))
 
             Divider()
 
-            if item.output.isEmpty {
+            if rawOutput.isEmpty {
                 VStack(spacing: 6) {
                     if item.isRunning {
                         ProgressView()
@@ -763,7 +908,7 @@ extension PCodeInspectorActivityView {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
             } else {
-                let shown = Self.trimmingTrailingNewlines(item.output)
+                let shown = Self.trimmingTrailingNewlines(rawOutput)
                 PCodeCommandOutputTailView(
                     commandID: item.id,
                     text: shown,
@@ -771,13 +916,163 @@ extension PCodeInspectorActivityView {
                     textColor: foregroundColor
                         ?? (isDark ? NSColor(white: 0.90, alpha: 1.0) : NSColor(white: 0.12, alpha: 1.0)),
                     isRunning: item.isRunning,
-                    isFollowingTail: $isFollowingTail,
-                    scrollToBottomToken: scrollToBottomToken
+                    wrapLines: state.wrapCommandOutput,
+                    isFollowingTail: followBinding,
+                    scrollToBottomToken: scrollToken
                 )
                 .frame(maxWidth: .infinity)
-                .frame(height: Self.commandOutputHeight(for: shown, font: resolvedCodeFont))
+                .frame(height: Self.commandOutputHeight(
+                    for: shown,
+                    font: resolvedCodeFont,
+                    wrapLines: state.wrapCommandOutput
+                ))
+
+                if pcodeSpill != nil || antigravitySpillPath != nil {
+                    Divider().opacity(0.4)
+                    HStack(spacing: 8) {
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Text(spillFailed ? "Full output unavailable" : "Output truncated")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        if !spillFailed {
+                            Button("Load full output") {
+                                loadSpilledCommandOutput(
+                                    commandID: item.id,
+                                    pcodeHandle: pcodeSpill?.handle,
+                                    filePath: antigravitySpillPath
+                                )
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                        }
+                        if let filePath = antigravitySpillPath {
+                            Button("Open file") {
+                                actions.openSource(filePath, nil, nil)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.primary.opacity(isDark ? 0.03 : 0.02))
+                }
             }
         }
+    }
+
+    private func loadSpilledCommandOutput(
+        commandID: String,
+        pcodeHandle: String?,
+        filePath: String?
+    ) {
+        Task {
+            let loaded: String? = await Task.detached(priority: .userInitiated) {
+                if let handle = pcodeHandle {
+                    return PCodeAgentReportResolver.loadRawSpilledText(handle: handle)
+                }
+                if let path = filePath {
+                    return Self.loadSafeSpilledOutputFile(atPath: path)
+                }
+                return nil
+            }.value
+            await MainActor.run {
+                if let loaded {
+                    resolvedSpilledCommandOutputs[commandID] = loaded
+                } else {
+                    failedSpilledCommandIDs.insert(commandID)
+                }
+            }
+        }
+    }
+
+    private static let antigravitySpillRegex = try? NSRegularExpression(
+        pattern: #"You can find the full output in a file at (file://[^\s]+)"#
+    )
+
+    /// Extracts a `file://` spill path from an Antigravity truncation notice, if present.
+    nonisolated static func parseAntigravitySpillPath(_ output: String) -> String? {
+        guard let regex = antigravitySpillRegex else { return nil }
+        let ns = output as NSString
+        guard let match = regex.firstMatch(in: output, range: NSRange(location: 0, length: ns.length)),
+              match.numberOfRanges > 1
+        else { return nil }
+        var rawURL = ns.substring(with: match.range(at: 1))
+        while let last = rawURL.last, last == "." || last == ")" || last == "]" || last == "," {
+            rawURL.removeLast()
+        }
+        guard let url = URL(string: rawURL), url.isFileURL else { return nil }
+        return url.standardizedFileURL.path
+    }
+
+    /// Reads an Antigravity spilled output file after strictly validating that it is a regular
+    /// non-symlink file owned by `getuid()`, <= `maxSpillBytes`, under `~/.gemini`,
+    /// `~/.local/state/pcode`, or `NSTemporaryDirectory()`.
+    nonisolated static func loadSafeSpilledOutputFile(
+        atPath path: String,
+        allowedRoots: [String]? = nil
+    ) -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+        let stateRoot = PCodeAgentReportResolver.defaultToolResultsDirectory
+            .deletingLastPathComponent()
+            .standardizedFileURL.path
+        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        let roots = (allowedRoots ?? [
+            URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".gemini").standardizedFileURL.path,
+            stateRoot,
+            tempRoot,
+            URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).standardizedFileURL.path,
+        ]).map { root -> String in
+            root.hasSuffix("/") ? root : root + "/"
+        }
+
+        let resolvedParent = URL(fileURLWithPath: path)
+            .deletingLastPathComponent()
+            .resolvingSymlinksInPath()
+            .standardizedFileURL.path
+        let resolvedPath = URL(fileURLWithPath: resolvedParent, isDirectory: true)
+            .appendingPathComponent((path as NSString).lastPathComponent)
+            .standardizedFileURL.path
+
+        guard roots.contains(where: { resolvedPath.hasPrefix($0) }) else { return nil }
+
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid()
+        else { return nil }
+
+        let maxBytes = PCodeAgentReportResolver.maxSpillBytes
+        let fileSize = Int(st.st_size)
+        guard fileSize >= 0, fileSize <= maxBytes else { return nil }
+
+        var data = Data()
+        data.reserveCapacity(min(fileSize, maxBytes))
+        var buffer = [UInt8](repeating: 0, count: 16_384)
+        while data.count <= maxBytes {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0 {
+                if data.count + n > maxBytes { return nil }
+                data.append(contentsOf: buffer.prefix(n))
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return String(data: data, encoding: .utf8)
     }
 
     static func fullCommand(_ item: PCodeInspectorCommandItem) -> String {
@@ -788,7 +1083,7 @@ extension PCodeInspectorActivityView {
     static let commandLineLimit = 8
 
     /// Output text never scrolls past this; longer output scrolls inside it.
-    static let commandOutputMaxHeight: CGFloat = 220
+    static let commandOutputMaxHeight: CGFloat = 280
     /// The output view's `textContainerInset`; its height counts twice in the pane height.
     static let commandOutputInset = NSSize(width: 10, height: 8)
 
@@ -801,14 +1096,30 @@ extension PCodeInspectorActivityView {
     /// Height that shows `text` without scrolling, capped at `commandOutputMaxHeight`, so a
     /// three-line command gets a three-line pane instead of a mostly empty box. Every newline
     /// counts, so callers trim trailing ones first. Scrollers are overlay-style and take no room.
-    static func commandOutputHeight(for text: String, font: NSFont) -> CGFloat {
+    static func commandOutputHeight(
+        for text: String,
+        font: NSFont,
+        wrapLines: Bool = false,
+        estimatedCharsPerLine: Int = 72
+    ) -> CGFloat {
         let lineHeight = ceil(NSLayoutManager().defaultLineHeight(for: font))
         let verticalInset = commandOutputInset.height * 2
         let maxLines = Int(((commandOutputMaxHeight - verticalInset) / lineHeight).rounded(.up))
-        var lines = 1
-        for byte in text.utf8 where byte == 0x0A {
-            lines += 1
-            if lines >= maxLines { break }
+        var lines = 0
+        if wrapLines {
+            let widthChars = max(20, estimatedCharsPerLine)
+            for segment in text.split(separator: "\n", omittingEmptySubsequences: false) {
+                let visual = max(1, (segment.count + widthChars - 1) / widthChars)
+                lines += visual
+                if lines >= maxLines { break }
+            }
+            lines = max(1, lines)
+        } else {
+            lines = 1
+            for byte in text.utf8 where byte == 0x0A {
+                lines += 1
+                if lines >= maxLines { break }
+            }
         }
         return min(commandOutputMaxHeight, CGFloat(lines) * lineHeight + verticalInset)
     }
@@ -861,6 +1172,7 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
     let font: NSFont
     let textColor: NSColor
     let isRunning: Bool
+    let wrapLines: Bool
     @Binding var isFollowingTail: Bool
     let scrollToBottomToken: Int
 
@@ -871,7 +1183,7 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
+        scrollView.hasHorizontalScroller = !wrapLines
         scrollView.autohidesScrollers = true
         // Overlay even with "Show scroll bars: Always": the pane is sized to its text and has
         // no room reserved for a legacy scroller.
@@ -890,29 +1202,57 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
         textView.font = font
         textView.textColor = textColor
         textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = true
         textView.autoresizingMask = [.width]
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainer?.widthTracksTextView = false
-        textView.textContainer?.containerSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
+        applyWrapConfiguration(scrollView: scrollView, textView: textView)
 
         scrollView.documentView = textView
         scrollView.contentView.postsBoundsChangedNotifications = true
 
         context.coordinator.scrollView = scrollView
         context.coordinator.textView = textView
+        context.coordinator.lastWrapLines = wrapLines
         context.coordinator.startObservingScroll(of: scrollView)
 
         updateContent(scrollView: scrollView, textView: textView, coordinator: context.coordinator, forceScrollToBottom: isRunning)
         return scrollView
     }
 
+    private func applyWrapConfiguration(scrollView: NSScrollView, textView: NSTextView) {
+        if wrapLines {
+            let clipWidth = max(120, scrollView.contentView.bounds.width)
+            scrollView.hasHorizontalScroller = false
+            textView.isHorizontallyResizable = false
+            textView.textContainer?.widthTracksTextView = true
+            textView.textContainer?.containerSize = NSSize(
+                width: clipWidth,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+            var frame = textView.frame
+            frame.size.width = clipWidth
+            textView.frame = frame
+        } else {
+            scrollView.hasHorizontalScroller = true
+            textView.isHorizontallyResizable = true
+            textView.textContainer?.widthTracksTextView = false
+            textView.textContainer?.containerSize = NSSize(
+                width: CGFloat.greatestFiniteMagnitude,
+                height: CGFloat.greatestFiniteMagnitude
+            )
+        }
+    }
+
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         guard let textView = context.coordinator.textView else { return }
         context.coordinator.isFollowingTail = $isFollowingTail
+
+        if context.coordinator.lastWrapLines != wrapLines {
+            context.coordinator.lastWrapLines = wrapLines
+            applyWrapConfiguration(scrollView: scrollView, textView: textView)
+            if let textContainer = textView.textContainer {
+                textView.layoutManager?.ensureLayout(for: textContainer)
+            }
+        }
 
         let switchedCommand = context.coordinator.lastCommandID != commandID
         let explicitScrollRequest = context.coordinator.lastScrollToken != scrollToBottomToken
@@ -982,6 +1322,7 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
         var lastCommandID: String?
         var lastText: String = ""
         var lastScrollToken: Int = 0
+        var lastWrapLines: Bool = false
         var suppressScrollObservation = false
         private var observer: NSObjectProtocol?
 

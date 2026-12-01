@@ -553,7 +553,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             switch event {
             case .editCompleted(let callID, _, _, _, _, _, _, _):
                 if !callID.isEmpty { completedIDs.insert(callID) }
-            case .toolStarted(let callID, _, let name, _, _, _, let arguments):
+            case .toolStarted(let callID, _, let name, _, _, _, let arguments, _, _, _):
                 if !callID.isEmpty,
                    PCodeSessionChangesStore.isSynthesizableEditTool(name),
                    arguments.isEmpty {
@@ -678,7 +678,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Journal kinds the transcript never draws (the host's `OBSERVER_SKIPPED_KINDS`).
     static let undrawnJournalKinds: Set<String> = [
         "TextDelta", "ThinkingDelta", "RunStatus", "PlanUpdated", "PlanPreview", "ChildText",
-        "ChildPlan", "WorkerStatus", "CacheBust", "compaction_checkpoint", "request", "response",
+        "ChildPlan", "CacheBust", "compaction_checkpoint", "request", "response",
     ]
     private static let journalKindPrefix = Data("\"kind\": \"".utf8)
 
@@ -1021,6 +1021,9 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             weak var docView = scrollView.transcriptDocumentView
             pane.onScrollToTurn = { turnID in
                 docView?.scrollToTurn(turnID) ?? false
+            }
+            pane.onRevealTranscriptItem = { callID in
+                docView?.revealItem(callID: callID) ?? false
             }
             MainActor.assumeIsolated {
                 pane.treeStore.onActivePromptTurnIDsChanged = { ids in

@@ -552,6 +552,340 @@ struct PCodeInspectorTabsTests {
         #expect(store.agent(for: "child-1")?.nestedCalls.count == 1)
     }
 
+    @Test @MainActor
+    func restatedToolStartedHeartbeatsDoNotBumpSequenceOrOverwriteWaitingOrError() throws {
+        let sequencer = PCodeActivitySequencer()
+        let store = PCodeInspectorAgentsStore(sequencer: sequencer)
+        let t0 = Date(timeIntervalSince1970: 10_000)
+        let t1 = Date(timeIntervalSince1970: 10_010)
+        let t2 = Date(timeIntervalSince1970: 10_020)
+        let t3 = Date(timeIntervalSince1970: 10_030)
+        let t4 = Date(timeIntervalSince1970: 10_040)
+
+        store.apply(
+            .toolStarted(
+                callID: "a1",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "worker · Audit auth",
+                command: "",
+                purpose: "Audit auth",
+                activity: "thinking"
+            ),
+            now: t0
+        )
+        let initial = try #require(store.agent(for: "a1"))
+        #expect(initial.activityPhase == "thinking")
+
+        // Advance the shared sequencer with a second agent so any bump on `a1` is observable.
+        store.apply(
+            .toolStarted(
+                callID: "a2",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "worker · Run lint",
+                command: "",
+                purpose: "Run lint"
+            ),
+            now: t1
+        )
+
+        // Restated heartbeat updates activityPhase in place without bumping sequence/createdSequence/lastActivityAt.
+        store.apply(
+            .toolStarted(
+                callID: "a1",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "worker · Audit auth",
+                command: "",
+                purpose: "Audit auth",
+                activity: "running tests"
+            ),
+            now: t2
+        )
+        let afterHeartbeat = try #require(store.agent(for: "a1"))
+        #expect(afterHeartbeat.activityPhase == "running tests")
+        #expect(afterHeartbeat.createdSequence == initial.createdSequence)
+        #expect(afterHeartbeat.sequence == initial.sequence)
+        #expect(afterHeartbeat.lastActivityAt == initial.lastActivityAt)
+
+        // Put `a1` into .waiting; a subsequent restated heartbeat must not clobber .waiting or pendingQuestion.
+        store.apply(
+            .workerStatus(
+                callID: "a1",
+                workerID: "w1",
+                question: "Keep fallback path?",
+                answered: nil,
+                status: "waiting"
+            ),
+            now: t3
+        )
+        let waiting = try #require(store.agent(for: "a1"))
+        #expect(waiting.status == .waiting)
+        #expect(waiting.pendingQuestion == "Keep fallback path?")
+
+        store.apply(
+            .toolStarted(
+                callID: "a1",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "worker · Audit auth",
+                command: "",
+                purpose: "Audit auth",
+                activity: "waiting on parent"
+            ),
+            now: t4
+        )
+        let stillWaiting = try #require(store.agent(for: "a1"))
+        #expect(stillWaiting.status == .waiting)
+        #expect(stillWaiting.pendingQuestion == "Keep fallback path?")
+        #expect(stillWaiting.activityPhase == "waiting on parent")
+        #expect(stillWaiting.createdSequence == initial.createdSequence)
+        #expect(stillWaiting.sequence == waiting.sequence)
+        #expect(stillWaiting.lastActivityAt == waiting.lastActivityAt)
+
+        // Fail `a2` with an error; a late restated heartbeat must not overwrite `error` or `.failed`.
+        store.apply(
+            .toolSummary(
+                callID: "a2",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Run lint",
+                command: "",
+                failed: true,
+                elapsedSeconds: 3.0,
+                error: "Worker crashed",
+                result: nil,
+                isBackgroundJob: false
+            ),
+            now: t3
+        )
+        let failed = try #require(store.agent(for: "a2"))
+        #expect(failed.status == .failed)
+        #expect(failed.error == "Worker crashed")
+
+        store.apply(
+            .toolStarted(
+                callID: "a2",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "worker · Run lint",
+                command: "",
+                purpose: "Run lint",
+                activity: "late heartbeat"
+            ),
+            now: t4
+        )
+        let stillFailed = try #require(store.agent(for: "a2"))
+        #expect(stillFailed.status == .failed)
+        #expect(stillFailed.error == "Worker crashed")
+        #expect(stillFailed.createdSequence == failed.createdSequence)
+        #expect(stillFailed.sequence == failed.sequence)
+        #expect(stillFailed.lastActivityAt == failed.lastActivityAt)
+    }
+
+    @Test @MainActor
+    func delegateTaskJSONArgumentsParsingAndAgentTitles() throws {
+        let parsed = PCodeInspectorAgentsStore.parseDelegateArguments(
+            #"{"model":"anthropic:claude-sonnet-4-6","workspace_mode":"isolated","plan_step":"3","task":"Verify migrations"}"#
+        )
+        #expect(parsed.model == "anthropic:claude-sonnet-4-6")
+        #expect(parsed.workspaceMode == "isolated")
+        #expect(parsed.planStep == "3")
+        #expect(parsed.taskPrompt == "Verify migrations")
+
+        let promptFallback = PCodeInspectorAgentsStore.parseDelegateArguments(
+            #"{"prompt":"Audit API routes","plan_step":2}"#
+        )
+        #expect(promptFallback.taskPrompt == "Audit API routes")
+        #expect(promptFallback.planStep == "2")
+        #expect(promptFallback.model == nil)
+
+        let invalid = PCodeInspectorAgentsStore.parseDelegateArguments("not json")
+        #expect(invalid == PCodeInspectorAgentsStore.DelegateArguments(
+            model: nil, workspaceMode: nil, planStep: nil, taskPrompt: nil
+        ))
+
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 11_000)
+        store.apply(
+            .toolStarted(
+                callID: "d-args",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "reviewer · Audit auth",
+                command: "",
+                purpose: "",
+                arguments: #"{"model":"claude:opus","workspace_mode":"isolated","plan_step":"p4","task":"Audit auth thoroughly"}"#,
+                agent: "reviewer",
+                task: "Audit auth",
+                activity: "reading files"
+            ),
+            now: t0
+        )
+        let agent = try #require(store.agent(for: "d-args"))
+        #expect(agent.agentType == "reviewer")
+        #expect(agent.role == "Audit auth")
+        #expect(agent.taskPrompt == "Audit auth thoroughly")
+        #expect(agent.model == "claude:opus")
+        #expect(agent.workspaceMode == "isolated")
+        #expect(agent.planStep == "p4")
+        #expect(agent.activityPhase == "reading files")
+        #expect(PCodeInspectorActivityView.cleanAgentTitle(for: agent) == "Audit auth")
+        #expect(PCodeInspectorActivityView.agentSubtitle(for: agent) == "reviewer · opus · isolated · reading files")
+
+        // Subtitle never repeats the title verbatim (e.g. when role equals agentType).
+        let sameTitle = PCodeInspectorAgentItem(id: "d-same", role: "reviewer", agentType: "reviewer", status: .running)
+        #expect(PCodeInspectorActivityView.cleanAgentTitle(for: sameTitle) == "reviewer")
+        #expect(PCodeInspectorActivityView.agentSubtitle(for: sameTitle) == nil)
+    }
+
+    @Test @MainActor
+    func reportResolverParsesFrontmatterMetadataAndLoadsSpilledReportWithMetadata() throws {
+        let raw = """
+        ---
+        worker_id: "w12"
+        workspace_mode: isolated
+        branch: pcode/w12-fix
+        model: 'anthropic:claude-sonnet-4-6'
+        ---
+
+        ## Summary
+        All green.
+        """
+        let meta = try #require(PCodeAgentReportResolver.parseFrontmatterMetadata(raw))
+        #expect(meta == PCodeAgentReportResolver.FrontmatterMetadata(
+            workerID: "w12",
+            workspaceMode: "isolated",
+            branch: "pcode/w12-fix",
+            model: "anthropic:claude-sonnet-4-6"
+        ))
+
+        let withSpillHeader = """
+        [Tool output too large (9,000 chars); stored to handle 'run-9/call_9.0'.]
+        ---
+        worker_id: w12
+        branch: feature/x
+        ---
+
+        Preview
+        """
+        let spillMeta = try #require(PCodeAgentReportResolver.parseFrontmatterMetadata(withSpillHeader))
+        #expect(spillMeta.workerID == "w12")
+        #expect(spillMeta.branch == "feature/x")
+        #expect(spillMeta.workspaceMode == nil)
+        #expect(spillMeta.model == nil)
+
+        #expect(PCodeAgentReportResolver.parseFrontmatterMetadata("---\ntitle: Skill\n---\nBody") == nil)
+        #expect(PCodeAgentReportResolver.parseFrontmatterMetadata("plain markdown") == nil)
+
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-spill-meta-\(UUID().uuidString)", isDirectory: true)
+        let runDir = tempRoot.appendingPathComponent("run-9", isDirectory: true)
+        try FileManager.default.createDirectory(at: runDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let spillFile = runDir.appendingPathComponent("call_9.0", isDirectory: false)
+        try raw.write(to: spillFile, atomically: true, encoding: .utf8)
+
+        let loaded = try #require(
+            PCodeAgentReportResolver.loadSpilledReportWithMetadata(handle: "run-9/call_9.0", baseDirectory: tempRoot)
+        )
+        #expect(loaded.body == "## Summary\nAll green.")
+        #expect(loaded.metadata == meta)
+
+        // Backfilling spilled metadata fills missing fields without overwriting existing ones.
+        let store = PCodeInspectorAgentsStore()
+        store.apply(
+            .toolStarted(
+                callID: "a-spill",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Analyze perf",
+                command: "",
+                purpose: "Analyze perf",
+                arguments: #"{"model":"google:gemini-4-neon"}"#
+            ),
+            now: Date(timeIntervalSince1970: 12_000)
+        )
+        store.applySpilledMetadata(callID: "a-spill", metadata: meta)
+        let backfilled = try #require(store.agent(for: "a-spill"))
+        #expect(backfilled.workerID == "w12")
+        #expect(backfilled.workspaceMode == "isolated")
+        #expect(backfilled.branch == "pcode/w12-fix")
+        #expect(backfilled.model == "google:gemini-4-neon")
+    }
+
+    @Test @MainActor
+    func childTextChildPlanAndWorkerStatusMetadataLiveUpdates() throws {
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 13_000)
+
+        store.apply(
+            .toolStarted(
+                callID: "a-live",
+                parentCallID: "",
+                name: "delegate_task",
+                detail: "Implement feature",
+                command: "",
+                purpose: "Implement feature"
+            ),
+            now: t0
+        )
+
+        store.apply(.childText(callID: "a-live", text: "Checking files", thinking: true, start: true), now: t0)
+        store.apply(.childText(callID: "a-live", text: " in src/", thinking: true, start: false), now: t0)
+        store.apply(.childText(callID: "a-live", text: "Next hypothesis", thinking: true, start: true), now: t0)
+
+        store.apply(.childText(callID: "a-live", text: "First finding", thinking: false, start: true), now: t0)
+        store.apply(.childText(callID: "a-live", text: ".", thinking: false, start: false), now: t0)
+        store.apply(.childText(callID: "a-live", text: "Second finding", thinking: false, start: true), now: t0)
+
+        let planItems = [
+            PCodePlanItem(id: "1", content: "Read code", status: "completed", activeForm: "", size: nil),
+            PCodePlanItem(id: "2", content: "Write tests", status: "in_progress", activeForm: "Writing tests", size: nil),
+        ]
+        store.apply(.childPlan(callID: "a-live", items: planItems), now: t0)
+
+        store.apply(
+            .workerStatus(
+                callID: "a-live",
+                workerID: "w5",
+                question: "Use strict mode?",
+                answered: nil,
+                status: "waiting",
+                fallback: "Default to strict",
+                tokens: 8_400,
+                review: "clean diff",
+                workspace: "isolated"
+            ),
+            now: t0.addingTimeInterval(2)
+        )
+
+        // Unknown callIDs are ignored cleanly.
+        store.apply(.childText(callID: "unknown", text: "ignored", thinking: false, start: true), now: t0)
+        store.apply(.childPlan(callID: "unknown", items: planItems), now: t0)
+
+        let updated = try #require(store.agent(for: "a-live"))
+        #expect(updated.liveThinking == "Checking files in src/\n\nNext hypothesis")
+        #expect(updated.liveText == "First finding.\n\nSecond finding")
+        #expect(updated.livePlan == planItems)
+        #expect(updated.workerID == "w5")
+        #expect(updated.status == .waiting)
+        #expect(updated.pendingQuestion == "Use strict mode?")
+        #expect(updated.fallback == "Default to strict")
+        #expect(updated.tokens == 8_400)
+        #expect(updated.review == "clean diff")
+        #expect(updated.workspaceMode == "isolated")
+
+        // Live text caps at 8,000 chars, preserving the newest suffix.
+        let longChunk = String(repeating: "x", count: 8_500) + "TAIL"
+        store.apply(.childText(callID: "a-live", text: longChunk, thinking: false, start: false), now: t0)
+        let capped = try #require(store.agent(for: "a-live"))
+        #expect(capped.liveText.count == 8_000)
+        #expect(capped.liveText.hasSuffix("TAIL"))
+    }
+
     // MARK: - PCodeInspectorCommandsStore
 
     @Test @MainActor
@@ -1047,6 +1381,133 @@ struct PCodeInspectorTabsTests {
         #expect(height(long) == maxHeight)
     }
 
+    @Test @MainActor
+    func commandsStoreInfersExitCodeFromOutputAndRecordsParentCallID() {
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "AssertionError\nCommand exited with code 1.") == 1)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "Command exited with code -9") == -9)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "stdout\n[j1 · exit 2 · 1s]") == 2)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "[j1 · exit 1 · 1s]\n[j2 · exit 3 · 2s]") == 3)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "Command exited with code 0.\n[j4 · exit 2 · 4s]") == 2)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "all good") == nil)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "") == nil)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: nil) == nil)
+
+        let store = PCodeInspectorCommandsStore()
+        let t0 = Date(timeIntervalSince1970: 14_000)
+
+        // Inferred from "Command exited with code 1." when exitCode is nil -> .exitedNonZero
+        store.apply(
+            .toolSummary(
+                callID: "cmd-exit-1",
+                parentCallID: "",
+                name: "shell",
+                detail: "pytest",
+                command: "pytest",
+                failed: false,
+                elapsedSeconds: 0.8,
+                error: "",
+                result: "1 failed\nCommand exited with code 1.",
+                isBackgroundJob: false,
+                exitCode: nil
+            ),
+            now: t0
+        )
+        #expect(store.command(for: "cmd-exit-1")?.exitCode == 1)
+        #expect(store.command(for: "cmd-exit-1")?.status == .exitedNonZero)
+        #expect(store.command(for: "cmd-exit-1")?.parentCallID == "")
+
+        // Inferred from "[j1 · exit 2 · 1s]" when exitCode is nil -> .exitedNonZero
+        store.apply(
+            .toolSummary(
+                callID: "cmd-job-exit-2",
+                parentCallID: "",
+                name: "shell",
+                detail: "make check",
+                command: "make check",
+                failed: false,
+                elapsedSeconds: 1.0,
+                error: "",
+                result: "lint failed\n[j1 · exit 2 · 1s]",
+                isBackgroundJob: false,
+                exitCode: nil
+            ),
+            now: t0.addingTimeInterval(1)
+        )
+        #expect(store.command(for: "cmd-job-exit-2")?.exitCode == 2)
+        #expect(store.command(for: "cmd-job-exit-2")?.status == .exitedNonZero)
+
+        // Worker command records parentCallID and is omitted from mainSessionCommands / .all / default .commands
+        store.apply(
+            .toolStarted(
+                callID: "worker-cmd-1",
+                parentCallID: "agent-parent",
+                name: "shell",
+                detail: "rg foo src/",
+                command: "rg foo src/",
+                purpose: ""
+            ),
+            now: t0.addingTimeInterval(2)
+        )
+        store.apply(
+            .toolSummary(
+                callID: "worker-cmd-1",
+                parentCallID: "agent-parent",
+                name: "shell",
+                detail: "rg foo src/",
+                command: "rg foo src/",
+                failed: false,
+                elapsedSeconds: 0.2,
+                error: "",
+                result: "src/app.py:1:foo",
+                isBackgroundJob: false,
+                exitCode: 0
+            ),
+            now: t0.addingTimeInterval(3)
+        )
+        // Running worker command to also verify activeCount excludes worker commands.
+        store.apply(
+            .toolStarted(
+                callID: "worker-cmd-running",
+                parentCallID: "agent-parent",
+                name: "shell",
+                detail: "swift test",
+                command: "swift test",
+                purpose: ""
+            ),
+            now: t0.addingTimeInterval(4)
+        )
+
+        #expect(store.command(for: "worker-cmd-1")?.parentCallID == "agent-parent")
+        #expect(store.mainSessionCommands.map(\.id) == ["cmd-job-exit-2", "cmd-exit-1"])
+        #expect(store.workerCommandsCount == 2)
+
+        // .all omits worker commands even if includeWorkerCommands is true.
+        let allEntries = PCodeActivityEntry.merged(
+            agents: [],
+            commands: store.commands,
+            filter: .all,
+            includeWorkerCommands: true
+        )
+        #expect(allEntries.map(\.itemID) == ["cmd-job-exit-2", "cmd-exit-1"])
+
+        // .commands omits worker commands by default and includes them when includeWorkerCommands == true.
+        let defaultCommands = PCodeActivityEntry.merged(
+            agents: [],
+            commands: store.commands,
+            filter: .commands
+        )
+        #expect(defaultCommands.map(\.itemID) == ["cmd-job-exit-2", "cmd-exit-1"])
+
+        let withWorkerCommands = PCodeActivityEntry.merged(
+            agents: [],
+            commands: store.commands,
+            filter: .commands,
+            includeWorkerCommands: true
+        )
+        #expect(withWorkerCommands.map(\.itemID) == ["worker-cmd-running", "worker-cmd-1", "cmd-job-exit-2", "cmd-exit-1"])
+        #expect(PCodeActivityEntry.activeCount(agents: [], commands: store.commands) == 0)
+    }
+
     // MARK: - Activity: agents and commands as one list
 
     @Test func activityMergePutsRunningFirstThenNewest() {
@@ -1062,10 +1523,10 @@ struct PCodeInspectorTabsTests {
         ]
 
         let all = PCodeActivityEntry.merged(agents: agents, commands: commands)
-        // Still going (running, or waiting on an answer) first, newest of those first;
-        // then everything finished, newest first, whichever kind it is.
+        // Still going (running, or waiting on an answer) first in stable start order (`createdSequence` ascending);
+        // then everything finished, newest first when ungrouped by turn.
         #expect(all.map(\.id) == [
-            "command:c-running", "agent:a-waiting", "command:c-failed", "agent:a-done", "command:c-old",
+            "agent:a-waiting", "command:c-running", "command:c-failed", "agent:a-done", "command:c-old",
         ])
         #expect(all.map(\.isActive) == [true, true, false, false, false])
 
@@ -1121,9 +1582,90 @@ struct PCodeInspectorTabsTests {
         #expect(agents.agents.first?.lastActivityAt == now)
         #expect(commands.commands.allSatisfy { $0.lastActivityAt == now })
         let merged = PCodeActivityEntry.merged(agents: agents.rootAgents, commands: commands.commands)
-        // All running, all at one instant: newest started first, across both stores.
-        #expect(merged.map(\.id) == ["command:cmd-2", "agent:agent-1", "command:cmd-1"])
+        // All running, all at one instant: stable start order (`createdSequence` ascending) across both stores.
+        #expect(merged.map(\.id) == ["command:cmd-1", "agent:agent-1", "command:cmd-2"])
         #expect(PCodeActivityEntry.activeCount(agents: agents.agents, commands: commands.commands) == 3)
+    }
+
+    @Test @MainActor
+    func activityMergeKeepsActiveItemsInStableCreatedSequenceAcrossOutputUpdates() {
+        let sequencer = PCodeActivitySequencer()
+        let agents = PCodeInspectorAgentsStore(sequencer: sequencer)
+        let commands = PCodeInspectorCommandsStore(sequencer: sequencer)
+        let t0 = Date(timeIntervalSince1970: 15_000)
+
+        commands.apply(
+            .toolStarted(callID: "cmd-1", parentCallID: "", name: "shell", detail: "make build", command: "make build", purpose: ""),
+            now: t0
+        )
+        agents.apply(
+            .toolStarted(callID: "agent-1", parentCallID: "", name: "delegate_task", detail: "Audit", command: "", purpose: "Audit"),
+            now: t0.addingTimeInterval(1)
+        )
+        commands.apply(
+            .toolStarted(callID: "cmd-2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", purpose: ""),
+            now: t0.addingTimeInterval(2)
+        )
+
+        // Streaming output into `cmd-1` and nested activity on `agent-1` bump their `sequence` and `lastActivityAt`
+        // past `cmd-2`, but active entries must stay pinned in their original start (`createdSequence`) order.
+        commands.apply(
+            .commandOutput(callID: "cmd-1", command: "make build", output: "compiling step 1\ncompiling step 2"),
+            now: t0.addingTimeInterval(10)
+        )
+        agents.apply(
+            .toolStarted(callID: "agent-1:c1", parentCallID: "agent-1", name: "read_file", detail: "App.swift", command: "", purpose: ""),
+            now: t0.addingTimeInterval(20)
+        )
+
+        let merged = PCodeActivityEntry.merged(agents: agents.rootAgents, commands: commands.commands)
+        #expect(merged.map(\.id) == ["command:cmd-1", "agent:agent-1", "command:cmd-2"])
+        #expect(merged.allSatisfy { $0.isActive })
+    }
+
+    @Test @MainActor
+    func activityMergeGroupsSettledItemsNewestTurnFirstAndChronologicalWithinTurn() {
+        let sequencer = PCodeActivitySequencer()
+        let agents = PCodeInspectorAgentsStore(sequencer: sequencer)
+        let commands = PCodeInspectorCommandsStore(sequencer: sequencer)
+        let t0 = Date(timeIntervalSince1970: 16_000)
+
+        func applyBoth(_ event: PCodeHostEvent, offset: TimeInterval) {
+            let now = t0.addingTimeInterval(offset)
+            agents.apply(event, now: now)
+            commands.apply(event, now: now)
+        }
+
+        // Turn 1: cmd-1a starts before agent-1b
+        applyBoth(.turnStarted(prompt: "First turn prompt", isSide: false, runID: "turn-1"), offset: 0)
+        applyBoth(.toolStarted(callID: "cmd-1a", parentCallID: "", name: "shell", detail: "git status", command: "git status", purpose: ""), offset: 1)
+        applyBoth(.toolSummary(callID: "cmd-1a", parentCallID: "", name: "shell", detail: "git status", command: "git status", failed: false, elapsedSeconds: 0.2, error: "", result: "clean", isBackgroundJob: false, exitCode: 0), offset: 2)
+        applyBoth(.toolStarted(callID: "agent-1b", parentCallID: "", name: "delegate_task", detail: "Inspect docs", command: "", purpose: "Inspect docs"), offset: 3)
+        applyBoth(.toolSummary(callID: "agent-1b", parentCallID: "", name: "delegate_task", detail: "Inspect docs", command: "", failed: false, elapsedSeconds: 1.0, error: "", result: "ok", isBackgroundJob: false), offset: 4)
+
+        // Turn 2: agent-2a starts before cmd-2b, even though cmd-2b settles first.
+        applyBoth(.turnStarted(prompt: "Second turn prompt", isSide: false, runID: "turn-2"), offset: 10)
+        applyBoth(.toolStarted(callID: "agent-2a", parentCallID: "", name: "delegate_task", detail: "Review PR", command: "", purpose: "Review PR"), offset: 11)
+        applyBoth(.toolStarted(callID: "cmd-2b", parentCallID: "", name: "shell", detail: "swift test", command: "swift test", purpose: ""), offset: 12)
+        applyBoth(.toolSummary(callID: "cmd-2b", parentCallID: "", name: "shell", detail: "swift test", command: "swift test", failed: false, elapsedSeconds: 0.5, error: "", result: "passed", isBackgroundJob: false, exitCode: 0), offset: 13)
+        applyBoth(.toolSummary(callID: "agent-2a", parentCallID: "", name: "delegate_task", detail: "Review PR", command: "", failed: false, elapsedSeconds: 2.5, error: "", result: "LGTM", isBackgroundJob: false), offset: 15)
+
+        let merged = PCodeActivityEntry.merged(agents: agents.rootAgents, commands: commands.commands)
+        // Newest turn (Turn 2) first, chronological by `createdSequence` ascending within each turn.
+        #expect(merged.map(\.id) == [
+            "agent:agent-2a", "command:cmd-2b", "command:cmd-1a", "agent:agent-1b",
+        ])
+
+        let groups = PCodeActivityEntry.turnGroups(from: merged)
+        #expect(groups.count == 2)
+        #expect(groups[0].turnIndex == 2)
+        #expect(groups[0].turnID == "turn-2")
+        #expect(groups[0].turnTitle == "Second turn prompt")
+        #expect(groups[0].entries.map(\.id) == ["agent:agent-2a", "command:cmd-2b"])
+        #expect(groups[1].turnIndex == 1)
+        #expect(groups[1].turnID == "turn-1")
+        #expect(groups[1].turnTitle == "First turn prompt")
+        #expect(groups[1].entries.map(\.id) == ["command:cmd-1a", "agent:agent-1b"])
     }
 
     @Test func agentAndCommandStatusLabels() {

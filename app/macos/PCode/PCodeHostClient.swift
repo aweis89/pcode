@@ -79,7 +79,10 @@ enum PCodeHostEvent: Equatable {
         detail: String,
         command: String,
         purpose: String,
-        arguments: String = "")
+        arguments: String = "",
+        agent: String = "",
+        task: String = "",
+        activity: String = "")
     case toolSummary(
         callID: String,
         parentCallID: String,
@@ -108,7 +111,13 @@ enum PCodeHostEvent: Equatable {
         workerID: String,
         question: String?,
         answered: Bool?,
-        status: String?)
+        status: String?,
+        fallback: String? = nil,
+        tokens: Int? = nil,
+        review: String? = nil,
+        workspace: String? = nil)
+    case childText(callID: String, text: String, thinking: Bool, start: Bool)
+    case childPlan(callID: String, items: [PCodePlanItem])
     case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
     case user(text: String)
     case shellResult(command: String, output: String, failed: Bool, elapsedSeconds: Double?)
@@ -472,7 +481,9 @@ enum PCodeHostEventDecoder {
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
             let name = (fields["name"] as? String) ?? ""
-            let arguments: String = PCodeSessionChangesStore.isSynthesizableEditTool(name)
+            let keepArguments = PCodeSessionChangesStore.isSynthesizableEditTool(name)
+                || PCodeToolGrouper.isDelegateTool(name)
+            let arguments: String = keepArguments
                 ? ((fields["arguments"] as? String) ?? "")
                 : ""
             return .toolStarted(
@@ -482,7 +493,10 @@ enum PCodeHostEventDecoder {
                 detail: (fields["detail"] as? String) ?? "",
                 command: (fields["command"] as? String) ?? "",
                 purpose: (fields["purpose"] as? String) ?? "",
-                arguments: arguments)
+                arguments: arguments,
+                agent: (fields["agent"] as? String) ?? "",
+                task: (fields["task"] as? String) ?? "",
+                activity: (fields["activity"] as? String) ?? "")
         case "ToolSummary", "JobFinished":
             let callID = (fields["call_id"] as? String) ?? ""
             return .toolSummary(
@@ -530,13 +544,32 @@ enum PCodeHostEventDecoder {
             let question = fields["question"] as? String
             let answered = fields["answered"] as? Bool
             let status = fields["status"] as? String
+            let fallback = fields["fallback"] as? String
+            let tokens = (fields["tokens"] as? NSNumber)?.intValue
+            let review = fields["review"] as? String
+            let workspace = fields["workspace"] as? String
             return .workerStatus(
                 callID: callID,
                 workerID: workerID,
                 question: question,
                 answered: answered,
-                status: status)
-        case "PlanUpdated", "PlanPreview", "ChildText", "ChildPlan", "RunStatus", "CacheBust":
+                status: status,
+                fallback: fallback,
+                tokens: tokens,
+                review: review,
+                workspace: workspace)
+        case "ChildText":
+            let callID = (fields["call_id"] as? String) ?? ""
+            guard !callID.isEmpty else { return nil }
+            let text = (fields["text"] as? String) ?? ""
+            let thinking = (fields["thinking"] as? Bool) == true
+            let start = (fields["start"] as? Bool) == true
+            return .childText(callID: callID, text: text, thinking: thinking, start: start)
+        case "ChildPlan":
+            let callID = (fields["call_id"] as? String) ?? ""
+            guard !callID.isEmpty else { return nil }
+            return .childPlan(callID: callID, items: PCodePlanItem.decode(fields["items"]))
+        case "PlanUpdated", "PlanPreview", "RunStatus", "CacheBust":
             // Display-only plan/status events do not create permanent transcript items:
             // a plan is a live snapshot, not conversation history.
             return nil
@@ -688,7 +721,7 @@ final class PCodeTranscriptEventReducer {
                 in: doc,
                 reveal: reveal)
 
-        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _):
+        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _):
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 // A retried request can skip the `Thinking` marker; never leave a block pulsing.
                 settleActiveThinking(in: doc, reveal: reveal)
@@ -768,6 +801,10 @@ final class PCodeTranscriptEventReducer {
             } else {
                 mergedDetail = existing?.detail ?? ""
             }
+            let resolvedOutput = result ?? existing?.output ?? ""
+            let resolvedExitCode = exitCode
+                ?? existing?.exitCode
+                ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -775,11 +812,11 @@ final class PCodeTranscriptEventReducer {
                 failed: failed,
                 elapsedSeconds: elapsed,
                 command: command.isEmpty ? (existing?.command ?? "") : command,
-                output: result ?? existing?.output ?? "",
+                output: resolvedOutput,
                 isRunning: false,
                 startedAt: nil,
                 isBackgroundJob: isBackgroundJob,
-                exitCode: exitCode,
+                exitCode: resolvedExitCode,
                 purpose: existing?.purpose ?? "")
             toolCallsByID[key] = call
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
@@ -1019,8 +1056,8 @@ final class PCodeTranscriptEventReducer {
                 spacingAfter: 6)
             doc.upsertItem(item, reveal: reveal)
 
-        case .sessionState, .sessionChanged, .sessionMetadata:
-            // Session state and titlebar metadata, not transcript content.
+        case .sessionState, .sessionChanged, .sessionMetadata, .childText, .childPlan:
+            // Session state, titlebar metadata, and live child-worker telemetry: not transcript content.
             break
 
         case .thinkingMode(let mode):
