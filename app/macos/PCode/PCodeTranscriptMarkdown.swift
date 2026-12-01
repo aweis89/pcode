@@ -401,11 +401,18 @@ enum PCodeTranscriptMarkdown {
     /// hard breaks (`  ` or unescaped `\`), blank lines, tables, and code blocks intact
     /// (mirrors `pcode.copy_ui._unwrap`).
     static func unwrapMarkdown(_ markdown: String) -> String {
-        var trimmed = markdown[...]
-        while let last = trimmed.last, last == "\n" || last == "\r" {
-            trimmed = trimmed.dropLast()
+        let scalars = markdown.unicodeScalars
+        var endScalar = scalars.endIndex
+        while endScalar > scalars.startIndex {
+            let prev = scalars.index(before: endScalar)
+            let s = scalars[prev]
+            if s == "\n" || s == "\r" {
+                endScalar = prev
+            } else {
+                break
+            }
         }
-        let trimmedString = String(trimmed)
+        let trimmedString = String(markdown[..<endScalar])
         let lines = splitMarkdownLines(trimmedString)
         guard !lines.isEmpty else { return "" }
 
@@ -576,9 +583,17 @@ enum PCodeTranscriptMarkdown {
             guard blockquoteDepth == 0,
                   NestedCodeSplitter.isFenced(codeBlock, lines: lines)
             else { return }
-            let trimmed = codeBlock.code.hasSuffix("\n")
-                ? String(codeBlock.code.dropLast())
-                : codeBlock.code
+            let codeScalars = codeBlock.code.unicodeScalars
+            var trimmedEnd = codeScalars.endIndex
+            while trimmedEnd > codeScalars.startIndex {
+                let prev = codeScalars.index(before: trimmedEnd)
+                if codeScalars[prev] == "\n" {
+                    trimmedEnd = prev
+                } else {
+                    break
+                }
+            }
+            let trimmed = String(codeBlock.code[..<trimmedEnd])
             guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             let rawLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let lang = rawLang.split(whereSeparator: \.isWhitespace).first.map(String.init)
@@ -662,6 +677,8 @@ private struct NestedCodeSplitter {
     }
 
     /// Only fences become cards; indented code keeps the inline prose fallback.
+    /// Verifies a real CommonMark opening fence (`>= 3` repeated `` ` `` or `~`, with no backtick
+    /// in a backtick fence's info string, and not part of an indented code block's body).
     static func isFenced(_ code: CodeBlock, lines: [Substring]) -> Bool {
         guard let range = code.range else { return false }
         let lineIndex = range.lowerBound.line - 1
@@ -669,10 +686,36 @@ private struct NestedCodeSplitter {
         let utf8 = lines[lineIndex].utf8
         let column = range.lowerBound.column - 1
         guard column >= 0, column <= utf8.count else { return false }
-        guard let first = utf8.dropFirst(column).first(where: { $0 != UInt8(ascii: " ") }) else {
+        let afterColumn = utf8.dropFirst(column)
+        let leadingSpaces = afterColumn.prefix { $0 == UInt8(ascii: " ") }.count
+        guard leadingSpaces <= 3 else { return false }
+        let rest = afterColumn.dropFirst(leadingSpaces)
+        guard let fenceByte = rest.first,
+              fenceByte == UInt8(ascii: "`") || fenceByte == UInt8(ascii: "~")
+        else { return false }
+        let fenceLen = rest.prefix { $0 == fenceByte }.count
+        guard fenceLen >= 3 else { return false }
+        let info = rest.dropFirst(fenceLen)
+        if fenceByte == UInt8(ascii: "`"), info.contains(UInt8(ascii: "`")) {
             return false
         }
-        return first == UInt8(ascii: "`") || first == UInt8(ascii: "~")
+        // An indented code block's first source line is part of `code.code`, whereas a fenced
+        // block's opening fence line is never included in `code.code`. If the opening line's
+        // text matches the start of `code.code` and its opening column was indented >= 4 spaces
+        // after any container markers, it is an indented code block whose body happens to start
+        // with ` ``` ` or `~~~`.
+        if code.language == nil {
+            let trimmedSource = String(decoding: rest, as: UTF8.self)
+            let firstCodeLine = PCodeTranscriptMarkdown.splitMarkdownLines(code.code).first.map(String.init) ?? ""
+            if !trimmedSource.isEmpty, firstCodeLine == trimmedSource {
+                let beforeColumn = utf8.prefix(column)
+                let trailingSpacesBefore = beforeColumn.reversed().prefix { $0 == UInt8(ascii: " ") }.count
+                if trailingSpacesBefore >= 4 || beforeColumn.contains(UInt8(ascii: "\t")) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     /// Whether a fenced `code` block has no closing fence yet (its last line isn't a run of at
@@ -828,7 +871,8 @@ private struct NestedCodeSplitter {
             flushRun()
         } else {
             // Code or quote straight after the marker (`1. ```sh` or `1. > quote`): show the marker on its own line.
-            let marker = markerLine.prefix(contentOffset).trimmingCharacters(in: .whitespaces)
+            let marker = Self.takeColumns(contentOffset, from: markerLine)
+                .trimmingCharacters(in: .whitespaces)
             blocks.append(.prose(markdown: marker, referenceDefinitions: "", indent: indent))
         }
         walk(children, strips: strips + [.listItem(markerLine: markerLineIndex, width: contentOffset)], indent: inner)
@@ -902,6 +946,17 @@ private struct NestedCodeSplitter {
     /// Drop `width` columns (counting tabs to 4-column stops) from a list marker line so a
     /// child opening on the marker line (`2. > quote`) begins at its own syntax.
     private static func dropColumns(_ width: Int, from line: Substring) -> Substring {
+        let splitIdx = columnBoundaryIndex(width, in: line)
+        return line[splitIdx...]
+    }
+
+    /// Take the leading `width` columns (counting tabs to 4-column stops) from a list marker line.
+    private static func takeColumns(_ width: Int, from line: Substring) -> Substring {
+        let splitIdx = columnBoundaryIndex(width, in: line)
+        return line[..<splitIdx]
+    }
+
+    private static func columnBoundaryIndex(_ width: Int, in line: Substring) -> Substring.Index {
         var column = 0
         var idx = line.startIndex
         while idx < line.endIndex, column < width {
@@ -912,7 +967,7 @@ private struct NestedCodeSplitter {
             }
             idx = line.index(after: idx)
         }
-        return line[idx...]
+        return idx
     }
 
     /// Expand tabs in a line's leading container prefix (spaces, tabs, `>`) to 4-column tab

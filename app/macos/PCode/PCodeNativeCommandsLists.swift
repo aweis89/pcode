@@ -156,7 +156,8 @@ extension PCodeNativeCommands {
         var texts: [String: String] = [:]
         for (index, response) in responses.enumerated().reversed() {
             let extracted = PCodeTranscriptMarkdown.copyableSnippets(from: response)
-            let unwrapped = extracted.response.isEmpty ? response : extracted.response
+            let unwrapped = extracted.response
+            guard !unwrapped.isEmpty else { continue }
             let id = "r\(index)"
             texts[id] = unwrapped
             let firstLine = unwrapped.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""

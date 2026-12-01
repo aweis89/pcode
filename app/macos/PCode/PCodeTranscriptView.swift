@@ -434,7 +434,9 @@ struct PCodeTranscriptItem: Identifiable {
                        turn.status != .running,
                        let last = result.last
                     {
-                        if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = last.payload {
+                        if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = last.payload,
+                           indent.quoteDepth == 0
+                        {
                             result[result.count - 1] = PCodeTranscriptItem(
                                 id: last.id,
                                 payload: .prose(
@@ -2432,7 +2434,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                let lastIdx = items.indices.last,
                items[lastIdx].id == answer.lastItemID
             {
-                if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = items[lastIdx].payload {
+                if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = items[lastIdx].payload,
+                   indent.quoteDepth == 0
+                {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
@@ -4437,8 +4441,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
-        let docPoint = convert(event.locationInWindow, from: nil)
-        if let quote = quoteCopyText(at: docPoint) {
+        if let quote = quoteCopyText(at: clickPoint) {
             let quoteItem = NSMenuItem(
                 title: "Copy Quote",
                 action: #selector(copyAnswerMarkdown(_:)),
@@ -4447,7 +4450,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             quoteItem.representedObject = quote
             menu.addItem(quoteItem)
         }
-        if let markdown = answerMarkdown(at: docPoint) {
+        if let markdown = answerMarkdown(at: clickPoint) {
             let answerItem = NSMenuItem(
                 title: "Copy Answer as Markdown",
                 action: #selector(copyAnswerMarkdown(_:)),
@@ -4508,7 +4511,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         groupView.triggerInspect()
     }
 
-    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any.
+    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any
+    /// (including trailing slices or nested code blocks of a split blockquote).
     func quoteCopyText(at docPoint: CGPoint) -> String? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx),
@@ -4516,10 +4520,33 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
               docPoint.y >= layoutEngine.entries[idx].yOffset,
               docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
         else { return nil }
-        if case .prose(_, _, _, _, _, let quoteCopyText) = items[idx].payload,
-           let quoteCopyText, !quoteCopyText.isEmpty
-        {
-            return quoteCopyText
+        switch items[idx].payload {
+        case .prose(_, _, _, _, let indent, let quoteCopyText):
+            if let quoteCopyText, !quoteCopyText.isEmpty {
+                return quoteCopyText
+            }
+            guard indent.quoteDepth > 0 else { return nil }
+        case .codeBlock(_, _, _, _, _, let indent):
+            guard indent.quoteDepth > 0 else { return nil }
+        default:
+            return nil
+        }
+        // Walk back through contiguous rows belonging to the same split blockquote to find its
+        // entry row's `quoteCopyText`.
+        var cursor = idx - 1
+        while cursor >= 0 {
+            switch items[cursor].payload {
+            case .prose(_, _, _, _, let indent, let quoteCopyText):
+                guard indent.quoteDepth > 0 else { return nil }
+                if let quoteCopyText, !quoteCopyText.isEmpty {
+                    return quoteCopyText
+                }
+            case .codeBlock(_, _, _, _, _, let indent):
+                guard indent.quoteDepth > 0 else { return nil }
+            default:
+                return nil
+            }
+            cursor -= 1
         }
         return nil
     }

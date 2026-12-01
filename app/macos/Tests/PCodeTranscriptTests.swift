@@ -2279,6 +2279,16 @@ struct PCodeTranscriptTests {
         #expect(
             PCodeTranscriptMarkdown.unwrapMarkdown("one\u{2028}two\nthree\n\nfour\nfive\n")
                 == "one\u{2028}two three\n\nfour five")
+        // Trailing CRLF strips cleanly without leaving a dangling newline.
+        #expect(PCodeTranscriptMarkdown.unwrapMarkdown("one\r\ntwo\r\n") == "one two")
+        // Multiple trailing blank lines inside a fenced block are stripped (no auto-exec on paste).
+        #expect(
+            PCodeTranscriptMarkdown.copyableSnippets(from: "```sh\necho hi\n\n\n```").snippets == [
+                PCodeCopySnippet(kind: .code(language: "sh"), text: "echo hi"),
+            ])
+        // Indented code blocks starting with `~` or backticks are not mistaken for fenced code.
+        #expect(
+            PCodeTranscriptMarkdown.copyableSnippets(from: "Run:\n\n    ~/bin/deploy\n\n    ```example\n").snippets.isEmpty)
     }
 
     @Test func markdownParseBlocksAttachesQuoteCopyTextToTopLevelAndListNestedQuotes() {
@@ -2316,6 +2326,20 @@ struct PCodeTranscriptTests {
             #expect(quoteCopy == "outer\n> inner")
         } else {
             Issue.record("Expected single prose block for nested quote")
+        }
+
+        // Tab after a list marker before a quote keeps the standalone marker clean (no stray `>`).
+        let tabMarker = PCodeTranscriptMarkdown.parseBlocks("1.\t> tabbed quote\n")
+        #expect(tabMarker.count == 2)
+        if case .prose(let markerMD, _, _, let markerQuote) = tabMarker[0],
+           case .prose(let bodyMD, _, _, let bodyQuote) = tabMarker[1]
+        {
+            #expect(markerMD == "1.")
+            #expect(markerQuote == nil)
+            #expect(bodyMD == "> tabbed quote")
+            #expect(bodyQuote == "tabbed quote")
+        } else {
+            Issue.record("Expected marker prose and quote prose for tab-separated list quote")
         }
     }
 
@@ -2393,7 +2417,8 @@ struct PCodeTranscriptTests {
         #expect(quoteRow.quoteCopyButton.frame.maxY <= quoteRow.textView.frame.minY)
 
         // Streaming a split blockquote with nested fenced code updates the settled quote copy
-        // text once the message finishes.
+        // text once the message finishes, keeps the whole-answer copy button in answerActions
+        // outside the quote rail, and resolves quoteCopyText on trailing split rows too.
         doc.beginStreamingTurn(prompt: "Steps")
         doc.beginStreamingMessage(id: "msg-split")
         doc.appendStreamingDelta("> Run:\n> ```sh\n> echo hi\n> ```\n")
@@ -2404,6 +2429,19 @@ struct PCodeTranscriptTests {
             return nil
         }
         #expect(splitQuoteTexts.last == "Run:\n```sh\necho hi\n```\nThen check.")
+        #expect(doc.items.last?.kind == .answerActions)
+        if let trailingIdx = doc.items.lastIndex(where: {
+            if case .prose(let md, _, _, let showCopy, let indent, _) = $0.payload {
+                return md == "Then check." && !showCopy && indent.quoteDepth == 1
+            }
+            return false
+        }) {
+            let entry = doc.layoutEngine.entries[trailingIdx]
+            let pt = CGPoint(x: 40, y: entry.yOffset + entry.height * 0.5)
+            #expect(doc.quoteCopyText(at: pt) == "Run:\n```sh\necho hi\n```\nThen check.")
+        } else {
+            Issue.record("Expected trailing split-quote prose row without inline answer copy button")
+        }
     }
 
     @Test @MainActor func contextMenuOffersCopySelectAllAndTheAnswer() throws {

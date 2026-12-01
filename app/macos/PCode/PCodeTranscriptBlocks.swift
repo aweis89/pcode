@@ -720,6 +720,16 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
         let shouldShowQuote = (quoteCopyText?.isEmpty == false)
         let shouldShowAnswer = !shouldShowQuote && showCopyButton && (copyMarkdown?.isEmpty == false)
+        let modeChanged = (showsQuoteCopyButton != shouldShowQuote) || (showsCopyButton != shouldShowAnswer)
+        if modeChanged {
+            isButtonHovered = false
+        }
+        if !shouldShowQuote {
+            quoteCopyButton.cancelCopiedFlash()
+        }
+        if !shouldShowAnswer {
+            copyButton.cancelCopiedFlash()
+        }
         showsQuoteCopyButton = shouldShowQuote
         showsCopyButton = shouldShowAnswer
         quoteCopyButton.isHidden = !shouldShowQuote

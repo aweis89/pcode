@@ -318,6 +318,12 @@ struct PCodeNativeCommandsTests {
         #expect(texts["r0c0"] == "zed schema read")
         #expect(texts["r0q1"] == "outer\n> nested")
         #expect(texts["r0"]?.contains("SAML login fails for **all** users. lazy continuation") == true)
+
+        // Whitespace-only responses are skipped.
+        let (blankList, blankTexts) = PCodeNativeCommands.copyList(["   \n", "real answer"])
+        let blankItems = try #require(blankList["items"] as? [[String: Any]])
+        #expect(blankItems.map { $0["id"] as? String } == ["r1"])
+        #expect(blankTexts["r1"] == "real answer")
     }
 
     @Test func helpGroupsKeepCatalogOrder() {
