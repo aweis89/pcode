@@ -645,3 +645,78 @@ def test_print_usage_json(monkeypatch, capsys):
     monkeypatch.setattr(usage, "codex_usage_summary", broken)
     assert usage.print_usage_json(["openai-codex"]) == 1
     assert "not logged in" in capsys.readouterr().err
+
+
+def test_usage_summaries_include_email_when_available():
+    assert usage.claude_summary(CLI_REPORT, email="  dev@example.com  ")["email"] == (
+        "dev@example.com"
+    )
+    assert "email" not in usage.claude_summary(CLI_REPORT, email="not-an-email")
+    assert "email" not in usage.claude_summary("Total cost: $0.00", email="dev@example.com")
+
+    assert usage.codex_summary({**CODEX_BODY, "email": "codex@example.com"})["email"] == (
+        "codex@example.com"
+    )
+    assert "email" not in usage.codex_summary({**CODEX_BODY, "email": "   "})
+    assert "email" not in usage.codex_summary({**CODEX_BODY, "email": 123})
+
+    assert usage.antigravity_summary({**ANTIGRAVITY_BODY, "email": "agy@example.com"})["email"] == (
+        "agy@example.com"
+    )
+    nested = {
+        "command": {
+            "data": {
+                "email": "nested@example.com",
+                "groups": ANTIGRAVITY_BODY["command"]["data"]["groups"],
+            }
+        }
+    }
+    assert usage.antigravity_summary(nested)["email"] == "nested@example.com"
+
+
+def test_claude_usage_summary_fetches_email_best_effort(monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        if args[1:3] == ["auth", "status"]:
+            return SimpleNamespace(
+                stdout=json.dumps({"loggedIn": True, "email": "claude@example.com"}),
+                stderr="",
+                returncode=0,
+            )
+        return SimpleNamespace(stdout=cli_json(CLI_REPORT), stderr="", returncode=0)
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "synthetic-key")
+    monkeypatch.setattr("pcode.models.claude_sdk_installed", lambda: True)
+    monkeypatch.setattr("pcode.claude_sdk.cli_path", lambda: "/bin/claude")
+    monkeypatch.setattr(usage.subprocess, "run", run)
+
+    summary = usage.claude_usage_summary()
+    assert summary["email"] == "claude@example.com"
+    assert [w["key"] for w in summary["windows"]] == ["5h", "weekly"]
+    assert all(kwargs["env"]["ANTHROPIC_API_KEY"] == "" for _, kwargs in calls)
+    assert sorted(args[1] for args, _ in calls) == ["-p", "auth"]
+
+    # Auth status failure or logged-out status never breaks usage summary.
+    def run_auth_broken(args, **kwargs):
+        if args[1:3] == ["auth", "status"]:
+            raise subprocess.TimeoutExpired("claude", 10)
+        return SimpleNamespace(stdout=cli_json(CLI_REPORT), stderr="", returncode=0)
+
+    monkeypatch.setattr(usage.subprocess, "run", run_auth_broken)
+    summary_no_email = usage.claude_usage_summary()
+    assert "email" not in summary_no_email
+    assert [w["key"] for w in summary_no_email["windows"]] == ["5h", "weekly"]
+
+    def run_logged_out_status(args, **kwargs):
+        if args[1:3] == ["auth", "status"]:
+            return SimpleNamespace(
+                stdout=json.dumps({"loggedIn": False, "email": "stale@example.com"}),
+                stderr="",
+                returncode=0,
+            )
+        return SimpleNamespace(stdout=cli_json(CLI_REPORT), stderr="", returncode=0)
+
+    monkeypatch.setattr(usage.subprocess, "run", run_logged_out_status)
+    assert "email" not in usage.claude_usage_summary()

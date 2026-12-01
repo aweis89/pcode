@@ -165,6 +165,25 @@ struct PCodeProviderUsage: Equatable, Codable {
     let provider: String
     let windows: [PCodeUsageWindow]
     let groups: [PCodeUsageGroup]?
+    let email: String?
+
+    init(
+        provider: String,
+        windows: [PCodeUsageWindow],
+        groups: [PCodeUsageGroup]? = nil,
+        email: String? = nil
+    ) {
+        self.provider = provider
+        self.windows = windows
+        self.groups = groups
+        self.email = email
+    }
+
+    var displayEmail: String? {
+        guard let email else { return nil }
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
 
     var hasLimits: Bool {
         if !windows.isEmpty { return true }
@@ -364,6 +383,14 @@ final class PCodeUsageStore: ObservableObject {
             guard let lastUsed = lastUsedByProvider[provider] else { return false }
             return now.timeIntervalSince(lastUsed) <= recentWindowSeconds
         }
+    }
+
+    /// Providers to display in the usage popover in canonical order, with any hidden
+    /// providers moved to the bottom (preserving canonical order within each group).
+    var popoverProviders: [String] {
+        let visible = Self.orderedProviders.filter { !hiddenProviders.contains($0) }
+        let hidden = Self.orderedProviders.filter { hiddenProviders.contains($0) }
+        return visible + hidden
     }
 
     func windows(forModel model: String) -> [PCodeUsageWindow] {
