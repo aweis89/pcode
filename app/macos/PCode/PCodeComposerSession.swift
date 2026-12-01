@@ -267,6 +267,12 @@ final class PCodeComposerSession: ObservableObject {
     @Published var modelPopover: PCodePicker?
     /// Interactive composer toolbars showing a model pill to anchor that popover on.
     var modelPillAnchors = 0
+    /// False while the popover closes from outside (a click elsewhere, its pill
+    /// going away): the composer must not take the keyboard back then.
+    var modelPopoverRefocuses = true
+    /// When the popover last closed from outside, so the click on its own pill that
+    /// closed it doesn't open it again straight away.
+    private var modelPopoverDismissedAt = Date.distantPast
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// When busy was set before the host confirmed it; cleared by the host's own `busy`.
@@ -348,6 +354,7 @@ final class PCodeComposerSession: ObservableObject {
         if let alert = secretAlert, let parent = alert.window.sheetParent {
             parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
         }
+        modelPopoverRefocuses = false
         modelPicker?.cancel()
         modelPicker = nil
         if let approval = pendingApproval {
@@ -960,10 +967,25 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     /// Open the native model chooser via the session host's `/model` command.
+    /// With its popover already up (⌘L, or a click on the pill), it closes instead.
     func openModelPicker() {
-        guard modelPicker == nil else { return }
+        if let open = modelPopover {
+            open.cancel()
+            return
+        }
+        guard modelPicker == nil, Date().timeIntervalSince(modelPopoverDismissedAt) > 0.3 else { return }
         // Opening a picker sends nothing the user wrote: a blank pane stays blank.
         send(.command("/model", marksSent: false))
+    }
+
+    /// Close the model popover from outside it: cancelled (the host hears nil), and the
+    /// keyboard stays wherever the user went.
+    func dismissModelPopover() {
+        guard let open = modelPopover else { return }
+        modelPopoverDismissedAt = Date()
+        modelPopoverRefocuses = false
+        open.cancel()
+        modelPopoverRefocuses = true
     }
 
     /// Valid thinking effort levels accepted by `/effort`.

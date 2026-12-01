@@ -423,6 +423,9 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
+    /// The model popover's picker, kept after it closes so the popover isn't blank
+    /// while it fades out.
+    @State private var shownModelPicker: PCodePicker?
 
     /// An `800pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -695,11 +698,26 @@ struct PCodeNativeSessionPaneContent: View {
                         .buttonStyle(.plain)
                         .help("Switch model (⌘L / /model) — \(activeModel)")
                         .onAppear { session.modelPillAnchors += 1 }
-                        .onDisappear { session.modelPillAnchors -= 1 }
-                        .popover(isPresented: modelPopoverShown, arrowEdge: .top) {
-                            if let picker = session.modelPopover {
-                                PCodeModelPopover(picker: picker, colorScheme: colorScheme)
+                        .onDisappear {
+                            session.modelPillAnchors -= 1
+                            // The popover went with its pill (another pane selected, the
+                            // model unknown), which SwiftUI doesn't report through the
+                            // binding: cancel, so the host isn't left waiting. Deferred,
+                            // in case a replacement pill appears in the same update.
+                            DispatchQueue.main.async {
+                                if session.modelPillAnchors == 0 { session.dismissModelPopover() }
                             }
+                        }
+                        .popover(isPresented: modelPopoverShown, arrowEdge: .top) {
+                            // The last picker, not nothing, while the popover fades out.
+                            if let picker = session.modelPopover ?? shownModelPicker {
+                                PCodeModelPopover(picker: picker, colorScheme: colorScheme)
+                                    // A new `choose_model`: a fresh view and search field.
+                                    .id(ObjectIdentifier(picker))
+                            }
+                        }
+                        .onReceive(session.$modelPopover) { picker in
+                            if let picker { shownModelPicker = picker }
                         }
                 } else {
                     modelLabel
@@ -797,7 +815,7 @@ struct PCodeNativeSessionPaneContent: View {
     private var modelPopoverShown: Binding<Bool> {
         Binding(
             get: { session.modelPopover != nil },
-            set: { shown in if !shown { session.modelPopover?.cancel() } })
+            set: { shown in if !shown { session.dismissModelPopover() } })
     }
 
     @ViewBuilder
@@ -1673,6 +1691,9 @@ private struct PCodeModelPopover: View {
     @State private var listHeight: CGFloat?
     /// The row the pointer last selected, which the list must not scroll to.
     @State private var hovered: Int?
+    /// Where the pointer was when it last selected a row: rows scrolling under a
+    /// pointer that stays put don't take the selection from the keyboard.
+    @State private var pointer: CGPoint?
 
     static let maxListHeight: CGFloat = 340
     static let estimatedRowHeight: CGFloat = 38
@@ -1701,6 +1722,8 @@ private struct PCodeModelPopover: View {
         .padding(10)
         .frame(width: 300)
         .environment(\.colorScheme, colorScheme)
+        // A pointer the popover opened under hasn't chosen anything yet.
+        .onAppear { pointer = NSEvent.mouseLocation }
     }
 
     private var searchField: some View {
@@ -1792,8 +1815,12 @@ private struct PCodeModelPopover: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { inside in
-            guard inside else { return }
+        .onContinuousHover { phase in
+            guard case .active = phase else { return }
+            let location = NSEvent.mouseLocation
+            guard location != pointer else { return }
+            pointer = location
+            guard index != picker.selected else { return }
             hovered = index
             picker.select(index)
         }
@@ -1833,6 +1860,10 @@ private struct PCodeModelSearchField: NSViewRepresentable {
     }
 
     func updateNSView(_ field: PCodePickField, context: Context) {
+        if field.picker !== picker {
+            field.picker = picker
+            picker.field = field
+        }
         if field.stringValue != picker.query { field.stringValue = picker.query }
     }
 }

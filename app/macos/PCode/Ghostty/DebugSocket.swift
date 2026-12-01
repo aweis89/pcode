@@ -470,9 +470,12 @@ enum DebugCommands {
 
     // MARK: Windows, surfaces, coordinates
 
-    /// Visible windows front to back, those with a terminal first.
+    /// Visible windows front to back, those with a terminal first; then the ones
+    /// `orderedWindows` leaves out, such as a SwiftUI popover's.
     static func terminalWindows() -> [NSWindow] {
-        let visible = NSApp.orderedWindows.filter { $0.isVisible }
+        let ordered = NSApp.orderedWindows
+        let visible = ordered.filter { $0.isVisible }
+            + NSApp.windows.filter { window in window.isVisible && !ordered.contains { $0 === window } }
         return visible.filter { !surfaces(in: $0).isEmpty } + visible.filter { surfaces(in: $0).isEmpty }
     }
 
