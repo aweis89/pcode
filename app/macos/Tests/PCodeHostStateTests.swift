@@ -643,10 +643,108 @@ struct PCodeHostStateTests {
         failClaudeLoggedOut = true
         logoutStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
         #expect(logoutStore.usageByProvider["claude"] == nil)
+        #expect(logoutStore.email(forProvider: "claude") == nil)
         let afterLogout = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
             done(.failure("unexpected"))
         }
         #expect(afterLogout.usageByProvider["claude"] == nil)
+        #expect(afterLogout.email(forProvider: "claude") == nil)
+
+        // Enterprise / non-subscription login (empty windows + active email):
+        // keeps email in memory & persisted cache while evicting stale limits.
+        var claudeResult: PCodeUsageStore.FetchResult = .success(PCodeProviderUsage(
+            provider: "claude",
+            windows: [],
+            groups: nil,
+            email: "enterprise@company.com"))
+        let enterpriseStore = PCodeUsageStore(
+            ttl: 180,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { provider, _, done in
+            if provider == "claude" {
+                done(claudeResult)
+            } else {
+                done(.failure("Not logged in"))
+            }
+        }
+        enterpriseStore.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
+        #expect(enterpriseStore.windows(forProvider: "claude").isEmpty)
+        #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
+        #expect(enterpriseStore.errorByProvider["claude"] == "No limits reported for this login.")
+
+        let reloadedEnterprise = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloadedEnterprise.email(forProvider: "claude") == "enterprise@company.com")
+
+        // Non-logged-out failure carrying an active email (e.g. plan error) also retains email.
+        claudeResult = .failure(
+            "Usage is only available for Claude Pro and Max plans.",
+            email: "org-user@company.com"
+        )
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
+        #expect(enterpriseStore.email(forProvider: "claude") == "org-user@company.com")
+        #expect(enterpriseStore.errorByProvider["claude"] == "Usage is only available for Claude Pro and Max plans.")
+
+        let reloadedAfterError = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloadedAfterError.email(forProvider: "claude") == "org-user@company.com")
+
+        // Switching to a logged-out empty-limits response clears the stored email and persists removal.
+        claudeResult = .success(PCodeProviderUsage(provider: "claude", windows: [], groups: nil, email: nil))
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(600))
+        #expect(enterpriseStore.email(forProvider: "claude") == nil)
+        #expect(enterpriseStore.errorByProvider["claude"] == "No Claude Code subscription login.")
+        let reloadedCleared = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloadedCleared.email(forProvider: "claude") == nil)
+
+        // Switching from a Pro login (cached limits) to an Enterprise login (plan error with new email)
+        // evicts stale Pro limits and updates the displayed email both in memory and in persisted cache.
+        claudeResult = .success(PCodeProviderUsage(
+            provider: "claude",
+            windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 35)],
+            groups: nil,
+            email: "pro@personal.com"))
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(900))
+        #expect(enterpriseStore.windows(forProvider: "claude").map(\.usedPercent) == [35])
+        #expect(enterpriseStore.email(forProvider: "claude") == "pro@personal.com")
+
+        claudeResult = .failure(
+            "Usage is only available for Claude Pro and Max plans.",
+            email: "enterprise@company.com"
+        )
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(1200))
+        #expect(enterpriseStore.windows(forProvider: "claude").isEmpty)
+        #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
+        let reloadedSwitched = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloadedSwitched.windows(forProvider: "claude").isEmpty)
+        #expect(reloadedSwitched.email(forProvider: "claude") == "enterprise@company.com")
+
+        // Plan/scope errors mentioning "for this login" are not treated as logged-out,
+        // and a confirmed login email survives even if /usage answers 401 or mentions /login.
+        #expect(!PCodeUsageStore.isLoggedOutError("No limits reported for this login."))
+        claudeResult = .failure("HTTP 401", email: "enterprise@company.com")
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(1500))
+        #expect(enterpriseStore.windows(forProvider: "claude").isEmpty)
+        #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {

@@ -654,7 +654,11 @@ def test_usage_summaries_include_email_when_available():
     for invalid in ("not-an-email", "@", "@example.com", "user@", "a@b@c", "a b@example.com"):
         assert "email" not in usage.claude_summary(CLI_REPORT, email=invalid)
         assert "email" not in usage.codex_summary({**CODEX_BODY, "email": invalid})
-    assert "email" not in usage.claude_summary("Total cost: $0.00", email="dev@example.com")
+    assert usage.claude_summary("Total cost: $0.00", email="enterprise@company.com") == {
+        "provider": "claude",
+        "windows": [],
+        "email": "enterprise@company.com",
+    }
 
     assert usage.codex_summary({**CODEX_BODY, "email": "codex@example.com"})["email"] == (
         "codex@example.com"
@@ -762,20 +766,64 @@ def test_claude_usage_summary_fetches_email_best_effort(monkeypatch):
         next_proc = candidate
         assert "email" not in usage.claude_usage_summary()
 
-    # Empty windows ("Total cost:") kills & reaps the auth status process.
+    # Empty windows ("Total cost:", e.g. Enterprise plan) still returns active login email.
     report_stdout = cli_json("Total cost: $0.00")
-    proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "claude@example.com"}))
+    proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "enterprise@company.com"}))
     next_proc = proc
-    assert usage.claude_usage_summary() == {"provider": "claude", "windows": []}
-    assert proc.killed and proc.waited and proc.stdout.closed
+    assert usage.claude_usage_summary() == {
+        "provider": "claude",
+        "windows": [],
+        "email": "enterprise@company.com",
+    }
+    assert not proc.killed and proc.waited and proc.stdout.closed
 
-    # Failure in /usage still kills & reaps the auth status process.
+    # Non-subscription /usage error while logged in attaches the active email to UsageUnavailable.
+    report_stdout = cli_json("Usage is only available for Claude Pro and Max plans.", is_error=True)
+    proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "enterprise@company.com"}))
+    next_proc = proc
+    with pytest.raises(usage.UsageUnavailable, match="Pro and Max") as exc_info:
+        usage.claude_usage_summary()
+    assert exc_info.value.email == "enterprise@company.com"
+    assert not proc.killed and proc.waited and proc.stdout.closed
+
+    # Timeout in /usage while auth status is still running kills & reaps without waiting.
     report_error = subprocess.TimeoutExpired("claude", 30)
     proc = _FakeAuthProc(json.dumps({"loggedIn": True, "email": "claude@example.com"}))
     next_proc = proc
-    with pytest.raises(usage.UsageUnavailable, match="did not answer"):
+    with pytest.raises(usage.UsageUnavailable, match="did not answer") as exc_info:
         usage.claude_usage_summary()
+    assert exc_info.value.email is None
+    assert exc_info.value.timed_out is True
     assert proc.killed and proc.waited and proc.stdout.closed
+
+    # Timeout in /usage when auth status already finished still attaches the email.
+    proc = _FakeAuthProc(
+        json.dumps({"loggedIn": True, "email": "claude@example.com"}), running=False
+    )
+    next_proc = proc
+    with pytest.raises(usage.UsageUnavailable, match="did not answer") as exc_info:
+        usage.claude_usage_summary()
+    assert exc_info.value.email == "claude@example.com"
+    assert exc_info.value.timed_out is True
+    assert not proc.killed and proc.waited and proc.stdout.closed
+
+
+def test_print_usage_json_emits_email_on_logged_in_usage_error(monkeypatch, capsys):
+    def enterprise_error():
+        raise usage.UsageUnavailable(
+            "Usage is only available for Claude Pro and Max plans.",
+            email="enterprise@company.com",
+        )
+
+    monkeypatch.setattr(usage, "claude_usage_summary", enterprise_error)
+    assert usage.print_usage_json(["claude"]) == 1
+    captured = capsys.readouterr()
+    assert "Pro and Max" in captured.err
+    assert json.loads(captured.out) == {
+        "provider": "claude",
+        "windows": [],
+        "email": "enterprise@company.com",
+    }
 
 
 def test_print_usage_json_forwards_profile_env_to_claude_auth_status(monkeypatch, tmp_path, capsys):

@@ -393,7 +393,7 @@ struct PCodeUsagePopoverView: View {
                     .accessibilityLabel(isHidden ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar" : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar")
                 }
 
-                if let email = usage?.displayEmail {
+                if let email = usageStore.email(forProvider: provider) {
                     Text(email)
                         .font(.system(size: 10.5))
                         .foregroundStyle(isHidden ? Color.secondary.opacity(0.75) : Color.secondary)

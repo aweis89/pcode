@@ -47,6 +47,11 @@ USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity")
 class UsageUnavailable(Exception):
     """A provider's usage could not be read; the message says why."""
 
+    def __init__(self, message: str, *, email: str | None = None, timed_out: bool = False) -> None:
+        super().__init__(message)
+        self.email = _clean_email(email)
+        self.timed_out = timed_out
+
 
 def usage_provider_for(model: str | None) -> str | None:
     """The `/usage` provider for `model`, or None if it is not a subscription provider."""
@@ -249,7 +254,7 @@ def _fetch_claude_report(
             env=env,
         )
     except subprocess.TimeoutExpired:
-        raise UsageUnavailable("Claude Code did not answer in time.") from None
+        raise UsageUnavailable("Claude Code did not answer in time.", timed_out=True) from None
     except OSError as error:
         raise UsageUnavailable(f"Could not run Claude Code ({type(error).__name__}).") from None
     try:
@@ -320,8 +325,12 @@ def claude_usage() -> list[str]:
 
 def claude_summary(report: str, now: float | None = None, *, email: str | None = None) -> dict:
     """Structured session/weekly percentage summary from Claude Code's `/usage` text."""
+    cleaned_email = _clean_email(email)
     if report.lstrip().startswith("Total cost:"):
-        return {"provider": "claude", "windows": []}
+        summary: dict = {"provider": "claude", "windows": []}
+        if cleaned_email:
+            summary["email"] = cleaned_email
+        return summary
     section = report.split(CLAUDE_BREAKDOWN_HEADING, 1)[0]
     session_pct: int | None = None
     session_reset: float | None = None
@@ -357,8 +366,8 @@ def claude_summary(report: str, now: float | None = None, *, email: str | None =
         if weekly_reset is not None:
             item["reset_at"] = weekly_reset
         windows.append(item)
-    summary: dict = {"provider": "claude", "windows": windows}
-    if windows and (cleaned_email := _clean_email(email)):
+    summary = {"provider": "claude", "windows": windows}
+    if cleaned_email:
         summary["email"] = cleaned_email
     return summary
 
@@ -367,12 +376,17 @@ def claude_usage_summary() -> dict:
     executable, env = _claude_executable()
     auth_proc = _start_claude_auth_status(executable, env)
     try:
-        report = _fetch_claude_report(executable=executable, env=env)
-        summary = claude_summary(report)
-        if summary["windows"] and auth_proc is not None:
-            if email := _read_claude_email(auth_proc):
-                summary["email"] = email
-        return summary
+        try:
+            report = _fetch_claude_report(executable=executable, env=env)
+        except UsageUnavailable as error:
+            if auth_proc is not None and (not error.timed_out or auth_proc.poll() is not None):
+                if email := _read_claude_email(auth_proc):
+                    raise UsageUnavailable(
+                        str(error), email=email, timed_out=error.timed_out
+                    ) from None
+            raise
+        email = _read_claude_email(auth_proc) if auth_proc is not None else None
+        return claude_summary(report, email=email)
     finally:
         _reap_process(auth_proc)
 
@@ -779,6 +793,13 @@ def print_usage_json(argv: list[str]) -> int:
     try:
         payload = usage_summary(provider)
     except UsageUnavailable as error:
+        if error.email:
+            print(
+                json.dumps(
+                    {"provider": provider, "windows": [], "email": error.email},
+                    separators=(",", ":"),
+                )
+            )
         print(str(error), file=sys.stderr)
         return 1
     print(json.dumps(payload, separators=(",", ":")))
