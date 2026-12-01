@@ -2968,6 +2968,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
 
     func resetForTranscriptReuse() {
         lastHovered = false
+        lastIsExpanded = false
         lastStackPosition = .standalone
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)

@@ -1441,8 +1441,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         guard let idx = rawIndex, rawItems.indices.contains(idx), !expandedGroupIDs.isEmpty else {
             return false
         }
-        let runDepth = rawItems[idx].depth
-        var firstID = rawItems[idx].id
+        let item = rawItems[idx]
+        guard PCodeToolGrouper.isGroupable(item) else { return false }
+        let runDepth = item.depth
+        // Match `PCodeToolGrouper.canGroup(at:)`: a parent heading nested children never joins a group.
+        var next = idx + 1
+        while next < rawItems.count {
+            let candidate = rawItems[next]
+            if !showThinking && candidate.kind == .thinking {
+                next += 1
+                continue
+            }
+            if candidate.depth > runDepth { return false }
+            break
+        }
+        var firstID = item.id
         var scan = idx - 1
         while scan >= 0 {
             let candidate = rawItems[scan]
@@ -1480,6 +1493,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 self.heldOpenTokens.removeValue(forKey: rawItemID)
                 return
             }
+            if self.isRawItemInExpandedGroup(rawIndex: rawIdx) {
+                self.heldOpenTokens.removeValue(forKey: rawItemID)
+                return
+            }
             if self.isInUse(rawItem: self.rawItems[rawIdx]) {
                 self.scheduleHeldFold(rawItemID: rawItemID, after: self.minimumLiveCardSeconds)
                 return
@@ -1501,10 +1518,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         var flushedIDs: [String] = []
         for rawItemID in Array(heldOpenTokens.keys) {
             if let rawIdx = rawItemIndexByID[rawItemID],
-               rawItems.indices.contains(rawIdx),
-               isInUse(rawItem: rawItems[rawIdx])
+               rawItems.indices.contains(rawIdx)
             {
-                continue
+                if isRawItemInExpandedGroup(rawIndex: rawIdx) {
+                    heldOpenTokens.removeValue(forKey: rawItemID)
+                    continue
+                }
+                if isInUse(rawItem: rawItems[rawIdx]) {
+                    continue
+                }
             }
             heldOpenTokens.removeValue(forKey: rawItemID)
             flushedIDs.append(rawItemID)
@@ -3510,6 +3532,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             clearActiveFoldGhostLayers()
             unpinFromBottom()
             expandedGroupIDs.insert(id)
+            // Any held-open settled rows in this run immediately join the expanded group,
+            // so cancel their pending fold timers to avoid wasted snapshot work later.
+            for rawItemID in Array(heldOpenTokens.keys) where isRawItemInExpandedGroup(rawIndex: rawItemIndexByID[rawItemID]) {
+                heldOpenTokens.removeValue(forKey: rawItemID)
+            }
         } else {
             collapseSnapshot = captureCollapseSnapshot(forGroupID: id, entries: payload.entries)
             expandedGroupIDs.remove(id)

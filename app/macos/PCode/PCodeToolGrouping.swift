@@ -446,11 +446,16 @@ enum PCodeToolGrouper {
             }
             let run = rawItems[runStart..<i]
             let trailingSpacing = run.last?.spacingAfter ?? 5
+            let groupID = "tool-group-\(run[runStart].id)"
+            let isExpanded = expandedGroupIDs.contains(groupID)
 
             var settled: [PCodeTranscriptItem] = []
             var active: [PCodeTranscriptItem] = []
             for r in run {
-                if isActive(r) || heldOpenIDs.contains(r.id) {
+                // Once a group is expanded, its rows stay mounted in place at `depth + 1`,
+                // so held-open settled rows belong in `settled` immediately rather than
+                // lingering outside `payload.entries` until their hold timer expires.
+                if isActive(r) || (!isExpanded && heldOpenIDs.contains(r.id)) {
                     active.append(r)
                 } else {
                     settled.append(r)
@@ -470,7 +475,6 @@ enum PCodeToolGrouper {
                 continue
             }
 
-            let groupID = "tool-group-\(run[runStart].id)"
             var entries: [PCodeToolGroupEntry] = []
             entries.reserveCapacity(settled.count)
             for s in settled {
@@ -485,7 +489,6 @@ enum PCodeToolGrouper {
                 }
             }
 
-            let isExpanded = expandedGroupIDs.contains(groupID)
             let pulse = absorbPulses[groupID] ?? 0
             let groupPayload = PCodeToolGroupPayload(
                 entries: entries,

@@ -2900,6 +2900,57 @@ struct PCodeTranscriptTests {
         #expect(doc.items.map(\.kind) == [.toolGroup])
     }
 
+    @Test @MainActor func expandingGroupAbsorbsHeldOpenSettledRowImmediatelyAndStacksCollapsedDiffs() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumLiveCardSeconds = 3.0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect and edit", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, truncated: false), reveal: true)
+
+        // e1 just settled, so while collapsed it is held open below the 2-tool group and stacks flush.
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .diff])
+        #expect(doc.items[1].spacingAfter == 0)
+
+        // Expanding the group immediately absorbs the held-open settled diff into payload.entries.
+        let groupID = doc.items[1].id
+        doc.toggleExpansionForAccessibility(id: groupID)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool, .tool, .diff])
+        #expect(doc.items[4].depth == 1)
+        #expect(doc.items[3].spacingAfter == 0)
+        if case .toolGroup(let payload) = doc.items[1].payload {
+            #expect(payload.totalCount == 3)
+        } else {
+            Issue.record("Expected expanded group with held-open diff already included")
+        }
+
+        // Expanding the diff breaks it out of the stack (neighbor restores spacing); collapsing re-stacks flush.
+        doc.toggleExpansionForAccessibility(id: "call-e1")
+        #expect(doc.items[3].spacingAfter > 0)
+        doc.toggleExpansionForAccessibility(id: "call-e1")
+        #expect(doc.items[3].spacingAfter == 0)
+
+        // Collapsing the group folds all 3 entries cleanly with no dangling held-open row below it.
+        doc.toggleExpansionForAccessibility(id: groupID)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+
+        // Collapsed PCodeDiffCardView honors stackPosition corners and borderless fill.
+        let diffCard = PCodeDiffCardView()
+        let diffPayload = PCodeDiffPayload(callID: "e1", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n", added: 1, removed: 1, isPreview: false, truncated: false, depth: 1, toolName: "edit_file")
+        _ = diffCard.configure(payload: diffPayload, isExpanded: false, attributedPatch: NSAttributedString(), width: 480, naturalWidth: 0, typography: snap, theme: theme, documentView: nil, selectedRange: nil, stackPosition: .bottom, onToggle: {})
+        #expect(diffCard.layer?.borderWidth == 0)
+        #expect(diffCard.layer?.maskedCorners == PCodeToolStackPosition.bottom.maskedCorners)
+    }
+
     @Test func friendlyToolNamesAreConciseAndHumanReadable() {
         #expect(PCodePeekToolCall.friendlyToolName(for: "shell") == "$")
         #expect(PCodePeekToolCall.friendlyToolName(for: "bash") == "$")
