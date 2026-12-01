@@ -593,6 +593,8 @@ final class PCodePickField: NSTextField, NSTextFieldDelegate {
 
     /// The theme last applied (`apply(_:)`).
     fileprivate var appliedTheme: PCodePickTheme?
+    /// Make its window key when mounted: a popover's window isn't on its own.
+    var takesWindowKey = false
 
     override class var cellClass: AnyClass? {
         get { PCodePickFieldCell.self }
@@ -605,7 +607,13 @@ final class PCodePickField: NSTextField, NSTextFieldDelegate {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Mounted once the first list arrived: take the keyboard then.
-        if window != nil { DispatchQueue.main.async { [weak self] in self?.picker?.focus() } }
+        if window != nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.takesWindowKey { self.window?.makeKey() }
+                self.picker?.focus()
+            }
+        }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

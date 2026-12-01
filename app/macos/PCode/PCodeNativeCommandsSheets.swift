@@ -13,6 +13,9 @@ enum PCodeNativeSheetPresenter {
     /// `presentation` as a sheet on `window`; with no window, a no-op (a picker is
     /// cancelled so its caller still gets an answer).
     static func present(_ presentation: PCodeNativeCommands.Presentation, in window: NSWindow?, ghostty: Ghostty.App?) {
+        if case .modelPicker(let picker) = presentation {
+            return present(.picker(title: "Choose model", picker), in: window, ghostty: ghostty)
+        }
         guard let window, let ghostty else {
             if case .picker(_, let picker) = presentation { picker.cancel() }
             return
@@ -43,6 +46,8 @@ enum PCodeNativeSheetPresenter {
                 dismiss()
             }
             content = AnyView(PCodeNativePickerSheet(title: title, picker: picker))
+        case .modelPicker:
+            return  // Shown as a `.picker` above.
         }
         sheet.contentViewController = NSHostingController(rootView: content.environmentObject(ghostty))
         sheet.setContentSize(NSSize(width: min(640, max(480, window.frame.width * 0.6)), height: min(480, max(300, window.frame.height * 0.6))))

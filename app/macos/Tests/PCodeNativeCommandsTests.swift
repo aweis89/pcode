@@ -128,6 +128,7 @@ struct PCodeNativeCommandsTests {
                 switch presentation {
                 case .sheet(let title, _): recorder.presented.append(title)
                 case .picker(let title, _): recorder.presented.append(title)
+                case .modelPicker: recorder.presented.append("Choose model")
                 }
             },
             perform: { recorder.actions.append($0) })

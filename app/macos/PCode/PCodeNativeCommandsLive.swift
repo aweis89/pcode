@@ -8,6 +8,19 @@ extension PCodeNativeCommands.Context {
         let workspace = PCodeWorkspaceController.existing?.workspace
         let pane = workspace?.panes.first { $0.composer === session }
         let present: (PCodeNativeCommands.Presentation) -> Void = { presentation in
+            // The model picker drops down from the composer's model pill, as the
+            // effort popover does, whenever the pane is showing that pill.
+            if case .modelPicker(let picker) = presentation, session.modelPillAnchors > 0 {
+                let previous = picker.onClosed
+                picker.onClosed = { [weak session, weak picker] in
+                    previous?()
+                    guard let session, session.modelPopover === picker else { return }
+                    session.modelPopover = nil
+                    if session.modelPopoverRefocuses { DispatchQueue.main.async { session.focus() } }
+                }
+                session.modelPopover = picker
+                return
+            }
             PCodeNativeSheetPresenter.present(
                 presentation, in: session.textView?.window ?? workspace?.window, ghostty: workspace?.ghostty)
         }
