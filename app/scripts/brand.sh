@@ -109,7 +109,7 @@ if [ "$hardened_runtime" = "1" ]; then
             # disable-library-validation to load bundled frameworks (Sparkle).
             # Real certificate builds use PCodeRelease.entitlements directly
             # with library validation enabled.
-            tmp_entitlements=$(mktemp "${TMPDIR:-/tmp}/pcode-entitlements.XXXXXX.plist")
+            tmp_entitlements=$(mktemp "${TMPDIR:-/tmp}/pcode-entitlements.XXXXXX")
             cp "$entitlements" "$tmp_entitlements"
             /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$tmp_entitlements" >/dev/null
             entitlements="$tmp_entitlements"

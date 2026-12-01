@@ -147,6 +147,7 @@ def test_config_adds_write_roots_and_replaces_deny_list(repo, tmp_path):
     assert rules.deny_read == [
         str(sandbox.real(Path.home() / ".kube")),
         str(sandbox.real(host_dir())),
+        str(sandbox.real(Path.home() / ".local" / "state" / "pcode" / "hosts")),
     ]
     assert rules.protected == [sandbox.real(sandbox.config_dir())]
 
@@ -625,10 +626,12 @@ def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
 
 
 def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
+    from pcode.library_log import library_log_path
+
     required = {
         "~/.local/state/pcode/sessions",
         "~/.local/state/pcode/tool-results",
-        "~/.local/state/pcode/library.log",
+        "~/.local/state/pcode/library.log*",
         "~/Library/WebKit",
         "~/Library/Cookies",
         "~/.git-credentials",
@@ -640,10 +643,14 @@ def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
 
     rules = sandbox.Policy.build([repo], config={})
     home = Path.home()
+    active_log = library_log_path()
     for blocked in (
         home / ".local" / "state" / "pcode" / "sessions" / "s1" / "transcript.jsonl",
         home / ".local" / "state" / "pcode" / "tool-results" / "out.txt",
         home / ".local" / "state" / "pcode" / "library.log",
+        home / ".local" / "state" / "pcode" / "library.log.1",
+        active_log,
+        active_log.with_name("library.log.1"),
         home / "Library" / "WebKit" / "cookies.db",
         home / "Library" / "Cookies" / "Cookies.binarycookies",
         home / ".git-credentials",
@@ -656,6 +663,75 @@ def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
         home / ".pypirc",
     ):
         assert rules.can_read(sandbox.real(allowed)), allowed
+
+
+def test_overridden_host_dir_still_blocks_default_hosts_dir(repo, tmp_path, monkeypatch):
+    from pcode.host_protocol import host_dir
+
+    custom_hosts = tmp_path / "custom-hosts"
+    custom_hosts.mkdir()
+    monkeypatch.setenv("PCODE_HOST_DIR", str(custom_hosts))
+    assert host_dir() == custom_hosts
+
+    default_hosts = sandbox.real(Path.home() / ".local" / "state" / "pcode" / "hosts")
+    real_custom = sandbox.real(custom_hosts)
+
+    rules = sandbox.Policy.build([repo], config={})
+    assert not rules.can_read(real_custom / "a.json")
+    assert not rules.can_read(default_hosts / "b.json")
+    assert real_custom in rules.deny_connect
+    assert default_hosts in rules.deny_connect
+
+    sb = rules.seatbelt_profile()
+    assert f'(remote unix-socket (subpath "{real_custom}"))' in sb
+    assert f'(remote unix-socket (subpath "{default_hosts}"))' in sb
+
+
+def test_sandbox_file_guard_resolves_isolated_workspace_working_dir(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pydantic_ai.exceptions import ModelRetry
+    from pydantic_ai.workspaces import AuthorityWorkspace, LocalWorkspaceBackend, Workspace
+
+    from pcode.agent import SandboxFileGuard
+
+    parent_ws = tmp_path / "parent"
+    isolated_ws = tmp_path / "isolated"
+    parent_ws.mkdir()
+    isolated_ws.mkdir()
+
+    monkeypatch.setattr(sandbox, "_BASE_ROOTS_CACHE", {})
+    monkeypatch.setattr(sandbox, "base_roots", lambda ws: [sandbox.real(ws)])
+
+    guard = SandboxFileGuard(parent_ws)
+    ws = AuthorityWorkspace(Workspace(LocalWorkspaceBackend(isolated_ws)), authority="none")
+    ctx = SimpleNamespace(workspace=ws)
+    call = SimpleNamespace(tool_name="write_file")
+    tool_def = SimpleNamespace(name="write_file")
+
+    resolved = asyncio.run(guard._active_workspace(ctx))
+    assert sandbox.real(resolved) == sandbox.real(isolated_ws)
+
+    # Relative writes resolve inside the isolated workspace and succeed.
+    args = {"path": "child.txt", "content": "ok"}
+    result = asyncio.run(guard.before_tool_execute(ctx, call=call, tool_def=tool_def, args=args))
+    assert result == args
+
+    # Writes targeting the parent workspace are blocked because the policy uses `isolated_ws`.
+    with pytest.raises(ModelRetry, match="outside the writable paths"):
+        asyncio.run(
+            guard.before_tool_execute(
+                ctx,
+                call=call,
+                tool_def=tool_def,
+                args={"path": str(parent_ws / "escape.txt"), "content": "no"},
+            )
+        )
+
+    # Without `ctx.workspace`, the guard falls back to its configured workspace.
+    fallback_ctx = SimpleNamespace(workspace=None)
+    assert asyncio.run(guard._active_workspace(fallback_ctx)) == parent_ws
 
 
 def test_status_dict_and_sandbox_command_surface_unsandboxed_mcp_servers(repo, monkeypatch):

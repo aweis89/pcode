@@ -159,8 +159,15 @@ final class PCodeLSPManager: ObservableObject {
     }
 
     private func setStatus(_ status: PCodeLSPServerStatus, for key: PCodeLSPServerKey) {
-        statusesByKey[key] = status
-        statuses[key.serverID] = status
+        if statusesByKey[key] == status && statuses[key.serverID] == status {
+            return
+        }
+        if statusesByKey[key] != status {
+            statusesByKey[key] = status
+        }
+        if statuses[key.serverID] != status {
+            statuses[key.serverID] = status
+        }
     }
 
     /// Re-reads overrides (after a settings change): stops every server and reopens the
@@ -396,6 +403,8 @@ final class PCodeLSPManager: ObservableObject {
         pendingChanges.removeValue(forKey: path)?.cancel()
         guard var doc = documents[path] else { return }
         guard let client = slots[doc.key]?.client else {
+            // Skip while paused for an untrusted folder (trust updates go through recheckTrustAndSync).
+            guard statusesByKey[doc.key]?.untrustedScopePath == nil else { return }
             // Restart a crashed server on use; it reopens documents when it is up.
             ensureClient(doc.key)
             return

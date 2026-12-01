@@ -337,13 +337,11 @@ class SandboxFileGuard(AbstractCapability):
     def __init__(self, workspace: Path) -> None:
         self.workspace = Path(workspace)
 
-    def _active_workspace(self, ctx) -> Path:
+    async def _active_workspace(self, ctx) -> Path:
         ws = getattr(ctx, "workspace", None)
-        if ws is not None:
-            inner = getattr(ws, "_inner", ws)
-            root = getattr(inner, "root", None)
-            if root is not None:
-                return Path(root)
+        working_dir = getattr(ws, "working_dir", None)
+        if callable(working_dir):
+            return Path(await working_dir())
         return self.workspace
 
     async def before_tool_execute(self, ctx, *, call, tool_def, args):
@@ -356,7 +354,7 @@ class SandboxFileGuard(AbstractCapability):
             return args
         paths = args.get("paths")
         raws = [str(p) for p in paths] if isinstance(paths, list) else [args.get("path") or "."]
-        active_workspace = self._active_workspace(ctx)
+        active_workspace = await self._active_workspace(ctx)
         try:
             current = sandbox.current_policy(active_workspace)
         except ValueError as error:

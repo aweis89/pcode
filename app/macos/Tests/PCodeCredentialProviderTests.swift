@@ -137,6 +137,54 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
+    func emptyOrUnparseableItemURLsNotMislabeledAsSharedHostWhenPageURLNil() {
+        typealias Store = PCodeInspectorBrowserStore
+        let empty = PCodeCredentialItem(
+            provider: .onePassword, itemID: "empty", title: "Empty", username: "u", urls: []
+        )
+        let unparseable = PCodeCredentialItem(
+            provider: .onePassword, itemID: "bad", title: "Bad", username: "u",
+            urls: ["", "   ", "://invalid", "https://", "about:blank"]
+        )
+        let bareShared = PCodeCredentialItem(
+            provider: .onePassword, itemID: "shared", title: "Shared", username: "u",
+            urls: ["https://vercel.app"]
+        )
+
+        let emptyPlan = Store.planFill(
+            items: [empty],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: nil
+        )
+        #expect(emptyPlan.action == .fill(empty))
+        #expect(emptyPlan.notes.isEmpty)
+
+        let badPlan = Store.planFill(
+            items: [unparseable],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: nil
+        )
+        #expect(badPlan.action == .fill(unparseable))
+        #expect(badPlan.notes.isEmpty)
+
+        let multiPlan = Store.planFill(
+            items: [empty, unparseable, bareShared],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: nil
+        )
+        #expect(multiPlan.action == .choose)
+        #expect(multiPlan.notes[empty.id] == nil)
+        #expect(multiPlan.notes[unparseable.id] == nil)
+        #expect(multiPlan.notes[bareShared.id] == "Shared host match: saved for vercel.app")
+    }
+
+    @Test
     func bitwardenVersionParsingAndBiometricThreshold() {
         let old = PCodeBitwardenVersion(parsing: "2026.8.0\n")
         #expect(old?.major == 2026)

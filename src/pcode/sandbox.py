@@ -207,7 +207,7 @@ DEFAULT_DENY_READ = (
     "~/.local/share/uv/credentials",
     "~/.local/state/pcode/sessions",
     "~/.local/state/pcode/tool-results",
-    "~/.local/state/pcode/library.log",
+    "~/.local/state/pcode/library.log*",
     "~/Library/WebKit",
     "~/Library/Cookies",
     "~/.git-credentials",
@@ -515,15 +515,18 @@ class Policy:
                 str(codex_login.credentials_path()),
                 str(session_root()),
                 str(tool_results_path()),
-                str(library_log_path()),
+                f"{library_log_path()}*",
             ]
         else:
             deny = list(deny)
-        hosts = str(host_dir())
-        # Session host sockets and Ghostty's debug socket are blocked in every
-        # sandbox (local and remote): connecting to either escapes confinement.
-        deny.append(hosts)
-        sockets: list[Path] = [real(path) for path in (hosts, *ghostty_socket_paths())]
+        default_hosts = Path.home() / ".local" / "state" / "pcode" / "hosts"
+        host_dirs = (str(host_dir()), str(default_hosts))
+        # Session host sockets (both active `host_dir()` and the default path, in
+        # case `PCODE_HOST_DIR` or `XDG_STATE_HOME` is overridden) and Ghostty's
+        # debug socket are blocked in every sandbox (local and remote): connecting
+        # to either escapes confinement.
+        deny.extend(host_dirs)
+        sockets: list[Path] = [real(path) for path in (*host_dirs, *ghostty_socket_paths())]
         services: list[str] = []
         protected = [real(home)]
         profile = remote_profile.active()

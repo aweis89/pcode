@@ -949,19 +949,22 @@ USER_ONLY = frozenset(
 )
 
 # Settings a repository may override only once its folder is trusted: each can
-# steer model/provider cost, auto-merge worktrees, inject skill directories,
-# disable tool-output truncation, or change host/web behavior.
+# steer model/provider cost, pass pager/command arguments to delta, create or
+# auto-merge worktrees, inject skill directories, disable tool-output
+# truncation, or change host/web behavior.
 TRUSTED_PROJECT_ONLY = frozenset(
     {
         "model",
         "advisor_model",
         "subagent_models",
         "manager_worker_model",
-        "reasoning_effort",
+        "effort",
+        "delta_args",
+        "worktree",
         "worktree_exit",
-        "worktree_setup",
         "skill_dirs",
         "tool_output_mode",
+        "session_host",
         "session_host_idle_minutes",
         "claude_idle_processes",
         "web_search",
@@ -1172,7 +1175,8 @@ def _model_efforts(path: Path | None) -> dict[str, str]:
 def model_efforts() -> dict[str, str]:
     """Saved effort per model, with the workspace overlay layered on top."""
     merged = _model_efforts(preferences_path())
-    merged.update(_model_efforts(project_preferences_path()))
+    if "effort" not in blocked_project_keys(("effort",)):
+        merged.update(_model_efforts(project_preferences_path()))
     return merged
 
 

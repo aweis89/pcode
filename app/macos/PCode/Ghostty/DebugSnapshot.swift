@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import Darwin
 import GhosttyKit
 import UniformTypeIdentifiers
 
@@ -139,14 +140,73 @@ enum DebugSnapshot {
         }
     }
 
-    static func writePNG(_ image: CGImage, to path: String) throws {
+    /// Writes `data` to `path` with `O_NOFOLLOW | O_CLOEXEC` and `0o600` permissions,
+    /// failing on symlinks (`ELOOP`) or non-regular files.
+    static func writePrivateFile(_ data: Data, to path: String) throws {
         let url = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+
+        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else {
+            if errno == ELOOP {
+                throw Failure("output path cannot be a symlink")
+            }
+            throw Failure("cannot write \(path)")
+        }
+
+        var closed = false
+        defer {
+            if !closed {
+                _ = Darwin.close(fd)
+            }
+        }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            throw Failure("output path must be a regular file")
+        }
+        guard fchmod(fd, mode_t(0o600)) == 0 else {
+            throw Failure("cannot set permissions on \(path)")
+        }
+
+        let wroteAll: Bool = data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return data.isEmpty }
+            var offset = 0
+            while offset < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if n > 0 {
+                    offset += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard wroteAll else {
+            throw Failure("cannot write \(path)")
+        }
+
+        closed = true
+        guard Darwin.close(fd) == 0 else {
+            throw Failure("cannot write \(path)")
+        }
+    }
+
+    static func writePNG(_ image: CGImage, to path: String) throws {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
             throw Failure("cannot write \(path)")
         }
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw Failure("cannot write \(path)") }
+        try writePrivateFile(data as Data, to: path)
     }
 
     /// The crop `args` ask for: `rect` ([x, y, w, h] points), or a surface's
@@ -563,7 +623,10 @@ enum DebugSnapshot {
                 file["index"] = index
                 if JSONSerialization.isValidJSONObject(file),
                    let data = try? JSONSerialization.data(withJSONObject: file, options: [.prettyPrinted, .sortedKeys]) {
-                    try? data.write(to: URL(fileURLWithPath: (dir as NSString).appendingPathComponent("index.json")))
+                    try? DebugSnapshot.writePrivateFile(
+                        data,
+                        to: (dir as NSString).appendingPathComponent("index.json")
+                    )
                 }
                 DispatchQueue.main.async {
                     reply(result)

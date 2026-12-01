@@ -1103,7 +1103,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 guard !hasTenantMatch else { return nil }
                 return item.urls
                     .compactMap(PCodeCredentialMatcher.normalizedItemHost)
-                    .first(where: PCodeDomainSuffix.isSharedHostingSuffix) ?? "a shared host"
+                    .first(where: PCodeDomainSuffix.isSharedHostingSuffix)
             }
             switch candidates.count {
             case 0: return FillPlan()

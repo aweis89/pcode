@@ -31,14 +31,56 @@ final class PCodeFolderTrust: @unchecked Sendable {
     static let shared = PCodeFolderTrust()
     static let didChangeNotification = Notification.Name("PCodeFolderTrustDidChange")
 
-    private static let gitLocationEnvKeys: Set<String> = [
+    private static let gitLocationEnvOrder: [String] = [
         "GIT_DIR",
         "GIT_WORK_TREE",
         "GIT_COMMON_DIR",
         "GIT_CEILING_DIRECTORIES",
     ]
+    private static let gitLocationEnvKeys: Set<String> = Set(gitLocationEnvOrder)
     private static let maxFileBytes = 16 * 1024 * 1024
+    private static let maxGitPointerBytes = 64 * 1024
+    private static let maxScopeCache = 256
     private static let gitTimeout: TimeInterval = 2
+
+    private struct FileStatKey: Equatable {
+        let path: String
+        let dev: dev_t
+        let ino: ino_t
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: off_t
+        let uid: uid_t
+        let mode: mode_t
+
+        init(path: String, info: Darwin.stat) {
+            self.path = path
+            self.dev = info.st_dev
+            self.ino = info.st_ino
+            self.mtimeSec = info.st_mtimespec.tv_sec
+            self.mtimeNsec = info.st_mtimespec.tv_nsec
+            self.size = info.st_size
+            self.uid = info.st_uid
+            self.mode = info.st_mode
+        }
+    }
+
+    private struct StoreCacheEntry {
+        let fileStat: FileStatKey
+        let homeDirectory: String
+        let decisions: [String: Bool]
+    }
+
+    private struct PrefCacheEntry {
+        let fileStat: FileStatKey
+        let enforced: Bool
+    }
+
+    private struct ScopeCacheKey: Hashable {
+        let resolvedPath: String
+        let homeDirectory: String
+        let gitEnv: [String?]
+    }
 
     private let configDirectoryOverride: URL?
     private let environmentProvider: @Sendable () -> [String: String]
@@ -48,6 +90,9 @@ final class PCodeFolderTrust: @unchecked Sendable {
 
     private let lock = NSLock()
     private var sessionDecisions: [String: Bool] = [:]
+    private var storeCache: StoreCacheEntry?
+    private var prefCache: PrefCacheEntry?
+    private var scopeCache: [ScopeCacheKey: PCodeFolderTrustScope] = [:]
 
     init(
         configDirectory: URL? = nil,
@@ -108,6 +153,9 @@ final class PCodeFolderTrust: @unchecked Sendable {
     func clearSessionTrust() {
         lock.lock()
         sessionDecisions.removeAll()
+        storeCache = nil
+        prefCache = nil
+        scopeCache.removeAll()
         lock.unlock()
     }
 
@@ -124,20 +172,63 @@ final class PCodeFolderTrust: @unchecked Sendable {
         if let enforcementOverride {
             return enforcementOverride
         }
-        guard let data = readOwnedRegularFile(atPath: preferencesURL.path, followSymlinks: true),
-              let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let value = raw["folder_trust"] as? String
+        let path = preferencesURL.path
+        var st = Darwin.stat()
+        guard stat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid()
         else {
+            lock.lock()
+            prefCache = nil
+            lock.unlock()
             return true
         }
-        if value == "off" { return false }
-        if value == "on" { return true }
-        return true
+        let statKey = FileStatKey(path: path, info: st)
+        lock.lock()
+        if let cached = prefCache, cached.fileStat == statKey {
+            let enforced = cached.enforced
+            lock.unlock()
+            return enforced
+        }
+        lock.unlock()
+
+        guard let (data, readStat) = readOwnedRegularFileWithStat(atPath: path, followSymlinks: true) else {
+            lock.lock()
+            prefCache = nil
+            lock.unlock()
+            return true
+        }
+        let enforced: Bool
+        if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let value = raw["folder_trust"] as? String {
+            enforced = (value != "off")
+        } else {
+            enforced = true
+        }
+        let entry = PrefCacheEntry(fileStat: FileStatKey(path: path, info: readStat), enforced: enforced)
+        lock.lock()
+        prefCache = entry
+        lock.unlock()
+        return enforced
     }
 
     /// Resolves the trust scope for `path`: main repo root inside a Git repo, else the folder itself.
     func resolveScope(for path: String) -> PCodeFolderTrustScope {
         let resolved = resolvePath(path)
+        let env = environmentProvider()
+        let home = resolvePath(homeDirectoryProvider())
+        let cacheKey = ScopeCacheKey(
+            resolvedPath: resolved,
+            homeDirectory: home,
+            gitEnv: Self.gitLocationEnvOrder.map { env[$0] }
+        )
+        lock.lock()
+        if let cached = scopeCache[cacheKey] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
         let mainRoot: String?
         switch readGitMainRoot(resolved) {
         case .found(let found):
@@ -147,36 +238,77 @@ final class PCodeFolderTrust: @unchecked Sendable {
         case .askGit:
             mainRoot = gitMainRoot(resolved)
         }
+        let scope: PCodeFolderTrustScope
         if let mainRoot {
             let scopePath = resolvePath(mainRoot)
-            return PCodeFolderTrustScope(
+            scope = PCodeFolderTrustScope(
                 path: scopePath,
                 isGitRepo: true,
-                persistable: !isNonPersistable(scopePath)
+                persistable: scopePath != "/" && scopePath != home
+            )
+        } else {
+            scope = PCodeFolderTrustScope(
+                path: resolved,
+                isGitRepo: false,
+                persistable: resolved != "/" && resolved != home
             )
         }
-        return PCodeFolderTrustScope(
-            path: resolved,
-            isGitRepo: false,
-            persistable: !isNonPersistable(resolved)
-        )
+        lock.lock()
+        if scopeCache.count >= Self.maxScopeCache {
+            scopeCache.removeAll()
+        }
+        scopeCache[cacheKey] = scope
+        lock.unlock()
+        return scope
     }
 
     /// Loads persisted folder decisions from `trust.json`, enforcing `O_NOFOLLOW` and
     /// `st_uid == getuid()`, and ignoring non-persistable (`$HOME`, `/`) or non-boolean entries.
     func loadTrustStore() -> [String: Bool] {
-        guard let data = readOwnedRegularFile(atPath: trustURL.path, followSymlinks: false),
+        let path = trustURL.path
+        var st = Darwin.stat()
+        guard lstat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == getuid()
+        else {
+            lock.lock()
+            storeCache = nil
+            lock.unlock()
+            return [:]
+        }
+        let home = resolvePath(homeDirectoryProvider())
+        let statKey = FileStatKey(path: path, info: st)
+        lock.lock()
+        if let cached = storeCache, cached.fileStat == statKey, cached.homeDirectory == home {
+            let decisions = cached.decisions
+            lock.unlock()
+            return decisions
+        }
+        lock.unlock()
+
+        guard let (data, readStat) = readOwnedRegularFileWithStat(atPath: path, followSymlinks: false),
               let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else {
+            lock.lock()
+            storeCache = nil
+            lock.unlock()
             return [:]
         }
         var decisions: [String: Bool] = [:]
         for (entry, value) in raw {
             guard !entry.isEmpty, let boolValue = Self.jsonBool(value) else { continue }
             let resolved = resolvePath(entry)
-            if isNonPersistable(resolved) { continue }
+            if resolved == "/" || resolved == home { continue }
             decisions[resolved] = boolValue
         }
+        let cacheEntry = StoreCacheEntry(
+            fileStat: FileStatKey(path: path, info: readStat),
+            homeDirectory: home,
+            decisions: decisions
+        )
+        lock.lock()
+        storeCache = cacheEntry
+        lock.unlock()
         return decisions
     }
 
@@ -250,6 +382,12 @@ final class PCodeFolderTrust: @unchecked Sendable {
     /// holding `flock` on `trust.json.lock` (matching Python's `FileLock`).
     @discardableResult
     func setTrust(for workspace: String, trusted: Bool) -> PCodeFolderTrustStatus {
+        lock.lock()
+        scopeCache.removeAll()
+        prefCache = nil
+        storeCache = nil
+        lock.unlock()
+
         let scope = resolveScope(for: workspace)
         if !scope.persistable {
             lock.lock()
@@ -264,21 +402,28 @@ final class PCodeFolderTrust: @unchecked Sendable {
         lock.unlock()
 
         writeTrustEntry(scopePath: scope.path, trusted: trusted)
+        lock.lock()
+        storeCache = nil
+        lock.unlock()
         notificationCenter.post(name: Self.didChangeNotification, object: self)
         return trustStatus(for: workspace)
     }
 
-    /// Canonical path matching Python's `Path.resolve()`: resolves symlinks via `realpath(3)`
-    /// on the deepest existing prefix (preserving `/private` where Python keeps it) and
-    /// re-appends any non-existent trailing path components.
+    /// Canonical path matching Python's `Path.resolve()`: calls `realpath(3)` first so
+    /// `<symlink>/..` is resolved through the symlink rather than collapsed lexically, and
+    /// falls back to deepest-existing-ancestor walking for non-existent trailing components.
     func resolvePath(_ raw: String) -> String {
         let expanded = expandTilde(raw)
+        if let resolved = realpath(expanded, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        // Path does not exist yet: standardize and resolve the deepest existing ancestor.
         let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
         if let resolved = realpath(standardized, nil) {
             defer { free(resolved) }
             return String(cString: resolved)
         }
-        // Path does not exist yet: resolve the deepest existing ancestor and re-append tail.
         var tail: [String] = []
         var cursor = standardized
         while cursor != "/" && !cursor.isEmpty {
@@ -430,7 +575,7 @@ final class PCodeFolderTrust: @unchecked Sendable {
                         return .askGit
                     }
                 }
-                guard let rawDotGit = try? Data(contentsOf: URL(fileURLWithPath: dotGit)) else {
+                guard let rawDotGit = Self.readBoundedRegularFile(atPath: dotGit, maxBytes: Self.maxGitPointerBytes) else {
                     return .askGit
                 }
                 let line = String(decoding: rawDotGit, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -443,9 +588,10 @@ final class PCodeFolderTrust: @unchecked Sendable {
                 let gitdir = resolvePath(gitdirCandidate)
 
                 let commondirFile = (gitdir as NSString).appendingPathComponent("commondir")
-                guard Self.isRegularFile(commondirFile),
-                      let rawCommonData = try? Data(contentsOf: URL(fileURLWithPath: commondirFile))
-                else {
+                guard let rawCommonData = Self.readBoundedRegularFile(
+                    atPath: commondirFile,
+                    maxBytes: Self.maxGitPointerBytes
+                ) else {
                     return .askGit
                 }
                 let rawCommon = String(decoding: rawCommonData, as: UTF8.self)
@@ -467,9 +613,10 @@ final class PCodeFolderTrust: @unchecked Sendable {
                     return .askGit
                 }
                 let backrefFile = (gitdir as NSString).appendingPathComponent("gitdir")
-                guard Self.isRegularFile(backrefFile),
-                      let rawBackrefData = try? Data(contentsOf: URL(fileURLWithPath: backrefFile))
-                else {
+                guard let rawBackrefData = Self.readBoundedRegularFile(
+                    atPath: backrefFile,
+                    maxBytes: Self.maxGitPointerBytes
+                ) else {
                     return .askGit
                 }
                 let rawBackref = String(decoding: rawBackrefData, as: UTF8.self)
@@ -593,13 +740,45 @@ final class PCodeFolderTrust: @unchecked Sendable {
         return (raw as NSString).expandingTildeInPath
     }
 
+    private static func readBoundedRegularFile(atPath path: String, maxBytes: Int) -> Data? {
+        let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+
+        var st = Darwin.stat()
+        guard fstat(fd, &st) == 0 else { return nil }
+        guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        guard st.st_size >= 0 && st.st_size <= Int64(maxBytes) else { return nil }
+
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: min(8192, max(1, maxBytes)))
+        while true {
+            let n = Darwin.read(fd, &buffer, buffer.count)
+            if n > 0 {
+                if data.count + n > maxBytes { return nil }
+                data.append(buffer, count: n)
+            } else if n == 0 {
+                break
+            } else if errno == EINTR {
+                continue
+            } else {
+                return nil
+            }
+        }
+        return data
+    }
+
     private func readOwnedRegularFile(atPath path: String, followSymlinks: Bool) -> Data? {
+        readOwnedRegularFileWithStat(atPath: path, followSymlinks: followSymlinks)?.0
+    }
+
+    private func readOwnedRegularFileWithStat(atPath path: String, followSymlinks: Bool) -> (Data, Darwin.stat)? {
         let flags: Int32 = O_RDONLY | O_CLOEXEC | (followSymlinks ? 0 : O_NOFOLLOW)
         let fd = Darwin.open(path, flags)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 
-        var st = stat()
+        var st = Darwin.stat()
         guard fstat(fd, &st) == 0 else { return nil }
         guard (st.st_mode & S_IFMT) == S_IFREG else { return nil }
         guard st.st_uid == getuid() else { return nil }
@@ -620,7 +799,7 @@ final class PCodeFolderTrust: @unchecked Sendable {
                 return nil
             }
         }
-        return data
+        return (data, st)
     }
 
     /// Distinguishes genuine JSON booleans from numeric `0`/`1` in `JSONSerialization`.

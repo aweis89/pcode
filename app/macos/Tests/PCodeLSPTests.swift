@@ -1,4 +1,5 @@
 import CodeEditSourceEditor
+import Combine
 import Darwin
 import Foundation
 import LanguageServerProtocol
@@ -622,6 +623,78 @@ struct PCodeLSPTests {
         let revoked = #"{"\#(expectedScope)": false}"#
         try revoked.write(to: trust.trustURL, atomically: true, encoding: .utf8)
         manager.recheckTrustAndSync()
+        #expect(manager.status(forPath: filePath) == .pausedUntrusted(scopePath: expectedScope))
+    }
+
+    @Test func folderTrustResolvePathResolvesSymlinkBeforeParentCollapse() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-trust-sym-\(UUID().uuidString)", isDirectory: true)
+        let dirA = root.appendingPathComponent("dirA", isDirectory: true)
+        let dirB = root.appendingPathComponent("dirB", isDirectory: true)
+        let childB = dirB.appendingPathComponent("child", isDirectory: true)
+        try fm.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try fm.createDirectory(at: childB, withIntermediateDirectories: true)
+        let link = dirA.appendingPathComponent("link-to-b")
+        try fm.createSymbolicLink(at: link, withDestinationURL: childB)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: root.appendingPathComponent("config", isDirectory: true),
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        let throughLinkParent = link.path + "/.."
+        #expect(trust.resolvePath(throughLinkParent) == trust.resolvePath(dirB.path))
+        #expect(trust.resolvePath(throughLinkParent) != trust.resolvePath(dirA.path))
+    }
+
+    @Test @MainActor func managerTypingInUntrustedBufferDoesNotRepublishStatus() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-lsp-untrusted-edit-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        let config = PCodeLSPServerConfig(
+            id: "fake", displayName: "Fake", languageIDsByExtension: ["fakelang": "fake"],
+            commands: [PCodeLSPCommand("pcode-no-such-language-server")], rootMarkers: [".git"]
+        )
+        let manager = PCodeLSPManager(
+            sessionDirectory: repo.path,
+            registry: PCodeLSPRegistry(servers: [config]),
+            environment: PCodeLSPEnvironment(capture: { _ in ["PATH": "/nonexistent"] }),
+            folderTrust: trust,
+            notificationCenter: NotificationCenter()
+        )
+        manager.debounceInterval = 0.01
+        defer { manager.reloadRegistry(PCodeLSPRegistry(servers: [])) }
+
+        let filePath = repo.appendingPathComponent("main.fakelang").path
+        let expectedScope = trust.resolvePath(repo.path)
+        manager.syncOpenBuffers([Self.buffer(path: filePath, text: "a")])
+        #expect(manager.status(forPath: filePath) == .pausedUntrusted(scopePath: expectedScope))
+
+        var publishCount = 0
+        let cancellable = manager.objectWillChange.sink { _ in
+            publishCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Typing multiple times in the untrusted buffer should not fire redundant @Published updates.
+        manager.syncOpenBuffers([Self.buffer(path: filePath, text: "ab")])
+        try await Task.sleep(nanoseconds: 40_000_000)
+        manager.syncOpenBuffers([Self.buffer(path: filePath, text: "abc")])
+        try await Task.sleep(nanoseconds: 40_000_000)
+        #expect(publishCount == 0)
         #expect(manager.status(forPath: filePath) == .pausedUntrusted(scopePath: expectedScope))
     }
 

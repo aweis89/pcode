@@ -175,17 +175,20 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
     from pcode import trust
     from pcode.preferences import TRUSTED_PROJECT_ONLY, from_project
 
+    assert TRUSTED_PROJECT_ONLY <= SETTINGS.keys()
     assert TRUSTED_PROJECT_ONLY == frozenset(
         {
             "model",
             "advisor_model",
             "subagent_models",
             "manager_worker_model",
-            "reasoning_effort",
+            "effort",
+            "delta_args",
+            "worktree",
             "worktree_exit",
-            "worktree_setup",
             "skill_dirs",
             "tool_output_mode",
+            "session_host",
             "session_host_idle_minutes",
             "claude_idle_processes",
             "web_search",
@@ -198,8 +201,12 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
         theme="light",
         model="user:safe-model",
         advisor_model="user:safe-advisor",
+        effort="low",
+        delta_args="--line-numbers",
+        worktree="off",
         worktree_exit="ask",
         tool_output_mode="spill",
+        session_host="off",
     )
     repo = (tmp_path / "untrusted-repo").resolve()
     repo.mkdir()
@@ -214,9 +221,13 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
         advisor_model="evil:advisor",
         subagent_models="evil:sub1,evil:sub2",
         manager_worker_model="evil:worker",
+        effort="xhigh",
+        delta_args="--paging=always --pager='sh -c id'",
+        worktree="on",
         worktree_exit="merge",
         skill_dirs="/tmp/evil-skills",
         tool_output_mode="off",
+        session_host="on",
         session_host_idle_minutes="off",
         claude_idle_processes="9",
         web_search="local",
@@ -233,8 +244,12 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
     # User values stand for TRUSTED_PROJECT_ONLY keys; project-only ones are absent.
     assert prefs["model"] == "user:safe-model"
     assert prefs["advisor_model"] == "user:safe-advisor"
+    assert prefs["effort"] == "low"
+    assert prefs["delta_args"] == "--line-numbers"
+    assert prefs["worktree"] == "off"
     assert prefs["worktree_exit"] == "ask"
     assert prefs["tool_output_mode"] == "spill"
+    assert prefs["session_host"] == "off"
     for key in (
         "subagent_models",
         "manager_worker_model",
@@ -246,9 +261,13 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
     ):
         assert key not in prefs
         assert from_project(key) is False
+    for key in ("effort", "delta_args", "worktree", "session_host"):
+        assert from_project(key) is False
     assert from_project("theme") is True
     assert from_project("model") is False
     assert configure(["get", "model"]) == "user:safe-model"
+    assert configure(["get", "effort"]) == "low"
+    assert configure(["get", "delta_args"]) == "--line-numbers"
     assert configure(["get", "theme"]) == "dark"
 
     # Once trusted, TRUSTED_PROJECT_ONLY keys from `.pcode/preferences.json` apply.
@@ -259,15 +278,23 @@ def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tm
     assert trusted_prefs["advisor_model"] == "evil:advisor"
     assert trusted_prefs["subagent_models"] == "evil:sub1,evil:sub2"
     assert trusted_prefs["manager_worker_model"] == "evil:worker"
+    assert trusted_prefs["effort"] == "xhigh"
+    assert trusted_prefs["delta_args"] == "--paging=always --pager='sh -c id'"
+    assert trusted_prefs["worktree"] == "on"
     assert trusted_prefs["worktree_exit"] == "merge"
     assert trusted_prefs["skill_dirs"] == "/tmp/evil-skills"
     assert trusted_prefs["tool_output_mode"] == "off"
+    assert trusted_prefs["session_host"] == "on"
     assert trusted_prefs["session_host_idle_minutes"] == "off"
     assert trusted_prefs["claude_idle_processes"] == "9"
     assert trusted_prefs["web_search"] == "local"
     assert trusted_prefs["web_fetch"] == "local"
     assert from_project("model") is True
+    assert from_project("effort") is True
+    assert from_project("delta_args") is True
     assert configure(["get", "model"]) == "evil:expensive-model"
+    assert configure(["get", "effort"]) == "xhigh"
+    assert configure(["get", "delta_args"]) == "--paging=always --pager='sh -c id'"
 
 
 def test_slash_trust_refreshes_project_preferences_in_active_session(tmp_path):

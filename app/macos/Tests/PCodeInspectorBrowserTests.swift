@@ -1,3 +1,5 @@
+import CoreGraphics
+import Darwin
 import Foundation
 import Testing
 import WebKit
@@ -278,5 +280,59 @@ struct PCodeInspectorBrowserTests {
         #expect(throws: DebugCommands.Failure.self) {
             _ = try validate(danglingParent.appendingPathComponent("shot.png").path, kind: .pngFile)
         }
+    }
+
+    @Test
+    func debugSnapshotWrites0600AndRefusesSymlinkTargets() throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("pcode-snap-io-\(UUID().uuidString)")
+        try fm.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: 2,
+            height: 2,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: DebugSnapshot.srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ))
+        let image = try #require(ctx.makeImage())
+
+        // Regular PNG output gets 0600 permissions and valid PNG signature.
+        let regularPNG = sandbox.appendingPathComponent("shot.png")
+        try DebugSnapshot.writePNG(image, to: regularPNG.path)
+        var pngStat = stat()
+        #expect(lstat(regularPNG.path, &pngStat) == 0)
+        #expect((pngStat.st_mode & 0o777) == 0o600)
+        let pngBytes = try Data(contentsOf: regularPNG)
+        #expect(pngBytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))
+
+        // Regular JSON/private file output also gets 0600 permissions.
+        let regularIndex = sandbox.appendingPathComponent("index.json")
+        try DebugSnapshot.writePrivateFile(Data("{\"frames\":1}".utf8), to: regularIndex.path)
+        var indexStat = stat()
+        #expect(lstat(regularIndex.path, &indexStat) == 0)
+        #expect((indexStat.st_mode & 0o777) == 0o600)
+
+        // Writing a PNG to a symlink target fails via O_NOFOLLOW without touching the destination.
+        let pngDecoy = sandbox.appendingPathComponent("decoy.png")
+        let pngLink = sandbox.appendingPathComponent("link.png")
+        try fm.createSymbolicLink(at: pngLink, withDestinationURL: pngDecoy)
+        #expect(throws: DebugCommands.Failure.self) {
+            try DebugSnapshot.writePNG(image, to: pngLink.path)
+        }
+        #expect(!fm.fileExists(atPath: pngDecoy.path))
+
+        // Writing index.json to a symlink pointing at an existing file fails without overwriting it.
+        let existingTarget = sandbox.appendingPathComponent("keep.json")
+        try Data("original".utf8).write(to: existingTarget)
+        let indexLink = sandbox.appendingPathComponent("index-link.json")
+        try fm.createSymbolicLink(at: indexLink, withDestinationURL: existingTarget)
+        #expect(throws: DebugCommands.Failure.self) {
+            try DebugSnapshot.writePrivateFile(Data("overwritten".utf8), to: indexLink.path)
+        }
+        #expect(try Data(contentsOf: existingTarget) == Data("original".utf8))
     }
 }

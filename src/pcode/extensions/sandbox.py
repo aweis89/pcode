@@ -255,10 +255,6 @@ def setup(pcode) -> None:
             f"Shell sandbox: {shell}",
             f"Config: {sandbox.config_path()}",
         ]
-        if sandbox.is_enabled() and (
-            mcp_note := sandbox.unsandboxed_mcp_note(sandbox._unsandboxed_mcp_servers())
-        ):
-            lines.append(mcp_note)
         return "\n".join(lines)
 
     if sandbox.is_enabled():
