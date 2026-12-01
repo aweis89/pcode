@@ -216,6 +216,7 @@ def test_tasks_extension_files_to_backlog_with_discovered_from(tmp_path, monkeyp
 
 
 def test_app_spawn_claims_task_and_respects_trust_order(tmp_path, monkeypatch):
+    import tempfile
     from types import SimpleNamespace
 
     import pcode.app_spawn as app_spawn
@@ -224,50 +225,52 @@ def test_app_spawn_claims_task_and_respects_trust_order(tmp_path, monkeypatch):
     project = tmp_path / "proj"
     project.mkdir()
     monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
-    store = TaskStore(project)
-    task = store.create("Build kanban", ready=True)
+    with tempfile.TemporaryDirectory(dir="/tmp") as short_hosts:
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        store = TaskStore(project)
+        task = store.create("Build kanban", ready=True)
 
-    # Untrusted project code must return trust prompt WITHOUT leaving a claim behind.
-    (project / ".pcode" / "extensions").mkdir(parents=True)
-    (project / ".pcode" / "extensions" / "custom.py").write_text("def setup(p): pass\n")
-    args = SimpleNamespace(
-        spawn_only="ask",
-        workspace=project,
-        resume=None,
-        fork=False,
-        fork_turn=None,
-        session_dir=None,
-        model="preview",
-        no_save=False,
-        worktree=None,
-        no_worktree=False,
-        sandbox=False,
-        no_sandbox=False,
-        task=task.id,
-    )
-    trust_reply = app_spawn.spawn_for_app(args)
-    assert "trust" in trust_reply
-    assert not store._claim_path(task.id).exists()
+        # Untrusted project code must return trust prompt WITHOUT leaving a claim behind.
+        (project / ".pcode" / "extensions").mkdir(parents=True)
+        (project / ".pcode" / "extensions" / "custom.py").write_text("def setup(p): pass\n")
+        args = SimpleNamespace(
+            spawn_only="ask",
+            workspace=project,
+            resume=None,
+            fork=False,
+            fork_turn=None,
+            session_dir=None,
+            model="preview",
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            task=task.id,
+        )
+        trust_reply = app_spawn.spawn_for_app(args)
+        assert "trust" in trust_reply
+        assert not store._claim_path(task.id).exists()
 
-    # Once skipped/trusted, spawn claims the task and forwards task_id to spawn_host.
-    spawned_calls = []
+        # Once skipped/trusted, spawn claims the task and forwards task_id to spawn_host.
+        spawned_calls = []
 
-    def fake_spawn_host(**kwargs):
-        spawned_calls.append(kwargs)
-        proc = SimpleNamespace(pid=os.getpid())
-        return ("abcd1234", proc, tmp_path / "abcd1234.log")
+        def fake_spawn_host(**kwargs):
+            spawned_calls.append(kwargs)
+            proc = SimpleNamespace(pid=os.getpid())
+            return ("abcd1234", proc, tmp_path / "abcd1234.log")
 
-    monkeypatch.setattr(remote, "spawn_host", fake_spawn_host)
-    args.spawn_only = "skip"
-    reply = app_spawn.spawn_for_app(args)
-    assert reply["id"] == "abcd1234"
-    assert len(spawned_calls) == 1
-    assert spawned_calls[0]["task_id"] == task.id
-    assert store._claim_path(task.id).exists()
+        monkeypatch.setattr(remote, "spawn_host", fake_spawn_host)
+        args.spawn_only = "skip"
+        reply = app_spawn.spawn_for_app(args)
+        assert reply["id"] == "abcd1234"
+        assert len(spawned_calls) == 1
+        assert spawned_calls[0]["task_id"] == task.id
+        assert store._claim_path(task.id).exists()
 
-    # Second concurrent starter fails cleanly because the claim is held by a live PID.
-    with pytest.raises(TaskClaimedError):
-        app_spawn.spawn_for_app(args)
+        # Second concurrent starter fails cleanly because the claim is held by a live PID.
+        with pytest.raises(TaskClaimedError):
+            app_spawn.spawn_for_app(args)
 
 
 def test_todo_command_adds_to_backlog(tmp_path, monkeypatch):

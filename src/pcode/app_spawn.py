@@ -103,20 +103,22 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             worktree_arg = True
     model = saved_model or args.model or load_preferences().get("model")
     try:
-        identity, process, log = spawn_host(
-            identity=app_host_id(),
-            model=model,
-            workspace=workspace,
-            resume=resume,
-            session_dir=args.session_dir,
-            no_save=args.no_save,
-            worktree=worktree_arg,
-            no_worktree=args.no_worktree,
-            sandbox=True if args.sandbox else (False if args.no_sandbox else None),
-            fork=args.fork,
-            fork_turn=args.fork_turn,
-            task_id=claimed_task.id if claimed_task is not None else None,
-        )
+        spawn_kwargs = {
+            "identity": app_host_id(),
+            "model": model,
+            "workspace": workspace,
+            "resume": resume,
+            "session_dir": args.session_dir,
+            "no_save": args.no_save,
+            "worktree": worktree_arg,
+            "no_worktree": args.no_worktree,
+            "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
+            "fork": args.fork,
+            "fork_turn": args.fork_turn,
+        }
+        if claimed_task is not None:
+            spawn_kwargs["task_id"] = claimed_task.id
+        identity, process, log = spawn_host(**spawn_kwargs)
     except BaseException:
         if task_store is not None and claimed_task is not None:
             task_store.release_claim(claimed_task.id)
