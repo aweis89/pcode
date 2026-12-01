@@ -499,13 +499,15 @@ final class PCodeComposerSession: ObservableObject {
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
+        // The profile follows the pane's own path, even gone: a fallback to home could pick another account.
+        let profilePath = self.directory
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
             // Panes made right after launch take the direct command, not a login shell each.
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
             let launch = PCodeWorkspaceMode.launchConfig(args, directory: directory)
             var mergedEnv = launch.env.filter { !PCodeProfileStore.credentialEnvKeys.contains($0.key) }
-            let profileEnv = PCodeProfileStore.resolvedEnvironment(forProject: directory)
+            let profileEnv = PCodeProfileStore.resolvedEnvironment(forProject: profilePath)
             mergedEnv.merge(profileEnv) { _, new in new }
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
