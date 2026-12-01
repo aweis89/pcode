@@ -883,6 +883,14 @@ final class PCodeComposerSession: ObservableObject {
         return true
     }
 
+    /// Send a session slash command directly to the main conversation (bypassing `/btw`).
+    func sendSessionCommand(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        onUserSubmit?()
+        send(.command(trimmed))
+    }
+
     /// A prompt that starts with an absolute path (`/tmp/shot.png what is this?`, as
     /// `/paste-image` into an empty composer leaves), not a command: its first word is
     /// no command the catalog knows and holds another `/`.

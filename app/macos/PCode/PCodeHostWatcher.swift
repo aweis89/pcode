@@ -12,16 +12,43 @@ struct PCodeHostStatus: Equatable {
     let state: String
     /// The session's name once it has one, else its first prompt.
     let title: String
-    /// How the last finished turn ended: "", "done", "failed" or "cancelled".
+    /// How the last finished turn ended: "", "done", "failed", "interrupted" or "cancelled".
     let outcome: String
     /// Finished turns so far: tells one failed turn from the next.
     let turns: Int
     /// A turn finished with no terminal attached. Always false while the pane's
     /// own pcode is attached, so the workspace keeps its own unseen tracking.
     let unseen: Bool
+    /// The host is parked waiting on user input (approval, secret, picker, browser handoff).
+    let waitingForUser: Bool
     let updated: Double
 
+    init(
+        hostID: String,
+        pid: Int32,
+        sessionID: String,
+        state: String,
+        title: String,
+        outcome: String,
+        turns: Int,
+        unseen: Bool,
+        updated: Double,
+        waitingForUser: Bool = false
+    ) {
+        self.hostID = hostID
+        self.pid = pid
+        self.sessionID = sessionID
+        self.state = state
+        self.title = title
+        self.outcome = outcome
+        self.turns = turns
+        self.unseen = unseen
+        self.waitingForUser = waitingForUser
+        self.updated = updated
+    }
+
     var isWorking: Bool { state == "working" }
+    var isFailedOutcome: Bool { outcome == "failed" || outcome == "interrupted" }
 
     /// Parse one entry; nil for anything that isn't a usable, running-looking host
     /// of a session (no id, no session yet, bad pid, or a remembered stopped host).
@@ -42,7 +69,37 @@ struct PCodeHostStatus: Equatable {
             outcome: (obj["outcome"] as? String) ?? "",
             turns: (obj["turns"] as? NSNumber)?.intValue ?? 0,
             unseen: (obj["unseen"] as? Bool) ?? false,
-            updated: (obj["updated"] as? NSNumber)?.doubleValue ?? 0)
+            updated: (obj["updated"] as? NSNumber)?.doubleValue ?? 0,
+            waitingForUser: (obj["waiting_for_user"] as? Bool) ?? false)
+    }
+
+    /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) whose last turn
+    /// finished unseen while no client was attached.
+    static func stoppedUnseen(in directory: URL = PCodeSessionInfo.hostRoot) -> [String: Double] {
+        let stoppedDir = directory.appendingPathComponent("stopped", isDirectory: true)
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: stoppedDir, includingPropertiesForKeys: nil) else {
+            return [:]
+        }
+        let uid = Darwin.getuid()
+        var result: [String: Double] = [:]
+        for file in files where file.pathExtension == "json" {
+            var st = stat()
+            guard Darwin.lstat(file.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_uid == uid,
+                  let data = try? Data(contentsOf: file),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  (obj["state"] as? String) == "stopped",
+                  (obj["unseen"] as? Bool) == true,
+                  let sessionID = obj["session_id"] as? String,
+                  !sessionID.isEmpty,
+                  sessionID == file.deletingPathExtension().lastPathComponent
+            else { continue }
+            let updated = (obj["updated"] as? NSNumber)?.doubleValue ?? 0
+            result[sessionID] = max(result[sessionID] ?? -.infinity, updated)
+        }
+        return result
     }
 
     /// Key entries by session; if two claim one session, the latest write wins.
@@ -176,12 +233,11 @@ final class PCodeHostWatcher {
 }
 
 /// A workspace pane's title and activity: from its session host while one holds
-/// the session, else from what pcode writes to its terminal (OSC 0 and OSC 9;4).
+/// the session, else from what pcode reports via its native composer or terminal (OSC 0 / OSC 9;4).
 ///
-/// With a host, a turn's running state and a failed outcome come from the host
-/// entry. Two things it doesn't carry stay on the OSC source (the editor's own
-/// terminal): a `!command` running at the prompt, and the user dismissing the
-/// failed mark by typing (pcode's `TabProgress` clears the bar on a key press).
+/// With a host, running, waiting-for-user, and failed outcomes come from the host
+/// entry, overlaid with live composer/terminal signals (waiting on approval/trust,
+/// `!command` running at the prompt, or a host connection/startup failure).
 struct PCodePaneStateResolver: Equatable {
     var oscTitle = ""
     private(set) var oscActivity: PCodeSessionPane.Activity = .idle
@@ -190,13 +246,10 @@ struct PCodePaneStateResolver: Equatable {
     /// `TabProgress`'s next 1s tick to leave `.running`.
     private(set) var oscStartedWhileHostIdle = false
     private(set) var host: PCodeHostStatus?
-    /// The host's `turns` when the failed mark was dismissed; it stays down until another turn ends.
+    /// The host's `turns` when the failed mark was explicitly dismissed; it stays down until another turn ends.
     private(set) var dismissedTurns: Int?
 
     mutating func setOSCActivity(_ activity: PCodeSessionPane.Activity) {
-        if oscActivity == .failed, activity == .idle, let host {
-            dismissedTurns = host.turns
-        }
         if activity == .running {
             if oscActivity != .running {
                 oscStartedWhileHostIdle = (host?.isWorking != true)
@@ -215,12 +268,16 @@ struct PCodePaneStateResolver: Equatable {
         host = status
     }
 
-    /// Dismiss a failed turn's mark immediately (for example on a key press in
-    /// the pane's editor before `TabProgress`'s next 1s tick, or with `terminal_progress` off).
+    /// Explicitly dismiss a failed/interrupted turn's mark (Clear Error or user action).
     mutating func dismissFailure() {
-        if let host, !host.isWorking, host.outcome == "failed" {
+        if let host, !host.isWorking, host.isFailedOutcome {
             dismissedTurns = host.turns
         }
+    }
+
+    /// Undo an explicit failure dismissal (Restore Error).
+    mutating func restoreFailure() {
+        dismissedTurns = nil
     }
 
     var title: String {
@@ -229,9 +286,145 @@ struct PCodePaneStateResolver: Equatable {
     }
 
     var activity: PCodeSessionPane.Activity {
+        if oscActivity == .waiting { return .waiting }
         guard let host else { return oscActivity }
+        if host.waitingForUser { return .waiting }
         if host.isWorking || (oscActivity == .running && oscStartedWhileHostIdle) { return .running }
-        if host.outcome == "failed", dismissedTurns != host.turns { return .failed }
+        if oscActivity == .failed { return .failed }
+        if host.isFailedOutcome, dismissedTurns != host.turns { return .failed }
         return .idle
+    }
+}
+
+/// Pure rules for deriving a sidebar row's status from on-disk session metadata
+/// (`session.json` + `.lock`) overlaid with live host/pane state and user error acknowledgments.
+enum PCodeSidebarStatus {
+    /// Resolved sidebar status for one session row.
+    struct Resolution: Equatable {
+        /// Displayed activity (after applying any error acknowledgment).
+        let activity: PCodeSessionPane.Activity
+        /// Whether an underlying failed/incomplete state exists (even if acknowledged).
+        let hasUnderlyingFailure: Bool
+        /// Whether that failure is currently suppressed by user acknowledgment.
+        let isFailureAcknowledged: Bool
+        /// Short human-readable explanation for tooltips and inline banners when failed.
+        let failureReason: String?
+    }
+
+    /// Activity implied purely by `session.json`'s `status` plus whether any live process holds it.
+    static func diskActivity(
+        status: String,
+        isHostAlive: Bool,
+        isLockHeld: Bool
+    ) -> PCodeSessionPane.Activity {
+        switch status {
+        case "failed", "interrupted":
+            return .failed
+        case "running":
+            return (isHostAlive || isLockHeld) ? .running : .failed
+        default:
+            return .idle
+        }
+    }
+
+    /// Stable token identifying a session's current failure state for Clear/Restore Error persistence.
+    static func failureToken(turns: Int, status: String) -> String {
+        "\(turns):\(status)"
+    }
+
+    /// Human-readable reason for a persisted or host failure status.
+    static func failureReason(for status: String) -> String {
+        switch status {
+        case "running": return "Session ended mid-turn"
+        case "interrupted": return "Turn was interrupted"
+        default: return "Last turn failed"
+        }
+    }
+
+    /// Combine live pane/host state with on-disk `session.json` state and error acknowledgment.
+    static func resolve(
+        paneActivity: PCodeSessionPane.Activity? = nil,
+        paneFailureReason: String? = nil,
+        host: PCodeHostStatus? = nil,
+        info: PCodeSessionInfo? = nil,
+        isLockHeld: Bool = false,
+        acknowledgedToken: String? = nil,
+        paneErrorDismissed: Bool = false
+    ) -> Resolution {
+        if paneActivity == .waiting || host?.waitingForUser == true {
+            return Resolution(
+                activity: .waiting, hasUnderlyingFailure: false,
+                isFailureAcknowledged: false, failureReason: nil)
+        }
+        if paneActivity == .running || host?.isWorking == true {
+            return Resolution(
+                activity: .running, hasUnderlyingFailure: false,
+                isFailureAcknowledged: false, failureReason: nil)
+        }
+        // Live pane connection or startup failure (host crashed/failed to boot/agent failed).
+        if let paneFailureReason, !paneFailureReason.isEmpty {
+            return Resolution(
+                activity: paneErrorDismissed ? .idle : .failed,
+                hasUnderlyingFailure: true,
+                isFailureAcknowledged: paneErrorDismissed,
+                failureReason: paneFailureReason)
+        }
+        // Live host finished a turn with a failed/interrupted outcome.
+        if let host, host.isFailedOutcome {
+            let token = failureToken(turns: info?.turns ?? 0, status: host.outcome)
+            let ack = acknowledgedToken == token
+            return Resolution(
+                activity: ack ? .idle : .failed,
+                hasUnderlyingFailure: true,
+                isFailureAcknowledged: ack,
+                failureReason: failureReason(for: host.outcome))
+        }
+        // Live host explicitly finished calmly ("done" or "cancelled"): authoritative even before history reloads.
+        if let host, host.outcome == "done" || host.outcome == "cancelled" {
+            return Resolution(
+                activity: .idle, hasUnderlyingFailure: false,
+                isFailureAcknowledged: false, failureReason: nil)
+        }
+        // Disk state: applies to dormant/recent rows and hosts that haven't run a turn yet (`outcome == ""`).
+        if let info {
+            let disk = diskActivity(status: info.status, isHostAlive: host != nil, isLockHeld: isLockHeld)
+            if disk == .running {
+                return Resolution(
+                    activity: .running, hasUnderlyingFailure: false,
+                    isFailureAcknowledged: false, failureReason: nil)
+            }
+            if disk == .failed {
+                let token = failureToken(turns: info.turns, status: info.status)
+                let ack = acknowledgedToken == token
+                return Resolution(
+                    activity: ack ? .idle : .failed,
+                    hasUnderlyingFailure: true,
+                    isFailureAcknowledged: ack,
+                    failureReason: failureReason(for: info.status))
+            }
+        }
+        // Unhosted terminal pane with an OSC error report.
+        if paneActivity == .failed {
+            return Resolution(
+                activity: paneErrorDismissed ? .idle : .failed,
+                hasUnderlyingFailure: true,
+                isFailureAcknowledged: paneErrorDismissed,
+                failureReason: "Last turn failed")
+        }
+        return Resolution(
+            activity: .idle, hasUnderlyingFailure: false,
+            isFailureAcknowledged: false, failureReason: nil)
+    }
+
+    /// The token to persist when the user acknowledges an error for a session.
+    static func currentFailureToken(host: PCodeHostStatus?, info: PCodeSessionInfo?) -> String? {
+        if let host, host.isFailedOutcome {
+            return failureToken(turns: info?.turns ?? 0, status: host.outcome)
+        }
+        if let info,
+           info.status == "failed" || info.status == "interrupted" || info.status == "running" {
+            return failureToken(turns: info.turns, status: info.status)
+        }
+        return nil
     }
 }

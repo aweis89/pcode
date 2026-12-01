@@ -986,7 +986,7 @@ struct PCodeNativeSessionPaneContent: View {
                     .strokeBorder(ghostty.config.foregroundColor.opacity(0.12), lineWidth: 1))
     }
 
-    /// Startup states the terminal used to print: trust, a failed start, a failed agent.
+    /// Startup and turn-error notices above the composer: approval, trust, host/agent failure, or interrupted/failed turn.
     @ViewBuilder private var cards: some View {
         if let approval = session.pendingApproval {
             PCodeApprovalCard(
@@ -1005,19 +1005,49 @@ struct PCodeNativeSessionPaneContent: View {
                     ("Not now", { session.answerTrust(false) }),
                 ])
         case .failed(let message):
+            let dismissAction: [(String, () -> Void)] = (interactive && workspace != nil && !pane.paneErrorDismissed)
+                ? [("Dismiss", { workspace?.setErrorAcknowledged(true, row: .pane(pane)) })]
+                : []
             PCodeComposerNotice(
-                title: "Session host didn't start",
+                title: "Session host stopped",
                 detail: message,
                 isError: true,
-                actions: [("Reopen", { _ = session.requestRelaunch(isManual: true) })])
+                actions: [("Reopen", { _ = session.requestRelaunch(isManual: true) })] + dismissAction)
         default:
             if !session.state.startupError.isEmpty {
+                let dismissAction: [(String, () -> Void)] = (interactive && workspace != nil && !pane.paneErrorDismissed)
+                    ? [("Dismiss", { workspace?.setErrorAcknowledged(true, row: .pane(pane)) })]
+                    : []
                 PCodeComposerNotice(
                     title: "Agent startup failed",
                     detail: "\(session.state.startupError)\nChoose another model with /model.",
                     isError: true,
-                    actions: [])
+                    actions: dismissAction)
+            } else if interactive, let workspace {
+                PCodeTurnFailureNotice(workspace: workspace, pane: pane, session: session)
             }
+        }
+    }
+}
+
+/// Inline notice shown above the composer when a session's last turn failed or was interrupted,
+/// letting the user continue from the last checkpoint or dismiss the error state in one click.
+private struct PCodeTurnFailureNotice: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var session: PCodeComposerSession
+
+    var body: some View {
+        let resolution = workspace.statusResolution(for: .pane(pane))
+        if resolution.activity == .failed {
+            PCodeComposerNotice(
+                title: resolution.failureReason ?? "Last turn failed",
+                detail: "Continue from the last checkpoint, send a new message, or dismiss this alert.",
+                isError: true,
+                actions: [
+                    ("Continue", { session.sendSessionCommand("/continue") }),
+                    ("Dismiss", { workspace.setErrorAcknowledged(true, row: .pane(pane)) }),
+                ])
         }
     }
 }

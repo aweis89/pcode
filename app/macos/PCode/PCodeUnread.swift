@@ -137,6 +137,73 @@ enum PCodeUnread {
         default: return "\(count) unread sessions"
         }
     }
+
+    /// Result of reconciling saved sessions' turn counts against persisted last-seen turns.
+    struct TurnReconciliation: Equatable {
+        /// Sessions newly discovered to have unread responses.
+        var newlyUnseen: Set<String> = []
+        /// Updated per-session last-seen turn counts.
+        var lastSeenTurns: [String: Int]
+        /// Updated timestamps absorbed from `hosts/stopped/*.json`.
+        var stoppedAbsorbed: [String: Double]
+    }
+
+    /// Compare loaded saved sessions against `lastSeenTurns` and remembered stopped hosts so
+    /// turns that finish while Pcode.app is down (or across restarts) reliably mark unread.
+    static func reconcileTurnCounts(
+        sessions: [(id: String, turns: Int)],
+        lastSeenTurns: [String: Int],
+        seeded: Bool,
+        currentUnseen: Set<String>,
+        viewedSessionID: String?,
+        stoppedUnseen: [String: Double] = [:],
+        stoppedAbsorbed: [String: Double] = [:]
+    ) -> TurnReconciliation {
+        var updatedTurns = lastSeenTurns
+        var newlyUnseen: Set<String> = []
+        var updatedStopped = stoppedAbsorbed
+
+        if !seeded {
+            for session in sessions {
+                if currentUnseen.contains(session.id) {
+                    updatedTurns[session.id] = max(0, session.turns - 1)
+                } else {
+                    updatedTurns[session.id] = session.turns
+                }
+            }
+        } else {
+            for session in sessions {
+                if let seen = updatedTurns[session.id] {
+                    if session.turns > seen {
+                        if session.id == viewedSessionID && !currentUnseen.contains(session.id) {
+                            updatedTurns[session.id] = session.turns
+                        } else {
+                            newlyUnseen.insert(session.id)
+                        }
+                    }
+                } else {
+                    // First time seeing this session on disk (e.g. created in a standalone CLI):
+                    // record its baseline without spuriously flagging it unread.
+                    updatedTurns[session.id] = currentUnseen.contains(session.id)
+                        ? max(0, session.turns - 1)
+                        : session.turns
+                }
+            }
+        }
+
+        for (id, updated) in stoppedUnseen {
+            guard updatedStopped[id] != updated else { continue }
+            updatedStopped[id] = updated
+            if id != viewedSessionID {
+                newlyUnseen.insert(id)
+            }
+        }
+
+        return TurnReconciliation(
+            newlyUnseen: newlyUnseen,
+            lastSeenTurns: updatedTurns,
+            stoppedAbsorbed: updatedStopped)
+    }
 }
 
 /// Where the transcript's "New" divider goes.

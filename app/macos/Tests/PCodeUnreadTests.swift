@@ -118,4 +118,57 @@ struct PCodeUnreadTests {
         #expect(PCodeNewDivider.shouldScrollToDivider(dividerY: 200, contentHeight: 1000, viewportHeight: 500))
         #expect(!PCodeNewDivider.shouldScrollToDivider(dividerY: 0, contentHeight: 1000, viewportHeight: 0))
     }
+
+    @Test func reconcileTurnCountsSeedsFirstLaunchAndDetectsTurnsAcrossRestarts() {
+        // First launch: seeds existing sessions without flooding unread, preserves currentUnseen,
+        // and absorbs any unseen idle-stopped host.
+        let seeded = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 3), ("s2", 2)],
+            lastSeenTurns: [:],
+            seeded: false,
+            currentUnseen: ["s2"],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s3": 100.0])
+        #expect(seeded.newlyUnseen == ["s3"])
+        #expect(seeded.lastSeenTurns == ["s1": 3, "s2": 1])
+        #expect(seeded.stoppedAbsorbed == ["s3": 100.0])
+
+        // After restart: s1 completed a 4th turn while app was down -> newlyUnseen.
+        // s2 was already unread (lastSeenTurns == 1 < turns == 2), so it stays flagged until marked read.
+        // s4 is a brand-new CLI session unknown to the app -> baselined, not flagged unread.
+        // s3's stopped file was already absorbed -> not re-flagged.
+        let afterRestart = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 4), ("s2", 2), ("s4", 2)],
+            lastSeenTurns: seeded.lastSeenTurns,
+            seeded: true,
+            currentUnseen: ["s2"],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s3": 100.0],
+            stoppedAbsorbed: seeded.stoppedAbsorbed)
+        #expect(afterRestart.newlyUnseen == ["s1", "s2"])
+        #expect(afterRestart.lastSeenTurns["s4"] == 2)
+
+        // Once s2 is marked read (lastSeenTurns["s2"] = 2), only s1 is newly unseen.
+        var afterReadS2 = seeded.lastSeenTurns
+        afterReadS2["s2"] = 2
+        let afterMarkingRead = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 4), ("s2", 2), ("s4", 2)],
+            lastSeenTurns: afterReadS2,
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s3": 100.0],
+            stoppedAbsorbed: seeded.stoppedAbsorbed)
+        #expect(afterMarkingRead.newlyUnseen == ["s1"])
+
+        // If the user is actively viewing s1 (and it wasn't already unread), its turn count advances cleanly.
+        let viewed = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 4)],
+            lastSeenTurns: ["s1": 3],
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: "s1")
+        #expect(viewed.newlyUnseen.isEmpty)
+        #expect(viewed.lastSeenTurns["s1"] == 4)
+    }
 }

@@ -16,21 +16,22 @@ struct PCodePaneStateTests {
 
     private static func status(
         state: String = "idle", title: String = "Fix the bug", outcome: String = "done",
-        turns: Int = 3, hostID: String = "h1", updated: Double = 2
+        turns: Int = 3, hostID: String = "h1", updated: Double = 2, waitingForUser: Bool = false
     ) -> PCodeHostStatus {
         PCodeHostStatus(
             hostID: hostID, pid: 4242, sessionID: "s1", state: state, title: title,
-            outcome: outcome, turns: turns, unseen: false, updated: updated)
+            outcome: outcome, turns: turns, unseen: false, updated: updated, waitingForUser: waitingForUser)
     }
 
     // MARK: - Parsing
 
     @Test func parsesHostEntry() {
-        let parsed = PCodeHostStatus.parse(Self.entry(["state": "working", "unseen": true]))
+        let parsed = PCodeHostStatus.parse(Self.entry(["state": "working", "unseen": true, "waiting_for_user": true]))
         #expect(parsed == PCodeHostStatus(
             hostID: "h1", pid: 4242, sessionID: "s1", state: "working", title: "Fix the bug",
-            outcome: "done", turns: 3, unseen: true, updated: 2))
+            outcome: "done", turns: 3, unseen: true, updated: 2, waitingForUser: true))
         #expect(parsed?.isWorking == true)
+        #expect(parsed?.waitingForUser == true)
     }
 
     @Test func parseToleratesMissingOptionalFields() {
@@ -116,24 +117,43 @@ struct PCodePaneStateTests {
         #expect(r.dismissedTurns == 5)
     }
 
-    @Test func hostFailedShowsUntilDismissedThenNextFailureShowsAgain() {
+    @Test func hostFailedShowsUntilExplicitlyDismissedThenNextFailureShowsAgain() {
         var r = PCodePaneStateResolver()
         r.setHost(Self.status(state: "idle", outcome: "failed", turns: 4))
         #expect(r.activity == .failed)
         r.setOSCActivity(.failed)
         #expect(r.activity == .failed)
-        // A key press in the editor clears the terminal's red bar: the mark goes too.
+        // A stray keypress clearing OSC progress no longer wipes the failure mark.
         r.setOSCActivity(.idle)
+        #expect(r.activity == .failed)
+        #expect(r.dismissedTurns == nil)
+        // Explicit dismissal clears the mark, and Restore Error brings it back.
+        r.dismissFailure()
         #expect(r.activity == .idle)
         #expect(r.dismissedTurns == 4)
         // The host rewriting its entry for other reasons keeps it dismissed.
         r.setHost(Self.status(state: "idle", title: "renamed", outcome: "failed", turns: 4))
+        #expect(r.activity == .idle)
+        r.restoreFailure()
+        #expect(r.activity == .failed)
+        r.dismissFailure()
         #expect(r.activity == .idle)
         // The next turn runs and fails too.
         r.setHost(Self.status(state: "working", outcome: "failed", turns: 4))
         #expect(r.activity == .running)
         r.setHost(Self.status(state: "idle", outcome: "failed", turns: 5))
         #expect(r.activity == .failed)
+    }
+
+    @Test func waitingBeatsRunningAndFailed() {
+        var r = PCodePaneStateResolver()
+        r.setHost(Self.status(state: "working", waitingForUser: true))
+        #expect(r.activity == .waiting)
+        r.setHost(Self.status(state: "working", waitingForUser: false))
+        #expect(r.activity == .running)
+        // Local composer waiting (e.g. approval card or trust prompt) also takes precedence.
+        r.setOSCActivity(.waiting)
+        #expect(r.activity == .waiting)
     }
 
     @Test func failedToRunningIsNotADismissal() {
@@ -148,17 +168,87 @@ struct PCodePaneStateTests {
     @Test func newHostForgetsDismissal() {
         var r = PCodePaneStateResolver()
         r.setHost(Self.status(outcome: "failed", turns: 4))
-        r.setOSCActivity(.failed)
-        r.setOSCActivity(.idle)
+        r.dismissFailure()
+        #expect(r.activity == .idle)
         r.setHost(Self.status(outcome: "failed", turns: 4, hostID: "h2"))
         #expect(r.dismissedTurns == nil)
         #expect(r.activity == .failed)
     }
 
-    @Test func cancelledOutcomeIsIdle() {
+    @Test func cancelledOutcomeIsIdleWhileInterruptedIsFailed() {
         var r = PCodePaneStateResolver()
         r.setHost(Self.status(outcome: "cancelled"))
         #expect(r.activity == .idle)
+        r.setHost(Self.status(outcome: "interrupted"))
+        #expect(r.activity == .failed)
+    }
+
+    @Test func stoppedUnseenReadsOnlyValidUnseenStoppedHosts() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-stopped-test-\(UUID().uuidString)", isDirectory: true)
+        let stopped = dir.appendingPathComponent("stopped", isDirectory: true)
+        try FileManager.default.createDirectory(at: stopped, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Data(#"{"id":"h1","pid":1,"session_id":"s1","state":"stopped","unseen":true,"updated":42.5}"#.utf8)
+            .write(to: stopped.appendingPathComponent("s1.json"))
+        try Data(#"{"id":"h2","pid":2,"session_id":"s2","state":"stopped","unseen":false,"updated":10.0}"#.utf8)
+            .write(to: stopped.appendingPathComponent("s2.json"))
+        try Data(#"{"id":"h3","pid":3,"session_id":"other","state":"stopped","unseen":true,"updated":99.0}"#.utf8)
+            .write(to: stopped.appendingPathComponent("s3.json"))
+
+        let result = PCodeHostStatus.stoppedUnseen(in: dir)
+        #expect(result == ["s1": 42.5])
+    }
+
+    @Test func sidebarStatusResolvesDiskLiveAndAcknowledgedStates() throws {
+        func makeInfo(_ status: String, turns: Int = 2) throws -> PCodeSessionInfo {
+            let json = """
+            {"id":"s1","workspace":"/tmp/p","updated":"2026-11-26T01:00:00+00:00","turns":\(turns),"status":"\(status)"}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+
+        // Disk-only states: crashed "running" (no lock) -> failed; CLI-locked "running" -> running.
+        #expect(PCodeSidebarStatus.diskActivity(status: "complete", isHostAlive: false, isLockHeld: false) == .idle)
+        #expect(PCodeSidebarStatus.diskActivity(status: "cancelled", isHostAlive: false, isLockHeld: false) == .idle)
+        #expect(PCodeSidebarStatus.diskActivity(status: "failed", isHostAlive: false, isLockHeld: false) == .failed)
+        #expect(PCodeSidebarStatus.diskActivity(status: "interrupted", isHostAlive: false, isLockHeld: false) == .failed)
+        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostAlive: false, isLockHeld: false) == .failed)
+        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostAlive: false, isLockHeld: true) == .running)
+        #expect(PCodeSidebarStatus.diskActivity(status: "running", isHostAlive: true, isLockHeld: false) == .running)
+
+        // Persisted failure survives waking a fresh host (outcome == "").
+        let failedInfo = try makeInfo("failed", turns: 3)
+        let freshHost = Self.status(state: "idle", outcome: "", turns: 0)
+        let woken = PCodeSidebarStatus.resolve(host: freshHost, info: failedInfo)
+        #expect(woken.activity == .failed)
+        #expect(woken.hasUnderlyingFailure && !woken.isFailureAcknowledged)
+
+        // Acknowledged failure suppresses red dot while still offering Restore Error.
+        let token = PCodeSidebarStatus.failureToken(turns: 3, status: "failed")
+        let cleared = PCodeSidebarStatus.resolve(host: freshHost, info: failedInfo, acknowledgedToken: token)
+        #expect(cleared.activity == .idle)
+        #expect(cleared.hasUnderlyingFailure && cleared.isFailureAcknowledged)
+
+        // A calm completed turn on the live host clears failure even before history reloads.
+        let calmHost = Self.status(state: "idle", outcome: "done", turns: 1)
+        let calm = PCodeSidebarStatus.resolve(host: calmHost, info: failedInfo)
+        #expect(calm.activity == .idle && !calm.hasUnderlyingFailure)
+
+        // Live pane connection failure overrides idle disk state and respects paneErrorDismissed.
+        let okInfo = try makeInfo("complete", turns: 3)
+        let deadPane = PCodeSidebarStatus.resolve(
+            paneActivity: .failed, paneFailureReason: "The session host stopped.", info: okInfo)
+        #expect(deadPane.activity == .failed && deadPane.failureReason == "The session host stopped.")
+        let deadPaneDismissed = PCodeSidebarStatus.resolve(
+            paneActivity: .failed, paneFailureReason: "The session host stopped.", info: okInfo, paneErrorDismissed: true)
+        #expect(deadPaneDismissed.activity == .idle && deadPaneDismissed.isFailureAcknowledged)
+
+        // Waiting takes precedence over running and failure.
+        let waitingHost = Self.status(state: "working", waitingForUser: true)
+        let waiting = PCodeSidebarStatus.resolve(host: waitingHost, info: failedInfo)
+        #expect(waiting.activity == .waiting)
     }
 
     @Test func hostLookupAndStopHostCoverUnsavedAndSavedHosts() throws {

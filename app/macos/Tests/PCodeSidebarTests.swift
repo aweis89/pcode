@@ -162,13 +162,15 @@ struct PCodeSidebarTests {
 
         func write(
             _ id: String, workspace: String = "/tmp/proj", turns: Int = 1,
-            created: String? = nil, updated: String = "2026-11-26T01:00:00+00:00", title: String? = nil
+            created: String? = nil, updated: String = "2026-11-26T01:00:00+00:00",
+            title: String? = nil, status: String? = nil
         ) throws {
             let dir = url.appendingPathComponent(id)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let createdField = created.map { #""created":"\#($0)","# } ?? ""
+            let statusField = status.map { #","status":"\#($0)""# } ?? ""
             let json = """
-            {"id":"\(id)","workspace":"\(workspace)",\(createdField)"updated":"\(updated)","title":"\(title ?? id)","turns":\(turns)}
+            {"id":"\(id)","workspace":"\(workspace)",\(createdField)"updated":"\(updated)","title":"\(title ?? id)","turns":\(turns)\(statusField)}
             """
             try Data(json.utf8).write(to: dir.appendingPathComponent("session.json"))
         }
@@ -176,18 +178,37 @@ struct PCodeSidebarTests {
         func remove() { try? fm.removeItem(at: url) }
     }
 
-    @Test func sessionLoadIncludesZeroTurnLiveHostedSessions() throws {
+    @Test func sessionLoadIncludesZeroTurnLiveHostedAndFailedOrInterruptedSessions() throws {
         let root = try SessionRoot("sessions-test")
         defer { root.remove() }
-        try root.write("empty-idle", turns: 0, updated: "2026-11-26T01:00:00+00:00")
+        try root.write("empty-idle", turns: 0, updated: "2026-11-26T01:00:00+00:00", status: "new")
         try root.write("live-zero-turns", turns: 0, updated: "2026-11-26T02:00:00+00:00")
-        try root.write("completed-new", turns: 2, updated: "2026-11-26T03:00:00+00:00")
+        try root.write("failed-turn-1", turns: 0, updated: "2026-11-26T02:30:00+00:00", status: "failed")
+        try root.write("crashed-turn-1", turns: 0, updated: "2026-11-26T02:15:00+00:00", status: "running")
+        try root.write("completed-new", turns: 2, updated: "2026-11-26T03:00:00+00:00", status: "complete")
         try root.write("live-old", turns: 1, updated: "2026-11-25T01:00:00+00:00")
 
         let loaded = PCodeSessionInfo.load(
             root: root.url, hosted: ["live-zero-turns", "live-old"], cache: PCodeSessionInfo.LoadCache())
-        // Every session with a turn or a live host, newest first; no cap.
-        #expect(loaded.map(\.id) == ["completed-new", "live-zero-turns", "live-old"])
+        // Every session with a turn, a live host, or an unfinished/failed turn 1, newest first; no cap.
+        #expect(loaded.map(\.id) == ["completed-new", "failed-turn-1", "crashed-turn-1", "live-zero-turns", "live-old"])
+        #expect(loaded.first(where: { $0.id == "failed-turn-1" })?.status == "failed")
+    }
+
+    @Test func lockProbeDetectsExclusiveFlock() throws {
+        let root = try SessionRoot("lock-probe-test")
+        defer { root.remove() }
+        try root.write("s1", turns: 1, status: "running")
+        let lockPath = root.url.appendingPathComponent("s1/.lock").path
+        #expect(!PCodeSessionInfo.isOpen("s1", root: root.url))
+
+        let fd = Darwin.open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        #expect(fd >= 0)
+        defer { Darwin.close(fd) }
+        #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        #expect(PCodeSessionInfo.isOpen("s1", root: root.url))
+        #expect(flock(fd, LOCK_UN) == 0)
+        #expect(!PCodeSessionInfo.isOpen("s1", root: root.url))
     }
 
     @Test func sessionLoadCacheParsesOnlyChangedFiles() throws {
@@ -656,5 +677,45 @@ struct PCodeSidebarTests {
         #expect(recents.map(\.id) == ["newest", "in-worktree", "mid", "old"])
         #expect(PCodeBlankPane.recentSessions(history, project: "/tmp/none", openIDs: []).isEmpty)
         #expect(PCodeBlankPane.recentSessions(history, project: "/tmp/p", openIDs: [], limit: 1).map(\.id) == ["newest"])
+    }
+
+    @Test func projectGroupBubblesWaitingAndDiskFailedAcrossDormantAndRecentRows() throws {
+        let proj = PCodeWorkspace.normalizePath("/tmp/status-proj")
+        let failedRecent = try JSONDecoder().decode(
+            PCodeSessionInfo.self,
+            from: Data("""
+            {"id":"r1","workspace":"\(proj)","updated":"2026-11-26T02:00:00+00:00","turns":2,"status":"failed"}
+            """.utf8))
+        let waitingHost = PCodeHostStatus(
+            hostID: "hw1", pid: 99, sessionID: "h1", state: "working",
+            title: "Needs approval", outcome: "", turns: 1, unseen: false, updated: 100, waitingForUser: true)
+        let hostedInfo = try JSONDecoder().decode(
+            PCodeSessionInfo.self,
+            from: Data("""
+            {"id":"h1","workspace":"\(proj)","updated":"2026-11-26T03:00:00+00:00","turns":1,"status":"running"}
+            """.utf8))
+
+        let groups = PCodeWorkspace.buildProjectGroups(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            history: [hostedInfo, failedRecent],
+            detachedHostStatuses: ["h1": waitingHost],
+            pinnedFolders: [],
+            hiddenFolders: [])
+        let group = try #require(groups.first)
+        #expect(group.hasWaiting)
+        #expect(group.hasFailed)
+        #expect(group.activity == .waiting)
+
+        // When the recent failure is acknowledged via rowActivities, hasFailed clears.
+        let ackGroups = PCodeWorkspace.buildProjectGroups(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            history: [failedRecent],
+            detachedHostStatuses: [:],
+            pinnedFolders: [],
+            hiddenFolders: [],
+            activityForRow: { _ in .idle })
+        #expect(ackGroups[0].hasFailed == false)
     }
 }
