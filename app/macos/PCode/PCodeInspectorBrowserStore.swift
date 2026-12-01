@@ -1192,37 +1192,17 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         do {
             return try await listItems(provider, pageURL)
         } catch PCodeCredentialError.bitwardenLocked {
-            // Touch ID first, if a session key was saved. A stale key (after `bw lock`) is dropped.
-            if let session = await PCodeBitwardenTouchID.unlockWithTouchID() {
-                await PCodeCredentialService.shared.useBitwardenSession(session)
-                do {
-                    return try await listItems(provider, pageURL)
-                } catch PCodeCredentialError.bitwardenLocked {
-                    PCodeBitwardenTouchID.forget()
-                }
+            // Try native Bitwarden Desktop biometric unlock (bw 2026.10.0+) first.
+            let biometricResult = await PCodeCredentialService.shared.tryUnlockBitwardenWithBiometrics()
+            if biometricResult == .unlocked {
+                return try await listItems(provider, pageURL)
             }
-            guard let answer = PCodeBitwardenUnlockPrompt.askForPassword() else {
+            guard let password = PCodeBitwardenUnlockPrompt.askForPassword(after: biometricResult) else {
                 throw PCodeCredentialError.bitwardenLocked
             }
-            let session = try await PCodeCredentialService.shared.unlockBitwarden(password: answer.password)
-            switch answer.rememberWithTouchID {
-            case true?:
-                if !PCodeBitwardenTouchID.remember(session: session) {
-                    fillStatus = "Couldn't save Bitwarden Touch ID unlock to the Keychain; you'll be asked for the password next time."
-                }
-            case false?:
-                PCodeBitwardenTouchID.forget()
-            case nil:
-                break
-            }
+            try await PCodeCredentialService.shared.unlockBitwarden(password: password)
             return try await listItems(provider, pageURL)
         }
-    }
-
-    /// Context-menu action on the Fill button.
-    func forgetBitwardenTouchID() {
-        PCodeBitwardenTouchID.forget()
-        fillStatus = "Bitwarden Touch ID unlock removed. Next fill asks for the master password."
     }
 
     /// Fetches `item`'s secret and writes it into `target`. Internal for tests; only the Fill

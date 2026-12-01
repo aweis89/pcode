@@ -3,7 +3,8 @@ import Foundation
 
 /// Password managers the side-pane browser can fill from. Each is driven through its CLI so the
 /// app never needs an extension API: `op` unlocks through the 1Password desktop app (Touch ID),
-/// `bw` through a session key the app keeps in memory.
+/// `bw` unlocks through Bitwarden Desktop biometrics (CLI 2026.10.0+) or a master-password prompt,
+/// keeping the resulting session key in memory only.
 enum PCodeCredentialProviderKind: String, CaseIterable, Sendable {
     case onePassword = "op"
     case bitwarden = "bw"
@@ -246,9 +247,89 @@ enum PCodeCredentialParser {
         return object?["status"] as? String
     }
 
+    /// Extracts a user-facing reason from `bw unlock --raw --quiet` stderr when native desktop
+    /// biometric unlock fails. Returns `nil` when stderr only contains the `inquirer` / readline
+    /// noise from falling through to the interactive password prompt with `/dev/null` stdin.
+    static func bitwardenBiometricFallbackReason(stderr: String) -> String? {
+        let lines = stderr
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        for line in lines {
+            if line.hasPrefix("? Master password:")
+                || line.contains("node:internal/readline")
+                || line.contains("ERR_USE_AFTER_CLOSE")
+                || line.hasPrefix("throw new ")
+                || line.hasPrefix("at ")
+                || line.hasPrefix("Node.js v")
+                || line == "^"
+                || line == "{"
+                || line == "}"
+                || line.hasPrefix("code:")
+                || line.hasPrefix("Error [ERR_USE_AFTER_CLOSE]")
+            {
+                continue
+            }
+            return PCodeCredentialService.summarize(stderr: line)
+        }
+        return nil
+    }
+
     private static func bitwardenURIs(_ login: [String: Any]) -> [String] {
         ((login["uris"] as? [[String: Any]]) ?? []).compactMap { $0["uri"] as? String }
     }
+}
+
+/// Parsed `bw --version` string used to tell whether the installed CLI supports native desktop
+/// biometric unlock (`2026.10.0+`, paired with Bitwarden Desktop `2026.9.0+`).
+struct PCodeBitwardenVersion: Comparable, Equatable, Sendable {
+    static let minimumBiometric = PCodeBitwardenVersion(major: 2026, minor: 10, patch: 0, raw: "2026.10.0")
+
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let raw: String
+
+    init(major: Int, minor: Int, patch: Int, raw: String) {
+        self.major = major
+        self.minor = minor
+        self.patch = patch
+        self.raw = raw
+    }
+
+    init?(parsing output: String) {
+        guard let token = output
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: \.isWhitespace)
+            .first
+            .map(String.init),
+            !token.isEmpty
+        else { return nil }
+
+        let stripped = (token.hasPrefix("v") || token.hasPrefix("V")) ? String(token.dropFirst()) : token
+        let core = stripped.split(maxSplits: 1, whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? stripped
+        let parts = core.split(separator: ".").compactMap { Int($0) }
+        guard parts.count >= 2 else { return nil }
+        self.major = parts[0]
+        self.minor = parts[1]
+        self.patch = parts.count >= 3 ? parts[2] : 0
+        self.raw = stripped
+    }
+
+    var supportsBiometricUnlock: Bool {
+        self >= Self.minimumBiometric
+    }
+
+    static func < (lhs: PCodeBitwardenVersion, rhs: PCodeBitwardenVersion) -> Bool {
+        (lhs.major, lhs.minor, lhs.patch) < (rhs.major, rhs.minor, rhs.patch)
+    }
+}
+
+/// Outcome of attempting native Bitwarden Desktop biometric unlock via `bw unlock --raw --quiet`.
+enum PCodeBitwardenBiometricResult: Equatable, Sendable {
+    case unlocked
+    case unsupportedVersion(String)
+    case unavailable(String?)
 }
 
 /// Runs the password-manager CLIs. An actor so the in-memory Bitwarden session key has one owner.
@@ -263,9 +344,11 @@ actor PCodeCredentialService {
         "~/.asdf/shims",
         "/usr/bin",
     ]
-    /// `op` may wait on a Touch ID prompt, so it gets longer than `bw`.
+    /// `op` and biometric `bw unlock` may wait on a Touch ID prompt, so they get longer than
+    /// ordinary `bw` queries.
     private static let onePasswordTimeout: TimeInterval = 90
     private static let bitwardenTimeout: TimeInterval = 45
+    private static let bitwardenBiometricTimeout: TimeInterval = 90
 
     private var bitwardenSession: String? = ProcessInfo.processInfo.environment["BW_SESSION"]
 
@@ -316,6 +399,51 @@ actor PCodeCredentialService {
         }
     }
 
+    /// Attempts native biometric unlock via Bitwarden Desktop (`bw unlock --raw --quiet`,
+    /// available in Bitwarden CLI 2026.10.0+ with Bitwarden Desktop 2026.9.0+).
+    func tryUnlockBitwardenWithBiometrics() async -> PCodeBitwardenBiometricResult {
+        if let version = await bitwardenVersion(), !version.supportsBiometricUnlock {
+            return .unsupportedVersion(version.raw)
+        }
+        guard let executable = Self.executableURL(for: .bitwarden) else {
+            return .unavailable(nil)
+        }
+        let prepared = prepareCommand(
+            .bitwarden,
+            ["unlock", "--raw", "--quiet"],
+            extraEnvironment: [:],
+            includeSession: false,
+            noInteraction: false
+        )
+        do {
+            let result = try await PCodeCredentialProcess.run(
+                executable: executable,
+                arguments: prepared.arguments,
+                environment: prepared.environment,
+                timeout: Self.bitwardenBiometricTimeout
+            )
+            if result.timedOut {
+                return .unavailable("Bitwarden Desktop Touch ID timed out.")
+            }
+            let session = String(decoding: result.stdout, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if result.status == 0, !session.isEmpty, !session.contains(where: \.isWhitespace) {
+                bitwardenSession = session
+                return .unlocked
+            }
+            return .unavailable(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: result.stderr))
+        } catch {
+            return .unavailable(error.localizedDescription)
+        }
+    }
+
+    private func bitwardenVersion() async -> PCodeBitwardenVersion? {
+        guard let output = try? await run(.bitwarden, ["--version"], includeSession: false) else {
+            return nil
+        }
+        return PCodeBitwardenVersion(parsing: String(decoding: output, as: UTF8.self))
+    }
+
     /// Unlocks Bitwarden with the master password, passed through the environment (never argv),
     /// and keeps only the resulting session key, in memory.
     @discardableResult
@@ -332,12 +460,6 @@ actor PCodeCredentialService {
         return session
     }
 
-    /// Uses a session key restored from the Keychain (after Touch ID). The next `bw status`
-    /// decides whether it still works.
-    func useBitwardenSession(_ session: String) {
-        bitwardenSession = session
-    }
-
     private func requireUnlockedBitwarden() async throws {
         let output = try await run(.bitwarden, ["status"])
         switch PCodeCredentialParser.bitwardenStatus(output) {
@@ -350,6 +472,36 @@ actor PCodeCredentialService {
         }
     }
 
+    private func prepareCommand(
+        _ provider: PCodeCredentialProviderKind,
+        _ arguments: [String],
+        extraEnvironment: [String: String],
+        includeSession: Bool,
+        noInteraction: Bool
+    ) -> (arguments: [String], environment: [String: String]) {
+        var environment = ProcessInfo.processInfo.environment
+        // GUI apps don't inherit the login shell's PATH, and Homebrew's `bw` is a node script.
+        let extraPath = Self.searchDirectories.map { NSString(string: $0).expandingTildeInPath }
+        environment["PATH"] = (extraPath + [environment["PATH"] ?? ""]).joined(separator: ":")
+        var args = arguments
+        if provider == .bitwarden {
+            if noInteraction {
+                args.append("--nointeraction")
+            } else {
+                // `bw unlock` skips desktop biometric IPC when BW_NOINTERACTION=true.
+                environment.removeValue(forKey: "BW_NOINTERACTION")
+            }
+            environment.removeValue(forKey: "BW_SESSION")
+            if includeSession, let session = bitwardenSession {
+                environment["BW_SESSION"] = session
+            }
+        }
+        for (key, value) in extraEnvironment {
+            environment[key] = value
+        }
+        return (args, environment)
+    }
+
     private func run(
         _ provider: PCodeCredentialProviderKind,
         _ arguments: [String],
@@ -359,26 +511,18 @@ actor PCodeCredentialService {
         guard let executable = Self.executableURL(for: provider) else {
             throw PCodeCredentialError.notInstalled(provider)
         }
-        var environment = ProcessInfo.processInfo.environment
-        // GUI apps don't inherit the login shell's PATH, and Homebrew's `bw` is a node script.
-        let extraPath = Self.searchDirectories.map { NSString(string: $0).expandingTildeInPath }
-        environment["PATH"] = (extraPath + [environment["PATH"] ?? ""]).joined(separator: ":")
-        var args = arguments
-        if provider == .bitwarden {
-            args.append("--nointeraction")
-            environment.removeValue(forKey: "BW_SESSION")
-            if includeSession, let session = bitwardenSession {
-                environment["BW_SESSION"] = session
-            }
-        }
-        for (key, value) in extraEnvironment {
-            environment[key] = value
-        }
+        let prepared = prepareCommand(
+            provider,
+            arguments,
+            extraEnvironment: extraEnvironment,
+            includeSession: includeSession,
+            noInteraction: true
+        )
         let timeout = provider == .onePassword ? Self.onePasswordTimeout : Self.bitwardenTimeout
         let result = try await PCodeCredentialProcess.run(
             executable: executable,
-            arguments: args,
-            environment: environment,
+            arguments: prepared.arguments,
+            environment: prepared.environment,
             timeout: timeout
         )
         if result.timedOut {
@@ -514,31 +658,36 @@ enum PCodeCredentialProcess {
     }
 }
 
-/// Native secure prompt for the Bitwarden master password.
+/// Native secure prompt for the Bitwarden master password (fallback when Bitwarden Desktop
+/// biometric unlock isn't available).
 @MainActor
 enum PCodeBitwardenUnlockPrompt {
-    /// Returns the password and the Touch ID checkbox: `true`/`false` when it was shown, `nil`
-    /// when Touch ID isn't available right now (so an existing saved unlock is left alone).
-    static func askForPassword() -> (password: String, rememberWithTouchID: Bool?)? {
-        let touchID = PCodeBitwardenTouchID.isAvailable
+    static func informativeText(for biometricResult: PCodeBitwardenBiometricResult) -> String {
+        let base = "Enter your Bitwarden master password. Pcode keeps the session key in memory only and never shows it to the agent."
+        switch biometricResult {
+        case .unlocked:
+            return base
+        case .unsupportedVersion(let version):
+            return "Bitwarden CLI \(version) doesn't support Touch ID unlock. Upgrade to \(PCodeBitwardenVersion.minimumBiometric.raw)+ (with Bitwarden Desktop 2026.9.0+) for Touch ID.\n\n\(base)"
+        case .unavailable(let detail):
+            let prefix = detail
+                ?? "Bitwarden Desktop Touch ID wasn't available (make sure Bitwarden Desktop 2026.9.0+ is running with Touch ID enabled)."
+            return "\(prefix)\n\n\(base)"
+        }
+    }
+
+    static func askForPassword(after biometricResult: PCodeBitwardenBiometricResult) -> String? {
         let alert = NSAlert()
         alert.messageText = "Unlock Bitwarden"
-        alert.informativeText = touchID
-            ? "Enter your Bitwarden master password. The agent never sees it. Pcode never stores it; with Touch ID on, it keeps the unlocked session key in your Keychain instead."
-            : "Enter your Bitwarden master password. Pcode keeps the session key in memory only and never shows it to the agent."
+        alert.informativeText = informativeText(for: biometricResult)
         alert.addButton(withTitle: "Unlock")
         alert.addButton(withTitle: "Cancel")
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        if touchID {
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = "Unlock with Touch ID next time"
-            alert.suppressionButton?.state = .on
-        }
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let password = field.stringValue
         guard !password.isEmpty else { return nil }
-        return (password, touchID ? alert.suppressionButton?.state == .on : nil)
+        return password
     }
 }
