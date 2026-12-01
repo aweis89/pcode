@@ -113,9 +113,14 @@ struct PCodeNativeCommandsTests {
         var toasts: [String] = []
         var notified: [(String, [Any])] = []
         var presented: [String] = []
+        var savedPreferences: [(String, String)] = []
     }
 
-    static func context(_ recorder: Recorder, state: PCodeHostClientState = .init()) -> PCodeNativeCommands.Context {
+    static func context(
+        _ recorder: Recorder,
+        state: PCodeHostClientState = .init(),
+        showThinking: (() -> Bool?)? = nil
+    ) -> PCodeNativeCommands.Context {
         PCodeNativeCommands.Context(
             workspace: "/tmp/w", hostID: "ab12cd34",
             state: { state },
@@ -131,7 +136,9 @@ struct PCodeNativeCommandsTests {
                 case .modelPicker: recorder.presented.append("Choose model")
                 }
             },
-            perform: { recorder.actions.append($0) })
+            perform: { recorder.actions.append($0) },
+            showThinking: showThinking ?? { nil },
+            savePreference: { key, value in recorder.savedPreferences.append((key, value)) })
     }
 
     @Test func runDispatches() {
@@ -148,6 +155,27 @@ struct PCodeNativeCommandsTests {
         #expect(PCodeNativeCommands.run("/links", context: context))  // nothing to list
         #expect(recorder.toasts.count == 2)
         #expect(recorder.toasts.last == "No links in this conversation yet.")
+    }
+
+    @Test func showThinkingUpdatesTranscriptAndTogglesFromCurrentVisibility() {
+        var currentShown = true
+        let recorder = Recorder()
+        let context = Self.context(recorder, showThinking: { currentShown })
+
+        #expect(PCodeNativeCommands.run("/show-thinking off", context: context))
+        #expect(recorder.actions == [.setThinking(false)])
+        #expect(recorder.notified.last?.0 == "set_thinking")
+        #expect((recorder.notified.last?.1.first as? String) == "off")
+        #expect(recorder.savedPreferences.last?.0 == "show_thinking")
+        #expect(recorder.savedPreferences.last?.1 == "off")
+        #expect(recorder.toasts.last == "Thinking: off.")
+
+        // Bare `/show-thinking` reads current transcript visibility even when state.thinkingMode is empty.
+        currentShown = false
+        #expect(PCodeNativeCommands.run("/show-thinking", context: context))
+        #expect(recorder.actions.last == .setThinking(true))
+        #expect((recorder.notified.last?.1.first as? String) == "scrollback")
+        #expect(recorder.toasts.last == "Thinking: on.")
     }
 
     /// `choose_model` must answer exactly once, however the picker ends.

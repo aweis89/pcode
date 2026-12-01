@@ -740,7 +740,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         didSet {
             guard groupTools != oldValue else { return }
             clearActiveFoldGhostLayers()
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            syncProjectedItems(
+                revealNewIDs: [],
+                foldSnapshot: nil,
+                animateShift: true,
+                settlePresentationToggle: true)
         }
     }
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
@@ -749,24 +753,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     var showThinking: Bool = PCodeThinkingVisibility.loadDefaultFromPreferences() {
         didSet {
             guard showThinking != oldValue else { return }
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: animateShowThinkingChanges)
+            syncProjectedItems(
+                revealNewIDs: [],
+                foldSnapshot: nil,
+                animateShift: animateShowThinkingChanges,
+                settlePresentationToggle: true)
         }
     }
 
-    /// Update `showThinking`, optionally without row-shift animation or bottom slack (used when
+    /// Update `showThinking`, optionally without row-shift animation (used when
     /// syncing a newly attached transcript to its host's mode).
     func setShowThinking(_ shown: Bool, animate: Bool) {
         guard shown != showThinking else { return }
         let previous = animateShowThinkingChanges
         animateShowThinkingChanges = animate
         defer { animateShowThinkingChanges = previous }
-        if !animate && stickyBottom.shouldProgrammaticallyPin {
-            settlingAtTrueBottom {
-                showThinking = shown
-            }
-        } else {
-            showThinking = shown
-        }
+        showThinking = shown
     }
     /// Framing for prompt rows; changing it re-measures, since padding and `.bar` weight differ per style.
     var promptStyle: PCodePromptStyle = PCodeTranscriptPreferences.shared.promptStyle {
@@ -1651,7 +1653,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         foldSnapshot: FoldSnapshot?,
         pulseForRawItemID: String? = nil,
         animateShift: Bool = false,
-        animateExpandedGroupID: String? = nil
+        animateExpandedGroupID: String? = nil,
+        settlePresentationToggle: Bool = false
     ) {
         // `reloadHistory` projects once, when it finishes.
         guard !isReloadingHistory else { return }
@@ -1688,6 +1691,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             return
         }
 
+        // Bulk presentation toggles (`showThinking`, `groupTools`) are not live streaming folds:
+        // drop `bottomSlack` so hiding rows never leaves the viewport stranded in blank space,
+        // and settle pinned views directly at the true bottom without a multi-screen glide.
+        let wasSettling = isSettlingBottom
+        if settlePresentationToggle {
+            resetBottomSlack()
+            if stickyBottom.shouldProgrammaticallyPin {
+                isSettlingBottom = true
+            }
+        }
+        defer { isSettlingBottom = wasSettling }
+
         // Capture where mounted rows are drawn now (frame plus any in-flight shift) so surviving
         // rows can glide smoothly when heights shift.
         var previousRowFrames: [String: CGRect] = [:]
@@ -1716,7 +1731,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
 
         // Capture top-visible anchor when scrolled up so layout mutations above the viewport
-        // don't jump visible content.
+        // don't jump visible content. Skip rows removed by this projection (e.g. hidden thinking
+        // or newly grouped tools) so the viewport stays anchored on surviving content.
         var savedViewportAnchor: (id: String, offsetFromTop: CGFloat, viewportTop: CGFloat)?
         if !stickyBottom.shouldProgrammaticallyPin,
            let scrollView = enclosingScrollView,
@@ -1724,11 +1740,43 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         {
             let viewportTop = scrollView.contentView.bounds.origin.y
             let vis = layoutEngine.visibleRange(in: CGRect(x: 0, y: viewportTop, width: 1, height: max(1, scrollView.contentView.bounds.height)))
-            if let firstVis = vis.first, oldItems.indices.contains(firstVis) {
-                savedViewportAnchor = (
-                    id: oldItems[firstVis].id,
-                    offsetFromTop: viewportTop - layoutEngine.entries[firstVis].yOffset,
-                    viewportTop: viewportTop)
+            let survivingIDs = Set(newItems.map(\.id))
+            func survivingAnchorID(for oldItem: PCodeTranscriptItem) -> String? {
+                if survivingIDs.contains(oldItem.id) { return oldItem.id }
+                if let groupedID = groupIDByRawItemID[oldItem.id], survivingIDs.contains(groupedID) {
+                    return groupedID
+                }
+                if case .toolGroup(let group) = oldItem.payload,
+                   let firstEntryID = group.entries.first(where: { survivingIDs.contains($0.id) })?.id
+                {
+                    return firstEntryID
+                }
+                return nil
+            }
+            for idx in vis where oldItems.indices.contains(idx) {
+                if let anchorID = survivingAnchorID(for: oldItems[idx]) {
+                    savedViewportAnchor = (
+                        id: anchorID,
+                        offsetFromTop: viewportTop - layoutEngine.entries[idx].yOffset,
+                        viewportTop: viewportTop)
+                    break
+                }
+            }
+            if savedViewportAnchor == nil {
+                for idx in vis.upperBound..<oldItems.count {
+                    if let anchorID = survivingAnchorID(for: oldItems[idx]) {
+                        savedViewportAnchor = (id: anchorID, offsetFromTop: 0, viewportTop: viewportTop)
+                        break
+                    }
+                }
+            }
+            if savedViewportAnchor == nil {
+                for idx in stride(from: min(vis.lowerBound, oldItems.count) - 1, through: 0, by: -1) {
+                    if let anchorID = survivingAnchorID(for: oldItems[idx]) {
+                        savedViewportAnchor = (id: anchorID, offsetFromTop: 0, viewportTop: viewportTop)
+                        break
+                    }
+                }
             }
         }
 
@@ -3221,7 +3269,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let slackNeedsConsume = bottomSlack > 0
             && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
             && layoutEngine.totalHeight > lastAppliedContentHeight + 0.5
-        if abs(bounds.height - targetHeight) > 0.5 || abs(accumulatedScrollDelta) > 0.5 || slackNeedsConsume {
+        let needsSettlingPin = isSettlingBottom
+            && (smoothGlide.isActive || (enclosingScrollView.map { abs(distanceFromBottom(in: $0)) > 0.5 } ?? false))
+        if abs(bounds.height - targetHeight) > 0.5 || abs(accumulatedScrollDelta) > 0.5 || slackNeedsConsume || needsSettlingPin {
             let pinOnApply = stickyBottom.shouldProgrammaticallyPin || isSettlingBottom
             applyDocumentHeight(
                 layoutEngine.totalHeight,

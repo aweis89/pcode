@@ -37,6 +37,8 @@ enum PCodeNativeCommands {
         case usage
         /// A text file in the Session Inspector's built-in editor (`/links`).
         case inspectFile(path: String, startLine: Int?, endLine: Int?)
+        /// Update the active transcript's thinking visibility immediately (`/show-thinking`).
+        case setThinking(Bool)
     }
 
     /// Where a terminal command goes.
@@ -102,6 +104,12 @@ enum PCodeNativeCommands {
         var toast: (String) -> Void
         var present: (Presentation) -> Void
         var perform: (Action) -> Void
+        /// Current transcript thinking visibility, when a native transcript is mounted.
+        var showThinking: () -> Bool? = { nil }
+        /// Persist a pcode preference (`preferences.json`); overridable in tests.
+        var savePreference: (_ key: String, _ value: String) -> Void = {
+            PCodeNativeCommands.savePreference($0, $1)
+        }
     }
 
     // MARK: Routing
@@ -274,11 +282,19 @@ enum PCodeNativeCommands {
         case .config(let arguments):
             runConfig(arguments, context: context)
         case .thinking(let mode):
-            let next = mode ?? nextThinkingMode(after: context.state().thinkingMode)
-            // The host tells the transcript (`thinking_mode`) and asks the provider
-            // for what the mode needs; the preference keeps it for the next session.
+            let current: String
+            if let shown = context.showThinking() {
+                current = shown ? "scrollback" : "off"
+            } else {
+                current = context.state().thinkingMode
+            }
+            let next = mode ?? nextThinkingMode(after: current)
+            // Tell the host so it asks the provider for what the mode needs and syncs any
+            // attached terminals, and update this pane's transcript directly so detached/stopped
+            // sessions and live panes re-render without waiting on a round-trip.
             context.notify("set_thinking", [next])
-            savePreference("show_thinking", next)
+            context.savePreference("show_thinking", next)
+            context.perform(.setThinking(PCodeThinkingVisibility.isShown(mode: next)))
             context.toast("Thinking: \(next == "off" ? "off" : "on").")
         case .groupTools(let wanted):
             let preferences = PCodeTranscriptPreferences.shared
