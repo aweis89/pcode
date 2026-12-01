@@ -945,7 +945,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                         if parentCallID.isEmpty, let currentID {
                             fallback.updateLiveTurn(id: currentID, incrementEdits: true)
                         }
-                    case .turnEnded(let status):
+                    case .turnEnded(let status, _):
                         if let currentID {
                             let mapped: PCodeConversationTurnNode.Status
                             switch status {
@@ -1000,7 +1000,7 @@ final class PCodeConversationTreeStore: ObservableObject {
             next.updateLiveTurn(id: id, incrementEdits: true)
             tree = next
 
-        case .turnEnded(let status):
+        case .turnEnded(let status, _):
             let finishedID = activeLiveTurnID ?? tree.activeID
             activeLiveTurnID = nil
             if let finishedID {

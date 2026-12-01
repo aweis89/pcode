@@ -301,3 +301,71 @@ def test_the_terminal_owns_exactly_the_commands_it_reserves():
         for name in (command.name, *command.aliases)
     }
     assert terminal == TERMINAL_COMMANDS
+
+
+def test_run_turn_mirrors_run_status_and_responding_to_activity():
+    """Hosted sessions (which do not run stream_display) still keep activity.status current."""
+    from pcode.host import MirroredActivity
+    from pcode.runtime import RunStatus, TextDelta
+
+    pushed: list[str] = []
+    seen_during_event: list[str] = []
+
+    class View:
+        def turn_started(self, text: str, *, echo: bool = True) -> None:
+            pass
+
+        def turn_event(self, event) -> None:
+            seen_during_event.append(activity.status)
+
+        def turn_ended(self) -> None:
+            pass
+
+        def redraw(self) -> None:
+            pass
+
+        def session_changed(self) -> None:
+            pass
+
+    class Runtime:
+        session = None
+        recovery_blocked = None
+
+        async def stream(self, text):
+            yield RunStatus("Running wait_for_job · j8…")
+            yield RunStatus("Waiting for model…")
+            yield TextDelta("hi")
+            yield TextDelta(" there")
+            yield RunStatus("Running shell · ls…")
+            yield TextDelta("done")
+
+    activity = MirroredActivity(
+        lambda changes: pushed.append(changes["status"]) if "status" in changes else None
+    )
+    controller = SessionController(View(), activity, Runtime())
+
+    async def run():
+        ok = await controller.run_turn("check build")
+        assert ok is True
+
+    asyncio.run(run())
+    assert seen_during_event == [
+        "Running wait_for_job · j8…",
+        "Waiting for model…",
+        "Responding…",
+        "Responding…",
+        "Running shell · ls…",
+        "Responding…",
+    ]
+    # Repeated TextDeltas must not push duplicate "Responding…" deltas,
+    # and re-entering Responding… after a mid-turn tool call pushes again.
+    assert pushed == [
+        "",
+        "Waiting for model…",
+        "Running wait_for_job · j8…",
+        "Waiting for model…",
+        "Responding…",
+        "Running shell · ls…",
+        "Responding…",
+        "",
+    ]

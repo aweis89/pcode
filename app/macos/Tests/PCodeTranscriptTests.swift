@@ -4014,6 +4014,127 @@ struct PCodeTranscriptTests {
         #expect(!doc.isDisplayLinkRunningForTesting)
         #expect(tableView?.layer?.mask == nil)
     }
+
+    @Test @MainActor func replayedTurnFailedRendersErrorMessageWithoutLiveDuplicate() {
+        let rateLimitRecord: [String: Any] = [
+            "kind": "turn_failed",
+            "error": [
+                "type": "ClaudeHTTPError",
+                "status": 429,
+                "provider_message": "You've hit your 5-hour limit · resets 7:40pm",
+                "provider_type": "rate_limit",
+            ],
+        ]
+        #expect(
+            PCodeHostEventDecoder.journalErrorText(from: rateLimitRecord["error"])
+                == "HTTP 429: You've hit your 5-hour limit · resets 7:40pm")
+        #expect(
+            PCodeHostEventDecoder.journalErrorText(from: [
+                "type": "OperationalError",
+                "provider_message": "   ",
+                "message": "unable to open database file",
+            ]) == "OperationalError: unable to open database file")
+        #expect(
+            PCodeHostEventDecoder.journalErrorText(from: [
+                "type": "ClaudeHTTPError",
+                "status": true,
+                "message": "ClaudeHTTPError: already prefixed",
+            ]) == "ClaudeHTTPError: already prefixed")
+        #expect(PCodeHostEventDecoder.journalErrorText(from: "plain error") == "plain error")
+        #expect(PCodeHostEventDecoder.journalErrorText(from: nil) == nil)
+
+        // Failed /btw side turns store `side_error` instead of `error`.
+        let sideFail = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_failed",
+            "side_error": "Side request timed out",
+        ])
+        if case .turnEnded(let status, let errorText) = sideFail {
+            #expect(status == .failed)
+            #expect(errorText == "Side request timed out")
+        } else {
+            Issue.record("Expected side_error turn_failed to decode")
+        }
+
+        // Replaying a failed turn with partial streaming text flushes the text BEFORE the error note
+        // and places the error note BEFORE the `.status(.failed)` badge.
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        let event = PCodeHostEventDecoder.decodeJournalRecord(rateLimitRecord)
+        reducer.apply(.turnStarted(prompt: "continue", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.textDelta("Partial answer"), reveal: false)
+        if let event {
+            reducer.apply(event, reveal: false)
+        } else {
+            Issue.record("Expected turn_failed journal record to decode")
+        }
+
+        let proseIdx = doc.items.firstIndex {
+            if case .prose(let md, _, _, _, _) = $0.payload { return md.contains("Partial answer") }
+            return false
+        }
+        let errorIdx = doc.items.firstIndex {
+            if case .note(let text, let tone) = $0.payload, tone == .error {
+                return text == "HTTP 429: You've hit your 5-hour limit · resets 7:40pm"
+            }
+            return false
+        }
+        let statusIdx = doc.items.firstIndex {
+            if case .status(.failed) = $0.payload { return true }
+            return false
+        }
+        #expect(proseIdx != nil && errorIdx != nil && statusIdx != nil)
+        if let proseIdx, let errorIdx, let statusIdx {
+            #expect(proseIdx < errorIdx)
+            #expect(errorIdx < statusIdx)
+        }
+
+        // Live RPC `after_turn("failed")` leaves error nil so the separate `error` RPC isn't duplicated.
+        let liveEnd = PCodeHostEventDecoder.decodeRPCCall(method: "after_turn", args: ["failed"], kwargs: [:])
+        if case .turnEnded(let status, let errorText) = liveEnd {
+            #expect(status == .failed)
+            #expect(errorText == nil)
+        } else {
+            Issue.record("Expected after_turn(failed) to decode as .turnEnded")
+        }
+
+        // Peek builder surfaces `turn.error` on failed turns and omits stale errors on completed turns.
+        let failedPeekTurn = PCodePeekTurn(
+            id: 1,
+            prompt: "continue",
+            blocks: [],
+            status: .failed,
+            side: false,
+            error: "HTTP 429: You've hit your 5-hour limit · resets 7:40pm")
+        let peekItems = PCodeTranscriptItem.flatten(turns: [failedPeekTurn])
+        let peekErrors = peekItems.compactMap { item -> String? in
+            if case .note(let text, let tone) = item.payload, tone == .error { return text }
+            return nil
+        }
+        #expect(peekErrors == ["HTTP 429: You've hit your 5-hour limit · resets 7:40pm"])
+
+        // Continued turn that later succeeds clears the stale error in Peek parsing and flattening.
+        let continuedJSONL = """
+        {"kind": "turn_started", "prompt": "fix it", "run_id": "r1"}
+        {"kind": "turn_failed", "run_id": "r1", "error": {"type": "ClaudeHTTPError", "status": 429, "provider_message": "rate limited"}}
+        {"kind": "turn_started", "prompt": "fix it", "continuation": true, "run_id": "r2"}
+        {"kind": "Message", "run_id": "r2", "markdown": "Done."}
+        {"kind": "turn_completed", "run_id": "r2"}
+        """
+        let parsed = PCodeTranscriptLoader.parseTranscript(Data(continuedJSONL.utf8))
+        #expect(parsed.count == 1)
+        #expect(parsed.first?.status == .complete)
+        #expect(parsed.first?.error == nil)
+        let completedItems = PCodeTranscriptItem.flatten(turns: parsed)
+        let completedErrors = completedItems.filter {
+            if case .note(_, .error) = $0.payload { return true }
+            return false
+        }
+        #expect(completedErrors.isEmpty)
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers

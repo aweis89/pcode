@@ -338,7 +338,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 now: now
             )
 
-        case .turnEnded(let status):
+        case .turnEnded(let status, _):
             let settled = settleActiveAgents(for: status, now: now, replayingHistory: replayingHistory)
             if settled && !replayingHistory {
                 rebuildAgents()

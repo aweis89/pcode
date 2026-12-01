@@ -327,7 +327,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 rebuildCommands()
             }
 
-        case .turnEnded(let status):
+        case .turnEnded(let status, _):
             activeShellModeCallID = nil
             let settled = settleRunningCommands(
                 failed: status != .complete,

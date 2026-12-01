@@ -109,7 +109,7 @@ enum PCodeHostEvent: Equatable {
         question: String?,
         answered: Bool?,
         status: String?)
-    case turnEnded(status: PCodePeekTurn.Status)
+    case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
     case user(text: String)
     case shellResult(command: String, output: String, failed: Bool, elapsedSeconds: Double?)
     case dropOutput(callID: String)
@@ -319,10 +319,47 @@ enum PCodeHostEventDecoder {
         case "turn_cancelled":
             return .turnEnded(status: .cancelled)
         case "turn_failed":
-            return .turnEnded(status: .failed)
+            return .turnEnded(
+                status: .failed,
+                error: journalErrorText(from: record["error"] ?? record["side_error"]))
         default:
             return decodeRuntimeEvent(kind: kind, fields: record)
         }
+    }
+
+    /// Format the structured `error` dict stored on a journal `turn_failed` record
+    /// (`diagnostics.error_details`) into a concise user-facing error line.
+    static func journalErrorText(from value: Any?) -> String? {
+        if let raw = value as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        guard let dict = value as? [String: Any] else { return nil }
+        let providerMessage = (dict["provider_message"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawMessage = (dict["message"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let message = providerMessage.isEmpty ? rawMessage : providerMessage
+        let type = (dict["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let status: Int? = {
+            guard let num = dict["status"] as? NSNumber,
+                  CFGetTypeID(num) != CFBooleanGetTypeID()
+            else { return nil }
+            return num.intValue
+        }()
+        if !message.isEmpty {
+            if let status {
+                return "HTTP \(status): \(message)"
+            }
+            if !type.isEmpty && !message.hasPrefix(type) {
+                return "\(type): \(message)"
+            }
+            return message
+        }
+        var parts: [String] = []
+        if !type.isEmpty { parts.append(type) }
+        if let status { parts.append("HTTP \(status)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Decode one live RPC view call (`[method, args, kwargs]` or `notify` message).
@@ -857,8 +894,9 @@ final class PCodeTranscriptEventReducer {
             // Display-only for the Inspector Activity tab; does not create a transcript item.
             break
 
-        case .turnEnded(let status):
+        case .turnEnded(let status, let errorText):
             settleActiveThinking(in: doc, reveal: reveal)
+            finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             activeShellModeCallID = nil
             streamedTextInCurrentMessage = false
             // Flush any unresolved orphan children BEFORE settling running items so flushed
@@ -879,6 +917,14 @@ final class PCodeTranscriptEventReducer {
             }
             if status != .complete {
                 turnAlreadyTerminated = true
+            }
+            if let errorText, !errorText.isEmpty {
+                noteCounter += 1
+                let item = PCodeTranscriptItem(
+                    id: "host-note-\(noteCounter)",
+                    payload: .note(text: errorText, tone: .error),
+                    spacingAfter: 6)
+                doc.upsertItem(item, reveal: reveal)
             }
             doc.finishStreamingTurn(status: status, reveal: reveal)
 
