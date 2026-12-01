@@ -80,7 +80,7 @@ enum PCodeNativeCommands {
         /// A picker already given its list (`PCodePicker.showLocal`).
         case picker(title: String, PCodePicker)
         /// `choose_model`'s picker: a popover off the composer's model pill when the
-        /// pane shows one, else a `.picker` sheet titled "Choose model".
+        /// pane shows one, else a sheet.
         case modelPicker(PCodePicker)
     }
 

@@ -267,12 +267,15 @@ final class PCodeComposerSession: ObservableObject {
     @Published var modelPopover: PCodePicker?
     /// Interactive composer toolbars showing a model pill to anchor that popover on.
     var modelPillAnchors = 0
-    /// False while the popover closes from outside (a click elsewhere, its pill
-    /// going away): the composer must not take the keyboard back then.
-    var modelPopoverRefocuses = true
-    /// When the popover last closed from outside, so the click on its own pill that
+    /// The same for the File pill and its `@` popover.
+    var filePillAnchors = 0
+    /// False while a picker popover (model, files) closes from outside (a click
+    /// elsewhere, its pill going away): the composer must not take the keyboard back.
+    var popoverRefocuses = true
+    /// When each popover last closed from outside, so the click on its own pill that
     /// closed it doesn't open it again straight away.
     private var modelPopoverDismissedAt = Date.distantPast
+    private var filePopoverDismissedAt = Date.distantPast
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// When busy was set before the host confirmed it; cleared by the host's own `busy`.
@@ -348,13 +351,15 @@ final class PCodeComposerSession: ObservableObject {
         terminateObserver = nil
         debugPlanTimer?.invalidate()
         debugPlanTimer = nil
+        // The pane is going: nothing it closes takes the keyboard back.
+        popoverRefocuses = false
         filePicker?.cancel()
         stopped = true
         // A secret prompt for this pane must not outlive it: cancelling answers the host nil.
         if let alert = secretAlert, let parent = alert.window.sheetParent {
             parent.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
         }
-        modelPopoverRefocuses = false
+        popoverRefocuses = false
         modelPicker?.cancel()
         modelPicker = nil
         if let approval = pendingApproval {
@@ -973,7 +978,7 @@ final class PCodeComposerSession: ObservableObject {
             open.cancel()
             return
         }
-        guard modelPicker == nil, Date().timeIntervalSince(modelPopoverDismissedAt) > 0.3 else { return }
+        guard modelPicker == nil, !justDismissed(files: false) else { return }
         // Opening a picker sends nothing the user wrote: a blank pane stays blank.
         send(.command("/model", marksSent: false))
     }
@@ -983,9 +988,26 @@ final class PCodeComposerSession: ObservableObject {
     func dismissModelPopover() {
         guard let open = modelPopover else { return }
         modelPopoverDismissedAt = Date()
-        modelPopoverRefocuses = false
-        open.cancel()
-        modelPopoverRefocuses = true
+        cancelWithoutRefocus(open)
+    }
+
+    /// The `@` file popover's, as `dismissModelPopover`.
+    func dismissFilePicker() {
+        guard let open = filePicker else { return }
+        filePopoverDismissedAt = Date()
+        cancelWithoutRefocus(open)
+    }
+
+    func cancelWithoutRefocus(_ picker: PCodePicker?) {
+        popoverRefocuses = false
+        picker?.cancel()
+        popoverRefocuses = true
+    }
+
+    /// Too soon after a popover closed from outside to open it again: the click
+    /// that closed it was on its own pill.
+    func justDismissed(files: Bool) -> Bool {
+        Date().timeIntervalSince(files ? filePopoverDismissedAt : modelPopoverDismissedAt) < 0.3
     }
 
     /// Valid thinking effort levels accepted by `/effort`.

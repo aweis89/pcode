@@ -149,15 +149,21 @@ extension PCodeComposerSession {
 
     /// The workspace's files in a searchable list; the pick is named at the caret
     /// (replacing an `@fragment` being typed there).
+    /// Shown as a popover off the composer's File pill; already up, it closes instead.
     func openFilePicker() {
-        guard filePicker == nil, let files = completion.files else { return }
+        if let open = filePicker {
+            open.cancel()
+            return
+        }
+        guard !justDismissed(files: true), let files = completion.files else { return }
         completion.close()
         let paths = files.paths
         let picker = PCodePicker()
+        picker.closeChord = ("a", [.command, .shift])
         picker.onClosed = { [weak self, weak picker] in
             guard let self, self.filePicker === picker else { return }
             self.filePicker = nil
-            self.focus()
+            if self.popoverRefocuses { DispatchQueue.main.async { self.focus() } }
         }
         picker.showLocal(Self.filePickerList(paths, loaded: files.isLoaded)) { [weak self] id, _ in
             guard let self, let id else { return }

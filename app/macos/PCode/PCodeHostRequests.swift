@@ -28,9 +28,7 @@ enum PCodeHostRequests {
             let providers = (args.count > 1 ? args[1] as? [String] : nil) ?? []
             let current = args.count > 2 ? args[2] as? String : nil
             // Replaced by the new one, so the composer mustn't take the keyboard back.
-            session.modelPopoverRefocuses = false
-            session.modelPicker?.cancel()
-            session.modelPopoverRefocuses = true
+            session.cancelWithoutRefocus(session.modelPicker)
             session.modelPicker = PCodeNativeCommands.chooseModel(
                 values: values, providers: providers, current: current,
                 context: .live(session: session, client: client)

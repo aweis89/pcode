@@ -121,6 +121,11 @@ final class PCodePicker: ObservableObject {
     @Published private(set) var status = ""
     /// A pick was sent; keys wait for pcode's next list or its close.
     @Published private(set) var busy = false
+    /// Some item is marked `current`, worked out once per list, not per redraw.
+    private(set) var hasCurrentRow = false
+    /// The shortcut that opened this picker, which closes it again while its search
+    /// field has the keyboard (⌘⇧A for the composer's `@` popover).
+    var closeChord: (key: String, modifiers: NSEvent.ModifierFlags)?
 
     /// The list's title, for the popup's header; called on each list.
     var onList: ((String) -> Void)?
@@ -203,6 +208,7 @@ final class PCodePicker: ObservableObject {
 
     private func show(_ list: Payload) {
         let first = payload == nil
+        hasCurrentRow = list.items.contains { $0.marker == "current" }
         payload = list
         guides = PCodePickMatch.treeGuides(list.items.map(\.depth))
         custom = list.custom.flatMap(PCodePickMatch.anchored)
@@ -387,6 +393,10 @@ final class PCodePicker: ObservableObject {
               let key = event.charactersIgnoringModifiers?.lowercased() else { return event }
         // Not `.deviceIndependentFlagsMask`, which has Caps Lock and the function key.
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if let closeChord, key == closeChord.key, modifiers == closeChord.modifiers {
+            cancel()
+            return nil
+        }
         if modifiers == .control {
             switch key {
             case "u":

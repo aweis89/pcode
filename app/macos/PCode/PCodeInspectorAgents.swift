@@ -2030,7 +2030,7 @@ extension PCodeInspectorActivityView {
         var counts: [String: Int] = [:]
         var order: [String] = []
         for call in calls {
-            let label = call.displayName
+            let label = call.spokenDisplayName
             if counts[label] == nil {
                 order.append(label)
             }

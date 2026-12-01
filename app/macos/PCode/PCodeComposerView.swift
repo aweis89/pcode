@@ -423,9 +423,6 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
-    /// The model popover's picker, kept after it closes so the popover isn't blank
-    /// while it fades out.
-    @State private var shownModelPicker: PCodePicker?
 
     /// An `800pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -585,11 +582,6 @@ struct PCodeNativeSessionPaneContent: View {
             .animation(.easeOut(duration: 0.15), value: session.toast)
             .animation(.easeOut(duration: 0.14), value: isFocused)
             .animation(.easeOut(duration: 0.14), value: draftMode)
-            .overlay {
-                if interactive, let picker = session.filePicker {
-                    PCodeComposerPickerSheet(picker: picker, size: geometry.size)
-                }
-            }
         }
     }
 
@@ -664,7 +656,22 @@ struct PCodeNativeSessionPaneContent: View {
                 }
                 .buttonStyle(.plain)
                 .layoutPriority(1)
-                .help("Insert a file reference (Cmd+Shift+A)")
+                .help("Insert a file reference (⌘⇧A)")
+                // Gone with its pill (another pane selected): closed, not left open.
+                .onAppear { session.filePillAnchors += 1 }
+                .onDisappear {
+                    session.filePillAnchors -= 1
+                    DispatchQueue.main.async {
+                        if session.filePillAnchors == 0 { session.dismissFilePicker() }
+                    }
+                }
+                .pickerPopover(session.filePicker, dismiss: { session.dismissFilePicker() }) { picker in
+                    PCodeNativePickerView(
+                        picker: picker, title: "Insert File", icon: "at", shortcut: "⌘⇧A",
+                        placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
+                        .frame(width: 380)
+                        .environment(\.colorScheme, colorScheme)
+                }
             }
 
             if !modelParts.name.isEmpty {
@@ -708,16 +715,13 @@ struct PCodeNativeSessionPaneContent: View {
                                 if session.modelPillAnchors == 0 { session.dismissModelPopover() }
                             }
                         }
-                        .popover(isPresented: modelPopoverShown, arrowEdge: .top) {
-                            // The last picker, not nothing, while the popover fades out.
-                            if let picker = session.modelPopover ?? shownModelPicker {
-                                PCodeModelPopover(picker: picker, colorScheme: colorScheme)
-                                    // A new `choose_model`: a fresh view and search field.
-                                    .id(ObjectIdentifier(picker))
-                            }
-                        }
-                        .onReceive(session.$modelPopover) { picker in
-                            if let picker { shownModelPicker = picker }
+                        .pickerPopover(session.modelPopover, dismiss: { session.dismissModelPopover() }) { picker in
+                            PCodeNativePickerView(
+                                picker: picker, title: "Model", icon: "cpu", shortcut: "⌘L",
+                                placeholder: "Search, or provider:model-id", showsNote: false,
+                                rowText: PCodeNativePickerView.modelText)
+                                .frame(width: 300)
+                                .environment(\.colorScheme, colorScheme)
                         }
                 } else {
                     modelLabel
@@ -808,14 +812,6 @@ struct PCodeNativeSessionPaneContent: View {
         }
         .padding(.horizontal, 4)
         .help("Context window usage")
-    }
-
-    /// Whether the model popover is up; closing it any other way than a pick cancels
-    /// the picker, which answers the host's `choose_model` with nil.
-    private var modelPopoverShown: Binding<Bool> {
-        Binding(
-            get: { session.modelPopover != nil },
-            set: { shown in if !shown { session.dismissModelPopover() } })
     }
 
     @ViewBuilder
@@ -1169,38 +1165,6 @@ private struct PCodeComposerCompletionLayer: View {
         let width = max(text + meta + 2 * (PCodeCompletionLayer.textInset + PCodeCompletionLayer.listPadding) + 4, 160)
         let height = CGFloat(min(rows.count, PCodeCompletionLayer.maxRows)) * rowHeight + 2 * PCodeCompletionLayer.listPadding
         return CGSize(width: width, height: height)
-    }
-}
-
-/// The `@` file picker, centered over the pane on a dimmed scrim as pcode's popups are.
-private struct PCodeComposerPickerSheet: View {
-    @EnvironmentObject var ghostty: Ghostty.App
-    @ObservedObject var picker: PCodePicker
-    let size: CGSize
-
-    var body: some View {
-        ZStack {
-            Color.black.opacity(0.4)
-                .contentShape(Rectangle())
-                .onTapGesture { picker.cancel() }
-            VStack(spacing: 0) {
-                Text("Insert a file reference")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ghostty.config.foregroundColor.opacity(PCodePickTheme.mutedOpacity))
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
-                PCodePickerView(picker: picker, config: ghostty.config, fonts: nil)
-            }
-            .padding(4)
-            .frame(
-                width: min(size.width, max(480, size.width * 0.7)),
-                height: min(size.height, max(280, size.height * 0.7)))
-            .background(ghostty.config.backgroundColor)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-            .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 6)
-            .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
-        }
     }
 }
 
@@ -1679,191 +1643,5 @@ private struct PCodeEffortPopover: View {
         .padding(10)
         .frame(width: 230)
         .environment(\.colorScheme, colorScheme)
-    }
-}
-
-/// Popover anchored to the composer toolbar's model pill: `choose_model`'s list in the
-/// effort popover's style. `PCodePicker` does the filtering, the keys and the answer.
-private struct PCodeModelPopover: View {
-    @ObservedObject var picker: PCodePicker
-    let colorScheme: ColorScheme
-
-    @State private var listHeight: CGFloat?
-    /// The row the pointer last selected, which the list must not scroll to.
-    @State private var hovered: Int?
-    /// Where the pointer was when it last selected a row: rows scrolling under a
-    /// pointer that stays put don't take the selection from the keyboard.
-    @State private var pointer: CGPoint?
-
-    static let maxListHeight: CGFloat = 340
-    static let estimatedRowHeight: CGFloat = 38
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "cpu")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text("Model")
-                    .font(.system(size: 12.5, weight: .semibold))
-                Spacer(minLength: 8)
-                Text("⌘L")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 4)
-
-            searchField
-
-            Divider()
-
-            list
-        }
-        .padding(10)
-        .frame(width: 300)
-        .environment(\.colorScheme, colorScheme)
-        // A pointer the popover opened under hasn't chosen anything yet.
-        .onAppear { pointer = NSEvent.mouseLocation }
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-            ZStack(alignment: .leading) {
-                if picker.query.isEmpty {
-                    Text("Search, or provider:model-id")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                        .padding(.leading, 2)
-                        .allowsHitTesting(false)
-                }
-                PCodeModelSearchField(picker: picker)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.06)))
-    }
-
-    @ViewBuilder
-    private var list: some View {
-        if picker.rows.isEmpty {
-            Text(picker.emptyText)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 8)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(picker.rows.enumerated()), id: \.offset) { index, row in
-                            rowView(row, index: index).id(index)
-                        }
-                    }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
-                }
-                .frame(height: min(
-                    Self.maxListHeight,
-                    listHeight ?? CGFloat(picker.rows.count) * Self.estimatedRowHeight))
-                .onAppear { proxy.scrollTo(picker.selected, anchor: .center) }
-                .onChange(of: picker.selected) { index in
-                    if index == hovered { hovered = nil } else { proxy.scrollTo(index) }
-                }
-            }
-        }
-    }
-
-    private func rowView(_ row: PCodePicker.Row, index: Int) -> some View {
-        let current = row.marker == "current"
-        let highlighted = index == picker.selected
-        let text = Self.text(for: row)
-        return Button {
-            picker.select(index)
-            picker.accept()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .opacity(current ? 1 : 0)
-                    .frame(width: 12, alignment: .center)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(text.title)
-                        .font(.system(size: 12, weight: current ? .semibold : .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(text.subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(highlighted ? Color.primary.opacity(0.08) : Color.clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onContinuousHover { phase in
-            guard case .active = phase else { return }
-            let location = NSEvent.mouseLocation
-            guard location != pointer else { return }
-            pointer = location
-            guard index != picker.selected else { return }
-            hovered = index
-            picker.select(index)
-        }
-    }
-
-    /// A row's model name over its provider: `anthropic:claude-x` is "claude-x" over
-    /// "Anthropic"; a typed custom id says so.
-    static func text(for row: PCodePicker.Row) -> (title: String, subtitle: String) {
-        let parts = row.id.split(separator: ":", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return (row.label, "") }
-        let provider = PCodeNativeCommands.providerNames[parts[0]] ?? parts[0]
-        let custom = row.marker == PCodePicker.customMarker
-        return (parts[1], custom ? "Custom model · \(provider)" : provider)
-    }
-}
-
-/// The model popover's search line: `PCodePicker`'s AppKit field (so arrows, Return
-/// and Esc reach the picker), drawn in the system font like the rest of the popover.
-private struct PCodeModelSearchField: NSViewRepresentable {
-    @ObservedObject var picker: PCodePicker
-
-    func makeNSView(context: Context) -> PCodePickField {
-        let field = PCodePickField()
-        field.picker = picker
-        field.delegate = field
-        field.takesWindowKey = true
-        field.isBordered = false
-        field.drawsBackground = false
-        field.focusRingType = .none
-        field.cell?.usesSingleLineMode = true
-        field.cell?.lineBreakMode = .byTruncatingTail
-        field.font = .systemFont(ofSize: 12)
-        field.textColor = .labelColor
-        field.editor?.insertionPointColor = .labelColor
-        picker.field = field
-        return field
-    }
-
-    func updateNSView(_ field: PCodePickField, context: Context) {
-        if field.picker !== picker {
-            field.picker = picker
-            picker.field = field
-        }
-        if field.stringValue != picker.query { field.stringValue = picker.query }
     }
 }
