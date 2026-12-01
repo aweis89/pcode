@@ -962,6 +962,43 @@ final class PCodeComposerSession: ObservableObject {
         send(.command("/model", marksSent: false))
     }
 
+    /// Valid thinking effort levels accepted by `/effort`.
+    static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
+
+    /// Ordered levels stepped by `adjustEffort` (`controller.py`'s `adjust_effort`).
+    static let steppedEffortLevels = ["low", "medium", "high", "xhigh"]
+
+    /// Pure step calculation matching `Controller.adjust_effort`: provider `"default"` or
+    /// any unrecognized value starts from `"medium"` (index 1) and clamps at both ends.
+    static func steppedEffort(from current: String, direction: Int) -> String {
+        let normalized = current.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let index = steppedEffortLevels.firstIndex(of: normalized) ?? 1
+        let step = direction > 0 ? 1 : (direction < 0 ? -1 : 0)
+        let target = max(0, min(steppedEffortLevels.count - 1, index + step))
+        return steppedEffortLevels[target]
+    }
+
+    /// Set the session's thinking effort level via `/effort <level>`.
+    func setEffort(_ level: String) {
+        let normalized = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.effortLevels.contains(normalized) else { return }
+        // Optimistic update so the pill reflects the pick immediately; host state confirms it.
+        state.effort = normalized
+        send(.command("/effort \(normalized)", marksSent: false))
+    }
+
+    /// Step thinking effort up (`+1`) or down (`-1`), matching the terminal's Ctrl+N / Ctrl+P.
+    func adjustEffort(_ direction: Int) {
+        guard direction != 0 else { return }
+        let step = direction > 0 ? 1 : -1
+        if let client, connection == .attached {
+            client.notify("adjust_effort", [step])
+            return
+        }
+        let next = Self.steppedEffort(from: state.effort, direction: step)
+        setEffort(next)
+    }
+
     /// Current per-session sandbox state (live from the host once attached).
     var sandboxState: PCodeSandboxState {
         state.sandbox ?? initialSandbox

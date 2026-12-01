@@ -840,4 +840,36 @@ struct PCodeComposerTests {
         controller.detach()
         #expect(!controller.hasItems)
     }
+
+    @Test func steppedEffortStepsAndClampsMatchingController() {
+        // Provider default or unrecognized values start from "medium" (index 1).
+        #expect(PCodeComposerSession.steppedEffort(from: "default", direction: 1) == "high")
+        #expect(PCodeComposerSession.steppedEffort(from: "default", direction: -1) == "low")
+        #expect(PCodeComposerSession.steppedEffort(from: "", direction: 1) == "high")
+        #expect(PCodeComposerSession.steppedEffort(from: "n/a", direction: -1) == "low")
+
+        // Normal stepping through low -> medium -> high -> xhigh.
+        #expect(PCodeComposerSession.steppedEffort(from: "low", direction: 1) == "medium")
+        #expect(PCodeComposerSession.steppedEffort(from: "medium", direction: 1) == "high")
+        #expect(PCodeComposerSession.steppedEffort(from: "high", direction: 1) == "xhigh")
+        #expect(PCodeComposerSession.steppedEffort(from: "xhigh", direction: -1) == "high")
+        #expect(PCodeComposerSession.steppedEffort(from: "high", direction: -1) == "medium")
+        #expect(PCodeComposerSession.steppedEffort(from: "medium", direction: -1) == "low")
+
+        // Clamping at both ends.
+        #expect(PCodeComposerSession.steppedEffort(from: "xhigh", direction: 1) == "xhigh")
+        #expect(PCodeComposerSession.steppedEffort(from: "low", direction: -1) == "low")
+
+        // Whitespace and casing normalization.
+        #expect(PCodeComposerSession.steppedEffort(from: "  HIGH ", direction: -1) == "medium")
+        #expect(PCodeComposerSession.steppedEffort(from: "high", direction: 0) == "high")
+    }
+
+    @Test func effortLevelsMatchCommandCatalog() {
+        #expect(Set(PCodeComposerSession.effortLevels) == Set(PCodeCommandCatalog.efforts))
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("n/a") == nil)
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("") == nil)
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("default") == "default")
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("high") == "high")
+    }
 }

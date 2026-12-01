@@ -422,6 +422,7 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
+    @State private var effortPopoverShown = false
 
     /// An `800pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -678,13 +679,6 @@ struct PCodeNativeSessionPaneContent: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .layoutPriority(1)
-                    if let effortLabel {
-                        Text("(\(effortLabel))")
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(.secondary.opacity(0.65))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
                     if interactive {
                         Image(systemName: "chevron.up.chevron.down")
                             .font(.system(size: 8, weight: .semibold))
@@ -703,6 +697,11 @@ struct PCodeNativeSessionPaneContent: View {
                 } else {
                     modelLabel
                 }
+            }
+
+            if let effortLabel {
+                effortButton(effortLabel)
+                    .layoutPriority(1)
             }
 
             if draftMode == .shell {
@@ -779,6 +778,54 @@ struct PCodeNativeSessionPaneContent: View {
         }
         .padding(.horizontal, 4)
         .help("Context window usage")
+    }
+
+    @ViewBuilder
+    private func effortButton(_ effortLabel: String) -> some View {
+        let isExplicit = effortLabel.lowercased() != "default"
+        let pillTint: Color = isExplicit ? Color(nsColor: theme.accent) : .primary
+        let pill = HStack(spacing: 3.5) {
+            Image(systemName: "brain")
+                .font(.system(size: 10, weight: .medium))
+            Text(effortLabel)
+                .font(.system(size: 10.5, weight: .medium))
+                .lineLimit(1)
+            if interactive {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .opacity(0.55)
+            }
+        }
+        .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(
+            Capsule(style: .continuous)
+                .fill(pillTint.opacity(isExplicit ? 0.12 : 0.055)))
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(pillTint.opacity(isExplicit ? 0.25 : 0.08), lineWidth: 0.5))
+        .contentShape(Capsule())
+
+        if interactive {
+            Button { effortPopoverShown.toggle() } label: { pill }
+                .buttonStyle(.plain)
+                .help("Thinking effort: \(effortLabel) (⌘⌥P / ⌘⌥N or /effort)")
+                .popover(isPresented: $effortPopoverShown, arrowEdge: .top) {
+                    PCodeEffortPopover(
+                        activeEffort: effortLabel,
+                        colorScheme: colorScheme,
+                        onSelect: { level in
+                            effortPopoverShown = false
+                            session.setEffort(level)
+                            session.focus()
+                        }
+                    )
+                }
+        } else {
+            pill
+        }
     }
 
     @ViewBuilder
@@ -1523,5 +1570,78 @@ private struct PCodeSandboxPopover: View {
         guard !trimmed.isEmpty else { return }
         session.allowSandboxWrite(trimmed, scope: grantScope)
         grantPath = ""
+    }
+}
+
+/// Popover anchored to the composer toolbar's thinking effort pill.
+private struct PCodeEffortPopover: View {
+    let activeEffort: String
+    let colorScheme: ColorScheme
+    let onSelect: (String) -> Void
+
+    private static let options: [(id: String, title: String, subtitle: String)] = [
+        ("default", "Default", "Model's provider default"),
+        ("low", "Low", "Fastest, minimal thinking"),
+        ("medium", "Medium", "Balanced speed and depth"),
+        ("high", "High", "Deeper reasoning"),
+        ("xhigh", "XHigh", "Maximum reasoning effort"),
+    ]
+
+    private var normalizedActive: String {
+        activeEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "brain")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("Thinking Effort")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("⌘⌥P / ⌘⌥N")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 4)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Self.options, id: \.id) { option in
+                    let selected = normalizedActive == option.id
+                    Button {
+                        onSelect(option.id)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: selected ? "checkmark" : "")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 12, alignment: .center)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(option.title)
+                                    .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(.primary)
+                                Text(option.subtitle)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(selected ? Color.primary.opacity(0.08) : Color.clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(10)
+        .frame(width: 230)
+        .environment(\.colorScheme, colorScheme)
     }
 }
