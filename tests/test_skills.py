@@ -271,7 +271,7 @@ def test_invoking_a_skill_enables_its_mcp_servers_before_the_prompt(tmp_path):
         class State:
             enabled: dict = {}
 
-            async def enable(self, name, interactive=True):
+            async def enable(self, name, interactive=True, workspace=None):
                 await asyncio.sleep(0.05)  # The prompt must wait for this.
                 calls.append(f"enable {name}")
                 self.enabled[name] = object()
