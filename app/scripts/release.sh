@@ -33,7 +33,7 @@ else
 fi
 tag="pcode-app-v$next"
 
-if ! printf '%s\n' "$next" | grep -qE '^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?$'; then
+if ! printf '%s\n' "$next" | grep -qE '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)[0-9]+)?$'; then
 	echo "VERSION $next is not like 1.2.3 or 1.2.3rc1" >&2
 	exit 1
 fi
