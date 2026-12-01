@@ -368,15 +368,33 @@ struct PCodeSessionForkTests {
         #expect(pinnedInactive.pinnedIsInactive)
         #expect(pinnedInactive.options.map(\.id).contains("t2a"))
 
-        // Pinning a side question includes it explicitly.
+        // Pinning a side question includes it explicitly without marking it as an inactive branch.
         let pinnedAside = PCodeForkTurnList.snapshot(from: tree, includeInactiveBranches: false, pinnedNodeID: "side1")
         #expect(pinnedAside.options.map(\.id).contains("side1"))
+        #expect(!pinnedAside.pinnedIsInactive)
 
         // Search filters by #number, prompt, response, and "latest".
         #expect(PCodeForkTurnList.snapshot(from: tree, includeInactiveBranches: true, query: "redis").options.map(\.id) == ["t2a"])
         #expect(PCodeForkTurnList.snapshot(from: tree, query: "#1").options.map(\.id) == ["t1"])
         #expect(PCodeForkTurnList.snapshot(from: tree, query: "latest").options.map(\.id) == ["t3"])
         #expect(PCodeForkTurnList.snapshot(from: tree, query: "polished ui").options.map(\.id) == ["t3"])
+    }
+
+    @Test func forkTurnNumberSearchMatchesExactTurnInMultiDigitSessions() {
+        var records: [[String: Any]] = []
+        var parent: String? = nil
+        for i in 1...12 {
+            let id = "t\(i)"
+            var start: [String: Any] = ["kind": "turn_started", "run_id": id, "prompt": "Step \(i)"]
+            if let parent { start["parent_id"] = parent }
+            records.append(start)
+            records.append(["kind": "turn_completed", "run_id": id])
+            parent = id
+        }
+        let tree = Self.makeTree(records: records)
+        // Typing "#1" must match turn #1 exactly, not #10/#11/#12.
+        #expect(PCodeForkTurnList.snapshot(from: tree, query: "#1").options.map(\.id) == ["t1"])
+        #expect(PCodeForkTurnList.snapshot(from: tree, query: "#11").options.map(\.id) == ["t11"])
     }
 
     @Test func forkPlaceholderReflectsBareOrPinnedTarget() {

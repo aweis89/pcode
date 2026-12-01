@@ -503,7 +503,7 @@ enum PCodeForkTurnList {
             if !row.isOnActivePath && node.kind != .aside {
                 hasInactiveBranches = true
             }
-            if isPinned && !row.isOnActivePath {
+            if isPinned && !row.isOnActivePath && node.kind != .aside {
                 pinnedIsInactive = true
             }
             if !row.isOnActivePath && !includeInactiveBranches && !isPinned {
@@ -563,12 +563,32 @@ enum PCodeForkTurnList {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return options }
         let terms = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        return options.filter { option in
-            let numberToken = option.turnNumber.map { "#\($0) \($0)" } ?? ""
+        var exactNumberTargets: Set<Int> = []
+        let parsedTerms: [(term: String, exactTurnNumber: Int?)] = terms.map { term in
+            if term.hasPrefix("#"), term.count > 1, let num = Int(term.dropFirst()), num > 0 {
+                exactNumberTargets.insert(num)
+                return (term, num)
+            }
+            return (term, nil)
+        }
+        let matched = options.filter { option in
             let latestToken = option.isLatest ? "latest tip head" : ""
             let kindToken = option.kind == .compaction ? "compacted checkpoint" : ""
-            let haystack = "\(numberToken) \(latestToken) \(kindToken) \(option.title) \(option.subtitle)".lowercased()
-            return terms.allSatisfy { haystack.contains($0) }
+            let textHaystack = "\(latestToken) \(kindToken) \(option.title) \(option.subtitle)".lowercased()
+            let plainNumber = option.turnNumber.map(String.init) ?? ""
+            return parsedTerms.allSatisfy { item in
+                if let exactNum = item.exactTurnNumber {
+                    return option.turnNumber == exactNum || textHaystack.contains(item.term)
+                }
+                return plainNumber == item.term || textHaystack.contains(item.term)
+            }
+        }
+        guard !exactNumberTargets.isEmpty else { return matched }
+        return matched.sorted { lhs, rhs in
+            let lExact = lhs.turnNumber.map(exactNumberTargets.contains) ?? false
+            let rExact = rhs.turnNumber.map(exactNumberTargets.contains) ?? false
+            if lExact != rExact { return lExact }
+            return false
         }
     }
 }
@@ -588,8 +608,10 @@ struct PCodeForkSheetView: View {
     @State private var tree: PCodeConversationTree?
     @State private var loaded = false
     @State private var includeInactiveBranches = false
+    @State private var suppressFocusBumpOnBranchToggle = false
     @State private var query = ""
     @State private var selectedID: String
+    @State private var cachedSnapshot: PCodeForkTurnList.Snapshot
     @State private var focusTrigger = 0
     @State private var workspaceStatus: PCodeForkWorkspaceStatus = .checking
     @Environment(\.colorScheme) private var colorScheme
@@ -602,37 +624,16 @@ struct PCodeForkSheetView: View {
         self.target = target
         self.onSubmit = onSubmit
         self.onCancel = onCancel
-        let initialID = (target.turnID?.isEmpty == false)
-            ? target.turnID!
-            : PCodeForkPointOption.latestPlaceholderID
-        _selectedID = State(initialValue: initialID)
+        let placeholder = PCodeForkPointOption.placeholder(for: target)
+        _selectedID = State(initialValue: placeholder.id)
+        _cachedSnapshot = State(initialValue: PCodeForkTurnList.Snapshot(
+            options: [placeholder],
+            hasInactiveBranches: false,
+            pinnedIsInactive: false
+        ))
     }
 
-    private var snapshot: PCodeForkTurnList.Snapshot {
-        guard let tree else {
-            return PCodeForkTurnList.Snapshot(
-                options: [PCodeForkPointOption.placeholder(for: target)],
-                hasInactiveBranches: false,
-                pinnedIsInactive: false
-            )
-        }
-        let snap = PCodeForkTurnList.snapshot(
-            from: tree,
-            includeInactiveBranches: includeInactiveBranches,
-            pinnedNodeID: target.turnID,
-            query: query
-        )
-        if snap.options.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return PCodeForkTurnList.Snapshot(
-                options: [PCodeForkPointOption.placeholder(for: target)],
-                hasInactiveBranches: snap.hasInactiveBranches,
-                pinnedIsInactive: snap.pinnedIsInactive
-            )
-        }
-        return snap
-    }
-
-    private var options: [PCodeForkPointOption] { snapshot.options }
+    private var options: [PCodeForkPointOption] { cachedSnapshot.options }
 
     private var selectedOption: PCodeForkPointOption? {
         options.first(where: { $0.id == selectedID }) ?? options.first
@@ -646,10 +647,11 @@ struct PCodeForkSheetView: View {
     }
 
     var body: some View {
+        let activeSelectionID = selectedOption?.id
         VStack(alignment: .leading, spacing: 11) {
             header
             workspaceNotice
-            turnPickerSection
+            turnPickerSection(activeSelectionID: activeSelectionID)
             footer
         }
         .padding(16)
@@ -668,26 +670,60 @@ struct PCodeForkSheetView: View {
                 guard let loadedTree else { return }
                 let probe = PCodeForkTurnList.snapshot(
                     from: loadedTree,
-                    includeInactiveBranches: true,
+                    includeInactiveBranches: false,
                     pinnedNodeID: target.turnID
                 )
-                if probe.pinnedIsInactive {
+                if probe.pinnedIsInactive && !includeInactiveBranches {
+                    suppressFocusBumpOnBranchToggle = true
                     includeInactiveBranches = true
                 }
+                rebuildSnapshot()
                 if let pinned = target.turnID, !pinned.isEmpty,
-                   probe.options.contains(where: { $0.id == pinned }) {
+                   cachedSnapshot.options.contains(where: { $0.id == pinned }) {
                     selectedID = pinned
-                } else if let first = snapshot.options.first {
-                    selectedID = first.id
+                } else {
+                    reconcileSelection()
                 }
             }
         }
         .onChange(of: query) { _ in
+            rebuildSnapshot()
             reconcileSelection()
         }
         .onChange(of: includeInactiveBranches) { _ in
+            rebuildSnapshot()
             reconcileSelection()
-            focusTrigger += 1
+            if suppressFocusBumpOnBranchToggle {
+                suppressFocusBumpOnBranchToggle = false
+            } else {
+                focusTrigger += 1
+            }
+        }
+    }
+
+    private func rebuildSnapshot() {
+        guard let tree else {
+            cachedSnapshot = PCodeForkTurnList.Snapshot(
+                options: [PCodeForkPointOption.placeholder(for: target)],
+                hasInactiveBranches: false,
+                pinnedIsInactive: false
+            )
+            return
+        }
+        let snap = PCodeForkTurnList.snapshot(
+            from: tree,
+            includeInactiveBranches: includeInactiveBranches,
+            pinnedNodeID: target.turnID,
+            query: query
+        )
+        if snap.options.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            cachedSnapshot = PCodeForkTurnList.Snapshot(
+                options: [PCodeForkPointOption.placeholder(for: target)],
+                hasInactiveBranches: snap.hasInactiveBranches,
+                pinnedIsInactive: snap.pinnedIsInactive
+            )
+        } else {
+            cachedSnapshot = snap
         }
     }
 
@@ -755,14 +791,14 @@ struct PCodeForkSheetView: View {
         )
     }
 
-    private var turnPickerSection: some View {
+    private func turnPickerSection(activeSelectionID: String?) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
                 Text("Fork from")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                if snapshot.hasInactiveBranches {
+                if cachedSnapshot.hasInactiveBranches {
                     Toggle("All branches", isOn: $includeInactiveBranches)
                         .toggleStyle(.checkbox)
                         .controlSize(.small)
@@ -795,6 +831,7 @@ struct PCodeForkSheetView: View {
                 if !query.isEmpty {
                     Button {
                         query = ""
+                        focusTrigger += 1
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 11))
@@ -832,7 +869,7 @@ struct PCodeForkSheetView: View {
                     } else {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(options) { option in
-                                turnRow(option)
+                                turnRow(option, isSelected: activeSelectionID == option.id)
                                     .id(option.id)
                             }
                         }
@@ -862,9 +899,8 @@ struct PCodeForkSheetView: View {
         }
     }
 
-    private func turnRow(_ option: PCodeForkPointOption) -> some View {
-        let isSelected = selectedOption?.id == option.id
-        return HStack(alignment: .top, spacing: 8) {
+    private func turnRow(_ option: PCodeForkPointOption, isSelected: Bool) -> some View {
+        HStack(alignment: .top, spacing: 8) {
             turnBadge(option, isSelected: isSelected)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -941,6 +977,7 @@ struct PCodeForkSheetView: View {
         }
         .onTapGesture(count: 1) {
             selectedID = option.id
+            focusTrigger += 1
         }
     }
 
@@ -1034,7 +1071,7 @@ struct PCodeForkSheetView: View {
 }
 
 /// Auto-focused single-line search field for the Fork sheet using AppKit's IME-safe
-/// `control(_:textView:doCommandBy:)` for `↑`, `↓`, `↩`, and `Esc`.
+/// `control(_:textView:doCommandBy:)` for `↑`, `↓`, `↩`, `Tab`, and `Esc`.
 private struct PCodeForkSearchField: NSViewRepresentable {
     @Binding var text: String
     let focusTrigger: Int
@@ -1048,8 +1085,8 @@ private struct PCodeForkSearchField: NSViewRepresentable {
         Coordinator(self)
     }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+    func makeNSView(context: Context) -> ForkSearchNSTextField {
+        let field = ForkSearchNSTextField()
         field.delegate = context.coordinator
         field.isBordered = false
         field.isBezeled = false
@@ -1060,23 +1097,48 @@ private struct PCodeForkSearchField: NSViewRepresentable {
         field.placeholderString = placeholder
         field.lineBreakMode = .byTruncatingTail
         field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.stringValue = text
         context.coordinator.lastFocusTrigger = focusTrigger
-        DispatchQueue.main.async {
-            field.window?.makeFirstResponder(field)
-        }
         return field
     }
 
-    func updateNSView(_ nsView: NSTextField, context: Context) {
+    func updateNSView(_ nsView: ForkSearchNSTextField, context: Context) {
         context.coordinator.parent = self
         if nsView.stringValue != text {
             nsView.stringValue = text
         }
         if context.coordinator.lastFocusTrigger != focusTrigger {
             context.coordinator.lastFocusTrigger = focusTrigger
-            DispatchQueue.main.async {
-                nsView.window?.makeFirstResponder(nsView)
+            DispatchQueue.main.async { [weak nsView] in
+                nsView?.focusWithoutSelectingAll()
+            }
+        }
+    }
+
+    final class ForkSearchNSTextField: NSTextField {
+        private var didInitialFocus = false
+
+        override var intrinsicContentSize: NSSize {
+            NSSize(width: NSView.noIntrinsicMetric, height: super.intrinsicContentSize.height)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !didInitialFocus else { return }
+            didInitialFocus = true
+            DispatchQueue.main.async { [weak self] in
+                self?.focusWithoutSelectingAll()
+            }
+        }
+
+        func focusWithoutSelectingAll() {
+            guard let window, currentEditor() == nil else { return }
+            if window.makeFirstResponder(self) {
+                let end = stringValue.utf16.count
+                currentEditor()?.selectedRange = NSRange(location: end, length: 0)
             }
         }
     }
@@ -1109,6 +1171,9 @@ private struct PCodeForkSearchField: NSViewRepresentable {
             case #selector(NSResponder.cancelOperation(_:)):
                 parent.onEscape()
                 return true
+            case #selector(NSResponder.insertTab(_:)),
+                 #selector(NSResponder.insertBacktab(_:)):
+                return true
             default:
                 return false
             }
@@ -1120,6 +1185,15 @@ private struct PCodeForkSearchField: NSViewRepresentable {
 
 enum PCodeForkSheetPresenter {
     static let sheetIdentifier = NSUserInterfaceItemIdentifier("PCodeForkSessionSheet")
+
+    /// Sheet window whose `cancelOperation(_:)` still dismisses on `Esc` even if focus leaves the search field.
+    private final class ForkSheetWindow: NSWindow {
+        var onCancel: (() -> Void)?
+
+        override func cancelOperation(_ sender: Any?) {
+            onCancel?()
+        }
+    }
 
     @MainActor
     static func present(
@@ -1134,7 +1208,7 @@ enum PCodeForkSheetPresenter {
             window.endSheet(open)
         }
 
-        let sheet = NSWindow(
+        let sheet = ForkSheetWindow(
             contentRect: NSRect(x: 0, y: 0, width: 490, height: 420),
             styleMask: [.titled, .fullSizeContentView],
             backing: .buffered,
@@ -1159,6 +1233,12 @@ enum PCodeForkSheetPresenter {
                 sheet.orderOut(nil)
             }
         }
+        let cancelOnce: () -> Void = {
+            guard !finished else { return }
+            finished = true
+            dismiss()
+        }
+        sheet.onCancel = cancelOnce
 
         let root = PCodeForkSheetView(
             target: target,
@@ -1168,11 +1248,7 @@ enum PCodeForkSheetPresenter {
                 dismiss()
                 onSubmit(request)
             },
-            onCancel: {
-                guard !finished else { return }
-                finished = true
-                dismiss()
-            }
+            onCancel: cancelOnce
         )
         let host = NSHostingController(rootView: root)
         sheet.contentViewController = host
