@@ -293,6 +293,39 @@ struct PCodeNativeCommandsTests {
         #expect(texts["r0"] == "first answer")
     }
 
+    @Test func copyListExtractsQuotesWithoutMarkersAndUnwrapsSoftBreaks() throws {
+        let response = """
+        Two things:
+
+        - Report it and paste:
+          > SAML login fails for
+          > **all** users.
+          lazy continuation
+
+        ```bash
+        zed schema read
+        ```
+
+        > outer
+        > > nested
+        """
+        let (list, texts) = PCodeNativeCommands.copyList([response])
+        let items = try #require(list["items"] as? [[String: Any]])
+        #expect(items.map { $0["id"] as? String } == ["r0", "r0q0", "r0c0", "r0q1"])
+        #expect(items.map { $0["detail"] as? String } == ["response 1", "quote", "code (bash)", "quote"])
+        #expect(items.map { $0["depth"] as? Int } == [0, 1, 1, 1])
+        #expect(texts["r0q0"] == "SAML login fails for **all** users. lazy continuation")
+        #expect(texts["r0c0"] == "zed schema read")
+        #expect(texts["r0q1"] == "outer\n> nested")
+        #expect(texts["r0"]?.contains("SAML login fails for **all** users. lazy continuation") == true)
+
+        // Whitespace-only responses are skipped.
+        let (blankList, blankTexts) = PCodeNativeCommands.copyList(["   \n", "real answer"])
+        let blankItems = try #require(blankList["items"] as? [[String: Any]])
+        #expect(blankItems.map { $0["id"] as? String } == ["r1"])
+        #expect(blankTexts["r1"] == "real answer")
+    }
+
     @Test func helpGroupsKeepCatalogOrder() {
         let catalog = PCodeCommandCatalog(snapshot: .init(commands: [
             PCodeCommand("/model", "Switch model", group: "Model"),

@@ -63,7 +63,7 @@ extension PCodeNativeCommands {
                 return Message(role: .assistant, text: markdown)
             // An answer ending in prose carries its copy text on that row instead
             // (`finishStreamingTurn`), which is how most answers end.
-            case .prose(_, _, let copyMarkdown?, true, _):
+            case .prose(_, _, let copyMarkdown?, true, _, _):
                 return Message(role: .assistant, text: copyMarkdown)
             default:
                 return nil

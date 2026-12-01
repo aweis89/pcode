@@ -342,13 +342,13 @@ struct PCodeTranscriptTests {
         // Per-top-level-block splitting: heading, intro paragraph, code block, table, closing paragraph.
         #expect(blocks.count == 5)
 
-        if case .prose(let p0, _, _) = blocks[0] {
+        if case .prose(let p0, _, _, _) = blocks[0] {
             #expect(p0.contains("# Title"))
         } else {
             Issue.record("Expected heading prose block at index 0")
         }
 
-        if case .prose(let p1, _, _) = blocks[1] {
+        if case .prose(let p1, _, _, _) = blocks[1] {
             #expect(p1.contains("Intro paragraph"))
         } else {
             Issue.record("Expected intro prose block at index 1")
@@ -372,7 +372,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected table block at index 3")
         }
 
-        if case .prose(let p4, _, _) = blocks[4] {
+        if case .prose(let p4, _, _, _) = blocks[4] {
             #expect(p4.contains("Closing paragraph."))
         } else {
             Issue.record("Expected prose block at index 4")
@@ -420,7 +420,7 @@ struct PCodeTranscriptTests {
             "code(1,0) swift:let nested = true",
             "prose(0,0):See [docs][ref1] for details.",
         ])
-        guard blocks.count == 3, case .prose(let paraMD, let paraRefs, _) = blocks[2] else {
+        guard blocks.count == 3, case .prose(let paraMD, let paraRefs, _, _) = blocks[2] else {
             Issue.record("Expected list, code card, paragraph")
             return
         }
@@ -450,7 +450,7 @@ struct PCodeTranscriptTests {
             "code(1,0) bash:brew install x",
             "prose(0,0):2. Run it\n3. Done",
         ])
-        guard blocks.count == 3, case .prose(let tail, let refs, let indent) = blocks[2] else { return }
+        guard blocks.count == 3, case .prose(let tail, let refs, let indent, _) = blocks[2] else { return }
         let attr = PCodeTranscriptMarkdown.attributedString(
             forProse: tail,
             referenceDefinitions: refs,
@@ -486,7 +486,7 @@ struct PCodeTranscriptTests {
         ])
         guard blocks.count == 6,
               case .codeBlock(_, _, _, _, _, let codeIndent) = blocks[2],
-              case .prose(let continuation, _, let proseIndent) = blocks[3]
+              case .prose(let continuation, _, let proseIndent, _) = blocks[3]
         else { return }
         #expect(codeIndent.leadingInset(typography: nestedSplitTypography) == PCodeMarkdownIndent.listStep + PCodeMarkdownIndent.listMarkerWidth)
         // The continuation paragraph's text column is the code card's left edge.
@@ -527,7 +527,7 @@ struct PCodeTranscriptTests {
             }
             let cardInset = codeIndent.leadingInset(typography: typography)
             var textIndents: [String: CGFloat] = [:]
-            for case .prose(let markdown, let refs, let indent) in blocks {
+            for case .prose(let markdown, let refs, let indent, _) in blocks {
                 let attr = PCodeTranscriptMarkdown.attributedString(
                     forProse: markdown,
                     referenceDefinitions: refs,
@@ -612,7 +612,7 @@ struct PCodeTranscriptTests {
             "code(0,1) js:a()",
             "prose(0,1):after",
         ])
-        if quoteBlocks.count == 3, case .prose(let after, _, let indent) = quoteBlocks[2] {
+        if quoteBlocks.count == 3, case .prose(let after, _, let indent, _) = quoteBlocks[2] {
             let attr = PCodeTranscriptMarkdown.attributedString(
                 forProse: after,
                 indent: indent,
@@ -647,7 +647,7 @@ struct PCodeTranscriptTests {
         let indented = "- Item\n\n      indented code"
         let blocks = PCodeTranscriptMarkdown.parseBlocks(indented)
         #expect(blocks.count == 1)
-        guard case .prose(let prose, let refs, let indent) = blocks.first else {
+        guard case .prose(let prose, let refs, let indent, _) = blocks.first else {
             Issue.record("Expected a single prose block")
             return
         }
@@ -1176,7 +1176,7 @@ struct PCodeTranscriptTests {
         // Blank line settles the paragraph with final bold Markdown intact
         let settled = settler.append("\n\n")
         #expect(settled.count == 1)
-        if case .prose(let md, _, _) = settled[0] {
+        if case .prose(let md, _, _, _) = settled[0] {
             #expect(md == "Hello **bold text** here.")
         } else {
             Issue.record("Expected settled prose block")
@@ -1580,7 +1580,7 @@ struct PCodeTranscriptTests {
         #expect(settler.append("- item 2\n").isEmpty)
         let settled = settler.finish()
         #expect(settled.count == 1)
-        if case .prose(let md, _, _) = settled[0] {
+        if case .prose(let md, _, _, _) = settled[0] {
             #expect(md.contains("item 1"))
             #expect(md.contains("item 2"))
         } else {
@@ -1972,7 +1972,7 @@ struct PCodeTranscriptTests {
         }
         func proseIndex(_ text: String) -> Int? {
             doc.items.firstIndex {
-                if case .prose(let markdown, _, _, _, _) = $0.payload { return markdown.contains(text) }
+                if case .prose(let markdown, _, _, _, _, _) = $0.payload { return markdown.contains(text) }
                 return false
             }
         }
@@ -2012,11 +2012,11 @@ struct PCodeTranscriptTests {
             return false
         }!
         let firstMsgIdx = items.firstIndex {
-            if case .prose(let md, _, _, _, _) = $0.payload { return md.contains("First step.") }
+            if case .prose(let md, _, _, _, _, _) = $0.payload { return md.contains("First step.") }
             return false
         }!
         let secondMsgIdx = items.firstIndex {
-            if case .prose(let md, _, _, _, _) = $0.payload { return md.contains("Checked docs too.") }
+            if case .prose(let md, _, _, _, _, _) = $0.payload { return md.contains("Checked docs too.") }
             return false
         }!
         #expect(firstMsgIdx < steerIdx && steerIdx < secondMsgIdx)
@@ -2209,7 +2209,7 @@ struct PCodeTranscriptTests {
                 side: false),
         ])
         let proseFlags = flattened.compactMap { item -> Bool? in
-            guard case .prose(_, _, _, let showCopy, _) = item.payload else { return nil }
+            guard case .prose(_, _, _, let showCopy, _, _) = item.payload else { return nil }
             return showCopy
         }
         #expect(proseFlags == [false, false, true])
@@ -2225,6 +2225,223 @@ struct PCodeTranscriptTests {
                 side: false),
         ])
         #expect(codeOnly.filter { $0.kind == .answerActions }.count == 1)
+    }
+
+    @Test func markdownCopyableSnippetsMatchCopyUISemantics() {
+        let response = """
+        Two things:
+
+        - Report it and paste:
+          > SAML login fails for
+          > **all** users.
+          lazy continuation
+
+        ```bash
+        zed schema read
+        ```
+
+        > outer
+        > > nested
+        """
+        let extracted = PCodeTranscriptMarkdown.copyableSnippets(from: response)
+        #expect(extracted.snippets == [
+            PCodeCopySnippet(kind: .quote, text: "SAML login fails for **all** users. lazy continuation"),
+            PCodeCopySnippet(kind: .code(language: "bash"), text: "zed schema read"),
+            PCodeCopySnippet(kind: .quote, text: "outer\n> nested"),
+        ])
+
+        // Quote opening straight on a list marker line strips the marker and `>`.
+        let markerQuote = PCodeTranscriptMarkdown.copyableSnippets(from: "2. > quoted in list\n   > and more\n")
+        #expect(markerQuote.snippets == [
+            PCodeCopySnippet(kind: .quote, text: "quoted in list and more"),
+        ])
+
+        // Soft breaks join, hard breaks (`  ` and `\`), blank lines, lists, and fences stay intact.
+        let wrappedQuote = "> one\n> two  \n> hard\\\n> break\n>\n> - item\n>   wraps\n>\n> ```\n> a\n> b\n> ```\n"
+        #expect(
+            PCodeTranscriptMarkdown.copyableSnippets(from: wrappedQuote).snippets == [
+                PCodeCopySnippet(kind: .quote, text: "one two\nhard\nbreak\n\n- item wraps\n\n```\na\nb\n```"),
+            ])
+
+        // Tables, nested quote markers, escaped backslashes, and U+2028 unwrap edge cases.
+        #expect(
+            PCodeTranscriptMarkdown.unwrapMarkdown("Intro\n| a | b |\n|---|---|\n| 1 | 2 |\n")
+                == "Intro\n| a | b |\n|---|---|\n| 1 | 2 |")
+        #expect(
+            PCodeTranscriptMarkdown.unwrapMarkdown("> | a |\n> |---|\n> | 1 |\n")
+                == "> | a |\n> |---|\n> | 1 |")
+        #expect(
+            PCodeTranscriptMarkdown.unwrapMarkdown("> - > a\n>   > b\n")
+                == "> - > a b")
+        #expect(
+            PCodeTranscriptMarkdown.unwrapMarkdown("ends \\\\\nnext\n")
+                == "ends \\\\ next")
+        #expect(
+            PCodeTranscriptMarkdown.unwrapMarkdown("one\u{2028}two\nthree\n\nfour\nfive\n")
+                == "one\u{2028}two three\n\nfour five")
+        // Trailing CRLF strips cleanly without leaving a dangling newline.
+        #expect(PCodeTranscriptMarkdown.unwrapMarkdown("one\r\ntwo\r\n") == "one two")
+        // Multiple trailing blank lines inside a fenced block are stripped (no auto-exec on paste).
+        #expect(
+            PCodeTranscriptMarkdown.copyableSnippets(from: "```sh\necho hi\n\n\n```").snippets == [
+                PCodeCopySnippet(kind: .code(language: "sh"), text: "echo hi"),
+            ])
+        // Indented code blocks starting with `~` or backticks are not mistaken for fenced code.
+        #expect(
+            PCodeTranscriptMarkdown.copyableSnippets(from: "Run:\n\n    ~/bin/deploy\n\n    ```example\n").snippets.isEmpty)
+    }
+
+    @Test func markdownParseBlocksAttachesQuoteCopyTextToTopLevelAndListNestedQuotes() {
+        let md = """
+        Options:
+
+        1. Short:
+           > First line
+           > second line
+
+        2. > Marker quote
+           > continued
+
+        > Split quote:
+        > ```sh
+        > echo hi
+        > ```
+        > after
+        """
+        let blocks = PCodeTranscriptMarkdown.parseBlocks(md)
+        let quoteTexts = blocks.compactMap { block -> String? in
+            if case .prose(_, _, _, let quoteCopy) = block { return quoteCopy }
+            return nil
+        }
+        #expect(quoteTexts == [
+            "First line second line",
+            "Marker quote continued",
+            "Split quote:\n```sh\necho hi\n```\nafter",
+        ])
+
+        // Nested blockquote inside an outer quote does not produce a second copy payload.
+        let nested = PCodeTranscriptMarkdown.parseBlocks("> outer\n> > inner\n")
+        #expect(nested.count == 1)
+        if case .prose(_, _, _, let quoteCopy) = nested[0] {
+            #expect(quoteCopy == "outer\n> inner")
+        } else {
+            Issue.record("Expected single prose block for nested quote")
+        }
+
+        // Tab after a list marker before a quote keeps the standalone marker clean (no stray `>`).
+        let tabMarker = PCodeTranscriptMarkdown.parseBlocks("1.\t> tabbed quote\n")
+        #expect(tabMarker.count == 2)
+        if case .prose(let markerMD, _, _, let markerQuote) = tabMarker[0],
+           case .prose(let bodyMD, _, _, let bodyQuote) = tabMarker[1]
+        {
+            #expect(markerMD == "1.")
+            #expect(markerQuote == nil)
+            #expect(bodyMD == "> tabbed quote")
+            #expect(bodyQuote == "tabbed quote")
+        } else {
+            Issue.record("Expected marker prose and quote prose for tab-separated list quote")
+        }
+    }
+
+    @Test @MainActor func quotableSectionsGetTheirOwnCopyButtonThatStripsQuoteMarkers() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        doc.pasteboard = pasteboard
+
+        let markdown = """
+        Here's what you can send:
+
+        > Hey team,
+        > - Deploy is out
+        > - All checks green
+        """
+        doc.beginStreamingTurn(prompt: "Draft a Slack update")
+        doc.beginStreamingMessage(id: "msg-quote")
+        doc.appendStreamingDelta(markdown)
+        doc.finishStreamingTurn(status: .complete)
+
+        // Ending a turn with a quote puts the whole-answer copy button in answerActions so it
+        // never collides with the quote's own Copy button.
+        #expect(doc.items.filter { $0.kind == .answerActions }.count == 1)
+        #expect(PCodeNativeCommands.messages(doc.items).filter { $0.role == .assistant }.map(\.text) == [markdown])
+
+        let proseRows = doc.subviews.compactMap { $0 as? PCodeProseRowView }
+        let quoteRows = proseRows.filter { !$0.quoteCopyButton.isHidden }
+        #expect(quoteRows.count == 1)
+        let quoteRow = try #require(quoteRows.first)
+        #expect(quoteRow.copyButton.isHidden)
+
+        // Short first line ("Hey team,") places the Copy button inline with zero extra height.
+        #expect(quoteRow.bounds.height == quoteRow.textView.frame.height + 4)
+        #expect(quoteRow.quoteCopyButton.frame.maxX >= quoteRow.bounds.width - 8)
+
+        pasteboard.clearContents()
+        quoteRow.quoteCopyButton.performClick(nil)
+        #expect(pasteboard.string(forType: .string) == "Hey team,\n- Deploy is out\n- All checks green")
+
+        // Hit-testing for the context menu resolves quote copy text on the quote row only.
+        let quoteRowPoint = CGPoint(x: quoteRow.frame.midX, y: quoteRow.frame.midY)
+        #expect(doc.quoteCopyText(at: quoteRowPoint) == "Hey team,\n- Deploy is out\n- All checks green")
+        #expect(doc.quoteCopyText(at: CGPoint(x: 40, y: 4)) == nil)
+
+        // Repeated configure calls during the "Copied" flash do not drift button width.
+        let flashedWidth = quoteRow.quoteCopyButton.frame.width
+        let shortAttr = PCodeTranscriptMarkdown.attributedString(
+            forProse: "> Short quote",
+            typography: PCodeTypography.shared.snapshot,
+            theme: theme)
+        _ = quoteRow.configure(
+            attributedText: shortAttr, copyMarkdown: markdown, showCopyButton: false,
+            quoteCopyText: "Short quote", width: 640, theme: theme, selectedRange: nil)
+        _ = quoteRow.configure(
+            attributedText: shortAttr, copyMarkdown: markdown, showCopyButton: false,
+            quoteCopyText: "Short quote", width: 640, theme: theme, selectedRange: nil)
+        #expect(quoteRow.quoteCopyButton.frame.width == flashedWidth)
+
+        // A full-width first line adds a compact Quote header strip above the text so the
+        // Copy button never overlaps the quote's text.
+        let longQuoteMD = "> " + String(repeating: "word ", count: 24)
+        let longAttr = PCodeTranscriptMarkdown.attributedString(
+            forProse: longQuoteMD,
+            typography: PCodeTypography.shared.snapshot,
+            theme: theme)
+        let headerHeight = quoteRow.configure(
+            attributedText: longAttr, copyMarkdown: markdown, showCopyButton: false,
+            quoteCopyText: "long quote", width: 240, theme: theme, selectedRange: nil)
+        #expect(headerHeight > quoteRow.textView.frame.height + 4)
+        #expect(quoteRow.quoteCopyButton.frame.maxY <= quoteRow.textView.frame.minY)
+
+        // Streaming a split blockquote with nested fenced code updates the settled quote copy
+        // text once the message finishes, keeps the whole-answer copy button in answerActions
+        // outside the quote rail, and resolves quoteCopyText on trailing split rows too.
+        doc.beginStreamingTurn(prompt: "Steps")
+        doc.beginStreamingMessage(id: "msg-split")
+        doc.appendStreamingDelta("> Run:\n> ```sh\n> echo hi\n> ```\n")
+        doc.appendStreamingDelta("> Then check.\n")
+        doc.finishStreamingTurn(status: .complete)
+        let splitQuoteTexts = doc.items.compactMap { item -> String? in
+            if case .prose(_, _, _, _, _, let q) = item.payload { return q }
+            return nil
+        }
+        #expect(splitQuoteTexts.last == "Run:\n```sh\necho hi\n```\nThen check.")
+        #expect(doc.items.last?.kind == .answerActions)
+        if let trailingIdx = doc.items.lastIndex(where: {
+            if case .prose(let md, _, _, let showCopy, let indent, _) = $0.payload {
+                return md == "Then check." && !showCopy && indent.quoteDepth == 1
+            }
+            return false
+        }) {
+            let entry = doc.layoutEngine.entries[trailingIdx]
+            let pt = CGPoint(x: 40, y: entry.yOffset + entry.height * 0.5)
+            #expect(doc.quoteCopyText(at: pt) == "Run:\n```sh\necho hi\n```\nThen check.")
+        } else {
+            Issue.record("Expected trailing split-quote prose row without inline answer copy button")
+        }
     }
 
     @Test @MainActor func contextMenuOffersCopySelectAllAndTheAnswer() throws {
@@ -4566,7 +4783,7 @@ struct PCodeTranscriptTests {
         }
 
         let proseIdx = doc.items.firstIndex {
-            if case .prose(let md, _, _, _, _) = $0.payload { return md.contains("Partial answer") }
+            if case .prose(let md, _, _, _, _, _) = $0.payload { return md.contains("Partial answer") }
             return false
         }
         let errorIdx = doc.items.firstIndex {
@@ -5073,7 +5290,7 @@ private let nestedSplitTheme = PCodeTranscriptTheme.make(background: .black, for
 private func nestedSplitSummary(_ blocks: [PCodeMarkdownBlock]) -> [String] {
     blocks.map { block in
         switch block {
-        case .prose(let markdown, _, let indent):
+        case .prose(let markdown, _, let indent, _):
             return "prose(\(indent.listDepth),\(indent.quoteDepth)):\(markdown)"
         case .codeBlock(let language, let code, _, _, _, let indent):
             return "code(\(indent.listDepth),\(indent.quoteDepth)) \(language ?? "-"):\(code)"

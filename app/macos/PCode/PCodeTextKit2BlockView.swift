@@ -227,6 +227,8 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
     private var lastLayoutWidth: CGFloat = 0
     private var lastMeasuredHeight: CGFloat = 0
     private(set) var totalInkSweepLength: CGFloat = 0
+    /// Bounding rect of the first laid-out line fragment in this view's flipped coordinates.
+    private(set) var firstLineFrame: CGRect = .zero
     /// Bounding rect of the final laid-out line fragment in this view's flipped coordinates.
     private(set) var lastLineFrame: CGRect = .zero
 
@@ -328,18 +330,25 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             let metrics = computeLayoutMetrics()
             totalInkSweepLength = metrics.inkSweepLength
             lastMeasuredHeight = metrics.height
+            firstLineFrame = metrics.firstLineFrame
             lastLineFrame = metrics.lastLineFrame
             needsDisplay = true
         }
         return lastMeasuredHeight
     }
 
-    private func computeLayoutMetrics() -> (height: CGFloat, inkSweepLength: CGFloat, lastLineFrame: CGRect) {
+    private func computeLayoutMetrics() -> (
+        height: CGFloat,
+        inkSweepLength: CGFloat,
+        firstLineFrame: CGRect,
+        lastLineFrame: CGRect
+    ) {
         if (textContentStorage.textStorage?.length ?? 0) == 0 {
-            return (0, 0, .zero)
+            return (0, 0, .zero, .zero)
         }
         var totalSpan: CGFloat = 0
         var maxY: CGFloat = 0
+        var initialLine: CGRect?
         var finalLine: CGRect = .zero
         textLayoutManager.enumerateTextLayoutFragments(
             from: textLayoutManager.documentRange.location,
@@ -352,16 +361,20 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             for line in fragment.textLineFragments {
                 totalSpan += max(1, ceil(line.typographicBounds.width))
                 let b = line.typographicBounds
-                finalLine = CGRect(
+                let rect = CGRect(
                     x: frame.origin.x + b.origin.x,
                     y: frame.origin.y + b.origin.y,
                     width: b.width,
                     height: b.height)
+                if initialLine == nil {
+                    initialLine = rect
+                }
+                finalLine = rect
             }
             return true
         }
         let height = maxY > 0 ? maxY : textLayoutManager.usageBoundsForTextContainer.height
-        return (height, totalSpan, finalLine)
+        return (height, totalSpan, initialLine ?? .zero, finalLine)
     }
 
     private func inkSweepDirtyRect(from oldFrontier: CGFloat?, to newFrontier: CGFloat?) -> CGRect? {
