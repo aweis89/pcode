@@ -651,6 +651,7 @@ def spawn_host(
     sandbox: bool | None = None,
     fork: bool = False,
     fork_turn: str | None = None,
+    task_id: str | None = None,
     directory: Path | None = None,
     profile: RemoteProfile | None = None,
     identity: str | None = None,
@@ -694,6 +695,8 @@ def spawn_host(
         argv += ["--session-dir", str(session_dir)]
     if no_save:
         argv.append("--no-save")
+    if task_id:
+        argv += ["--task", task_id]
     if profile is not None:
         # The profile always makes a worktree; only its name may be chosen.
         argv += ["--remote-profile", profile.to_json()]

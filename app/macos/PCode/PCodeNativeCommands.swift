@@ -42,6 +42,8 @@ enum PCodeNativeCommands {
         case inspectFile(path: String, startLine: Int?, endLine: Int?)
         /// Update the active transcript's thinking visibility immediately (`/show-thinking`).
         case setThinking(Bool)
+        /// Add a backlog task (`/todo TEXT`) or open the project task picker (bare `/todo`).
+        case todo(String?)
     }
 
     /// Where a terminal command goes.
@@ -171,6 +173,8 @@ enum PCodeNativeCommands {
             return .action(.switchSession(argument.isEmpty ? nil : argument))
         case "/fork":
             return .action(.forkSession(prompt: argument.isEmpty ? nil : argument))
+        case "/todo":
+            return .action(.todo(argument.isEmpty ? nil : argument))
         case "/restart":
             switch argument {
             case "": return .action(.restartHost)

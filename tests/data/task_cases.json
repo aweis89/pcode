@@ -1,0 +1,102 @@
+{
+  "project_keys": [
+    {"path": "/Users/dev/p/pcode", "key": "pcode-ed30dac93955"},
+    {"path": "/Users/dev/p/pcode/", "key": "pcode-ed30dac93955"},
+    {"path": "/tmp/My Cool App!", "key": "my-cool-app-6305b66870d6"},
+    {"path": "/", "key": "root-8a5edab28263"},
+    {"path": "/a/b/foo---bar_baz.v2", "key": "foo---bar_baz-v2-37edb83d4974"},
+    {"path": "/a/b/...", "key": "project-e810abb79cd9"}
+  ],
+  "parse_cases": [
+    {
+      "name": "minimal_backlog",
+      "fallback_id": "",
+      "markdown": "---\nid: a1b2c3d4\ntitle: Fix flaky resize test\nready: false\ndone: false\ncreated_at: 2026-12-01T21:00:00Z\nupdated_at: 2026-12-01T21:00:00Z\n---\n",
+      "canonical": "---\nid: a1b2c3d4\ntitle: Fix flaky resize test\nready: false\ndone: false\ncreated_at: 2026-12-01T21:00:00Z\nupdated_at: 2026-12-01T21:00:00Z\n---\n",
+      "expected": {
+        "id": "a1b2c3d4",
+        "title": "Fix flaky resize test",
+        "body": "",
+        "ready": false,
+        "done": false,
+        "created_at": "2026-12-01T21:00:00Z",
+        "updated_at": "2026-12-01T21:00:00Z",
+        "blocked_by": [],
+        "discovered_from": "",
+        "session_id": ""
+      }
+    },
+    {
+      "name": "ready_with_blockers_and_body_hr",
+      "fallback_id": "",
+      "markdown": "---\nid: e5f6a7b8\ntitle: fix: handle colons: inside title\nready: true\ndone: false\ncreated_at: 2026-12-01T21:05:00Z\nupdated_at: 2026-12-01T21:10:00Z\nblocked_by: a1b2c3d4, c9d0e1f2\ndiscovered_from: 9f8e7d6c5b4a\n---\n\nContext paragraph.\n\n---\n\n- Check edge case\n- Add regression test\n",
+      "canonical": "---\nid: e5f6a7b8\ntitle: fix: handle colons: inside title\nready: true\ndone: false\ncreated_at: 2026-12-01T21:05:00Z\nupdated_at: 2026-12-01T21:10:00Z\nblocked_by: a1b2c3d4, c9d0e1f2\ndiscovered_from: 9f8e7d6c5b4a\n---\n\nContext paragraph.\n\n---\n\n- Check edge case\n- Add regression test\n",
+      "expected": {
+        "id": "e5f6a7b8",
+        "title": "fix: handle colons: inside title",
+        "body": "Context paragraph.\n\n---\n\n- Check edge case\n- Add regression test",
+        "ready": true,
+        "done": false,
+        "created_at": "2026-12-01T21:05:00Z",
+        "updated_at": "2026-12-01T21:10:00Z",
+        "blocked_by": ["a1b2c3d4", "c9d0e1f2"],
+        "discovered_from": "9f8e7d6c5b4a",
+        "session_id": ""
+      }
+    },
+    {
+      "name": "started_with_session_and_fallback_id",
+      "fallback_id": "deadbeef",
+      "markdown": "---\ntitle: Wire up watcher\nready: TRUE\nsession_id: 1234abcd5678\ncustom_note: keep me\n---\n\nBody text\n",
+      "canonical": "---\nid: deadbeef\ntitle: Wire up watcher\nready: true\ndone: false\nsession_id: 1234abcd5678\ncustom_note: keep me\n---\n\nBody text\n",
+      "expected": {
+        "id": "deadbeef",
+        "title": "Wire up watcher",
+        "body": "Body text",
+        "ready": true,
+        "done": false,
+        "created_at": "",
+        "updated_at": "",
+        "blocked_by": [],
+        "discovered_from": "",
+        "session_id": "1234abcd5678"
+      }
+    },
+    {
+      "name": "done_card_crlf",
+      "fallback_id": "",
+      "markdown": "---\r\nid: 00112233\r\ntitle: Ship v1\r\nready: true\r\ndone: true\r\nsession_id: fedcba98\r\n---\r\n\r\nMerged to master.\r\n",
+      "canonical": "---\nid: 00112233\ntitle: Ship v1\nready: true\ndone: true\nsession_id: fedcba98\n---\n\nMerged to master.\n",
+      "expected": {
+        "id": "00112233",
+        "title": "Ship v1",
+        "body": "Merged to master.",
+        "ready": true,
+        "done": true,
+        "created_at": "",
+        "updated_at": "",
+        "blocked_by": [],
+        "discovered_from": "",
+        "session_id": "fedcba98"
+      }
+    }
+  ],
+  "invalid_cases": [
+    {
+      "name": "no_frontmatter",
+      "markdown": "# Just markdown\n"
+    },
+    {
+      "name": "unclosed_frontmatter",
+      "markdown": "---\nid: a1b2c3d4\ntitle: Missing end\n"
+    },
+    {
+      "name": "missing_title",
+      "markdown": "---\nid: a1b2c3d4\nready: false\n---\n"
+    },
+    {
+      "name": "invalid_id",
+      "markdown": "---\nid: ../escape\ntitle: Bad ID\n---\n"
+    }
+  ]
+}

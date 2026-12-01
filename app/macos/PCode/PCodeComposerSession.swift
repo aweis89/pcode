@@ -257,6 +257,9 @@ final class PCodeComposerSession: ObservableObject {
     /// One-shot fork configuration used on initial spawn (and trust retries); cleared once
     /// the forked host reports its new session ID so later relaunches resume the fork itself.
     private var pendingFork: PCodeForkSpawnOptions?
+    /// One-shot local task ID (`--task ID`) used on initial spawn; cleared once the session
+    /// reports its ID so later relaunches resume the session instead of re-claiming the task.
+    private var pendingTaskID: String?
     /// A host already running for this pane (reopened after an app restart): attach,
     /// don't spawn.
     let existingHostID: String?
@@ -313,12 +316,14 @@ final class PCodeComposerSession: ObservableObject {
         directory: String, resumeSessionID: String?, launchHostID: String,
         existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
+        taskID: String? = nil,
         catalogStore: PCodeCatalogStore = PCodeCatalogStore(),
         history: PCodePromptHistory? = nil
     ) {
         self.directory = directory
         self.resumeSessionID = resumeSessionID
         self.pendingFork = fork
+        self.pendingTaskID = taskID
         self.existingHostID = existingHostID
         self.launchHostID = launchHostID
         self.catalogStore = catalogStore
@@ -407,6 +412,7 @@ final class PCodeComposerSession: ObservableObject {
         if !state.sessionID.isEmpty {
             resumeSessionID = state.sessionID
             pendingFork = nil
+            pendingTaskID = nil
         }
         // The stuck host goes first: left running, it would keep the session, and
         // `--spawn-only -c` would hand it straight back (`existing`).
@@ -460,7 +466,7 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The `pcode` arguments for spawning this pane's host.
     static func spawnArguments(
-        resume: String?, trust: String?, fork: PCodeForkSpawnOptions? = nil
+        resume: String?, trust: String?, fork: PCodeForkSpawnOptions? = nil, taskID: String? = nil
     ) -> [String] {
         var args = ["--host", trust.map { "--spawn-only=\($0)" } ?? "--spawn-only"]
         if let fork {
@@ -471,6 +477,8 @@ final class PCodeComposerSession: ObservableObject {
             }
         } else if let resume {
             args += ["-c", resume]
+        } else if let taskID, !taskID.isEmpty {
+            args += ["--task", taskID]
         }
         return args
     }
@@ -483,7 +491,9 @@ final class PCodeComposerSession: ObservableObject {
         // Reported before the host exists, so closing the pane now still stops it.
         self.hostID = hostID
         onSessionReported?(resumeSessionID, hostID)
-        let args = Self.spawnArguments(resume: resumeSessionID, trust: trust, fork: pendingFork)
+        let args = Self.spawnArguments(
+            resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID
+        )
         let directory = self.directory
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
@@ -829,6 +839,7 @@ final class PCodeComposerSession: ObservableObject {
         onSessionState?(session)
         if next.sessionID != before, !next.sessionID.isEmpty {
             pendingFork = nil
+            pendingTaskID = nil
             resumeSessionID = next.sessionID
             onSessionReported?(next.sessionID, hostID)
         }

@@ -10,7 +10,7 @@ struct PCodeNativeCommandsTests {
     /// Every name in `TERMINAL_COMMANDS` (`src/pcode/controller.py`).
     static let terminalCommands = [
         "/help", "/commands", "/config", "/bind", "/unbind", "/quit", "/exit", "/status", "/tools",
-        "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/attach", "/switch",
+        "/diffs", "/links", "/copy", "/paste-image", "/tree", "/agents", "/resume", "/todo", "/attach", "/switch",
         "/fork", "/restart", "/stop", "/detach", "/show-activity", "/show-tasks", "/autohide-tasks",
         "/show-thinking", "/show-edits", "/show-commands", "/group-tools", "/prompt-style", "/theme", "/syntax",
         "/theme-preview", "/redraw",
@@ -63,6 +63,9 @@ struct PCodeNativeCommandsTests {
             ("/fork", .action(.forkSession(prompt: nil))),
             ("/fork   ", .action(.forkSession(prompt: nil))),
             ("/fork try sqlite", .action(.forkSession(prompt: "try sqlite"))),
+            ("/todo", .action(.todo(nil))),
+            ("/todo   ", .action(.todo(nil))),
+            ("/todo fix flaky resize test", .action(.todo("fix flaky resize test"))),
             ("/show-thinking", .thinking(nil)),
             ("/show-thinking on", .thinking("scrollback")),
             ("/show-thinking off", .thinking("off")),

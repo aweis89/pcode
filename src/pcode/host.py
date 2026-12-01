@@ -1800,6 +1800,9 @@ def _parser() -> argparse.ArgumentParser:
     # A file `spawn_host(carry=...)` wrote: a turn to continue and messages to
     # queue, from the process this host replaces mid-turn. Read once and removed.
     parser.add_argument("--carry", type=Path)
+    # Local task ID claimed by the starter (`pcode --task ID`); bound once the
+    # session is created, and released if the host exits before creating one.
+    parser.add_argument("--task")
     return parser
 
 
@@ -1928,6 +1931,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         elif args.no_sandbox:
             sandbox.set_session_enabled(False)
     workspace = args.workspace.resolve()
+    task_project = workspace
+    pending_task_id: str | None = getattr(args, "task", None) or None
     entry = HostEntry(
         id=args.id,
         pid=os.getpid(),
@@ -1943,61 +1948,77 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     prompt_trust(workspace, ask=None)
     saved = None
     session_id = None
-    if args.resume:
-        saved = SavedSession.open(
-            args.resume,
-            args.session_dir,
-            workspace,
-            fork_if_open=True,
-            fork=args.fork,
-            fork_turn=args.fork_turn,
-        )
-        try:
-            if profile is not None:
-                workspace = remote_resume_workspace(saved.info, workspace, profile)
-            else:
-                workspace = Path(_resume_workspace(saved.info, workspace)).resolve()
-                if args.fork and args.worktree:
-                    workspace = fork_worktree(saved, workspace)
-        except BaseException:
-            saved.abandon()  # A copy made for this resume is removed, not left listed.
-            raise
-        entry.session_id = saved.info.id
-        entry.forked_from = saved.info.forked_from or ""
-        prompt = first_prompt(saved.info, saved.directory.parent)
-        first = "" if prompt.startswith("(") else prompt
-        entry.title = saved.info.name or saved.info.title or first
-        entry.updated = _activity_time(saved.info.updated)
-    elif profile is not None:
-        # Never the shared checkout, even from inside a linked worktree.
-        workspace, session_id = _enter_worktree(
-            workspace, args.worktree or True, always=True, base=profile.base
-        )
-        workspace = workspace.resolve()
-    elif not args.no_worktree:
-        workspace, session_id = _enter_worktree(workspace, args.worktree)
-        workspace = workspace.resolve()
-    entry.workspace = str(workspace)
-    write_entry(entry, touch=saved is None)
-    move_into(workspace)
-    from pcode.profiles import apply_profile_env
+    controller = None
+    try:
+        if args.resume:
+            saved = SavedSession.open(
+                args.resume,
+                args.session_dir,
+                workspace,
+                fork_if_open=True,
+                fork=args.fork,
+                fork_turn=args.fork_turn,
+            )
+            try:
+                if profile is not None:
+                    workspace = remote_resume_workspace(saved.info, workspace, profile)
+                else:
+                    workspace = Path(_resume_workspace(saved.info, workspace)).resolve()
+                    if args.fork and args.worktree:
+                        workspace = fork_worktree(saved, workspace)
+            except BaseException:
+                saved.abandon()  # A copy made for this resume is removed, not left listed.
+                raise
+            entry.session_id = saved.info.id
+            entry.forked_from = saved.info.forked_from or ""
+            prompt = first_prompt(saved.info, saved.directory.parent)
+            first = "" if prompt.startswith("(") else prompt
+            entry.title = saved.info.name or saved.info.title or first
+            entry.updated = _activity_time(saved.info.updated)
+        elif profile is not None:
+            # Never the shared checkout, even from inside a linked worktree.
+            workspace, session_id = _enter_worktree(
+                workspace, args.worktree or True, always=True, base=profile.base
+            )
+            workspace = workspace.resolve()
+        elif not args.no_worktree:
+            worktree_req = args.worktree
+            if worktree_req is None and pending_task_id:
+                from pcode import worktree as _wt
 
-    apply_profile_env(workspace)
+                if _wt.main_checkout(workspace) is not None:
+                    worktree_req = True
+            workspace, session_id = _enter_worktree(workspace, worktree_req)
+            workspace = workspace.resolve()
+        entry.workspace = str(workspace)
+        write_entry(entry, touch=saved is None)
+        move_into(workspace)
+        from pcode.profiles import apply_profile_env
 
-    host = SessionHost(entry)
-    host.carried = read_carry(args.carry)
-    # An unattended session's worktree is left for its owner to inspect.
-    host.keep_worktree = profile is not None
-    controller = host.controller
-    plan_startup(controller, args.model or None, saved)
-    controller.workspace = workspace
-    controller.session_dir = saved.directory.parent if saved is not None else args.session_dir
-    controller.save_sessions = not args.no_save
-    controller._session_id = session_id
-    controller.worktree_owner = session_id
-    controller.activity.thinking_mode = thinking_mode_preference()
-    controller.register_skills()
-    await host.serve()
+        apply_profile_env(workspace)
+
+        host = SessionHost(entry)
+        host.carried = read_carry(args.carry)
+        # An unattended session's worktree is left for its owner to inspect.
+        host.keep_worktree = profile is not None
+        controller = host.controller
+        plan_startup(controller, args.model or None, saved)
+        controller.workspace = workspace
+        controller.session_dir = saved.directory.parent if saved is not None else args.session_dir
+        controller.save_sessions = not args.no_save
+        controller._session_id = session_id
+        controller.worktree_owner = session_id
+        controller.task_id = pending_task_id
+        controller.activity.thinking_mode = thinking_mode_preference()
+        controller.register_skills()
+        await host.serve()
+    except BaseException:
+        if pending_task_id and (controller is None or controller.task_id == pending_task_id):
+            from pcode.tasks import TaskError, TaskStore
+
+            with contextlib.suppress(OSError, TaskError):
+                TaskStore(task_project).release_claim(pending_task_id)
+        raise
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(signum, host.stop)
@@ -2051,6 +2072,11 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 session_dir=controller.session_dir,
                 hibernate=host.hibernating,
             )
+        if controller.task_id:
+            from pcode.tasks import TaskError, TaskStore
+
+            with contextlib.suppress(OSError, TaskError):
+                TaskStore(task_project).release_claim(controller.task_id)
     if host.successor is None:
         return None
     from pcode import sandbox

@@ -1,0 +1,880 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Main Kanban Board View Mode
+
+/// Full Kanban board view mode inside the main Pcode.app window (`⌘⇧K`).
+///
+/// Five columns:
+/// - Manual: `Backlog` and `Ready` (backed directly by local task files).
+/// - Automatic: `Running`, `Needs you`, and `Done` (derived live from session state).
+struct PCodeBoardView: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @EnvironmentObject var ghostty: Ghostty.App
+
+    @State private var searchText: String = ""
+    @State private var dropTargetColumn: PCodeTaskColumn?
+
+    private var activeProjectPath: String {
+        workspace.effectiveBoardProjectPath
+    }
+
+    private var projectChoices: [(name: String, path: String, pendingCount: Int)] {
+        var seen = Set<String>()
+        var result: [(String, String, Int)] = []
+        let add: (String) -> Void = { raw in
+            let norm = PCodeWorkspace.normalizePath(raw)
+            guard !norm.isEmpty, seen.insert(norm).inserted else { return }
+            let name = norm == PCodeWorkspace.normalizePath(NSHomeDirectory())
+                ? "~"
+                : ((norm as NSString).lastPathComponent.isEmpty ? norm : (norm as NSString).lastPathComponent)
+            let pending = workspace.tasks(for: norm).filter { !$0.done && $0.sessionID.isEmpty }.count
+            result.append((name, norm, pending))
+        }
+        for group in workspace.projectGroups {
+            add(group.path)
+        }
+        if !activeProjectPath.isEmpty {
+            add(activeProjectPath)
+        }
+        return result
+    }
+
+    private var cardBackground: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let tint: NSColor = base.isLightColor ? .white : .white
+        let fraction: CGFloat = base.isLightColor ? 0.65 : 0.055
+        return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
+    }
+
+    private var columnBackground: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let tint: NSColor = base.isLightColor ? .black : .white
+        let fraction: CGFloat = base.isLightColor ? 0.03 : 0.032
+        return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
+    }
+
+    var body: some View {
+        let columns = filteredColumns(workspace.boardColumns(for: activeProjectPath))
+
+        VStack(spacing: 0) {
+            boardHeader(columns: columns)
+            Divider()
+                .overlay(ghostty.config.splitDividerColor)
+
+            if activeProjectPath.isEmpty {
+                emptyNoProject
+            } else {
+                GeometryReader { proxy in
+                    let padding: CGFloat = 12
+                    let spacing: CGFloat = 10
+                    let minColWidth: CGFloat = 172
+                    let minTotalWidth: CGFloat = 5 * minColWidth + 4 * spacing + 2 * padding
+                    let needsScroll = proxy.size.width < minTotalWidth
+                    let columnWidth: CGFloat = needsScroll
+                        ? 210
+                        : max(minColWidth, (proxy.size.width - 2 * padding - 4 * spacing) / 5)
+
+                    ScrollView(needsScroll ? .horizontal : [], showsIndicators: true) {
+                        HStack(alignment: .top, spacing: spacing) {
+                            ForEach(PCodeTaskColumn.allCases) { column in
+                                boardColumn(
+                                    column: column,
+                                    cards: columns[column] ?? [],
+                                    width: columnWidth
+                                )
+                            }
+                        }
+                        .padding(padding)
+                        .frame(minHeight: proxy.size.height, alignment: .top)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
+    }
+
+    private func filteredColumns(_ raw: [PCodeTaskColumn: [PCodeBoardCard]]) -> [PCodeTaskColumn: [PCodeBoardCard]] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return raw }
+        var out: [PCodeTaskColumn: [PCodeBoardCard]] = [:]
+        for col in PCodeTaskColumn.allCases {
+            out[col] = (raw[col] ?? []).filter { card in
+                card.title.lowercased().contains(q)
+                    || (card.bodyPreview?.lowercased().contains(q) ?? false)
+                    || (card.task?.id.lowercased().contains(q) ?? false)
+                    || (card.worktreeName?.lowercased().contains(q) ?? false)
+            }
+        }
+        return out
+    }
+
+    private func boardHeader(columns: [PCodeTaskColumn: [PCodeBoardCard]]) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "rectangle.3.group")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("Board")
+                    .font(.system(size: 14, weight: .semibold))
+
+                if !projectChoices.isEmpty {
+                    Menu {
+                        ForEach(projectChoices, id: \.path) { item in
+                            Button {
+                                workspace.boardProjectPath = item.path
+                            } label: {
+                                if item.pendingCount > 0 {
+                                    Text("\(item.name) (\(item.pendingCount))")
+                                } else {
+                                    Text(item.name)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(projectDisplayName(activeProjectPath), systemImage: "folder")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+            }
+
+            let runningCount = columns[.running]?.count ?? 0
+            let needsYouCount = columns[.needsYou]?.count ?? 0
+            if runningCount > 0 || needsYouCount > 0 {
+                HStack(spacing: 6) {
+                    if runningCount > 0 {
+                        statusSummaryPill(text: "\(runningCount) running", color: .blue)
+                    }
+                    if needsYouCount > 0 {
+                        statusSummaryPill(text: "\(needsYouCount) needs you", color: .orange)
+                    }
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                ZStack(alignment: .leading) {
+                    if searchText.isEmpty {
+                        Text("Filter cards…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .allowsHitTesting(false)
+                    }
+                    TextField("", text: $searchText)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+                }
+                .frame(width: 140)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+
+            Button {
+                workspace.openQuickAddTask(for: activeProjectPath)
+            } label: {
+                Label("New Task", systemImage: "plus")
+                    .font(.caption.weight(.medium))
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .help("Add a task to Backlog (⌘⇧T)")
+
+            Button {
+                workspace.closeBoard()
+            } label: {
+                Label("Sessions", systemImage: "bubble.left.and.bubble.right")
+                    .font(.caption)
+            }
+            .controlSize(.small)
+            .help("Return to session view (⌘⇧K)")
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func statusSummaryPill(text: String, color: Color) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(color.opacity(0.11), in: Capsule())
+    }
+
+    private func boardColumn(column: PCodeTaskColumn, cards: [PCodeBoardCard], width: CGFloat) -> some View {
+        let isTargeted = dropTargetColumn == column
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(columnAccent(column))
+                    .frame(width: 7, height: 7)
+                Text(column.title)
+                    .font(.system(size: 12, weight: .semibold))
+                Text("\(cards.count)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.06), in: Capsule())
+                Spacer()
+                if column == .backlog || column == .ready {
+                    Button {
+                        workspace.openQuickAddTask(for: activeProjectPath)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Quick add task (⌘⇧T)")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if cards.isEmpty {
+                        Text(emptyColumnHint(column))
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 14)
+                    } else {
+                        ForEach(cards) { card in
+                            PCodeBoardCardView(
+                                workspace: workspace,
+                                projectPath: activeProjectPath,
+                                card: card,
+                                background: cardBackground,
+                                dividerColor: ghostty.config.splitDividerColor
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+            }
+        }
+        .frame(width: width)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(columnBackground, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(
+                    isTargeted ? Color.accentColor.opacity(0.85) : ghostty.config.splitDividerColor.opacity(0.6),
+                    lineWidth: isTargeted ? 1.5 : 1
+                )
+        )
+        .onDrop(of: [.plainText], isTargeted: Binding(
+            get: { dropTargetColumn == column },
+            set: { targeted in
+                if targeted { dropTargetColumn = column }
+                else if dropTargetColumn == column { dropTargetColumn = nil }
+            }
+        )) { providers in
+            handleDrop(providers, onto: column)
+        }
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider], onto column: PCodeTaskColumn) -> Bool {
+        // Only manual moves (Backlog <-> Ready), starting (to Running), and marking Done are valid drops.
+        guard column != .needsYou else { return false }
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            guard let raw = object as? String, raw.hasPrefix("task:") else { return }
+            let taskID = String(raw.dropFirst("task:".count))
+            DispatchQueue.main.async {
+                workspace.moveTask(id: taskID, projectPath: activeProjectPath, to: column)
+            }
+        }
+        return true
+    }
+
+    private func columnAccent(_ column: PCodeTaskColumn) -> Color {
+        switch column {
+        case .backlog: return .secondary
+        case .ready: return .green
+        case .running: return .blue
+        case .needsYou: return .orange
+        case .done: return .purple
+        }
+    }
+
+    private func emptyColumnHint(_ column: PCodeTaskColumn) -> String {
+        switch column {
+        case .backlog: return "Drop ideas here with ⌘⇧T or /todo."
+        case .ready: return "Approve Backlog items when ready."
+        case .running: return "Drag a Ready card here to start."
+        case .needsYou: return "Nothing waiting on you."
+        case .done: return "Merged work lands here."
+        }
+    }
+
+    private var emptyNoProject: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 28))
+                .foregroundStyle(.secondary)
+            Text("Open a project folder to use the task board.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Button("Open Project…") {
+                workspace.openDirectoryPicker()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func projectDisplayName(_ path: String) -> String {
+        if path == PCodeWorkspace.normalizePath(NSHomeDirectory()) { return "~" }
+        let last = (path as NSString).lastPathComponent
+        return last.isEmpty ? path : last
+    }
+}
+
+// MARK: - Board Card
+
+private struct PCodeBoardCardView: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let projectPath: String
+    let card: PCodeBoardCard
+    let background: Color
+    let dividerColor: Color
+
+    @State private var hovered = false
+
+    var body: some View {
+        let content = VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
+                leadingIndicator
+                    .padding(.top, 3)
+
+                Text(card.title)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let preview = card.bodyPreview, card.column == .backlog || card.column == .ready {
+                Text(preview)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            if let planLabel = card.planLabel {
+                HStack(spacing: 5) {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    Text(planLabel)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                    if let headline = card.planHeadline, !headline.isEmpty {
+                        Text("· \(headline)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            metadataRow
+
+            actionRow
+        }
+        .padding(10)
+        .background(background, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(
+                    hovered ? Color.accentColor.opacity(0.45) : dividerColor.opacity(0.75),
+                    lineWidth: 1
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .onHover { hovered = $0 }
+        .onTapGesture { primaryClick() }
+        .contextMenu { cardMenu }
+
+        if let task = card.task, task.sessionID.isEmpty || !task.done {
+            content.onDrag {
+                NSItemProvider(object: "task:\(task.id)" as NSString)
+            }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var leadingIndicator: some View {
+        switch card.column {
+        case .backlog:
+            Circle()
+                .strokeBorder(Color.secondary.opacity(0.6), lineWidth: 1.2)
+                .frame(width: 8, height: 8)
+        case .ready:
+            Circle()
+                .fill(card.isBlocked ? Color.orange : Color.green)
+                .frame(width: 8, height: 8)
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.7)
+                .frame(width: 10, height: 10)
+        case .needsYou:
+            Circle()
+                .fill(needsYouColor)
+                .frame(width: 8, height: 8)
+        case .done:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(.purple)
+        }
+    }
+
+    private var needsYouColor: Color {
+        switch card.needsYouReason {
+        case .waiting: return .orange
+        case .failed: return .red
+        case .unread: return .accentColor
+        case .review, .none: return .green
+        }
+    }
+
+    @ViewBuilder
+    private var metadataRow: some View {
+        let hasChips = card.isBlocked
+            || (card.task?.discoveredFrom.isEmpty == false)
+            || card.worktreeName != nil
+            || card.needsYouReason != nil
+        if hasChips {
+            HStack(spacing: 5) {
+                if let reason = card.needsYouReason {
+                    chip(text: reason.label, color: needsYouColor)
+                }
+                if card.isBlocked {
+                    chip(
+                        text: "Blocked (\(card.blockerIDs.count))",
+                        icon: "lock.fill",
+                        color: .orange
+                    )
+                    .help("Blocked by: \(card.blockerTitles.joined(separator: ", "))")
+                }
+                if let wt = card.worktreeName {
+                    chip(text: wt, icon: "arrow.triangle.branch", color: .secondary)
+                }
+                if let from = card.task?.discoveredFrom, !from.isEmpty {
+                    Button {
+                        workspace.openSessionByID(from)
+                    } label: {
+                        chip(text: "from \(String(from.prefix(6)))", icon: "sparkle", color: .accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Filed during session \(String(from.prefix(8)))")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func chip(text: String, icon: String? = nil, color: Color) -> some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 8.5, weight: .semibold))
+            }
+            Text(text)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(color.opacity(0.12), in: Capsule())
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 6) {
+            if let task = card.task {
+                Text(task.id)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            } else if let sid = card.sessionID {
+                Text(String(sid.prefix(8)))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            if let date = card.updatedDate, let rel = PCodeWorkspace.relativeTime(date) {
+                Text(rel)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            }
+
+            Spacer(minLength: 4)
+
+            switch card.column {
+            case .backlog:
+                if let task = card.task {
+                    Button("Ready") {
+                        workspace.setTaskReady(true, id: task.id, projectPath: projectPath)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.bordered)
+                }
+            case .ready:
+                if let task = card.task {
+                    Button {
+                        workspace.startTask(task, projectPath: projectPath)
+                    } label: {
+                        Label("Start", systemImage: "play.fill")
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(card.isBlocked)
+                    .help(
+                        card.isBlocked
+                            ? "Blocked by: \(card.blockerTitles.joined(separator: ", "))"
+                            : "Start in a new worktree session"
+                    )
+                }
+            case .running:
+                Button("Open") {
+                    workspace.openBoardCard(card)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+            case .needsYou:
+                if card.canMerge {
+                    Button("Merge") {
+                        workspace.mergeBoardCard(card)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.borderedProminent)
+                    .help("Open session and run /worktree finish")
+                }
+                Button("Open") {
+                    workspace.openBoardCard(card)
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+            case .done:
+                if card.sessionID != nil {
+                    Button("Open") {
+                        workspace.openBoardCard(card)
+                    }
+                    .controlSize(.mini)
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func primaryClick() {
+        if card.column == .running || card.column == .needsYou {
+            workspace.openBoardCard(card)
+        } else if let task = card.task {
+            workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
+        } else if card.sessionID != nil {
+            workspace.openBoardCard(card)
+        }
+    }
+
+    @ViewBuilder
+    private var cardMenu: some View {
+        if let task = card.task {
+            Button("Edit Task…") {
+                workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
+            }
+            if task.sessionID.isEmpty && !task.done {
+                Button(task.ready ? "Move to Backlog" : "Mark Ready") {
+                    workspace.setTaskReady(!task.ready, id: task.id, projectPath: projectPath)
+                }
+                Button("Start in New Worktree Session") {
+                    workspace.startTask(task, projectPath: projectPath)
+                }
+                .disabled(card.isBlocked)
+            }
+            if card.sessionID != nil {
+                Button("Open Session") {
+                    workspace.openBoardCard(card)
+                }
+            }
+            if card.canMerge {
+                Button("Merge & Remove Worktree (/worktree finish)") {
+                    workspace.mergeBoardCard(card)
+                }
+            }
+            Divider()
+            Button(task.done ? "Reopen Task" : "Mark Done") {
+                workspace.setTaskDone(!task.done, id: task.id, projectPath: projectPath)
+            }
+            Button("Copy Task ID") {
+                PCodeWorkspace.copy(task.id)
+            }
+            Divider()
+            Button("Delete Task", role: .destructive) {
+                workspace.deleteTask(id: task.id, projectPath: projectPath)
+            }
+        } else if card.sessionID != nil {
+            Button("Open Session") {
+                workspace.openBoardCard(card)
+            }
+            if card.canMerge {
+                Button("Merge & Remove Worktree (/worktree finish)") {
+                    workspace.mergeBoardCard(card)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Sidebar Backlog Subsection
+
+/// Compact Backlog / Ready list embedded inside a sidebar project folder when tasks exist.
+struct PCodeSidebarBacklogSection: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let projectPath: String
+
+    @State private var hoveredTaskID: String?
+
+    private var allTasks: [PCodeTask] {
+        workspace.tasks(for: projectPath)
+    }
+
+    private var pendingTasks: [PCodeTask] {
+        let open = allTasks.filter { !$0.done && $0.sessionID.isEmpty }
+        return open.filter(\.ready) + open.filter { !$0.ready }
+    }
+
+    private var readyCount: Int {
+        pendingTasks.filter(\.ready).count
+    }
+
+    var body: some View {
+        if !pendingTasks.isEmpty {
+            let collapsed = workspace.collapsedBacklogFolders.contains(projectPath)
+            let tasksByID = Dictionary(uniqueKeysWithValues: allTasks.map { ($0.id, $0) })
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Button {
+                        workspace.toggleBacklogCollapsed(projectPath)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 10)
+                            Text("Backlog")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(pendingTasks.count)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                            if readyCount > 0 {
+                                Text("\(readyCount) ready")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(.green)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(Color.green.opacity(0.12), in: Capsule())
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        workspace.openQuickAddTask(for: projectPath)
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Add task to Backlog (⌘⇧T)")
+
+                    Button {
+                        workspace.openBoard(for: projectPath)
+                    } label: {
+                        Image(systemName: "rectangle.3.group")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open project task board (⌘⇧K)")
+                }
+                .padding(.leading, PCodeSidebarLayout.rowTitleInset - 14)
+                .padding(.trailing, 8)
+                .padding(.top, 4)
+                .padding(.bottom, 2)
+
+                if !collapsed {
+                    ForEach(pendingTasks.prefix(8)) { task in
+                        let blockers = PCodeTaskBoard.activeBlockers(for: task, in: tasksByID)
+                        let isBlocked = !blockers.isEmpty
+                        let isHovered = hoveredTaskID == task.id
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(isBlocked ? Color.orange : (task.ready ? Color.green : Color.secondary.opacity(0.45)))
+                                .frame(width: 6, height: 6)
+                            Text(task.title)
+                                .font(.system(size: 12))
+                                .foregroundStyle(task.ready ? .primary : .secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if isHovered || task.ready {
+                                if !task.ready {
+                                    Button {
+                                        workspace.setTaskReady(true, id: task.id, projectPath: projectPath)
+                                    } label: {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help("Mark Ready")
+                                }
+                                Button {
+                                    workspace.startTask(task, projectPath: projectPath)
+                                } label: {
+                                    Image(systemName: isBlocked ? "lock.fill" : "play.fill")
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(isBlocked ? Color.orange.opacity(0.75) : Color.accentColor)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isBlocked)
+                                .help(
+                                    isBlocked
+                                        ? "Blocked by: \(blockers.map(\.title).joined(separator: ", "))"
+                                        : "Start in a new worktree session"
+                                )
+                            }
+                        }
+                        .padding(.leading, PCodeSidebarLayout.rowTitleInset)
+                        .padding(.trailing, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            isHovered ? Color.primary.opacity(0.06) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 5)
+                        )
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering { hoveredTaskID = task.id }
+                            else if hoveredTaskID == task.id { hoveredTaskID = nil }
+                        }
+                        .onTapGesture {
+                            workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
+                        }
+                        .contextMenu {
+                            Button("Edit Task…") {
+                                workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
+                            }
+                            Button(task.ready ? "Move to Backlog" : "Mark Ready") {
+                                workspace.setTaskReady(!task.ready, id: task.id, projectPath: projectPath)
+                            }
+                            Button("Start in New Worktree Session") {
+                                workspace.startTask(task, projectPath: projectPath)
+                            }
+                            .disabled(isBlocked)
+                            Divider()
+                            Button("Mark Done") {
+                                workspace.setTaskDone(true, id: task.id, projectPath: projectPath)
+                            }
+                            Button("Delete Task", role: .destructive) {
+                                workspace.deleteTask(id: task.id, projectPath: projectPath)
+                            }
+                        }
+                    }
+
+                    if pendingTasks.count > 8 {
+                        Button {
+                            workspace.openBoard(for: projectPath)
+                        } label: {
+                            Text("View all \(pendingTasks.count) tasks on board…")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.leading, PCodeSidebarLayout.rowTitleInset)
+                                .padding(.vertical, 2)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - App Menu Integration
+
+/// Installs `Task Board` (`⌘⇧K`) in View and `New Task…` (`⌘⇧T`) in File.
+final class PCodeBoardMenu: NSObject {
+    static let shared = PCodeBoardMenu()
+
+    static let boardTitle = "Task Board"
+    static let quickAddTitle = "New Task…"
+
+    func installInFileMenu(_ fileMenu: NSMenu) {
+        guard !fileMenu.items.contains(where: { $0.action == #selector(quickAddTask(_:)) }) else { return }
+        let item = NSMenuItem(title: Self.quickAddTitle, action: #selector(quickAddTask(_:)), keyEquivalent: "t")
+        item.keyEquivalentModifierMask = [.command, .shift]
+        item.target = self
+        if let newIndex = fileMenu.items.firstIndex(where: { $0.action == Selector(("newTab:")) }) {
+            fileMenu.insertItem(item, at: newIndex + 1)
+        } else {
+            fileMenu.insertItem(item, at: 0)
+        }
+    }
+
+    func installInViewMenu(_ viewMenu: NSMenu) {
+        guard !viewMenu.items.contains(where: { $0.action == #selector(toggleBoard(_:)) }) else { return }
+        let item = NSMenuItem(title: Self.boardTitle, action: #selector(toggleBoard(_:)), keyEquivalent: "k")
+        item.keyEquivalentModifierMask = [.command, .shift]
+        item.target = self
+        viewMenu.insertItem(item, at: 0)
+    }
+
+    @objc private func toggleBoard(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            PCodeWorkspaceController.existing?.workspace.toggleBoard()
+        }
+    }
+
+    @objc private func quickAddTask(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            PCodeWorkspaceController.existing?.workspace.openQuickAddTask()
+        }
+    }
+}
