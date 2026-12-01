@@ -412,17 +412,25 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     var directoryName: String { (workspace as NSString).lastPathComponent }
 
+    struct LiveHostRecord: Equatable {
+        let id: String
+        let pid: Int32
+        let sessionID: String
+        let showThinking: String?
+    }
+
     /// Running background hosts (`hosts/<id>.json`), including brand-new ones
-    /// that do not have a `session_id` yet.
-    static func liveHostEntries(
+    /// that do not have a `session_id` yet, with their advertised `show_thinking` mode.
+    static func liveHostRecords(
         in directory: URL = hostRoot,
         isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
-    ) -> [(id: String, pid: Int32, sessionID: String)] {
+    ) -> [LiveHostRecord] {
         struct Entry: Decodable {
             let id: String
             let pid: Int32
             let session_id: String?
             let state: String?
+            let show_thinking: String?
         }
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
@@ -430,7 +438,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         }
         let uid = Darwin.getuid()
         let decoder = JSONDecoder()
-        var entries: [(id: String, pid: Int32, sessionID: String)] = []
+        var entries: [LiveHostRecord] = []
         for file in files where file.pathExtension == "json" {
             var jsonStat = stat()
             guard Darwin.lstat(file.path, &jsonStat) == 0,
@@ -444,15 +452,63 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                   entry.pid > 0,
                   isAlive(entry.pid)
             else { continue }
-            entries.append((id: entry.id, pid: entry.pid, sessionID: entry.session_id ?? ""))
+            let thinking = (entry.show_thinking?.isEmpty == false) ? entry.show_thinking : nil
+            entries.append(LiveHostRecord(
+                id: entry.id,
+                pid: entry.pid,
+                sessionID: entry.session_id ?? "",
+                showThinking: thinking))
         }
         return entries
+    }
+
+    /// Running background hosts (`hosts/<id>.json`), including brand-new ones
+    /// that do not have a `session_id` yet.
+    static func liveHostEntries(
+        in directory: URL = hostRoot,
+        isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
+    ) -> [(id: String, pid: Int32, sessionID: String)] {
+        liveHostRecords(in: directory, isAlive: isAlive)
+            .map { (id: $0.id, pid: $0.pid, sessionID: $0.sessionID) }
     }
 
     /// Sessions a running background host holds (pcode's `hosts/<id>.json`
     /// entries, as `host_protocol.list_hosts` reads them).
     static func hosted() -> Set<String> {
         Set(liveHostEntries().map(\.sessionID).filter { !$0.isEmpty })
+    }
+
+    /// Find the live host matching `hostID` or `sessionID`, together with its socket path
+    /// (when present and valid) and its advertised `show_thinking` mode (nil from older hosts).
+    static func liveHostTarget(
+        forSessionID sessionID: String?,
+        hostID: String? = nil,
+        in directory: URL = hostRoot,
+        isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
+    ) -> (hostID: String, socketPath: String?, showThinking: String?)? {
+        let validHost = (hostID?.isEmpty == false) ? hostID : nil
+        let validSession = (sessionID?.isEmpty == false) ? sessionID : nil
+        guard validHost != nil || validSession != nil else { return nil }
+        let uid = Darwin.getuid()
+        let entries = liveHostRecords(in: directory, isAlive: isAlive)
+        // Prefer an exact host ID match, then fall back to matching by session ID
+        // (e.g. after `/restart` replaces the host with a successor for the same session).
+        let ordered = entries.filter { $0.id == validHost }
+            + entries.filter { $0.id != validHost && validSession != nil && !$0.sessionID.isEmpty && $0.sessionID == validSession }
+        var fallback: LiveHostRecord?
+        for entry in ordered {
+            if fallback == nil { fallback = entry }
+            let sockURL = directory.appendingPathComponent("\(entry.id).sock")
+            var sockStat = stat()
+            if Darwin.lstat(sockURL.path, &sockStat) == 0,
+               (sockStat.st_mode & S_IFMT) == S_IFSOCK,
+               sockStat.st_uid == uid
+            {
+                return (entry.id, sockURL.path, entry.showThinking)
+            }
+        }
+        guard let fallback else { return nil }
+        return (fallback.id, nil, fallback.showThinking)
     }
 
     /// Return the live Unix socket path (`hosts/<host_id>.sock`) for a running hosted session, if any.
@@ -462,26 +518,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         in directory: URL = hostRoot,
         isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
     ) -> String? {
-        let validHost = (hostID?.isEmpty == false) ? hostID : nil
-        let validSession = (sessionID?.isEmpty == false) ? sessionID : nil
-        guard validHost != nil || validSession != nil else { return nil }
-        let uid = Darwin.getuid()
-        let entries = liveHostEntries(in: directory, isAlive: isAlive)
-        // Prefer an exact host ID match, then fall back to matching by session ID
-        // (e.g. after `/restart` replaces the host with a successor for the same session).
-        let ordered = entries.filter { $0.id == validHost }
-            + entries.filter { $0.id != validHost && validSession != nil && !$0.sessionID.isEmpty && $0.sessionID == validSession }
-        for entry in ordered {
-            let sockURL = directory.appendingPathComponent("\(entry.id).sock")
-            var sockStat = stat()
-            if Darwin.lstat(sockURL.path, &sockStat) == 0,
-               (sockStat.st_mode & S_IFMT) == S_IFSOCK,
-               sockStat.st_uid == uid
-            {
-                return sockURL.path
-            }
-        }
-        return nil
+        liveHostTarget(forSessionID: sessionID, hostID: hostID, in: directory, isAlive: isAlive)?.socketPath
     }
 
     /// Last meaningful lines of a host's log file (`hosts/<hostID>.log`), for the

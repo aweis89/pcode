@@ -3691,6 +3691,7 @@ def test_host_starts_without_a_model_and_activates_one_later(tmp_path, host_dir,
                 ready = await read_message(obs_r)
                 assert ready["type"] == "ready" and ready["model"] == ""
                 assert ready["show_thinking"] == host.activity.thinking_mode
+                assert host.entry.show_thinking == host.activity.thinking_mode
 
                 client.submit("hello preview", "queue")
                 await until(lambda: view.count("preview_reply"))
@@ -3703,13 +3704,19 @@ def test_host_starts_without_a_model_and_activates_one_later(tmp_path, host_dir,
                 assert seen[1]["method"] == "turn_event"
                 assert "local UI preview" in seen[1]["args"][0]["$event"]["fields"]["markdown"]
 
-                # `/show-thinking` reaches the app's transcript as `thinking_mode`.
+                # `/show-thinking` reaches the app's transcript as `thinking_mode`
+                # and updates `HostEntry.show_thinking` on disk without bumping `updated`.
+                updated_before = host.entry.updated
                 client.set_thinking("off")
                 while True:
                     msg = await asyncio.wait_for(read_message(obs_r), timeout=2.0)
                     if msg.get("method") == "thinking_mode":
                         break
                 assert msg["args"] == ["off"]
+                assert host.entry.show_thinking == "off"
+                assert host.entry.updated == updated_before
+                on_disk = json.loads((host_dir / f"{entry.id}.json").read_text())
+                assert on_disk["show_thinking"] == "off"
 
                 # Nothing to load or start until a model is picked.
                 assert not loaded and not mcp_started

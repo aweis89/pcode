@@ -79,12 +79,16 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Forwarded every decoded host event (including initial history and catch-up calls)
     /// so the pane's Session Inspector stores stay in sync with the transcript.
     var onHostEvent: ((PCodeHostEvent) -> Void)?
+    /// Live `thinking_mode` already known by an attached composer session (covers hosts
+    /// started before `HostEntry.show_thinking` existed, without waiting for `welcome`).
+    var liveThinkingMode: (() -> String?)?
     /// Non-zero when this pane was just created by an automatic host relaunch.
     var initialRelaunchAttempt: Int = 0
     var maxRelaunchAttempts: Int = 2
 
     private let socketClient = PCodeHostSocketClient()
-    private let resolveSocketPath: (String?, String?) -> String?
+    private let resolveSocketPath: ((String?, String?) -> String?)?
+    private let resolveShowThinking: ((String?, String?) -> Bool?)?
     private let retryInterval: TimeInterval
     private let hostStartTimeout: TimeInterval
     private let hostStoppedTimeout: TimeInterval
@@ -93,6 +97,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
     private weak var documentView: PCodeTranscriptDocumentView?
     private var attachedSessionID: String?
     private var attachedHostID: String?
+    /// The host id confirmed by `welcome`, even when attached by `sessionID` alone.
+    private var connectedHostID: String?
     private var connectedSocketPath: String?
     /// The settled history the transcript shows now and nothing since, so a host's
     /// welcome carrying the same history needs no redraw. Nil once anything else
@@ -119,15 +125,42 @@ final class PCodeLiveTranscriptController: ObservableObject {
         hostStartTimeout: TimeInterval = 10.0,
         hostStoppedTimeout: TimeInterval = 6.0,
         now: @escaping () -> Date = Date.init,
-        resolveSocketPath: @escaping (String?, String?) -> String? = { sessionID, hostID in
-            PCodeSessionInfo.hostSocketPath(forSessionID: sessionID, hostID: hostID)
-        }
+        resolveSocketPath: ((String?, String?) -> String?)? = nil,
+        resolveShowThinking: ((String?, String?) -> Bool?)? = nil
     ) {
         self.retryInterval = retryInterval
         self.hostStartTimeout = hostStartTimeout
         self.hostStoppedTimeout = hostStoppedTimeout
         self.now = now
         self.resolveSocketPath = resolveSocketPath
+        self.resolveShowThinking = resolveShowThinking
+    }
+
+    private func resolveHostTarget(
+        sessionID: String?,
+        hostID: String?
+    ) -> (hostID: String?, socketPath: String?, showThinking: String?) {
+        if let resolveSocketPath {
+            return (hostID, resolveSocketPath(sessionID, hostID), nil)
+        }
+        guard let target = PCodeSessionInfo.liveHostTarget(forSessionID: sessionID, hostID: hostID) else {
+            return (hostID, nil, nil)
+        }
+        return (target.hostID, target.socketPath, target.showThinking)
+    }
+
+    private func resolveInitialShowThinking(
+        sessionID: String?,
+        hostID: String?,
+        hostEntryMode: String?
+    ) -> Bool {
+        if let explicit = resolveShowThinking?(sessionID, hostID) {
+            return explicit
+        }
+        return PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: hostEntryMode,
+            composerMode: liveThinkingMode?(),
+            rememberedHostVisibility: PCodeThinkingVisibility.rememberedVisibility(forHostID: hostID))
     }
 
     deinit {
@@ -144,7 +177,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         // while we are already connected to that same host socket, keep the live stream intact.
         if self.documentView === documentView,
            let currentSocket = connectedSocketPath,
-           let targetSocket = resolveSocketPath(normalizedSession, normalizedHost),
+           let targetSocket = resolveHostTarget(sessionID: normalizedSession, hostID: normalizedHost).socketPath,
            currentSocket == targetSocket,
            (connectionState == .connected || isConnectingSocket)
         {
@@ -171,7 +204,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 waitStartedAt = now()
             }
             attachedHostID = normalizedHost
-            if let sockPath = resolveSocketPath(normalizedSession, normalizedHost) {
+            if let sockPath = resolveHostTarget(sessionID: normalizedSession, hostID: normalizedHost).socketPath {
                 connectToHost(
                     socketPath: sockPath, generation: attachGeneration,
                     documentView: documentView, reducer: reducer)
@@ -207,6 +240,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
         guard normalizedSession != nil || normalizedHost != nil else {
             documentView.setItems([], pinToBottom: true)
+            documentView.setShowThinking(
+                resolveInitialShowThinking(sessionID: nil, hostID: nil, hostEntryMode: nil),
+                animate: false)
             restoreLocalPrompts(after: [])
             // A brand-new 0-turn pane has no session/host id until pcode boots; still
             // watch for startup timeout so it can auto-relaunch if its host never appears.
@@ -216,13 +252,19 @@ final class PCodeLiveTranscriptController: ObservableObject {
             return
         }
 
+        let target = resolveHostTarget(sessionID: normalizedSession, hostID: normalizedHost)
+        let initialShowThinking = resolveInitialShowThinking(
+            sessionID: normalizedSession,
+            hostID: target.hostID,
+            hostEntryMode: target.showThinking)
         documentView.setItems([], pinToBottom: true)
+        documentView.setShowThinking(initialShowThinking, animate: false)
         restoreLocalPrompts(after: [])
         // Draw the saved conversation straight from disk, as Peek does, even when
         // a host is up: its welcome takes a round trip and a pass over the journal
         // in Python. When it lands with the same history, nothing is redrawn.
         preloadJournal(sessionID: normalizedSession, generation: gen, reducer: newReducer)
-        if let sockPath = resolveSocketPath(normalizedSession, normalizedHost) {
+        if let sockPath = target.socketPath {
             connectToHost(socketPath: sockPath, generation: gen, documentView: documentView, reducer: newReducer)
         } else {
             startHostReconnectTimer(generation: gen, documentView: documentView, reducer: newReducer, afterStop: false)
@@ -242,6 +284,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         waitStartedAt = nil
         waitingAfterStop = false
         socketClient.close()
+        connectedHostID = nil
         connectedSocketPath = nil
         isConnectingSocket = false
         shownHistory = nil
@@ -421,19 +464,31 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 documentView.paceMode = welcome.pacedScrollback
                 self.hostHistoryDrawn = true
                 let thinking = welcome.showThinking.map(PCodeThinkingVisibility.isShown(mode:))
+                if !welcome.hostID.isEmpty {
+                    self.connectedHostID = welcome.hostID
+                    if let thinking {
+                        PCodeThinkingVisibility.remember(thinking, forHostID: welcome.hostID)
+                    }
+                }
+                let historyChanged = self.shownHistory != welcome.history
+                let thinkingChanged = thinking != nil && thinking != documentView.showThinking
                 let redraw = Self.welcomeNeedsRedraw(
                     shown: self.shownHistory, welcome: welcome.history,
                     showThinking: thinking, shownThinking: documentView.showThinking)
-                if redraw {
+                if historyChanged {
                     // `loadHistory` replaces everything; clearing first keeps a `showThinking`
                     // change below from re-projecting rows about to be dropped.
                     documentView.setItems([], pinToBottom: true)
                     if let thinking, thinking != documentView.showThinking {
-                        documentView.showThinking = thinking
+                        documentView.setShowThinking(thinking, animate: false)
                     }
                     reducer.loadHistory(welcome.history)
                     self.restoreLocalPrompts(after: welcome.history)
                     self.onHostEvent?(.history(welcome.history))
+                } else if thinkingChanged, let thinking {
+                    // History already matches the disk preload; re-project existing rows
+                    // directly without re-parsing the journal or animating a shift.
+                    documentView.setShowThinking(thinking, animate: false)
                 }
                 self.shownHistory = welcome.catchUpCalls.isEmpty ? welcome.history : nil
                 self.onHostEvent?(.sessionMetadata(
@@ -477,6 +532,11 @@ final class PCodeLiveTranscriptController: ObservableObject {
             onEvent: { [weak self] event in
                 guard let self, self.attachGeneration == generation else { return }
                 self.shownHistory = nil
+                if case .thinkingMode(let mode) = event {
+                    PCodeThinkingVisibility.remember(
+                        PCodeThinkingVisibility.isShown(mode: mode),
+                        forHostID: self.connectedHostID ?? self.attachedHostID)
+                }
                 self.applySessionEvent(event)
                 self.consumeEcho(event)
                 reducer.apply(event, reveal: true)
@@ -625,7 +685,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     if case .relaunched = outcome { return }
                 }
             }
-            if let sockPath = self.resolveSocketPath(self.attachedSessionID, self.attachedHostID) {
+            if let sockPath = self.resolveHostTarget(
+                sessionID: self.attachedSessionID,
+                hostID: self.attachedHostID
+            ).socketPath {
                 t.invalidate()
                 self.hostRetryTimer = nil
                 self.connectToHost(socketPath: sockPath, generation: generation, documentView: documentView, reducer: reducer)
@@ -920,8 +983,12 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             controller.onRequestRelaunch = { [weak session] isManual, _ in
                 session?.requestRelaunch(isManual: isManual) ?? .keepWaiting
             }
+            controller.liveThinkingMode = { [weak session] in
+                session?.state.thinkingMode
+            }
             controller.onConnected = nil
         } else {
+            controller.liveThinkingMode = nil
             wireSurfaceRecovery(composer: composer)
         }
         controller.onHostEvent = { event in

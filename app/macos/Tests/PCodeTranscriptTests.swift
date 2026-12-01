@@ -3361,6 +3361,79 @@ struct PCodeTranscriptTests {
         #expect(redraw(Array(history.dropLast())))  // The journal grew meanwhile.
     }
 
+    @Test func thinkingVisibilityResolutionPriority() {
+        // Host entry wins over composer, remembered host cache, and global preferences.
+        #expect(PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: "off", composerMode: "scrollback",
+            rememberedHostVisibility: true, defaultVisibility: { true }) == false)
+        #expect(PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: "scrollback", composerMode: "off",
+            rememberedHostVisibility: false, defaultVisibility: { false }) == true)
+
+        // Without a host entry mode (older host), live composer mode wins over cache & default.
+        #expect(PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: nil, composerMode: "off",
+            rememberedHostVisibility: true, defaultVisibility: { true }) == false)
+
+        // Without host entry or composer mode, remembered host visibility wins over default.
+        #expect(PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: nil, composerMode: "",
+            rememberedHostVisibility: false, defaultVisibility: { true }) == false)
+
+        // Stopped/new session falls back to global preferences default.
+        #expect(PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: nil, composerMode: nil,
+            rememberedHostVisibility: nil, defaultVisibility: { true }) == true)
+        #expect(PCodeThinkingVisibility.resolveInitialVisibility(
+            hostEntryMode: nil, composerMode: nil,
+            rememberedHostVisibility: nil, defaultVisibility: { false }) == false)
+
+        // Per-host remembered cache isolates distinct hosts.
+        let hostA = "test-host-a-\(UUID().uuidString)"
+        let hostB = "test-host-b-\(UUID().uuidString)"
+        PCodeThinkingVisibility.remember(true, forHostID: hostA)
+        PCodeThinkingVisibility.remember(false, forHostID: hostB)
+        #expect(PCodeThinkingVisibility.rememberedVisibility(forHostID: hostA) == true)
+        #expect(PCodeThinkingVisibility.rememberedVisibility(forHostID: hostB) == false)
+    }
+
+    @Test @MainActor func attachSetsShowThinkingBeforePreloadAvoidsFlash() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        // Simulate preferences.json having thinking ON (e.g. turned on in another session).
+        doc.showThinking = true
+        #expect(doc.showThinking == true)
+
+        // Switching to a session whose host has thinking OFF applies `false` immediately on attach.
+        let controller = PCodeLiveTranscriptController(
+            retryInterval: 60,
+            resolveSocketPath: { _, _ in nil })
+        controller.liveThinkingMode = { "off" }
+        controller.attach(sessionID: "sess-thinking-off", hostID: "abcd1234", documentView: doc)
+        #expect(doc.showThinking == false)
+
+        // Any history subsequently loaded into `doc` already hides thinking with no redraw needed.
+        let history = Self.sampleHistory(turns: 2)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(history)
+        #expect(!doc.items.contains { $0.kind == .thinking })
+        #expect(!PCodeLiveTranscriptController.welcomeNeedsRedraw(
+            shown: history, welcome: history, showThinking: false, shownThinking: doc.showThinking))
+
+        // Unanimated `setShowThinking` hides thinking cleanly without leaving bottom slack.
+        doc.setShowThinking(true, animate: false)
+        #expect(doc.items.contains { $0.kind == .thinking })
+        doc.setShowThinking(false, animate: false)
+        #expect(!doc.items.contains { $0.kind == .thinking })
+        let clip = scrollView.contentView
+        let viewport = clip.bounds.height - scrollView.contentInsets.top - scrollView.contentInsets.bottom
+        #expect(abs(doc.frame.height - max(doc.layoutEngine.totalHeight, viewport)) <= 0.5)
+        controller.detach()
+    }
+
     @Test @MainActor func loadedHistoryLandsOnTheTrueBottomWithNoBlankSlack() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

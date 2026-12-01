@@ -745,10 +745,26 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
+    private var animateShowThinkingChanges = true
     var showThinking: Bool = PCodeThinkingVisibility.loadDefaultFromPreferences() {
         didSet {
             guard showThinking != oldValue else { return }
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: animateShowThinkingChanges)
+        }
+    }
+
+    /// Update `showThinking`, optionally without row-shift animation or bottom slack (used when
+    /// syncing a newly attached transcript to its host's mode).
+    func setShowThinking(_ shown: Bool, animate: Bool) {
+        let previous = animateShowThinkingChanges
+        animateShowThinkingChanges = animate
+        defer { animateShowThinkingChanges = previous }
+        if !animate && stickyBottom.shouldProgrammaticallyPin {
+            settlingAtTrueBottom {
+                showThinking = shown
+            }
+        } else {
+            showThinking = shown
         }
     }
     /// Framing for prompt rows; changing it re-measures, since padding and `.bar` weight differ per style.
@@ -5232,6 +5248,10 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         let scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
+        let initialThinking = PCodeThinkingVisibility.initialVisibility(
+            sessionID: sessionID.isEmpty ? nil : sessionID,
+            hostID: nil)
+        scrollView.transcriptDocumentView.setShowThinking(initialThinking, animate: false)
         context.coordinator.lastSessionID = sessionID
         context.coordinator.lastTurnCount = turns.count
         context.coordinator.lastTurnBlockCount = turns.last?.blocks.count ?? 0
@@ -5273,13 +5293,20 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
         }
 
         let lastBlocks = turns.last?.blocks.count ?? 0
-        let contentChanged = (coord.lastSessionID != sessionID
+        let sessionChanged = coord.lastSessionID != sessionID
+        let contentChanged = (sessionChanged
             || coord.lastTurnCount != turns.count
             || coord.lastTurnBlockCount != lastBlocks)
         let replayChanged = (coord.lastReplayActive != replayActive)
         let speedChanged = abs(coord.lastReplaySpeed - replaySpeed) > 0.01
 
         if contentChanged || replayChanged || (replayActive && speedChanged) {
+            if sessionChanged {
+                let initialThinking = PCodeThinkingVisibility.initialVisibility(
+                    sessionID: sessionID.isEmpty ? nil : sessionID,
+                    hostID: nil)
+                nsView.transcriptDocumentView.setShowThinking(initialThinking, animate: false)
+            }
             coord.lastSessionID = sessionID
             coord.lastTurnCount = turns.count
             coord.lastTurnBlockCount = lastBlocks

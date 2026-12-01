@@ -286,4 +286,47 @@ struct PCodePaneStateTests {
             signal: { signalled.append($0) })
         #expect(bySession == [202] && signalled == [202])
     }
+
+    @Test func liveHostTargetReadsShowThinkingFromHostEntry() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-host-thinking-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hOff = #"{"id":"1111aaaa","pid":101,"session_id":"sess-off","state":"idle","show_thinking":"off"}"#
+        let hOn = #"{"id":"2222bbbb","pid":202,"session_id":"sess-on","state":"working","show_thinking":"scrollback"}"#
+        let hLegacy = #"{"id":"3333cccc","pid":303,"session_id":"sess-legacy","state":"idle"}"#
+        try Data(hOff.utf8).write(to: dir.appendingPathComponent("1111aaaa.json"))
+        try Data(hOn.utf8).write(to: dir.appendingPathComponent("2222bbbb.json"))
+        try Data(hLegacy.utf8).write(to: dir.appendingPathComponent("3333cccc.json"))
+
+        let offBySession = PCodeSessionInfo.liveHostTarget(
+            forSessionID: "sess-off", hostID: nil, in: dir, isAlive: { _ in true })
+        #expect(offBySession?.hostID == "1111aaaa")
+        #expect(offBySession?.showThinking == "off")
+
+        let onByHost = PCodeSessionInfo.liveHostTarget(
+            forSessionID: nil, hostID: "2222bbbb", in: dir, isAlive: { _ in true })
+        #expect(onByHost?.hostID == "2222bbbb")
+        #expect(onByHost?.showThinking == "scrollback")
+
+        let legacy = PCodeSessionInfo.liveHostTarget(
+            forSessionID: "sess-legacy", hostID: nil, in: dir, isAlive: { _ in true })
+        #expect(legacy?.hostID == "3333cccc")
+        #expect(legacy?.showThinking == nil)
+
+        // Initial visibility uses the live host entry's mode over the global default.
+        #expect(PCodeThinkingVisibility.initialVisibility(
+            sessionID: "sess-off", hostID: nil, in: dir,
+            isAlive: { _ in true }, defaultVisibility: { true }) == false)
+        #expect(PCodeThinkingVisibility.initialVisibility(
+            sessionID: "sess-on", hostID: nil, in: dir,
+            isAlive: { _ in true }, defaultVisibility: { false }) == true)
+        #expect(PCodeThinkingVisibility.initialVisibility(
+            sessionID: "sess-legacy", hostID: nil, composerMode: "off", in: dir,
+            isAlive: { _ in true }, defaultVisibility: { true }) == false)
+        #expect(PCodeThinkingVisibility.initialVisibility(
+            sessionID: "sess-stopped", hostID: nil, in: dir,
+            isAlive: { _ in true }, defaultVisibility: { false }) == false)
+    }
 }

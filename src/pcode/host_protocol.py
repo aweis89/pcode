@@ -173,6 +173,9 @@ class HostEntry:
     # The interpreter it runs on, so a drawer in the terminal app can start
     # `pcode.btw_tail` on the same pcode (`pcode.drawer`).
     python: str = ""
+    # The host's current `show_thinking` mode ("off", "activity-panel", "scrollback"),
+    # so Pcode.app preloads transcripts with the right visibility before connecting.
+    show_thinking: str = ""
 
     @property
     def socket(self) -> Path:

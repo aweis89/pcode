@@ -374,6 +374,7 @@ class _Client:
 
     def set_thinking(self, mode: str) -> None:
         self.host.controller.set_thinking(mode)
+        self.host.update(show_thinking=self.host.activity.thinking_mode, touch=False)
         self.host.push_state()
         # Pcode.app's transcript shows or hides thinking rows to match.
         for peer in list(self.host.transcript_observers):
@@ -852,7 +853,7 @@ class SessionHost:
         self.server = await asyncio.start_unix_server(self._accept, path=path, limit=LINE_LIMIT)
         os.chmod(path, 0o600)
         # Not activity: a resumed session keeps the age `main` gave it from its last turn.
-        self.update(state="idle", touch=False)
+        self.update(state="idle", show_thinking=self.activity.thinking_mode, touch=False)
         if self.entry.session_id:
             # Running again, so /attach lists the host instead of the stopped one.
             forget_stopped(self.entry.session_id, self.directory)
