@@ -33,25 +33,74 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
-    func bitwardenTouchIDSavedRoundTripsThroughKeychain() {
-        let saved = PCodeBitwardenTouchID.Saved(session: "sess-key", domainState: Data([1, 2, 3]))
-        #expect(PCodeBitwardenTouchID.decode(PCodeBitwardenTouchID.encode(saved)!) == saved)
-        #expect(PCodeBitwardenTouchID.decode(Data(#"{"session":""}"#.utf8)) == nil)
-        #expect(PCodeBitwardenTouchID.decode(Data("junk".utf8)) == nil)
+    func bitwardenVersionParsingAndBiometricThreshold() {
+        let old = PCodeBitwardenVersion(parsing: "2026.8.0\n")
+        #expect(old?.major == 2026)
+        #expect(old?.minor == 8)
+        #expect(old?.patch == 0)
+        #expect(old?.raw == "2026.8.0")
+        #expect(old?.supportsBiometricUnlock == false)
 
-        // A throwaway service name so the user's real saved unlock is never touched.
-        let service = "com.pcode.bitwarden-unlock.test.\(UUID().uuidString)"
-        defer { PCodeBitwardenTouchID.forget(service: service) }
-        #expect(!PCodeBitwardenTouchID.hasSaved(service: service))
-        #expect(PCodeBitwardenTouchID.save(saved, service: service))
-        #expect(PCodeBitwardenTouchID.hasSaved(service: service))
-        #expect(PCodeBitwardenTouchID.read(service: service) == saved)
-        // Saving again replaces rather than failing on a duplicate.
-        let newer = PCodeBitwardenTouchID.Saved(session: "sess-2", domainState: nil)
-        #expect(PCodeBitwardenTouchID.save(newer, service: service))
-        #expect(PCodeBitwardenTouchID.read(service: service) == newer)
-        PCodeBitwardenTouchID.forget(service: service)
-        #expect(!PCodeBitwardenTouchID.hasSaved(service: service))
+        let minSupported = PCodeBitwardenVersion(parsing: "2026.10.0")
+        #expect(minSupported?.supportsBiometricUnlock == true)
+
+        let newer = PCodeBitwardenVersion(parsing: "v2026.11.1-beta.1")
+        #expect(newer?.raw == "2026.11.1-beta.1")
+        #expect(newer?.supportsBiometricUnlock == true)
+
+        let olderMajor = PCodeBitwardenVersion(parsing: "2025.12.1")
+        #expect(olderMajor?.supportsBiometricUnlock == false)
+
+        // Equatable and Comparable agree when patch is omitted vs explicit 0.
+        #expect(PCodeBitwardenVersion(parsing: "2026.10") == PCodeBitwardenVersion.minimumBiometric)
+
+        #expect(PCodeBitwardenVersion(parsing: "") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "not-a-version") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "2026.foo.10") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "-2026.10.0") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "2026.-1.0") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "2026.10.0.1") == nil)
+    }
+
+    @Test
+    func bitwardenBiometricFallbackReasonFiltersInquirerNoise() {
+        let inquirerNoise = """
+        (node:12345) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+        (Use `node --trace-deprecation ...` to show where the warning was created)
+        \u{001B}[32m?\u{001B}[39m Master password: [input is hidden] node:internal/readline/interface:579
+              throw new ERR_USE_AFTER_CLOSE('readline');
+              ^
+
+        Error [ERR_USE_AFTER_CLOSE]: readline was closed
+            at Interface.pause (node:internal/readline/interface:579:13)
+        {
+          code: 'ERR_USE_AFTER_CLOSE'
+        }
+
+        Node.js v26.8.1
+        """
+        #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: inquirerNoise) == nil)
+        #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: "ExitPromptError: User force closed") == nil)
+        #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: "") == nil)
+        #expect(
+            PCodeCredentialParser.bitwardenBiometricFallbackReason(
+                stderr: "You are not logged in.\n? Master password: [input is hidden]"
+            ) == "You are not logged in."
+        )
+    }
+
+    @Test
+    @MainActor
+    func bitwardenUnlockPromptExplainsUpgradeOrFallback() {
+        let upgradeMsg = PCodeBitwardenUnlockPrompt.informativeText(for: .unsupportedVersion("2026.8.0"))
+        #expect(upgradeMsg.contains("2026.8.0"))
+        #expect(upgradeMsg.contains("2026.10.0+"))
+
+        let unavailableDefault = PCodeBitwardenUnlockPrompt.informativeText(for: .unavailable(nil))
+        #expect(unavailableDefault.contains("Bitwarden Desktop 2026.9.0+"))
+
+        let unavailableDetail = PCodeBitwardenUnlockPrompt.informativeText(for: .unavailable("IPC socket error"))
+        #expect(unavailableDetail.contains("IPC socket error"))
     }
 
     @Test
