@@ -1042,6 +1042,14 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
+    /// Toggle `/browser pane` agent control for this session over host RPC.
+    /// Waits for the host's `session_state` push rather than mutating optimistically,
+    /// so refused changes (another browser open, session still starting) never stick.
+    func setBrowserPaneEnabled(_ enabled: Bool) {
+        guard let client, connection == .attached else { return }
+        client.notify("set_browser_pane", [enabled])
+    }
+
     /// Grant write access to an extra path for this session, this project, or globally.
     func allowSandboxWrite(_ path: String, scope: PCodeSandboxGrantScope = .session) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)

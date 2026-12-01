@@ -978,6 +978,8 @@ def pane_browser_capability(pcode: Any):
     async def _call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """A page action on the pinned tab (the active tab while nothing is pinned)."""
         nonlocal pinned
+        if not (STATE.enabled and STATE.pane):
+            return {"ok": False, "error": "Side-pane browser control is off."}
         params = dict(params or {})
         if pinned is not None:
             params["tab_id"] = pinned
@@ -990,6 +992,8 @@ def pane_browser_capability(pcode: Any):
 
     async def _tab_call(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """A tab-management action, which names its own tab (or none)."""
+        if not (STATE.enabled and STATE.pane):
+            return {"ok": False, "error": "Side-pane browser control is off."}
         return await pcode.ui.browser_action(action, params or {})
 
     _format_error = _pane_error

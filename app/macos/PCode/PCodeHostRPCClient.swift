@@ -380,6 +380,7 @@ struct PCodeHostClientState: Equatable {
     var startupError = ""
     var thinkingMode = ""
     var sandbox: PCodeSandboxState? = nil
+    var browserPaneEnabled = false
 
     var plan: [PCodePlanItem] = []
     var asidesRunning = 0
@@ -420,6 +421,9 @@ struct PCodeHostClientState: Equatable {
         thinkingMode = (state["thinking_mode"] as? String) ?? thinkingMode
         if let decoded = PCodeSandboxState.decode(state["sandbox"]) {
             sandbox = decoded
+        }
+        if let paneEnabled = state["browser_pane"] as? Bool {
+            browserPaneEnabled = paneEnabled
         }
     }
 

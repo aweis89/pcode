@@ -216,18 +216,22 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
-    func pauseGateHoldsTabActionsPaneWide() async {
+    func pauseGateHoldsOnlyPausedTabAndAllowsNewTab() async {
         let store = Self.makeStore()
+        let paused = store.activeTab
         store.takeControl()
+        // Tab-management actions like new_tab are not blocked by another tab's pause.
+        let created = await store.performRPCAction("new_tab", params: [:])
+        #expect(created["ok"] as? Bool == true)
+        #expect(store.tabs.count == 2)
+        // Actions targeting the paused tab still wait until it is resumed.
         let task = Task { @MainActor in
-            await store.performRPCAction("new_tab", params: [:])
+            await store.performRPCAction("console_logs", params: ["tab_id": paused.id.uuidString])
         }
         await Task.yield()
-        #expect(store.tabs.count == 1)
-        store.resumeAgent()
+        store.resumeAgent(tabID: paused.id)
         let result = await task.value
         #expect(result["ok"] as? Bool == true)
-        #expect(store.tabs.count == 2)
     }
 
     @Test @MainActor

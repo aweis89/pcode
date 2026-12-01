@@ -24,17 +24,38 @@ struct PCodeBrowserConsoleEntry: Identifiable, Equatable, Sendable {
 final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     static let agentWorld = WKContentWorld.world(name: "pcode.agent.browser")
 
+    /// Stable per-store identity used to scope agent handoffs/waiters on shared pinned tabs.
+    let storeID = UUID()
+
     typealias LoginFormShape = PCodeBrowserTab.LoginFormShape
     typealias BrowserError = PCodeBrowserTab.BrowserError
 
-    /// Never empty: closing the last tab replaces it with a blank one.
-    @Published private(set) var tabs: [PCodeBrowserTab] = []
+    /// Session-scoped (unpinned) tabs owned by this pane.
+    @Published private(set) var sessionTabs: [PCodeBrowserTab] = []
+    /// Shared workspace hub for tabs pinned across all sessions.
+    let pinnedHub: PCodePinnedBrowserHub
     @Published private(set) var activeTabID: UUID
 
+    /// All visible tabs in display order: pinned tabs first, then this session's tabs.
+    /// Never empty: closing the last tab replaces it with a blank session tab.
+    var tabs: [PCodeBrowserTab] {
+        pinnedHub.tabs + sessionTabs
+    }
+
+    var pinnedTabs: [PCodeBrowserTab] {
+        pinnedHub.tabs
+    }
+
     @Published var isAgentDriving: Bool = false
-    @Published var isWaitingForHuman: Bool = false
-    @Published var isPausedByUser: Bool = false
-    @Published var humanHandoffReason: String?
+
+    /// Active-tab conveniences for per-tab pause / human-handoff state.
+    var isWaitingForHuman: Bool { activeTab.isWaitingForHuman }
+    var isPausedByUser: Bool { activeTab.isPausedByUser }
+    var humanHandoffReason: String? { activeTab.humanHandoffReason }
+
+    var hasAnyTabWaitingForHuman: Bool { tabs.contains(where: \.isWaitingForHuman) }
+    var hasAnyTabPaused: Bool { tabs.contains(where: \.isPausedOrWaiting) }
+    var hasAnyTabAgentDriving: Bool { isAgentDriving || tabs.contains(where: \.isAgentDriving) }
 
     // Password-manager fill state. Only item titles and usernames are published; secrets stay in
     // local variables on their way into the page.
@@ -71,12 +92,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// doesn't pause again, but one in another profile (another account) does.
     private var authWallHandledPages: Set<String> = []
 
-    private var humanContinuation: CheckedContinuation<String, Never>?
-    private var pauseWaiters: [CheckedContinuation<Bool, Never>] = []
     private var activeAgentActions = 0
     /// Re-publishes the active tab's changes, so views reading active-page state through the
     /// store (the inspector's error badge) update. Background tabs don't redraw the pane.
     private var activeTabSubscription: AnyCancellable?
+    private var pinnedHubSubscription: AnyCancellable?
     private var profileDeletionSubscription: AnyCancellable?
     /// The profile being deleted while its tabs close, so a replacement blank tab avoids it.
     private var deletingProfileID: UUID?
@@ -135,18 +155,22 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     ///   - projectPath: The pane's project, for its default browser profile.
     ///   - settings: Browser settings; `.shared` unless a test passes its own.
     ///   - history: Visit history; `.shared` unless a test passes its own.
+    ///   - pinnedHub: Workspace-level pinned tab registry; defaults to a private hub.
     ///   - trustPrompt: Asks the user about an untrusted site; defaults to a sheet.
     init(
         projectPath: String? = nil,
         settings: PCodeBrowserSettingsStore? = nil,
         history: PCodeBrowserHistory? = nil,
+        pinnedHub: PCodePinnedBrowserHub? = nil,
         trustPrompt: TrustPrompt? = nil
     ) {
         let settings = settings ?? .shared
         let history = history ?? .shared
+        let hub = pinnedHub ?? PCodePinnedBrowserHub(settings: settings)
         self.projectPath = projectPath
         self.settings = settings
         self.history = history
+        self.pinnedHub = hub
         self.trustPrompt = trustPrompt ?? { host, window in
             await PCodeInspectorBrowserStore.presentTrustPrompt(host: host, window: window)
         }
@@ -155,9 +179,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             dataStore: settings.dataStore(for: profile.id), profileID: profile.id, history: history, settings: settings)
         activeTabID = first.id
         super.init()
+        hub.register(self)
         adopt(first)
-        tabs = [first]
+        sessionTabs = [first]
         observeActiveTab()
+        pinnedHubSubscription = hub.objectWillChange.sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.objectWillChange.send()
+            }
+        }
         // Posted synchronously on the main thread before the profile's data store is removed;
         // WebKit won't remove a store a live web view still uses, so close its tabs now.
         profileDeletionSubscription = NotificationCenter.default
@@ -191,38 +221,29 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pageTitle: String { activeTab.pageTitle }
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
 
-    /// Tear down every tab and resolve pending continuations when the owning pane closes.
+    /// Tear down every session-scoped tab, cancel any handoff/waiter owned by this store on
+    /// pinned tabs, and withdraw pending trust prompts when the owning pane closes.
+    /// Pinned tabs live in `pinnedHub` and outlive individual sessions.
     func teardown() {
-        if let cont = humanContinuation {
-            humanContinuation = nil
-            cont.resume(returning: "cancelled")
-        }
-        let waiters = pauseWaiters
-        pauseWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
-        }
-        for tab in tabs {
+        pinnedHub.cancelOwnedHandoffs(ownerID: storeID)
+        for tab in sessionTabs {
             closedTabIDs.insert(tab.id)
             tab.teardown()
         }
         agentScopes.removeAll()
         agentPageApproved.removeAll()
         withdrawTrustPrompts(for: nil)
-        // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
+        // Keep the "never empty" invariant with a blank session tab (its WebView is created lazily).
         let blank = makeTab(profileID: nil)
         adopt(blank)
-        tabs = [blank]
+        sessionTabs = [blank]
         activeTabID = blank.id
         observeActiveTab()
         activeAgentActions = 0
         invalidateFill()
         lastFilledItemByHost.removeAll()
         authWallHandledPages.removeAll()
-        isWaitingForHuman = false
-        isPausedByUser = false
         isAgentDriving = false
-        humanHandoffReason = nil
     }
 
     // MARK: - Tabs
@@ -253,18 +274,59 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return settings.profile(id: id) ?? PCodeBrowserProfile(id: id, name: "Deleted profile", allowAgent: false)
     }
 
-    /// Opens a new tab and makes it active. `profileID` picks its profile; without one (or for
-    /// a profile that doesn't exist) it uses the project's default profile.
+    /// Opens a new session tab and optionally makes it active. `profileID` picks its profile;
+    /// without one (or for a profile that doesn't exist) it uses the project's default profile.
     @discardableResult
-    func newTab(url: URL? = nil, profileID: UUID? = nil) -> PCodeBrowserTab {
+    func newTab(url: URL? = nil, profileID: UUID? = nil, activate: Bool = true) -> PCodeBrowserTab {
         let tab = makeTab(profileID: profileID)
         adopt(tab)
-        tabs.append(tab)
-        selectTab(tab.id)
+        sessionTabs.append(tab)
+        if activate {
+            selectTab(tab.id)
+        }
         if let url {
             _ = tab.webView.load(URLRequest(url: url))
         }
         return tab
+    }
+
+    /// Pins a session tab so it remains visible at the front of the tab strip across all sessions.
+    func pinTab(_ id: UUID) {
+        guard let index = sessionTabs.firstIndex(where: { $0.id == id }) else { return }
+        let tab = sessionTabs.remove(at: index)
+        pinnedHub.pin(tab)
+        if activeTabID == id {
+            observeActiveTab()
+        }
+        objectWillChange.send()
+    }
+
+    /// Unpins a pinned tab, moving it into this session's tab list without reloading it.
+    /// Refused while another session's agent is actively mid-action on the tab so its
+    /// trusted-sites gate cannot be stripped.
+    func unpinTab(_ id: UUID) {
+        guard let existing = pinnedHub.tab(withID: id) else { return }
+        let otherDriving = existing.isAgentDriving
+            || pinnedHub.liveStores.contains { $0 !== self && $0.hasActiveAgentScope(for: id) }
+        guard !otherDriving else { return }
+        guard let tab = pinnedHub.unpin(id) else { return }
+        adopt(tab)
+        sessionTabs.insert(tab, at: 0)
+        if activeTabID == id {
+            observeActiveTab()
+        }
+        for store in pinnedHub.liveStores where store !== self {
+            store.notePinnedTabClosed(id)
+        }
+        objectWillChange.send()
+    }
+
+    func togglePinTab(_ id: UUID) {
+        if pinnedHub.contains(id) {
+            unpinTab(id)
+        } else {
+            pinTab(id)
+        }
     }
 
     func selectTab(_ id: UUID) {
@@ -275,22 +337,32 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         invalidateFill()
     }
 
-    /// Closes a tab. The last tab is never closed; it is replaced with a blank one instead.
+    /// Closes a tab. The last tab is never closed; it is replaced with a blank session tab instead.
     func closeTab(_ id: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
-        let closing = tabs[index]
+        let currentTabs = tabs
+        guard let combinedIndex = currentTabs.firstIndex(where: { $0.id == id }) else { return }
+        let closing = currentTabs[combinedIndex]
         let wasActive = activeTabID == id
-        if tabs.count == 1 {
+
+        if pinnedHub.contains(id) {
+            _ = pinnedHub.remove(id)
+            for store in pinnedHub.liveStores where store !== self {
+                store.notePinnedTabClosed(id)
+            }
+        } else if let localIndex = sessionTabs.firstIndex(where: { $0.id == id }) {
+            sessionTabs.remove(at: localIndex)
+        }
+
+        if tabs.isEmpty {
             let blank = makeTab(profileID: closing.profileID)
             adopt(blank)
-            tabs = [blank]
+            sessionTabs = [blank]
             activeTabID = blank.id
-        } else {
-            tabs.remove(at: index)
-            if activeTabID == id {
-                activeTabID = tabs[min(index, tabs.count - 1)].id
-            }
+        } else if activeTabID == id {
+            let remaining = tabs
+            activeTabID = remaining[min(combinedIndex, remaining.count - 1)].id
         }
+
         observeActiveTab()
         if wasActive || pendingFill?.tabID == id {
             invalidateFill()
@@ -302,13 +374,59 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         closing.teardown()
     }
 
-    /// Closes every tab in a profile that is about to be deleted. A last tab is replaced by a
-    /// blank one in another profile.
+    /// Called by `pinnedHub` when a pinned tab closes from another store or profile deletion.
+    func notePinnedTabClosed(_ id: UUID) {
+        agentScopes[id] = nil
+        agentPageApproved[id] = nil
+        closedTabIDs.insert(id)
+        withdrawTrustPrompts(for: id)
+        if pendingFill?.tabID == id {
+            invalidateFill()
+        }
+        reconcileActiveTabAfterPinnedChange()
+    }
+
+    func reconcileActiveTabAfterPinnedChange() {
+        if tabs.isEmpty {
+            let blank = makeTab(profileID: nil)
+            adopt(blank)
+            sessionTabs = [blank]
+            activeTabID = blank.id
+            observeActiveTab()
+            return
+        }
+        if tab(withID: activeTabID) == nil {
+            activeTabID = tabs[0].id
+            observeActiveTab()
+            invalidateFill()
+        }
+    }
+
+    /// Closes every session tab in a profile that is about to be deleted. A last tab is replaced by a
+    /// blank one in another profile. (Pinned tabs in that profile are closed by `pinnedHub`.)
     private func closeTabs(inProfile id: UUID) {
         deletingProfileID = id
         defer { deletingProfileID = nil }
-        for tab in tabs where tab.profileID == id {
+        for tab in sessionTabs where tab.profileID == id {
             closeTab(tab.id)
+        }
+    }
+
+    func hasActiveAgentScope(for tabID: UUID) -> Bool {
+        (agentScopes[tabID]?.depth ?? 0) > 0
+    }
+
+    func handleDocumentCommitted(tabID: UUID, url: URL?) {
+        // Allow Once covers the page until it moves to another host. `about:` documents
+        // (blank, or inheriting the page's origin) don't move it anywhere.
+        if let approved = agentPageApproved[tabID], let url, url.scheme?.lowercased() != "about",
+           Self.trustKey(for: url) != approved {
+            agentPageApproved[tabID] = nil
+        }
+        // A new document: bump fillGeneration and clear all fill state so an in-flight
+        // beginFill() cannot auto-fill the newly committed origin.
+        if (pendingFill?.tabID ?? activeTabID) == tabID {
+            invalidateFill()
         }
     }
 
@@ -327,22 +445,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             self?.agentNavigationCheck(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID)
         }
         tab.isInAgentScope = { [weak self] in
-            (self?.agentScopes[tabID]?.depth ?? 0) > 0
+            self?.hasActiveAgentScope(for: tabID) ?? false
         }
         tab.onDocumentCommitted = { [weak self] url in
-            guard let self else { return }
-            // Allow Once covers the page until it moves to another host. `about:` documents
-            // (blank, or inheriting the page's origin) don't move it anywhere.
-            if let approved = self.agentPageApproved[tabID], let url, url.scheme?.lowercased() != "about",
-               Self.trustKey(for: url) != approved {
-                self.agentPageApproved[tabID] = nil
-            }
-            // A new document: any picker or fill status for that tab belongs to the old page.
-            if (self.pendingFill?.tabID ?? self.activeTabID) == tabID {
-                self.credentialChoices = []
-                self.fillStatus = nil
-                self.pendingFill = nil
-            }
+            self?.handleDocumentCommitted(tabID: tabID, url: url)
         }
     }
 
@@ -356,6 +462,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "profile_id": profile.id.uuidString,
                 "agent_allowed": false,
                 "active": tab.id == activeTabID,
+                "pinned": tab.isPinned,
             ]
         }
         return [
@@ -366,6 +473,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             "profile_id": profile.id.uuidString,
             "agent_allowed": profile.allowAgent,
             "active": tab.id == activeTabID,
+            "pinned": tab.isPinned,
         ]
     }
 
@@ -383,43 +491,39 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     // MARK: - User Chrome Controls
 
-    func takeControl() {
-        isPausedByUser = true
-        if humanHandoffReason == nil {
-            humanHandoffReason = "Paused by you. Interact with the page, then click Resume Agent."
-        }
+    func takeControl(tabID: UUID? = nil, reason: String? = nil) {
+        let target = tabID.flatMap(tab(withID:)) ?? activeTab
+        target.takeControl(reason: reason)
+        objectWillChange.send()
     }
 
-    func resumeAgent() {
-        isWaitingForHuman = false
-        isPausedByUser = false
-        humanHandoffReason = nil
-        invalidateFill()
-        if let cont = humanContinuation {
-            humanContinuation = nil
-            cont.resume(returning: "resumed")
+    func resumeAgent(tabID: UUID? = nil) {
+        let target = tabID.flatMap(tab(withID:)) ?? activeTab
+        target.resumeAgent()
+        if target.id == activeTabID || pendingFill?.tabID == target.id {
+            invalidateFill()
         }
-        let waiters = pauseWaiters
-        pauseWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: true)
-        }
+        objectWillChange.send()
     }
 
-    func cancelHumanHandoff() {
-        isWaitingForHuman = false
-        isPausedByUser = false
-        humanHandoffReason = nil
-        invalidateFill()
-        if let cont = humanContinuation {
-            humanContinuation = nil
-            cont.resume(returning: "cancelled")
+    func cancelHumanHandoff(tabID: UUID? = nil) {
+        let target = tabID.flatMap(tab(withID:)) ?? activeTab
+        target.cancelHumanHandoff()
+        if target.id == activeTabID || pendingFill?.tabID == target.id {
+            invalidateFill()
         }
-        let waiters = pauseWaiters
-        pauseWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
+        objectWillChange.send()
+    }
+
+    /// Cancels only agent-initiated handoffs and pause waiters owned by this store (e.g., on
+    /// `/browser off`), never clearing explicit user pauses (`isPausedByUser`) or another
+    /// session's handoffs on shared pinned tabs.
+    func cancelAllHumanHandoffs() {
+        for tab in sessionTabs {
+            tab.cancelOwnedHandoffs(ownerID: storeID)
         }
+        pinnedHub.cancelOwnedHandoffs(ownerID: storeID)
+        objectWillChange.send()
     }
 
     // MARK: - Agent RPC Bridge
@@ -441,18 +545,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
 
         if action == "cancel_handoff" {
-            cancelHumanHandoff()
+            if let tab = resolveTab(params, required: true) {
+                tab.cancelOwnedHandoffs(ownerID: storeID)
+                objectWillChange.send()
+            } else {
+                cancelAllHumanHandoffs()
+            }
             return ["ok": true]
-        }
-
-        // Hold incoming agent actions while the user has control or a handoff is active.
-        if action != "request_human" && (isPausedByUser || isWaitingForHuman) {
-            let resumed = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-                pauseWaiters.append(cont)
-            }
-            if !resumed {
-                return ["ok": false, "error": "Cancelled by user while browser was paused."]
-            }
         }
 
         switch action {
@@ -474,7 +573,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 }
                 url = parsed
             }
-            let tab = newTab()
+            // Do not steal focus from a tab the user is actively filling or has paused.
+            let shouldActivate = !activeTab.isPausedOrWaiting && pendingFill == nil
+            let tab = newTab(activate: shouldActivate)
             guard let url else {
                 return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
             }
@@ -492,8 +593,24 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return ["ok": false, "error": blocked]
             }
             if action == "switch_tab" {
+                if activeTab.isPausedOrWaiting || pendingFill != nil {
+                    return [
+                        "ok": false,
+                        "error": "Cannot switch tabs while the active tab is paused for the user.",
+                    ]
+                }
                 selectTab(tab.id)
                 return ["ok": true, "tab": describe(tab), "tab_id": tab.id.uuidString]
+            }
+            // Never let an agent close a tab while the user has paused it or is in a handoff.
+            if tab.isPausedOrWaiting {
+                let resumed = await tab.waitForResume(ownerID: storeID)
+                if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
+                    return ["ok": false, "error": "Cancelled by user while browser was paused."]
+                }
+                if let blocked = agentBlockedError(for: tab) {
+                    return ["ok": false, "error": blocked]
+                }
             }
             closeTab(tab.id)
             return ["ok": true, "closed": tab.id.uuidString, "active_tab": describe(activeTab)]
@@ -513,6 +630,20 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "ok": false,
                 "error": named ? blocked : blocked + " It is the active tab: open a new tab with `new_tab`, or ask the user to switch to a tab the agent may use.",
             ]
+        }
+
+        // Hold incoming agent actions on THIS tab while the user has control or a handoff is active.
+        // Also hold `request_human` when `isPausedByUser` is already set so an agent cannot spoof
+        // the banner during user credential entry.
+        let blockedByPause = (action == "request_human") ? tab.isPausedByUser : tab.isPausedOrWaiting
+        if blockedByPause {
+            let resumed = await tab.waitForResume(ownerID: storeID)
+            if !resumed || tab.isClosed || self.tab(withID: tab.id) == nil {
+                return ["ok": false, "error": "Cancelled by user while browser was paused."]
+            }
+            if let blocked = agentBlockedError(for: tab) {
+                return ["ok": false, "error": blocked]
+            }
         }
 
         // Every result names its tab, so the agent keeps acting there (see `pane_browser_capability`).
@@ -563,53 +694,58 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func runAgentAction(_ action: String, on tab: PCodeBrowserTab, params: [String: Any]) async -> [String: Any] {
-        activeAgentActions += 1
-        isAgentDriving = true
-        defer {
-            activeAgentActions = max(0, activeAgentActions - 1)
-            isAgentDriving = activeAgentActions > 0
-        }
-        // While the scope is open, main-frame navigations on this tab (the agent's navigate,
-        // or a link, form or redirect its click set off) go through the trusted-sites gate.
-        beginAgentScope(tab.id)
-        if action != "navigate", let blocked = await checkCurrentPageTrust(tab) {
-            endAgentScope(tab.id)
-            return ["ok": false, "error": Self.blockedNavigationMessage(blocked), "blocked_host": blocked]
-        }
-        var result: [String: Any]
-        if action == "navigate" {
-            result = await agentNavigate(tab, params: params)
-        } else {
-            result = await tab.performAgentAction(action, params: params)
-        }
-        let checksAuthWall = Self.triggersAuthWallCheck(action: action, params: params, result: result)
-        if checksAuthWall || action == "navigate" {
-            // Keep the gate armed until the navigation the action caused (a click's link, or a
-            // redirect a loaded page fires at once) and any prompt it raised settle, so a
-            // block lands in this action's result.
-            await tab.waitForPageToSettle()
-        }
-        let scope = endAgentScope(tab.id)
-        if let host = scope.blocked {
-            result["ok"] = false
-            result["error"] = Self.blockedNavigationMessage(host)
-            result["blocked_host"] = host
-            tab.syncNavigationState()
-            result["url"] = tab.currentURLString
-            return result
-        }
-        // The action ended on a site the user allowed once in it (the agent's navigate, or a
-        // click or redirect it set off): the agent may go on using that page.
-        if !scope.allowedOnce.isEmpty, let url = await tab.currentTrustURL(), self.tab(withID: tab.id) != nil {
-            let key = Self.trustKey(for: url)
-            if scope.allowedOnce.contains(key) {
-                agentPageApproved[tab.id] = key
+        await tab.withAgentActionLock {
+            guard !tab.isClosed, self.tab(withID: tab.id) != nil else {
+                return ["ok": false, "error": "The browser tab was closed."]
             }
+            activeAgentActions += 1
+            isAgentDriving = true
+            defer {
+                activeAgentActions = max(0, activeAgentActions - 1)
+                isAgentDriving = activeAgentActions > 0
+            }
+            // While the scope is open, main-frame navigations on this tab (the agent's navigate,
+            // or a link, form or redirect its click set off) go through the trusted-sites gate.
+            beginAgentScope(tab.id)
+            if action != "navigate", let blocked = await checkCurrentPageTrust(tab) {
+                endAgentScope(tab.id)
+                return ["ok": false, "error": Self.blockedNavigationMessage(blocked), "blocked_host": blocked]
+            }
+            var result: [String: Any]
+            if action == "navigate" {
+                result = await agentNavigate(tab, params: params)
+            } else {
+                result = await tab.performAgentAction(action, params: params)
+            }
+            let checksAuthWall = Self.triggersAuthWallCheck(action: action, params: params, result: result)
+            if checksAuthWall || action == "navigate" {
+                // Keep the gate armed until the navigation the action caused (a click's link, or a
+                // redirect a loaded page fires at once) and any prompt it raised settle, so a
+                // block lands in this action's result.
+                await tab.waitForPageToSettle()
+            }
+            let scope = endAgentScope(tab.id)
+            if let host = scope.blocked {
+                result["ok"] = false
+                result["error"] = Self.blockedNavigationMessage(host)
+                result["blocked_host"] = host
+                tab.syncNavigationState()
+                result["url"] = tab.currentURLString
+                return result
+            }
+            // The action ended on a site the user allowed once in it (the agent's navigate, or a
+            // click or redirect it set off): the agent may go on using that page.
+            if !scope.allowedOnce.isEmpty, let url = await tab.currentTrustURL(), self.tab(withID: tab.id) != nil {
+                let key = Self.trustKey(for: url)
+                if scope.allowedOnce.contains(key) {
+                    agentPageApproved[tab.id] = key
+                }
+            }
+            guard checksAuthWall, (result["ok"] as? Bool) == true else {
+                return result
+            }
+            return await pauseForAuthWallIfNeeded(after: action, on: tab, result: result)
         }
-        guard checksAuthWall, (result["ok"] as? Bool) == true else {
-            return result
-        }
-        return await pauseForAuthWallIfNeeded(after: action, on: tab, result: result)
     }
 
     /// Applies the trusted-sites rules to the page the tab shows now, before the agent reads or
@@ -833,20 +969,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     private func requestHumanHandoff(reason: String, tab: PCodeBrowserTab) async -> [String: Any] {
-        guard self.tab(withID: tab.id) != nil else {
+        guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
             return ["ok": false, "status": "cancelled", "error": "The browser tab was closed."]
         }
-        _ = tab.webView
-        if let existing = humanContinuation {
-            humanContinuation = nil
-            existing.resume(returning: "superseded")
-        }
-        isWaitingForHuman = true
-        humanHandoffReason = reason
-
-        let status = await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
-            self.humanContinuation = cont
-        }
+        objectWillChange.send()
+        let status = await tab.requestHumanHandoff(reason: reason, ownerID: storeID)
+        objectWillChange.send()
         tab.syncNavigationState()
         return [
             "ok": status == "resumed",
@@ -896,12 +1024,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
         let host = url.host ?? "this page"
         let status: String
-        if isPausedByUser || isWaitingForHuman {
-            // The user already has the page (Take Control, Fill, or another handoff): wait for
+        if tab.isPausedOrWaiting {
+            // The user already has this tab (Take Control, Fill, or another handoff): wait for
             // that pause to end instead of replacing its banner.
-            let resumed = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-                pauseWaiters.append(cont)
-            }
+            let resumed = await tab.waitForResume(ownerID: storeID)
             status = resumed ? "resumed" : "cancelled"
         } else {
             // The user has to see the page they are asked to sign in on. No Fill can be running
@@ -942,17 +1068,24 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     func beginFill() {
         guard canFill else { return }
-        if !isPausedByUser && !isWaitingForHuman {
-            takeControl()
-            humanHandoffReason = "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
+        let tab = activeTab
+        let expectedCommittedURL = tab.committedURL
+        if !tab.isPausedOrWaiting {
+            takeControl(
+                tabID: tab.id,
+                reason: "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
+            )
         }
         credentialChoices = []
         isFetchingCredentials = true
         fillStatus = "Looking up logins…"
-        let tab = activeTab
         let generation = fillGeneration
         Task { @MainActor [weak self] in
-            await self?.lookUpCredentials(in: tab, generation: generation)
+            await self?.lookUpCredentials(
+                in: tab,
+                generation: generation,
+                expectedCommittedURL: expectedCommittedURL
+            )
             self?.isFetchingCredentials = false
         }
     }
@@ -1140,11 +1273,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return (target, frame.shape, nil)
     }
 
-    private func lookUpCredentials(in tab: PCodeBrowserTab, generation: Int) async {
+    private func lookUpCredentials(
+        in tab: PCodeBrowserTab,
+        generation: Int,
+        expectedCommittedURL: URL?
+    ) async {
+        guard tab.committedURL == expectedCommittedURL else {
+            fillStatus = "The page changed before filling. Click Fill again."
+            return
+        }
         let found = await findFillTarget(in: tab, isCurrent: { [weak self] in
-            self?.fillGeneration == generation
+            self?.fillGeneration == generation && tab.committedURL == expectedCommittedURL
         })
-        guard generation == fillGeneration else { return }
+        guard generation == fillGeneration, tab.committedURL == expectedCommittedURL else { return }
         guard let target = found.target, let form = found.shape else {
             fillStatus = found.error
             return
@@ -1843,10 +1984,14 @@ extension PCodeInspectorBrowserStore {
         },
         setSensitiveMask: function(mask) {
           if (mask) {
-            if (savedMasks.length > 0) return { ok: true };
             var targets = collectMaskTargets(document);
             for (var i = 0; i < targets.length; i++) {
               var el = targets[i];
+              var alreadyMasked = false;
+              for (var k = 0; k < savedMasks.length; k++) {
+                if (savedMasks[k].el === el) { alreadyMasked = true; break; }
+              }
+              if (alreadyMasked) continue;
               savedMasks.push({
                 el: el,
                 filter: [el.style.getPropertyValue('filter'), el.style.getPropertyPriority('filter')],
