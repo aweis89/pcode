@@ -621,6 +621,32 @@ struct PCodeHostStateTests {
         }
         #expect(reloaded.usageByProvider["claude"]?.displayEmail == "claude@example.com")
         #expect(reloaded.usageByProvider["openai-codex"]?.displayEmail == nil)
+
+        // Eviction on logout clears cached email both in memory and in persisted cache.
+        var failClaudeLoggedOut = false
+        let logoutStore = PCodeUsageStore(
+            ttl: 180,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache"
+        ) { provider, _, done in
+            if provider == "claude", failClaudeLoggedOut {
+                done(.failure("Not logged in"))
+            } else {
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 15)],
+                    groups: nil,
+                    email: provider == "claude" ? "claude@example.com" : nil)))
+            }
+        }
+        #expect(logoutStore.usageByProvider["claude"]?.displayEmail == "claude@example.com")
+        failClaudeLoggedOut = true
+        logoutStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
+        #expect(logoutStore.usageByProvider["claude"] == nil)
+        let afterLogout = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(afterLogout.usageByProvider["claude"] == nil)
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {

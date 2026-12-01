@@ -529,6 +529,9 @@ final class PCodeUsageStore: ObservableObject {
                             bucket.lastUpdatedByProvider[provider] = now
                             bucket.errorByProvider.removeValue(forKey: provider)
                             self.bucketsByProfile[requestProfileID] = bucket
+                            if requestProfileID == PCodeProfile.defaultID {
+                                self.saveCache()
+                            }
                         }
                     } else if isCurrent {
                         self.evictProvider(provider, ifUsedAtOrBefore: now)
@@ -539,6 +542,9 @@ final class PCodeUsageStore: ObservableObject {
                         bucket.lastUpdatedByProvider.removeValue(forKey: provider)
                         bucket.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
                         self.bucketsByProfile[requestProfileID] = bucket
+                        if requestProfileID == PCodeProfile.defaultID {
+                            self.saveCache()
+                        }
                     }
                 case .failure(let message):
                     if isCurrent {
@@ -552,7 +558,8 @@ final class PCodeUsageStore: ObservableObject {
                         }
                     } else {
                         var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
-                        if Self.isLoggedOutError(message) {
+                        let loggedOut = Self.isLoggedOutError(message)
+                        if loggedOut {
                             bucket.usageByProvider.removeValue(forKey: provider)
                             bucket.lastUpdatedByProvider.removeValue(forKey: provider)
                         }
@@ -562,6 +569,9 @@ final class PCodeUsageStore: ObservableObject {
                             bucket.errorByProvider[provider] = "Unavailable"
                         }
                         self.bucketsByProfile[requestProfileID] = bucket
+                        if loggedOut && requestProfileID == PCodeProfile.defaultID {
+                            self.saveCache()
+                        }
                     }
                 }
             }

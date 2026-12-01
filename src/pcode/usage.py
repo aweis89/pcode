@@ -12,6 +12,7 @@ All three come from the logins pcode already runs on, so no admin key is involve
 """
 
 import asyncio
+import contextlib
 import json
 import math
 import os
@@ -21,7 +22,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -34,7 +34,7 @@ CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 TIMEOUT = httpx2.Timeout(15, connect=5)
 CLAUDE_USAGE_ARGS = ("-p", "/usage", "--output-format", "json", "--no-session-persistence")
 CLAUDE_USAGE_TIMEOUT = 30
-CLAUDE_AUTH_STATUS_TIMEOUT = 10
+CLAUDE_AUTH_STATUS_TIMEOUT = 2.0
 ANTIGRAVITY_USAGE_ARGS = ("-p", "/usage", "--output-format", "json")
 ANTIGRAVITY_USAGE_TIMEOUT = 15
 ANTIGRAVITY_WINDOW_LABELS = {"5h": "5h", "weekly": "Weekly"}
@@ -205,7 +205,10 @@ def _clean_email(value: object) -> str | None:
     if not isinstance(value, str):
         return None
     cleaned = value.strip()
-    if not cleaned or "@" not in cleaned or any(ch.isspace() for ch in cleaned):
+    if not cleaned or any(ch.isspace() for ch in cleaned):
+        return None
+    local, sep, domain = cleaned.partition("@")
+    if not sep or not local or not domain or "@" in domain:
         return None
     return cleaned
 
@@ -263,24 +266,47 @@ def _fetch_claude_report(
     return data["result"]
 
 
-def _fetch_claude_email(executable: str, env: dict[str, str]) -> str | None:
-    """Best-effort logged-in email from `claude auth status --json` for the active profile."""
+def _start_claude_auth_status(executable: str, env: dict[str, str]) -> subprocess.Popen[str] | None:
+    """Launch `claude auth status --json` in parallel; returns None if spawn fails."""
     try:
-        result = subprocess.run(
+        return subprocess.Popen(
             [executable, "auth", "status", "--json"],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
-            timeout=CLAUDE_AUTH_STATUS_TIMEOUT,
             stdin=subprocess.DEVNULL,
             cwd=tempfile.gettempdir(),
             env=env,
         )
-        data = json.loads(result.stdout)
+    except OSError:
+        return None
+
+
+def _read_claude_email(process: subprocess.Popen[str]) -> str | None:
+    """Collect the logged-in email from a running `claude auth status --json` process."""
+    try:
+        stdout, _ = process.communicate(timeout=CLAUDE_AUTH_STATUS_TIMEOUT)
+        data = json.loads(stdout)
     except OSError, subprocess.SubprocessError, ValueError:
         return None
     if not isinstance(data, dict) or data.get("loggedIn") is not True:
         return None
     return _clean_email(data.get("email"))
+
+
+def _reap_process(process: subprocess.Popen[str] | None) -> None:
+    if process is None:
+        return
+    try:
+        if process.poll() is None:
+            with contextlib.suppress(OSError):
+                process.kill()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            process.wait(timeout=1.0)
+    finally:
+        if process.stdout is not None:
+            with contextlib.suppress(OSError):
+                process.stdout.close()
 
 
 def claude_usage() -> list[str]:
@@ -339,20 +365,16 @@ def claude_summary(report: str, now: float | None = None, *, email: str | None =
 
 def claude_usage_summary() -> dict:
     executable, env = _claude_executable()
-    email_box: list[str | None] = [None]
-
-    def fetch_email() -> None:
-        email_box[0] = _fetch_claude_email(executable, env)
-
-    thread = threading.Thread(target=fetch_email, daemon=True)
-    thread.start()
-    report = _fetch_claude_report(executable=executable, env=env)
-    summary = claude_summary(report)
-    if summary["windows"]:
-        thread.join(timeout=2.0)
-        if cleaned_email := _clean_email(email_box[0]):
-            summary["email"] = cleaned_email
-    return summary
+    auth_proc = _start_claude_auth_status(executable, env)
+    try:
+        report = _fetch_claude_report(executable=executable, env=env)
+        summary = claude_summary(report)
+        if summary["windows"] and auth_proc is not None:
+            if email := _read_claude_email(auth_proc):
+                summary["email"] = email
+        return summary
+    finally:
+        _reap_process(auth_proc)
 
 
 def claude_lines(report: str) -> list[str]:

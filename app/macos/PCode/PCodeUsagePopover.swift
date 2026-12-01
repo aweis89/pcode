@@ -224,6 +224,10 @@ struct PCodeUsagePopoverView: View {
         PCodeUsageStore.provider(forModel: activeModel)
     }
 
+    private var profileRefreshKey: String {
+        "\(profileStore.profile(forProject: directory).id.uuidString):\(directory)"
+    }
+
     /// Canonical order with hidden providers moved to the bottom (no other reordering).
     private var providers: [String] {
         usageStore.popoverProviders
@@ -263,11 +267,7 @@ struct PCodeUsagePopoverView: View {
             clock = Date()
             usageStore.refreshAll(directory: directory, force: false)
         }
-        .onChange(of: directory) { newDirectory in
-            clock = Date()
-            usageStore.refreshAll(directory: newDirectory, force: false)
-        }
-        .onChange(of: profileStore.profile(forProject: directory).id) { _ in
+        .onChange(of: profileRefreshKey) {
             clock = Date()
             usageStore.refreshAll(directory: directory, force: false)
         }
