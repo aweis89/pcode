@@ -85,6 +85,29 @@ struct PCodeInspectorFilesStoreTests {
         #expect(swiftBuf?.isMarkdown == false)
     }
 
+    @Test @MainActor func wrapLinesDefaultsOffAndPersists() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let key = PCodeInspectorFilesStore.wrapLinesKey
+        let savedDefault = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let savedDefault {
+                UserDefaults.standard.set(savedDefault, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+
+        let store = PCodeInspectorFilesStore(sessionDirectory: tempDir.path)
+        #expect(store.wrapLines == false)
+        store.wrapLines = true
+        #expect(UserDefaults.standard.bool(forKey: key) == true)
+        #expect(PCodeInspectorFilesStore(sessionDirectory: tempDir.path).wrapLines == true)
+    }
+
     @Test func inspectorFileLinkTargetPreservesLineRanges() {
         let rangeURL = URL(string: "file:///Users/dev/PCodeComposerView.swift#L540-L555")!
         let target = PCodeExternalEditor.inspectorFileTarget(for: rangeURL, fileExists: { _ in true })
