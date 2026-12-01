@@ -964,12 +964,15 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
         }
     }
 
+    /// `naturalWidth` is `Self.naturalWidth(code:typography:)`, which the transcript
+    /// caches per revision, so the lines aren't measured again here.
     func configure(
         code: String,
         fullCopyCode: String,
         language: String?,
         showHeader: Bool,
         width: CGFloat,
+        naturalWidth: CGFloat,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme,
         highlighter: any PCodeSyntaxHighlighter,
@@ -1035,8 +1038,7 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
         let horizontalPad = Self.textInsetX
         let verticalPad: CGFloat = 10
         let contentWidth = max(1, width - horizontalPad * 2)
-        let maxLineWidth = Self.widestLineWidth(in: code, font: codeFont)
-        let layoutWidth = max(contentWidth, ceil(maxLineWidth) + Self.lineSlack)
+        let layoutWidth = max(contentWidth, naturalWidth - horizontalPad * 2)
         let textHeight = textView.configure(attributedText: initialAttr, width: layoutWidth)
         textView.selectedRange = selectedRange
         textView.frame = CGRect(x: 0, y: 0, width: layoutWidth, height: textHeight)
@@ -1281,9 +1283,12 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         applyLayerColors()
     }
 
+    /// `naturalColumnWidths` is `Self.naturalColumnWidths(table:typography:theme:)`, which
+    /// the transcript caches per revision; it is recomputed here only if it doesn't fit.
     func configure(
         table: PCodeMarkdownTable,
         width: CGFloat,
+        naturalColumnWidths: [CGFloat],
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme,
         documentView: PCodeTranscriptDocumentView?,
@@ -1298,7 +1303,9 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
 
         let hasHeader = !table.headers.isEmpty
         let allRows = Self.cellRows(table, colCount: colCount, typography: typography, theme: theme)
-        var colWidths = Self.naturalColumnWidths(allRows, colCount: colCount)
+        var colWidths = naturalColumnWidths.count == colCount
+            ? naturalColumnWidths
+            : Self.naturalColumnWidths(allRows, colCount: colCount)
         let naturalTotal = colWidths.reduce(0, +)
         if naturalTotal < width && naturalTotal > 0 {
             let scale = width / naturalTotal
@@ -1338,17 +1345,18 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
         return totalH
     }
 
-    /// Width the table takes before stretching to fill its row: each column fits its
-    /// widest cell, between 68pt and 320pt (longer cells wrap).
-    static func naturalWidth(
+    /// Column widths before the table stretches to fill its row: each column fits its
+    /// widest cell, between 68pt and 320pt (longer cells wrap). Their sum is the table's
+    /// natural width.
+    static func naturalColumnWidths(
         table: PCodeMarkdownTable,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme
-    ) -> CGFloat {
+    ) -> [CGFloat] {
         let colCount = max(table.headers.count, table.rows.map(\.count).max() ?? 0)
-        guard colCount > 0 else { return 0 }
+        guard colCount > 0 else { return [] }
         let rows = cellRows(table, colCount: colCount, typography: typography, theme: theme)
-        return naturalColumnWidths(rows, colCount: colCount).reduce(0, +)
+        return naturalColumnWidths(rows, colCount: colCount)
     }
 
     /// The header row (if any) and body rows, each padded to `colCount` cells.
@@ -2891,6 +2899,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         isExpanded: Bool,
         attributedPatch: NSAttributedString,
         width: CGFloat,
+        naturalWidth: CGFloat,
         typography: PCodeTypographySnapshot,
         theme: PCodeTranscriptTheme,
         documentView: PCodeTranscriptDocumentView?,
@@ -3057,9 +3066,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         }
 
         let contentWidth = max(1, width - padX * 2)
-        let codeFont = typography.codeNSFont(scale: typography.codeBlockScale)
-        let widest = PCodeCodeBlockView.widestLineWidth(in: attributedPatch.string, font: codeFont)
-        let layoutWidth = max(contentWidth, ceil(widest) + PCodeCodeBlockView.lineSlack)
+        // `naturalWidth` is `PCodeCodeBlockView.naturalWidth` of the patch, cached per revision.
+        let layoutWidth = max(contentWidth, naturalWidth - padX * 2)
         let textHeight = attributedPatch.length > 0
             ? textView.configure(attributedText: attributedPatch, width: layoutWidth)
             : 0
