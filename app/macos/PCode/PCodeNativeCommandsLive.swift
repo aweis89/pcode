@@ -43,6 +43,11 @@ extension PCodeNativeCommands.Context {
             perform: { action in
                 PCodeNativeCommands.perform(
                     action, session: session, pane: pane, workspace: workspace, present: present, toast: toast)
+            },
+            showThinking: { [weak pane] in
+                MainActor.assumeIsolated {
+                    pane?.transcriptScrollView?.transcriptDocumentView.showThinking
+                }
             })
     }
 }
@@ -131,6 +136,13 @@ extension PCodeNativeCommands {
             }
             MainActor.assumeIsolated {
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+            }
+        case .setThinking(let shown):
+            if let hostID = session.hostID, !hostID.isEmpty {
+                PCodeThinkingVisibility.remember(shown, forHostID: hostID)
+            }
+            MainActor.assumeIsolated {
+                pane?.transcriptScrollView?.transcriptDocumentView.showThinking = shown
             }
         }
     }
