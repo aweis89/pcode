@@ -1069,6 +1069,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
         activeSinceByRawID.removeAll(keepingCapacity: false)
         heldOpenTokens.removeAll(keepingCapacity: false)
+        let loadNow = CACurrentMediaTime()
+        for item in newItems where PCodeToolGrouper.isActive(item) {
+            activeSinceByRawID[item.id] = loadNow
+        }
         clearActiveFoldGhostLayers()
         rawItems = newItems
         resetBottomSlack()
@@ -1355,12 +1359,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // A nested call settles in place inside its parent's window: no hold, ghost or pulse.
         let isNested = item.depth > 0
         var settlesLive = reveal && isGroupableItem && !isNested && wasActiveBefore && !isActiveAfter
+        let settlesInExpandedGroup = settlesLive && groupTools && isRawItemInExpandedGroup(rawIndex: existingRawIdx)
         if !isActiveAfter {
             let shownSince = activeSinceByRawID.removeValue(forKey: item.id)
-            // Settled too soon after appearing: keep its card until it has been readable,
-            // then fold it with the same animation a slower call gets.
-            if settlesLive, groupTools, let since = shownSince {
-                let remaining = minimumLiveCardSeconds - (now - since)
+            // Keep settled cards readable below a collapsed group pill before folding:
+            // fast calls stay for at least `minimumLiveCardSeconds` total, and longer calls
+            // still get a short post-finish settle beat instead of snapping away immediately.
+            // When the group is already expanded, the row stays in place at the same depth so
+            // it settles immediately with no hold, ghost, or pulse.
+            if settlesLive, groupTools, !settlesInExpandedGroup {
+                let postSettleFloor = min(minimumLiveCardSeconds, 1.5)
+                let remaining = shownSince.map { max(minimumLiveCardSeconds - (now - $0), postSettleFloor) } ?? postSettleFloor
                 if remaining > 0 {
                     scheduleHeldFold(rawItemID: item.id, after: remaining)
                     settlesLive = false
@@ -1368,8 +1377,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             }
         }
 
-        // Capture a visual snapshot right before a live active tool/diff folds into its group.
-        let foldSnapshot: FoldSnapshot? = (groupTools && settlesLive)
+        // Capture a visual snapshot right before a live active tool/diff folds into a collapsed group.
+        let foldSnapshot: FoldSnapshot? = (groupTools && settlesLive && !settlesInExpandedGroup)
             ? captureFoldSnapshot(for: item.id)
             : nil
 
@@ -1415,15 +1424,50 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
         // Grouped path: re-project and apply minimal diff.
         let revealIDs: Set<String> = (reveal && existingRawIdx == nil) ? [item.id] : []
-        let pulseRawID: String? = (settlesLive && PCodeToolGrouper.isGroupable(item))
+        let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
             ? item.id
             : nil
         syncProjectedItems(
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: settlesLive)
+            animateShift: settlesLive && !settlesInExpandedGroup)
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
+    }
+
+    /// True when `rawItems[rawIndex]` belongs to a groupable run whose owning group is currently
+    /// expanded, so settling keeps the row visible in place at `depth + 1` instead of folding.
+    private func isRawItemInExpandedGroup(rawIndex: Int?) -> Bool {
+        guard let idx = rawIndex, rawItems.indices.contains(idx), !expandedGroupIDs.isEmpty else {
+            return false
+        }
+        let item = rawItems[idx]
+        guard PCodeToolGrouper.isGroupable(item) else { return false }
+        let runDepth = item.depth
+        // Match `PCodeToolGrouper.canGroup(at:)`: a parent heading nested children never joins a group.
+        var next = idx + 1
+        while next < rawItems.count {
+            let candidate = rawItems[next]
+            if !showThinking && candidate.kind == .thinking {
+                next += 1
+                continue
+            }
+            if candidate.depth > runDepth { return false }
+            break
+        }
+        var firstID = item.id
+        var scan = idx - 1
+        while scan >= 0 {
+            let candidate = rawItems[scan]
+            if !showThinking && candidate.kind == .thinking {
+                scan -= 1
+                continue
+            }
+            guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
+            firstID = candidate.id
+            scan -= 1
+        }
+        return expandedGroupIDs.contains("tool-group-\(firstID)")
     }
 
     private func projectRawItems() -> PCodeToolGrouper.Projection {
@@ -1449,6 +1493,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 self.heldOpenTokens.removeValue(forKey: rawItemID)
                 return
             }
+            if self.isRawItemInExpandedGroup(rawIndex: rawIdx) {
+                self.heldOpenTokens.removeValue(forKey: rawItemID)
+                return
+            }
             if self.isInUse(rawItem: self.rawItems[rawIdx]) {
                 self.scheduleHeldFold(rawItemID: rawItemID, after: self.minimumLiveCardSeconds)
                 return
@@ -1470,10 +1518,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         var flushedIDs: [String] = []
         for rawItemID in Array(heldOpenTokens.keys) {
             if let rawIdx = rawItemIndexByID[rawItemID],
-               rawItems.indices.contains(rawIdx),
-               isInUse(rawItem: rawItems[rawIdx])
+               rawItems.indices.contains(rawIdx)
             {
-                continue
+                if isRawItemInExpandedGroup(rawIndex: rawIdx) {
+                    heldOpenTokens.removeValue(forKey: rawItemID)
+                    continue
+                }
+                if isInUse(rawItem: rawItems[rawIdx]) {
+                    continue
+                }
             }
             heldOpenTokens.removeValue(forKey: rawItemID)
             flushedIDs.append(rawItemID)
@@ -1589,7 +1642,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         var projection = projectRawItems()
 
         if let pulseRawID = pulseForRawItemID,
-           let targetGroupID = projection.groupIDByRawItemID[pulseRawID]
+           let targetGroupID = projection.groupIDByRawItemID[pulseRawID],
+           !expandedGroupIDs.contains(targetGroupID)
         {
             absorbPulseByGroupID[targetGroupID, default: 0] &+= 1
             projection = projectRawItems()
@@ -1781,7 +1835,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             let tailShift = previousTotalHeight - layoutEngine.totalHeight
             if let snap = foldSnapshot,
                let targetGroupID = snap.targetGroupID ?? snap.rawItemID.flatMap({ groupIDByRawItemID[$0] }),
-               let groupView = mountedViews[targetGroupID]
+               let groupView = mountedViews[targetGroupID],
+               snap.rawItemID.map({ itemIndexByID[$0] == nil }) ?? true
             {
                 // Anchor the clip strictly below the post-collapse group card (shifted by any
                 // in-flight/origin offset) so windowed groups that grow on collapse never show
@@ -3170,6 +3225,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         switch item.payload {
         case .tool(_, let isExpanded):
             return !isExpanded
+        case .diff(_, let isExpanded):
+            return !isExpanded
         case .toolGroup(let payload):
             return !payload.isExpanded
         default:
@@ -3424,6 +3481,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 theme: theme,
                 documentView: self,
                 selectedRange: localSel,
+                stackPosition: stackPosition,
                 onToggle: { [weak self] in
                     self?.toggleDiffExpansion(id: item.id)
                 },
@@ -3474,6 +3532,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             clearActiveFoldGhostLayers()
             unpinFromBottom()
             expandedGroupIDs.insert(id)
+            // Any held-open settled rows in this run immediately join the expanded group,
+            // so cancel their pending fold timers to avoid wasted snapshot work later.
+            for rawItemID in Array(heldOpenTokens.keys) where isRawItemInExpandedGroup(rawIndex: rawItemIndexByID[rawItemID]) {
+                heldOpenTokens.removeValue(forKey: rawItemID)
+            }
         } else {
             collapseSnapshot = captureCollapseSnapshot(forGroupID: id, entries: payload.entries)
             expandedGroupIDs.remove(id)
@@ -3564,6 +3627,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             spacingAfter: items[index].spacingAfter,
             revision: items[index].revision &+ 1,
             depth: items[index].depth)
+        syncStackedToolSpacing(around: index)
         invalidateSearchIndex()
         mountViews(in: visibleRect)
         // If collapsing a long diff card from its bottom button, unpin and keep its top visible.

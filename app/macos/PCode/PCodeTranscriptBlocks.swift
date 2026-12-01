@@ -2871,6 +2871,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private var onInspectFile: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsExpanded: Bool = false
+    private var lastHovered: Bool = false
+    private var lastStackPosition: PCodeToolStackPosition = .standalone
 
     var primaryTextView: PCodeTextKit2BlockView? { scrollView.isHidden ? nil : textView }
     var selectableTextLength: Int { scrollView.isHidden ? 0 : (textView.textContentStorage.attributedString?.length ?? 0) }
@@ -2958,8 +2960,16 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         textView.selectedRange = range
     }
 
+    func setHovered(_ hovered: Bool) {
+        guard lastHovered != hovered else { return }
+        lastHovered = hovered
+        applyLayerColors(animated: true)
+    }
+
     func resetForTranscriptReuse() {
-        setHovered(false)
+        lastHovered = false
+        lastIsExpanded = false
+        lastStackPosition = .standalone
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
@@ -3059,6 +3069,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         theme: PCodeTranscriptTheme,
         documentView: PCodeTranscriptDocumentView?,
         selectedRange: NSRange?,
+        stackPosition: PCodeToolStackPosition = .standalone,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
         onInspectFile: (() -> Void)? = nil
@@ -3069,6 +3080,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         self.onInspect = onInspect
         self.onInspectFile = onInspectFile
         lastTheme = theme
+        lastStackPosition = stackPosition
 
         let canExpand = !payload.patch.isEmpty
         let padX = PCodeCodeBlockView.textInsetX
@@ -3089,7 +3101,9 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             let symbolName = payload.failed ? "xmark.circle.fill" : "checkmark.circle.fill"
             iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: payload.failed ? "Failed" : "Succeeded")?
                 .withSymbolConfiguration(symCfg)
-            iconView.contentTintColor = payload.failed ? .systemRed : theme.secondaryForeground.withAlphaComponent(0.8)
+            iconView.contentTintColor = payload.failed
+                ? NSColor.systemRed.withAlphaComponent(0.82)
+                : theme.secondaryForeground.withAlphaComponent(0.8)
         }
 
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: Self.headerHeight)
@@ -3098,7 +3112,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
 
         toolLabel.stringValue = payload.displayToolName
         toolLabel.font = typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
-        toolLabel.textColor = payload.failed ? .systemRed : theme.secondaryForeground
+        toolLabel.textColor = payload.isPreview ? theme.accent : theme.secondaryForeground
         toolLabel.sizeToFit()
 
         pathLabel.stringValue = payload.isPreview ? "\(payload.path) (preview)" : payload.path
@@ -3260,17 +3274,37 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         return contentBottom + Self.bottomCollapseBarHeight
     }
 
-    private func applyLayerColors(isExpanded: Bool? = nil) {
+    private func applyLayerColors(isExpanded: Bool? = nil, animated: Bool = false) {
         if let isExpanded { lastIsExpanded = isExpanded }
         guard let theme = lastTheme else { return }
         let expanded = lastIsExpanded
+        let bgColor: NSColor
+        if expanded {
+            bgColor = theme.codeBackground
+        } else if lastHovered {
+            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
+        } else {
+            bgColor = theme.foreground.withAlphaComponent(0.052)
+        }
+        let effectiveStack: PCodeToolStackPosition = expanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (expanded ? theme.codeBackground : theme.toolBackground).cgColor
-            layer?.cornerRadius = expanded ? 8 : 5
+            CATransaction.begin()
+            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                CATransaction.setAnimationDuration(0.12)
+                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
+            } else {
+                CATransaction.setDisableActions(true)
+            }
+            layer?.backgroundColor = bgColor.cgColor
+            layer?.cornerRadius = expanded ? 8 : 6
+            layer?.maskedCorners = effectiveStack.maskedCorners
             layer?.borderWidth = expanded ? 1 : 0
-            layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
+            layer?.borderColor = expanded
+                ? theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
+                : nil
             dividerLayer.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.10).cgColor
             bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
+            CATransaction.commit()
         }
     }
 
