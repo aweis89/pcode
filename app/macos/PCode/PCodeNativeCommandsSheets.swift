@@ -19,7 +19,8 @@ enum PCodeNativeSheetPresenter {
             return
         }
         // Another route's sheet is up: replace it rather than queueing behind it.
-        if let open = window.attachedSheet, open.identifier == sheetIdentifier {
+        if let open = window.attachedSheet,
+           open.identifier == sheetIdentifier || open.identifier == PCodeForkSheetPresenter.sheetIdentifier {
             window.endSheet(open)
         }
         let sheet = NSWindow(

@@ -1,0 +1,289 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct PCodeSessionForkTests {
+    // MARK: - Sidebar Fork Tree Layout
+
+    private static func item(
+        _ id: String,
+        sessionID: String? = nil,
+        forkedFrom: String? = nil,
+        tier: Int = 1,
+        title: String? = nil
+    ) -> PCodeSidebarForkTree.Item<String> {
+        PCodeSidebarForkTree.Item(
+            id: id,
+            sessionID: sessionID ?? id,
+            forkedFrom: forkedFrom,
+            tier: tier,
+            title: title ?? "Title \(id)"
+        )
+    }
+
+    @Test func flatListWithNoForksPreservesOrder() {
+        let items = [Self.item("a"), Self.item("b"), Self.item("c")]
+        let out = PCodeSidebarForkTree.layout(items: items)
+        #expect(out.map(\.id) == ["a", "b", "c"])
+        #expect(out.allSatisfy { $0.depth == 0 && !$0.isFork && $0.directChildCount == 0 })
+    }
+
+    @Test func directAndSiblingForksNestUnderParent() {
+        let items = [
+            Self.item("p1", title: "Parent One"),
+            Self.item("p2", title: "Parent Two"),
+            Self.item("c1", forkedFrom: "p1"),
+            Self.item("c2", forkedFrom: "p1"),
+        ]
+        let out = PCodeSidebarForkTree.layout(items: items)
+        #expect(out.map(\.id) == ["p1", "c1", "c2", "p2"])
+
+        #expect(out[0].depth == 0)
+        #expect(out[0].directChildCount == 2)
+        #expect(out[0].totalDescendantCount == 2)
+
+        #expect(out[1].depth == 1)
+        #expect(out[1].isFork)
+        #expect(!out[1].isLastSibling)
+        #expect(out[1].parentTitle == "Parent One")
+
+        #expect(out[2].depth == 1)
+        #expect(out[2].isFork)
+        #expect(out[2].isLastSibling)
+        #expect(out[2].parentTitle == "Parent One")
+
+        #expect(out[3].depth == 0)
+        #expect(!out[3].isFork)
+    }
+
+    @Test func multiLevelForksCapVisualDepthAndTrackContinuationRails() {
+        let items = [
+            Self.item("root"),
+            Self.item("c1", forkedFrom: "root"),
+            Self.item("c2", forkedFrom: "root"),
+            Self.item("g1", forkedFrom: "c1"),
+            Self.item("gg1", forkedFrom: "g1"),
+        ]
+        let out = PCodeSidebarForkTree.layout(items: items)
+        #expect(out.map(\.id) == ["root", "c1", "g1", "gg1", "c2"])
+        #expect(out[0].totalDescendantCount == 4)
+        #expect(out[1].depth == 1)
+        #expect(!out[1].isLastSibling)
+        // Grandchild under non-last child has a continuation rail at level 0.
+        #expect(out[2].depth == 2)
+        #expect(out[2].ancestorHasMoreSiblings == [true])
+        // Great-grandchild caps at maxVisualDepth (2).
+        #expect(out[3].depth == PCodeSidebarForkTree.maxVisualDepth)
+        #expect(out[4].depth == 1)
+        #expect(out[4].isLastSibling)
+    }
+
+    @Test func collapsingParentHidesDescendantsAndCountsThem() {
+        let items = [
+            Self.item("root"),
+            Self.item("c1", forkedFrom: "root"),
+            Self.item("g1", forkedFrom: "c1"),
+            Self.item("other"),
+        ]
+        let out = PCodeSidebarForkTree.layout(items: items, collapsedParents: ["root"])
+        #expect(out.map(\.id) == ["root", "other"])
+        #expect(out[0].isCollapsed)
+        #expect(out[0].directChildCount == 1)
+        #expect(out[0].totalDescendantCount == 2)
+    }
+
+    @Test func tierRulesKeepHigherPriorityForksFromSinking() {
+        // Open fork (tier 1) of a closed recent parent (tier 2) stays top-level with branch indicator.
+        let openFromRecent = [
+            Self.item("openFork", forkedFrom: "recentParent", tier: 1),
+            Self.item("recentParent", tier: 2, title: "Old Session"),
+        ]
+        let out1 = PCodeSidebarForkTree.layout(items: openFromRecent)
+        #expect(out1.map(\.id) == ["openFork", "recentParent"])
+        #expect(out1[0].depth == 0)
+        #expect(out1[0].isFork)
+        #expect(out1[0].parentTitle == "Old Session")
+
+        // Unstarred fork (tier 1) of a starred parent (tier 0) nests under the starred parent.
+        let unstarredFromStarred = [
+            Self.item("starredParent", tier: 0),
+            Self.item("openFork", forkedFrom: "starredParent", tier: 1),
+        ]
+        let out2 = PCodeSidebarForkTree.layout(items: unstarredFromStarred)
+        #expect(out2.map(\.id) == ["starredParent", "openFork"])
+        #expect(out2[1].depth == 1)
+
+        // Starred fork (tier 0) of an unstarred parent (tier 1) stays in the starred section.
+        let starredFromUnstarred = [
+            Self.item("starredFork", forkedFrom: "unstarredParent", tier: 0),
+            Self.item("unstarredParent", tier: 1),
+        ]
+        let out3 = PCodeSidebarForkTree.layout(items: starredFromUnstarred)
+        #expect(out3.map(\.id) == ["starredFork", "unstarredParent"])
+        #expect(out3[0].depth == 0)
+        #expect(out3[0].isFork)
+    }
+
+    @Test func missingParentUsesExternalTitleAndCyclesDoNotHang() {
+        let orphan = [Self.item("child", forkedFrom: "deleted-parent")]
+        let orphanOut = PCodeSidebarForkTree.layout(
+            items: orphan,
+            externalParentTitles: ["deleted-parent": "Deleted Parent"]
+        )
+        #expect(orphanOut.count == 1)
+        #expect(orphanOut[0].depth == 0)
+        #expect(orphanOut[0].isFork)
+        #expect(orphanOut[0].parentTitle == "Deleted Parent")
+
+        let cycle = [
+            Self.item("a", forkedFrom: "b"),
+            Self.item("b", forkedFrom: "a"),
+        ]
+        let cycleOut = PCodeSidebarForkTree.layout(items: cycle)
+        #expect(cycleOut.count == 2)
+    }
+
+    // MARK: - Spawn Arguments
+
+    @Test func composerSpawnArgumentsIncludeForkWorktreeAndTurn() {
+        #expect(
+            PCodeComposerSession.spawnArguments(resume: "s1", trust: nil)
+                == ["--host", "--spawn-only", "-c", "s1"]
+        )
+        #expect(
+            PCodeComposerSession.spawnArguments(
+                resume: nil,
+                trust: nil,
+                fork: PCodeForkSpawnOptions(sourceSessionID: "parent-1")
+            ) == ["--host", "--spawn-only", "-c", "parent-1", "--fork", "--worktree"]
+        )
+        #expect(
+            PCodeComposerSession.spawnArguments(
+                resume: nil,
+                trust: "trust",
+                fork: PCodeForkSpawnOptions(sourceSessionID: "parent-1", turnID: "turn-42", worktree: true)
+            ) == ["--host", "--spawn-only=trust", "-c", "parent-1", "--fork", "--worktree", "--fork-turn", "turn-42"]
+        )
+        #expect(
+            PCodeComposerSession.spawnArguments(
+                resume: nil,
+                trust: nil,
+                fork: PCodeForkSpawnOptions(sourceSessionID: "parent-1", turnID: nil, worktree: false)
+            ) == ["--host", "--spawn-only", "-c", "parent-1", "--fork"]
+        )
+    }
+
+    // MARK: - Decoding `forked_from`
+
+    @Test func sessionInfoAndHostStatusDecodeForkedFrom() throws {
+        let jsonWithParent = """
+        {
+          "id": "child-1",
+          "workspace": "/tmp/proj",
+          "updated": "2026-04-01T12:00:00Z",
+          "turns": 2,
+          "forked_from": "parent-1"
+        }
+        """
+        let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(jsonWithParent.utf8))
+        #expect(info.forkedFrom == "parent-1")
+
+        let jsonEmpty = """
+        {
+          "id": "child-2",
+          "workspace": "/tmp/proj",
+          "updated": "2026-04-01T12:00:00Z",
+          "turns": 1,
+          "forked_from": ""
+        }
+        """
+        let emptyInfo = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(jsonEmpty.utf8))
+        #expect(emptyInfo.forkedFrom == nil)
+
+        let hostJSON = """
+        {
+          "id": "ab12cd34",
+          "pid": 1234,
+          "session_id": "child-1",
+          "forked_from": "parent-1",
+          "state": "idle",
+          "title": "Child",
+          "outcome": "done",
+          "turns": 2,
+          "unseen": false,
+          "updated": 1700000000
+        }
+        """
+        let host = try #require(PCodeHostStatus.parse(Data(hostJSON.utf8)))
+        #expect(host.forkedFrom == "parent-1")
+    }
+
+    // MARK: - Git Workspace Probe
+
+    @Test func workspaceProbeDetectsNotGitNoCommitsCleanAndDirty() throws {
+        #expect(PCodeForkWorkspaceProbe.parsePorcelainCount("") == 0)
+        #expect(PCodeForkWorkspaceProbe.parsePorcelainCount(" M a.py\n?? b.py\n") == 2)
+
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent("pcode-fork-probe-\(UUID().uuidString)")
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: temp) }
+
+        // Not a git checkout.
+        #expect(PCodeForkWorkspaceProbe.inspectSync(directory: temp.path) == .notGit)
+
+        // Git repo with no commits yet.
+        try runGit(["init", "-q"], in: temp.path)
+        #expect(PCodeForkWorkspaceProbe.inspectSync(directory: temp.path) == .noCommits)
+
+        // Commit a file -> clean git.
+        let file = temp.appendingPathComponent("hello.txt")
+        try Data("hello\n".utf8).write(to: file)
+        try runGit(["add", "hello.txt"], in: temp.path)
+        try runGit(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"], in: temp.path)
+        #expect(PCodeForkWorkspaceProbe.inspectSync(directory: temp.path) == .cleanGit)
+
+        // Modify file + add untracked file -> dirty git with 2 changes.
+        try Data("changed\n".utf8).write(to: file)
+        try Data("new\n".utf8).write(to: temp.appendingPathComponent("other.txt"))
+        #expect(PCodeForkWorkspaceProbe.inspectSync(directory: temp.path) == .dirtyGit(changedFiles: 2))
+
+        // Deleted worktree falls back to its existing project directory.
+        let missingWorktree = temp.appendingPathComponent("gone-worktree").path
+        #expect(PCodeForkWorkspaceProbe.resolveExistingDirectory(missingWorktree, fallback: temp.path) == temp.path)
+        #expect(PCodeForkWorkspaceProbe.resolveExistingDirectory(temp.path, fallback: missingWorktree) == temp.path)
+    }
+
+    private func runGit(_ args: [String], in directory: String) throws {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        p.arguments = ["-C", directory] + args
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        p.waitUntilExit()
+        #expect(p.terminationStatus == 0)
+    }
+
+    // MARK: - File Menu
+
+    @Test @MainActor func forkMenuInstallsOnceAfterFindSessionWithShortcut() throws {
+        let fileMenu = NSMenu(title: "File")
+        fileMenu.addItem(NSMenuItem(title: "New Session", action: Selector(("newTab:")), keyEquivalent: "n"))
+        PCodeSessionSearchMenu.shared.install(in: fileMenu)
+        PCodeForkMenu.shared.install(in: fileMenu)
+        PCodeForkMenu.shared.install(in: fileMenu) // idempotent
+
+        let forkItems = fileMenu.items.filter { $0.title == PCodeForkMenu.title }
+        #expect(forkItems.count == 1)
+        let item = try #require(forkItems.first)
+        #expect(item.keyEquivalent == "b")
+        #expect(item.keyEquivalentModifierMask == [.command, .shift])
+
+        let searchIndex = try #require(fileMenu.items.firstIndex { $0.title == PCodeSessionSearchMenu.title })
+        let forkIndex = try #require(fileMenu.items.firstIndex { $0.title == PCodeForkMenu.title })
+        #expect(forkIndex == searchIndex + 1)
+    }
+}

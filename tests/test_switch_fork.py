@@ -482,3 +482,38 @@ def test_the_attach_list_says_how_to_start_one_when_empty():
     assert "No background sessions are running" in str(picker.fragments())
     # The new-session key is in the hint, wherever the list is drawn.
     assert ("n", "New session") in [(s.key, s.label) for s in picker.shortcuts.available()]
+
+
+def test_saved_session_fork_at_turn_selects_branch_and_rejects_unknown(tmp_path):
+    from pcode.sessions import SessionError, list_sessions
+
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    try:
+        saved.append("turn_started", run_id="t1", parent_id=None, prompt="first")
+        saved.append("Message", run_id="t1", markdown="reply one")
+        saved.append("turn_completed", run_id="t1")
+        saved.append("turn_started", run_id="t2", parent_id="t1", prompt="second")
+        saved.append("Message", run_id="t2", markdown="reply two")
+        saved.append("turn_completed", run_id="t2")
+
+        forked = SavedSession.fork(saved.directory, turn_id="t1")
+        try:
+            assert forked.info.forked_from == saved.info.id
+            assert forked.tree.active == "t1"
+            active_turns = [
+                r["run_id"] for r in forked.active_records() if r["kind"] == "turn_started"
+            ]
+            assert active_turns == ["t1"]
+            # Original stays at t2, untouched.
+            assert saved.tree.active == "t2"
+        finally:
+            forked.close()
+
+        before_ids = {info.id for info in list_sessions(root)}
+        with pytest.raises(SessionError, match="Unknown turn 'missing'"):
+            SavedSession.fork(saved.directory, turn_id="missing")
+        # Failed fork must not leave an abandoned session behind.
+        assert {info.id for info in list_sessions(root)} == before_ids
+    finally:
+        saved.close()

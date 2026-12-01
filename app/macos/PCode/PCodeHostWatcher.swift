@@ -21,6 +21,8 @@ struct PCodeHostStatus: Equatable {
     let unseen: Bool
     /// The host is parked waiting on user input (approval, secret, picker, browser handoff).
     let waitingForUser: Bool
+    /// The session this one was forked from (`/fork`), if any.
+    let forkedFrom: String?
     let updated: Double
 
     init(
@@ -33,7 +35,8 @@ struct PCodeHostStatus: Equatable {
         turns: Int,
         unseen: Bool,
         updated: Double,
-        waitingForUser: Bool = false
+        waitingForUser: Bool = false,
+        forkedFrom: String? = nil
     ) {
         self.hostID = hostID
         self.pid = pid
@@ -44,6 +47,7 @@ struct PCodeHostStatus: Equatable {
         self.turns = turns
         self.unseen = unseen
         self.waitingForUser = waitingForUser
+        self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
         self.updated = updated
     }
 
@@ -70,7 +74,8 @@ struct PCodeHostStatus: Equatable {
             turns: (obj["turns"] as? NSNumber)?.intValue ?? 0,
             unseen: (obj["unseen"] as? Bool) ?? false,
             updated: (obj["updated"] as? NSNumber)?.doubleValue ?? 0,
-            waitingForUser: (obj["waiting_for_user"] as? Bool) ?? false)
+            waitingForUser: (obj["waiting_for_user"] as? Bool) ?? false,
+            forkedFrom: obj["forked_from"] as? String)
     }
 
     /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) whose last turn

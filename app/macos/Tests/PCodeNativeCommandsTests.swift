@@ -60,6 +60,9 @@ struct PCodeNativeCommandsTests {
             ("/config set prompt 'a b'", .config(["set", "prompt", "a b"])),
             ("/new fix the tests", .action(.newSession(prompt: "fix the tests"))),
             ("  /new   two  words ", .action(.newSession(prompt: "two  words"))),
+            ("/fork", .action(.forkSession(prompt: nil))),
+            ("/fork   ", .action(.forkSession(prompt: nil))),
+            ("/fork try sqlite", .action(.forkSession(prompt: "try sqlite"))),
             ("/show-thinking", .thinking(nil)),
             ("/show-thinking on", .thinking("scrollback")),
             ("/show-thinking off", .thinking("off")),
@@ -74,7 +77,7 @@ struct PCodeNativeCommandsTests {
     }
 
     @Test func unsupportedAndUsage() {
-        for line in ["/bind", "/unbind x", "/detach", "/fork", "/fork do it", "/restart all", "/attach -", "/switch -",
+        for line in ["/bind", "/unbind x", "/detach", "/restart all", "/attach -", "/switch -",
                      "/show-activity", "/show-tasks on", "/autohide-tasks", "/show-edits", "/show-commands",
                      "/theme dark", "/syntax monokai", "/theme-preview"] {
             guard case .unsupported = PCodeNativeCommands.route(for: line) else {
@@ -152,8 +155,10 @@ struct PCodeNativeCommandsTests {
         #expect(PCodeNativeCommands.run("/status", context: context))
         #expect(recorder.presented == ["Commands", "Session"])
         #expect(PCodeNativeCommands.run("/fork", context: context))
+        #expect(PCodeNativeCommands.run("/fork try another way", context: context))
+        #expect(recorder.actions == [.tree, .closePane, .forkSession(prompt: nil), .forkSession(prompt: "try another way")])
         #expect(PCodeNativeCommands.run("/links", context: context))  // nothing to list
-        #expect(recorder.toasts.count == 2)
+        #expect(recorder.toasts.count == 1)
         #expect(recorder.toasts.last == "No links in this conversation yet.")
     }
 

@@ -606,6 +606,12 @@ struct PCodeInspectorActions {
         _ edit: Bool,
         _ completion: @escaping @MainActor (Result<String, Error>) -> Void
     ) -> Void)?
+    /// Fork the conversation from a specific turn into a brand-new parallel session.
+    let forkFromTurn: (@MainActor (
+        _ nodeID: String,
+        _ turnNumber: Int?,
+        _ promptExcerpt: String
+    ) -> Void)?
 
     init(
         insertIntoComposer: @escaping @MainActor (String) -> Void = { _ in },
@@ -629,6 +635,11 @@ struct PCodeInspectorActions {
             _ nodeID: String?,
             _ edit: Bool,
             _ completion: @escaping @MainActor (Result<String, Error>) -> Void
+        ) -> Void)? = nil,
+        forkFromTurn: (@MainActor (
+            _ nodeID: String,
+            _ turnNumber: Int?,
+            _ promptExcerpt: String
         ) -> Void)? = nil
     ) {
         self.insertIntoComposer = insertIntoComposer
@@ -641,6 +652,7 @@ struct PCodeInspectorActions {
         self.scrollToTurn = scrollToTurn
         self.revealInTranscript = revealInTranscript
         self.navigateTree = navigateTree
+        self.forkFromTurn = forkFromTurn
     }
 
     static let noop = PCodeInspectorActions()

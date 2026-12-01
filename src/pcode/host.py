@@ -1788,6 +1788,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--resume")
     parser.add_argument("--fork", action="store_true")
+    parser.add_argument("--fork-turn")
     parser.add_argument("--session-dir", type=Path)
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--worktree", nargs="?", const=True)
@@ -1944,7 +1945,12 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     session_id = None
     if args.resume:
         saved = SavedSession.open(
-            args.resume, args.session_dir, workspace, fork_if_open=True, fork=args.fork
+            args.resume,
+            args.session_dir,
+            workspace,
+            fork_if_open=True,
+            fork=args.fork,
+            fork_turn=args.fork_turn,
         )
         try:
             if profile is not None:
