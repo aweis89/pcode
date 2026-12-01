@@ -1,0 +1,764 @@
+"""Local one-file-per-task store, shared by the CLI, agent tools, and Pcode.app.
+
+Tasks live under `$XDG_STATE_HOME/pcode/tasks/<project-key>/<id>.md` (or
+`$PCODE_TASK_DIR/<project-key>/<id>.md`), keyed by the repository's main
+checkout so every worktree of a repo sees the same backlog while keeping task
+files out of Git.
+
+Each file uses flat `key: value` frontmatter (no nested YAML) plus a Markdown
+body so Python and Swift can both read and write it directly with zero running
+pcode process. Shared fixtures in `tests/data/task_cases.json` keep both
+implementations locked together.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from pcode import worktree
+
+TASK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+KEY_RE = re.compile(r"^[a-z0-9_]+$")
+KNOWN_KEYS = frozenset(
+    {
+        "id",
+        "title",
+        "ready",
+        "done",
+        "created_at",
+        "updated_at",
+        "blocked_by",
+        "discovered_from",
+        "session_id",
+    }
+)
+# Claims older than this whose PID is no longer alive are safe to reclaim.
+STALE_CLAIM_SECONDS = 60.0
+
+
+class TaskError(ValueError):
+    """Base error for invalid task operations or formats."""
+
+
+class TaskNotFoundError(TaskError):
+    """No task matched the given ID or prefix (or the prefix was ambiguous)."""
+
+
+class TaskClaimedError(TaskError):
+    """Another process is already starting or running this task."""
+
+
+@dataclass(frozen=True)
+class Task:
+    id: str
+    title: str
+    body: str = ""
+    ready: bool = False
+    done: bool = False
+    created_at: str = ""
+    updated_at: str = ""
+    blocked_by: tuple[str, ...] = ()
+    discovered_from: str = ""
+    session_id: str = ""
+    extra: tuple[tuple[str, str], ...] = ()
+
+    def prompt_text(self) -> str:
+        """The prompt sent when starting or taking this task."""
+        title = self.title.strip()
+        body = self.body.strip()
+        if title and body:
+            return f"{title}\n\n{body}"
+        return body or title
+
+    def to_dict(self) -> dict:
+        data = {
+            "id": self.id,
+            "title": self.title,
+            "body": self.body,
+            "ready": self.ready,
+            "done": self.done,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "blocked_by": list(self.blocked_by),
+            "discovered_from": self.discovered_from,
+            "session_id": self.session_id,
+        }
+        if self.extra:
+            data["extra"] = dict(self.extra)
+        return data
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def task_root() -> Path:
+    if value := os.environ.get("PCODE_TASK_DIR"):
+        return Path(value).expanduser()
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "pcode" / "tasks"
+
+
+def normalize_project_path(path: Path | str) -> str:
+    text = str(path)
+    if len(text) > 1:
+        text = text.rstrip("/") or "/"
+    return text
+
+
+def resolve_project(path: Path | str) -> Path:
+    """Resolve a workspace (or linked worktree) to its canonical project path."""
+    return worktree.repo_scope(Path(path).expanduser())
+
+
+def project_key(project_path: str) -> str:
+    """Deterministic, human-readable directory key for a canonical project path.
+
+    Must stay identical to `PCodeTaskStore.projectKey(for:)` in Swift.
+    """
+    normalized = normalize_project_path(project_path)
+    if normalized == "/":
+        base = "root"
+    else:
+        base = normalized.rsplit("/", 1)[-1]
+    slug_chars: list[str] = []
+    last_dash = False
+    for ch in base.lower():
+        if ("a" <= ch <= "z") or ("0" <= ch <= "9") or ch in ("-", "_"):
+            slug_chars.append(ch)
+            last_dash = False
+        elif not last_dash:
+            slug_chars.append("-")
+            last_dash = True
+    slug = "".join(slug_chars).strip("-")[:32].rstrip("-") or "project"
+    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+    return f"{slug}-{digest}"
+
+
+def _clean_single_line(text: str) -> str:
+    return " ".join(text.replace("\r\n", "\n").replace("\r", "\n").split("\n")).strip()
+
+
+def _parse_bool(value: str) -> bool:
+    return value.strip().lower() == "true"
+
+
+def _parse_id_list(value: str, *, strict: bool = False) -> tuple[str, ...]:
+    seen: list[str] = []
+    for raw in value.split(","):
+        item = _clean_single_line(raw)
+        if not item:
+            continue
+        if strict and not TASK_ID_RE.match(item):
+            raise TaskError(f"Invalid task id in blocked_by: {raw!r}")
+        if item not in seen:
+            seen.append(item)
+    return tuple(seen)
+
+
+def parse_task(text: str, *, fallback_id: str = "") -> Task:
+    """Parse flat `key: value` frontmatter plus Markdown body."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = normalized.split("\n")
+    if not lines or lines[0] != "---":
+        raise TaskError("Task file must start with '---' frontmatter delimiter.")
+
+    closing: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx] == "---":
+            closing = idx
+            break
+    if closing is None:
+        raise TaskError("Task file frontmatter is missing closing '---' delimiter.")
+
+    fields: dict[str, str] = {}
+    extra: list[tuple[str, str]] = []
+    for raw_line in lines[1:closing]:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if ":" not in raw_line:
+            raise TaskError(f"Invalid frontmatter line (missing ':'): {raw_line!r}")
+        raw_key, raw_val = raw_line.split(":", 1)
+        key = raw_key.strip().lower()
+        if not KEY_RE.match(key):
+            raise TaskError(f"Invalid frontmatter key: {raw_key!r}")
+        value = raw_val.strip()
+        if key in KNOWN_KEYS:
+            fields[key] = value
+        else:
+            extra.append((key, value))
+
+    rest = lines[closing + 1 :]
+    if rest and rest[-1] == "":
+        rest.pop()
+    if rest and rest[0] == "":
+        rest.pop(0)
+    body = "\n".join(rest)
+
+    task_id = fields.get("id", "").strip() or fallback_id.strip()
+    if not task_id or not TASK_ID_RE.match(task_id):
+        raise TaskError(f"Invalid or missing task id: {task_id!r}")
+    title = fields.get("title", "").strip()
+    if not title:
+        raise TaskError(f"Task {task_id!r} is missing a title.")
+
+    return Task(
+        id=task_id,
+        title=title,
+        body=body,
+        ready=_parse_bool(fields.get("ready", "false")),
+        done=_parse_bool(fields.get("done", "false")),
+        created_at=fields.get("created_at", "").strip(),
+        updated_at=fields.get("updated_at", "").strip(),
+        blocked_by=_parse_id_list(fields.get("blocked_by", "")),
+        discovered_from=fields.get("discovered_from", "").strip(),
+        session_id=fields.get("session_id", "").strip(),
+        extra=tuple(extra),
+    )
+
+
+def format_task(task: Task) -> str:
+    """Serialize a Task to flat `key: value` frontmatter + Markdown body."""
+    if not TASK_ID_RE.match(task.id):
+        raise TaskError(f"Invalid task id: {task.id!r}")
+    title = _clean_single_line(task.title)
+    if not title:
+        raise TaskError("Task title must not be empty.")
+
+    lines = [
+        "---",
+        f"id: {task.id}",
+        f"title: {title}",
+        f"ready: {'true' if task.ready else 'false'}",
+        f"done: {'true' if task.done else 'false'}",
+    ]
+    if created := _clean_single_line(task.created_at):
+        lines.append(f"created_at: {created}")
+    if updated := _clean_single_line(task.updated_at):
+        lines.append(f"updated_at: {updated}")
+    blocked = _parse_id_list(",".join(task.blocked_by), strict=True)
+    if blocked:
+        lines.append(f"blocked_by: {', '.join(blocked)}")
+    if discovered := _clean_single_line(task.discovered_from):
+        lines.append(f"discovered_from: {discovered}")
+    if session_id := _clean_single_line(task.session_id):
+        lines.append(f"session_id: {session_id}")
+    for key, value in task.extra:
+        clean_key = key.strip().lower()
+        if clean_key in KNOWN_KEYS or not KEY_RE.match(clean_key):
+            continue
+        lines.append(f"{clean_key}: {_clean_single_line(value)}")
+    lines.append("---")
+
+    body = task.body.replace("\r\n", "\n").replace("\r", "\n")
+    if body:
+        return "\n".join(lines) + "\n\n" + body + "\n"
+    return "\n".join(lines) + "\n"
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+        os.replace(tmp_path, path)
+    except BaseException:
+        with _suppress_oserror():
+            tmp_path.unlink()
+        raise
+
+
+class _suppress_oserror:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return exc_type is not None and issubclass(exc_type, OSError)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def new_task_id(existing: set[str] | None = None) -> str:
+    for _ in range(16):
+        candidate = uuid4().hex[:8]
+        if existing is None or candidate not in existing:
+            return candidate
+    return uuid4().hex[:12]
+
+
+class TaskStore:
+    """File-backed task store for one project (resolved to its main checkout)."""
+
+    def __init__(self, project: Path | str, *, root: Path | None = None) -> None:
+        self.project = resolve_project(project)
+        self.project_str = normalize_project_path(self.project)
+        self.root = (root or task_root()).expanduser()
+        self.key = project_key(self.project_str)
+        self.directory = self.root / self.key
+        self.claims_dir = self.directory / ".claims"
+
+    def task_path(self, task_id: str) -> Path:
+        if not TASK_ID_RE.match(task_id):
+            raise TaskError(f"Invalid task id: {task_id!r}")
+        return self.directory / f"{task_id}.md"
+
+    def _record_project_marker(self) -> None:
+        marker = self.directory / ".project"
+        if not marker.exists():
+            with _suppress_oserror():
+                _atomic_write(marker, self.project_str + "\n")
+
+    def list(self, *, include_done: bool = True) -> list[Task]:
+        if not self.directory.is_dir():
+            return []
+        tasks: list[Task] = []
+        for entry in self.directory.iterdir():
+            if entry.name.startswith(".") or entry.suffix != ".md":
+                continue
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            try:
+                task = parse_task(entry.read_text(encoding="utf-8"), fallback_id=entry.stem)
+            except OSError, UnicodeDecodeError, TaskError:
+                continue
+            if include_done or not task.done:
+                tasks.append(task)
+        return sorted(tasks, key=lambda item: (item.created_at, item.id), reverse=True)
+
+    def get(self, selector: str) -> Task:
+        needle = selector.strip().lower()
+        if not needle:
+            raise TaskNotFoundError("Provide a task ID.")
+        if TASK_ID_RE.match(needle):
+            exact = self.directory / f"{needle}.md"
+            if exact.is_file() and not exact.is_symlink():
+                return parse_task(exact.read_text(encoding="utf-8"), fallback_id=exact.stem)
+        matches = [task for task in self.list(include_done=True) if task.id.startswith(needle)]
+        if len(matches) == 1:
+            return matches[0]
+        if len(matches) > 1:
+            ids = ", ".join(task.id for task in matches[:5])
+            raise TaskNotFoundError(f"Task prefix {selector!r} is ambiguous ({ids}).")
+        raise TaskNotFoundError(f"Task {selector!r} not found in {self.project_str}.")
+
+    def create(
+        self,
+        title: str,
+        *,
+        body: str = "",
+        ready: bool = False,
+        blocked_by: Sequence[str] = (),
+        discovered_from: str = "",
+        session_id: str = "",
+    ) -> Task:
+        clean_title = _clean_single_line(title)
+        if not clean_title:
+            raise TaskError("Task title must not be empty.")
+        existing_ids = {t.id for t in self.list(include_done=True)}
+        now = utc_now()
+        clean_blockers = _parse_id_list(",".join(blocked_by), strict=True)
+        task = Task(
+            id=new_task_id(existing_ids),
+            title=clean_title,
+            body=body.replace("\r\n", "\n").replace("\r", "\n").strip("\n"),
+            ready=bool(ready),
+            done=False,
+            created_at=now,
+            updated_at=now,
+            blocked_by=clean_blockers,
+            discovered_from=_clean_single_line(discovered_from),
+            session_id=_clean_single_line(session_id),
+        )
+        _atomic_write(self.task_path(task.id), format_task(task))
+        self._record_project_marker()
+        return task
+
+    def save(self, task: Task) -> Task:
+        updated = replace(task, updated_at=utc_now())
+        _atomic_write(self.task_path(updated.id), format_task(updated))
+        self._record_project_marker()
+        return updated
+
+    def update(
+        self,
+        selector: str,
+        *,
+        title: str | None = None,
+        body: str | None = None,
+        ready: bool | None = None,
+        done: bool | None = None,
+        blocked_by: Sequence[str] | None = None,
+        discovered_from: str | None = None,
+        session_id: str | None = None,
+    ) -> Task:
+        task = self.get(selector)
+        changes: dict = {}
+        if title is not None:
+            clean = _clean_single_line(title)
+            if not clean:
+                raise TaskError("Task title must not be empty.")
+            changes["title"] = clean
+        if body is not None:
+            changes["body"] = body.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+        if ready is not None:
+            changes["ready"] = bool(ready)
+        if done is not None:
+            changes["done"] = bool(done)
+        if blocked_by is not None:
+            changes["blocked_by"] = _parse_id_list(",".join(blocked_by), strict=True)
+        if discovered_from is not None:
+            changes["discovered_from"] = _clean_single_line(discovered_from)
+        if session_id is not None:
+            changes["session_id"] = _clean_single_line(session_id)
+        return self.save(replace(task, **changes))
+
+    def delete(self, selector: str) -> Task:
+        task = self.get(selector)
+        with _suppress_oserror():
+            self.task_path(task.id).unlink()
+        self.release_claim(task.id)
+        return task
+
+    def active_blockers(self, task: Task, all_tasks: Sequence[Task] | None = None) -> list[Task]:
+        if not task.blocked_by:
+            return []
+        by_id = {item.id: item for item in (all_tasks if all_tasks is not None else self.list())}
+        return [by_id[bid] for bid in task.blocked_by if bid in by_id and not by_id[bid].done]
+
+    def _claim_path(self, task_id: str) -> Path:
+        if not TASK_ID_RE.match(task_id):
+            raise TaskError(f"Invalid task id: {task_id!r}")
+        return self.claims_dir / f"{task_id}.json"
+
+    def claim(
+        self,
+        selector: str,
+        *,
+        owner_pid: int | None = None,
+        host_id: str = "",
+    ) -> Task:
+        """Atomically claim a task before starting its session.
+
+        Uses `O_CREAT | O_EXCL` on a per-task marker file so two starters
+        (for example the app and a TUI `/todo`) cannot both launch the same card.
+        Dead-PID claims are treated as stale and reclaimed.
+        """
+        task = self.get(selector)
+        if task.done:
+            raise TaskError(f"Task {task.id} is already done.")
+        if task.session_id:
+            raise TaskClaimedError(f"Task {task.id} already has session {task.session_id[:8]}.")
+        self.claims_dir.mkdir(parents=True, exist_ok=True)
+        path = self._claim_path(task.id)
+        payload = json.dumps(
+            {
+                "task_id": task.id,
+                "pid": owner_pid if owner_pid is not None else os.getpid(),
+                "host_id": host_id,
+                "created": time.time(),
+            }
+        )
+        for attempt in range(2):
+            # Write the full claim JSON to a private temp file first, then atomically
+            # publish it with `os.link` (which fails with FileExistsError if the claim
+            # already exists) so another starter can never observe a 0-byte claim file.
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{task.id}.", suffix=".claim.tmp", dir=self.claims_dir
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(payload)
+                    fh.flush()
+                try:
+                    os.link(tmp_path, path)
+                except FileExistsError:
+                    if attempt == 0 and self._evict_stale_claim(path):
+                        continue
+                    raise TaskClaimedError(
+                        f"Task {task.id} is already being started by another process."
+                    ) from None
+            finally:
+                with _suppress_oserror():
+                    tmp_path.unlink()
+            # Re-check in case another process bound a session just before we created the claim.
+            refreshed = self.get(task.id)
+            if refreshed.session_id or refreshed.done:
+                self.release_claim(task.id)
+                raise TaskClaimedError(
+                    f"Task {task.id} already has session {refreshed.session_id[:8]}."
+                    if refreshed.session_id
+                    else f"Task {task.id} is already done."
+                )
+            return refreshed
+        raise TaskClaimedError(f"Task {task.id} is already being started by another process.")
+
+    def _evict_stale_claim(self, path: Path) -> bool:
+        try:
+            raw = path.read_text(encoding="utf-8")
+            if not raw.strip():
+                raise ValueError("empty claim file")
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("non-object claim file")
+        except FileNotFoundError:
+            return True
+        except OSError, ValueError:
+            try:
+                age = time.time() - path.stat().st_mtime
+            except OSError:
+                return True
+            if age < STALE_CLAIM_SECONDS:
+                return False
+            with _suppress_oserror():
+                path.unlink()
+            return True
+        pid = data.get("pid")
+        if isinstance(pid, int) and _pid_alive(pid):
+            return False
+        with _suppress_oserror():
+            path.unlink()
+        return True
+
+    def update_claim(self, task_id: str, *, owner_pid: int, host_id: str = "") -> None:
+        path = self._claim_path(task_id)
+        if not path.is_file():
+            return
+        try:
+            task = self.get(task_id)
+        except TaskError:
+            return
+        if task.session_id or task.done:
+            self.release_claim(task_id)
+            return
+        payload = json.dumps(
+            {
+                "task_id": task_id,
+                "pid": owner_pid,
+                "host_id": host_id,
+                "created": time.time(),
+            }
+        )
+        _atomic_write(path, payload)
+
+    def release_claim(self, task_id: str) -> None:
+        with _suppress_oserror():
+            self._claim_path(task_id).unlink()
+
+    def bind_session(self, selector: str, session_id: str) -> Task:
+        task = self.update(selector, session_id=session_id)
+        self.release_claim(task.id)
+        return task
+
+    def mark_done_for_session(self, session_id: str) -> list[Task]:
+        if not session_id:
+            return []
+        updated: list[Task] = []
+        for task in self.list(include_done=False):
+            if task.session_id == session_id:
+                updated.append(self.save(replace(task, done=True)))
+        return updated
+
+
+def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:
+    if task.done:
+        return "done"
+    if task.session_id:
+        return f"session:{task.session_id[:8]}"
+    if task.ready:
+        blockers = [b for b in all_tasks if b.id in task.blocked_by and not b.done]
+        return "ready (blocked)" if blockers else "ready"
+    return "backlog"
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "-C",
+        "--workspace",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help="Project directory (defaults to the current directory)",
+    )
+    parser = argparse.ArgumentParser(
+        prog="pcode task",
+        description="Manage local project tasks (shared with /todo and Pcode.app).",
+        parents=[common],
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    add = sub.add_parser("add", parents=[common], help="Add a task to the backlog")
+    add.add_argument("title", nargs="+", help="Short task title")
+    add.add_argument("-b", "--body", default="", help="Optional Markdown details")
+    add.add_argument("--ready", action="store_true", help="Mark ready for pickup immediately")
+    add.add_argument(
+        "--blocked-by",
+        action="append",
+        default=[],
+        help="Blocking task ID(s), comma-separated or repeated",
+    )
+    add.add_argument(
+        "--discovered-from",
+        default="",
+        help="Optional originating session ID",
+    )
+    add.add_argument("--json", action="store_true", help="Output created task as JSON")
+
+    ls = sub.add_parser(
+        "list", aliases=["ls"], parents=[common], help="List tasks for this project"
+    )
+    ls.add_argument("--all", action="store_true", help="Include done tasks")
+    ls.add_argument("--backlog", action="store_true", help="Show only Backlog items")
+    ls.add_argument("--ready", action="store_true", help="Show only Ready items")
+    ls.add_argument("--done", action="store_true", help="Show only Done items")
+    ls.add_argument("--json", action="store_true", help="Output tasks as JSON")
+
+    show = sub.add_parser("show", parents=[common], help="Show one task in full")
+    show.add_argument("id", help="Task ID or unique prefix")
+    show.add_argument("--json", action="store_true", help="Output task as JSON")
+
+    for name, help_text in (
+        ("ready", "Move a task to Ready"),
+        ("unready", "Move a task back to Backlog"),
+        ("done", "Mark a task Done"),
+        ("reopen", "Reopen a Done task"),
+        ("delete", "Delete a task permanently"),
+    ):
+        p = sub.add_parser(name, parents=[common], help=help_text)
+        p.add_argument("id", help="Task ID or unique prefix")
+
+    edit = sub.add_parser("edit", parents=[common], help="Edit a task's title, body, or blockers")
+    edit.add_argument("id", help="Task ID or unique prefix")
+    edit.add_argument("--title", default=None, help="New title")
+    edit.add_argument("-b", "--body", default=None, help="New Markdown body")
+    edit.add_argument(
+        "--blocked-by",
+        default=None,
+        help="Comma-separated blocking task IDs (empty string clears blockers)",
+    )
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    raw = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(raw)
+    workspace = getattr(args, "workspace", None) or Path.cwd()
+    store = TaskStore(workspace)
+
+    try:
+        if args.command == "add":
+            title = " ".join(args.title).strip()
+            blockers = _parse_id_list(",".join(args.blocked_by))
+            task = store.create(
+                title,
+                body=args.body,
+                ready=args.ready,
+                blocked_by=blockers,
+                discovered_from=args.discovered_from,
+            )
+            if args.json:
+                print(json.dumps(task.to_dict()))
+            else:
+                column = "ready" if task.ready else "backlog"
+                print(f"{task.id}  [{column}]  {task.title}")
+            return 0
+
+        if args.command in ("list", "ls"):
+            all_tasks = store.list(include_done=True)
+            tasks = all_tasks
+            if args.done:
+                tasks = [t for t in tasks if t.done]
+            elif args.backlog:
+                tasks = [t for t in tasks if not t.done and not t.session_id and not t.ready]
+            elif args.ready:
+                tasks = [t for t in tasks if not t.done and not t.session_id and t.ready]
+            elif not args.all:
+                tasks = [t for t in tasks if not t.done]
+            if args.json:
+                print(json.dumps([t.to_dict() for t in tasks]))
+                return 0
+            if not tasks:
+                print("No tasks.")
+                return 0
+            for task in tasks:
+                label = _task_state_label(task, all_tasks)
+                print(f"{task.id}  [{label}]  {task.title}")
+            return 0
+
+        if args.command == "show":
+            task = store.get(args.id)
+            if args.json:
+                print(json.dumps(task.to_dict()))
+            else:
+                sys.stdout.write(format_task(task))
+            return 0
+
+        if args.command == "ready":
+            task = store.update(args.id, ready=True, done=False)
+            print(f"{task.id}  [ready]  {task.title}")
+            return 0
+
+        if args.command == "unready":
+            task = store.update(args.id, ready=False)
+            print(f"{task.id}  [backlog]  {task.title}")
+            return 0
+
+        if args.command == "done":
+            task = store.update(args.id, done=True)
+            print(f"{task.id}  [done]  {task.title}")
+            return 0
+
+        if args.command == "reopen":
+            task = store.update(args.id, done=False)
+            print(f"{task.id}  [reopened]  {task.title}")
+            return 0
+
+        if args.command == "delete":
+            task = store.delete(args.id)
+            print(f"Deleted {task.id} ({task.title})")
+            return 0
+
+        if args.command == "edit":
+            blocked = _parse_id_list(args.blocked_by) if args.blocked_by is not None else None
+            task = store.update(
+                args.id,
+                title=args.title,
+                body=args.body,
+                blocked_by=blocked,
+            )
+            print(f"{task.id}  {task.title}")
+            return 0
+    except TaskError as error:
+        print(f"pcode task: {error}", file=sys.stderr)
+        return 1
+    return 0

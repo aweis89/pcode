@@ -227,7 +227,6 @@ struct PCodeToolGroupPayload: Equatable {
         let singular: String
         let plural: String
         let count: Int
-        let failedCount: Int
 
         var label: String {
             count == 1 ? singular : plural
@@ -291,16 +290,15 @@ struct PCodeToolGroupPayload: Equatable {
     /// Categories sorted by count descending, preserving first-seen order on ties.
     var categoryCounts: [CategoryCount] {
         var order: [String] = []
-        var counts: [String: (singular: String, plural: String, total: Int, failed: Int)] = [:]
+        var counts: [String: (singular: String, plural: String, total: Int)] = [:]
         for entry in entries {
             let cat = PCodeToolGrouper.categoryNames(for: entry.toolName)
             if var existing = counts[cat.key] {
                 existing.total += 1
-                if entry.failed { existing.failed += 1 }
                 counts[cat.key] = existing
             } else {
                 order.append(cat.key)
-                counts[cat.key] = (cat.singular, cat.plural, 1, entry.failed ? 1 : 0)
+                counts[cat.key] = (cat.singular, cat.plural, 1)
             }
         }
         let indexed = order.enumerated().compactMap { (idx, key) -> (Int, CategoryCount)? in
@@ -309,8 +307,7 @@ struct PCodeToolGroupPayload: Equatable {
                 key: key,
                 singular: info.singular,
                 plural: info.plural,
-                count: info.total,
-                failedCount: info.failed))
+                count: info.total))
         }
         return indexed
             .sorted { lhs, rhs in
@@ -325,29 +322,26 @@ struct PCodeToolGroupPayload: Equatable {
     /// Plain-text summary used for accessibility, Find, copy, and height estimates.
     var plainSummaryText: String {
         let categories = categoryCounts
-        if categories.count == 1 && failedCount == 0 && runningCount == 0 {
+        var parts: [String] = []
+        if categories.count == 1 {
             let cat = categories[0]
-            return "\(cat.count) \(cat.label)"
-        }
-        let head: String
-        if failedCount == 0 {
-            head = totalCount == 1 ? "1 tool" : "\(totalCount) tools"
-        } else if succeededCount == 0 {
-            head = failedCount == 1 ? "1 failed" : "\(failedCount) failed"
-        } else {
-            head = "\(succeededCount) ok · \(failedCount) failed"
-        }
-        var lead = [head]
-        if runningCount > 0 {
-            lead.append("\(runningCount) running")
-        }
-        let parts = categories.map { cat -> String in
-            if cat.failedCount > 0 {
-                return "\(cat.count) \(cat.label) (\(cat.failedCount) failed)"
+            parts.append("\(cat.count) \(cat.label)")
+            if runningCount > 0 {
+                parts.append("\(runningCount) running")
             }
-            return "\(cat.count) \(cat.label)"
+        } else {
+            parts.append(totalCount == 1 ? "1 tool" : "\(totalCount) tools")
+            if runningCount > 0 {
+                parts.append("\(runningCount) running")
+            }
+            for cat in categories {
+                parts.append("\(cat.count) \(cat.label)")
+            }
         }
-        return (lead + parts).joined(separator: " · ")
+        if failedCount > 0 {
+            parts.append("\(failedCount) failed")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

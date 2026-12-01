@@ -15,6 +15,9 @@ struct PCodeTranscriptTheme: Equatable {
     let codeBackground: NSColor
     let inlineCodeFill: NSColor
     let toolBackground: NSColor
+    /// Desaturated, secondary-weight tint for failed tool calls so retried tool errors
+    /// stay legible on inspection without pulling attention away from prose.
+    let toolFailureForeground: NSColor
 
     static func make(background: NSColor, foreground: NSColor) -> PCodeTranscriptTheme {
         let isLight = background.isLightColor
@@ -42,6 +45,22 @@ struct PCodeTranscriptTheme: Equatable {
             }
             linkColor = resolvedAccent.blended(withFraction: 0.28, of: mixTarget) ?? resolvedAccent
         }
+        let toolFailureForeground: NSColor = {
+            var resolvedRed = NSColor(srgbRed: 0.85, green: 0.25, blue: 0.22, alpha: 1)
+            var resolvedFg: NSColor = isLight ? .black : .white
+            NSAppearance(named: isLight ? .aqua : .darkAqua)?.performAsCurrentDrawingAppearance {
+                if let rgb = NSColor.systemRed.usingColorSpace(.sRGB) {
+                    resolvedRed = rgb
+                }
+                if let fgRGB = foreground.usingColorSpace(.sRGB) {
+                    resolvedFg = fgRGB
+                }
+            }
+            let blended = resolvedFg.blended(
+                withFraction: isLight ? 0.32 : 0.36,
+                of: resolvedRed) ?? resolvedFg
+            return blended.withAlphaComponent(isLight ? 0.72 : 0.68)
+        }()
 
         return PCodeTranscriptTheme(
             isDark: !isLight,
@@ -53,7 +72,8 @@ struct PCodeTranscriptTheme: Equatable {
             promptBackground: promptBg,
             codeBackground: codeBg,
             inlineCodeFill: inlineFill,
-            toolBackground: toolBg)
+            toolBackground: toolBg,
+            toolFailureForeground: toolFailureForeground)
     }
 }
 

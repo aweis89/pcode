@@ -46,19 +46,17 @@ struct PCodeSessionForkTests {
 
         #expect(out[1].depth == 1)
         #expect(out[1].isFork)
-        #expect(!out[1].isLastSibling)
         #expect(out[1].parentTitle == "Parent One")
 
         #expect(out[2].depth == 1)
         #expect(out[2].isFork)
-        #expect(out[2].isLastSibling)
         #expect(out[2].parentTitle == "Parent One")
 
         #expect(out[3].depth == 0)
         #expect(!out[3].isFork)
     }
 
-    @Test func multiLevelForksCapVisualDepthAndTrackContinuationRails() {
+    @Test func multiLevelForksCapVisualDepth() {
         let items = [
             Self.item("root"),
             Self.item("c1", forkedFrom: "root"),
@@ -70,14 +68,10 @@ struct PCodeSessionForkTests {
         #expect(out.map(\.id) == ["root", "c1", "g1", "gg1", "c2"])
         #expect(out[0].totalDescendantCount == 4)
         #expect(out[1].depth == 1)
-        #expect(!out[1].isLastSibling)
-        // Grandchild under non-last child has a continuation rail at level 0.
         #expect(out[2].depth == 2)
-        #expect(out[2].ancestorHasMoreSiblings == [true])
         // Great-grandchild caps at maxVisualDepth (2).
         #expect(out[3].depth == PCodeSidebarForkTree.maxVisualDepth)
         #expect(out[4].depth == 1)
-        #expect(out[4].isLastSibling)
     }
 
     @Test func collapsingParentHidesDescendantsAndCountsThem() {

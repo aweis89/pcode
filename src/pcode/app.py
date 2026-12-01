@@ -216,6 +216,7 @@ class PreviewApp:
         resume: bool = False,
         initial_prompt: str | None = None,
         session_id: str | None = None,
+        task_id: str | None = None,
         host=None,
     ) -> None:
         terminal_color.configure(load_preferences().get("color_depth"))
@@ -246,6 +247,7 @@ class PreviewApp:
         self.preview = PreviewRuntime()
         # The conversation itself, with this terminal as its view.
         self.controller = SessionController(self, self.activity, runtime or self.preview)
+        self.controller.task_id = task_id
         self.send_mode = load_preferences().get("send_mode", "steering")
         # Ctrl+S picks a mode for the next prompt only; the saved default stands.
         self.send_mode_once: str | None = None
@@ -372,6 +374,7 @@ class PreviewApp:
         # Unsaved conversations have no journal to re-read, so keep their changes.
         self.edits: list[EditCompleted] = []
         self.session_requested = False
+        self.todo_requested = False
         self.session_info_requested = False
         self.tree_requested = False
         self.worker_view_requested = False
@@ -500,6 +503,13 @@ class PreviewApp:
                 "/resume",
                 "Browse and search saved sessions to resume",
                 self.select_session,
+                group="Session",
+            ),
+            Command(
+                "/todo",
+                "Add a backlog task, or pick one to approve, start, or take here",
+                self.todo,
+                free_arguments=True,
                 group="Session",
             ),
             self.controller.registry.find("/rename"),
@@ -1827,6 +1837,20 @@ class PreviewApp:
     def select_session(self, argument: str) -> None:
         self.session_requested = True
 
+    def todo(self, argument: str) -> None:
+        """`/todo TEXT` adds to Backlog immediately; bare `/todo` opens the task picker."""
+        text = argument.strip()
+        if not text:
+            self.todo_requested = True
+            return
+        from pcode.tasks import TaskError, TaskStore
+
+        try:
+            task = TaskStore(self.workspace).create(text)
+        except (OSError, TaskError) as error:
+            raise ValueError(str(error)) from None
+        self.transcript.note(f"Added to backlog ({task.id}): {task.title}")
+
     # Session hosts: the conversation runs in another process (`pcode.host`)
     # and this terminal only renders it, so it can leave and come back.
 
@@ -2562,6 +2586,8 @@ class PreviewApp:
         resume: str | None = None,
         note: str | None = None,
         fork: bool = False,
+        task_id: str | None = None,
+        worktree_flag: bool | None = None,
     ) -> None:
         """Start a host for a new (or resumed) conversation beside this one.
 
@@ -2581,20 +2607,33 @@ class PreviewApp:
             waiting = f"Forking {resume[:8]} into a new session host"
         elif resume:
             waiting = f"Resuming {resume[:8]} in a new session host"
+        elif task_id:
+            waiting = f"Starting task {task_id} in a new session host"
         else:
             waiting = "Starting a session host"
+        use_worktree = fork if worktree_flag is None else worktree_flag
         wait = self.activity.begin_wait(waiting)
+        process = None
         try:
-            identity, process, log = await asyncio.to_thread(
-                spawn_host,
-                model=self.model,
-                workspace=base,
-                resume=resume,
-                session_dir=self.session_dir,
-                sandbox=self._sandbox_enabled() if fork else None,
-                fork=fork,
-                worktree=fork,
-            )
+            spawn_kwargs = {
+                "model": self.model,
+                "workspace": base,
+                "resume": resume,
+                "session_dir": self.session_dir,
+                "sandbox": self._sandbox_enabled() if fork else None,
+                "fork": fork,
+                "worktree": use_worktree,
+            }
+            if task_id is not None:
+                spawn_kwargs["task_id"] = task_id
+            identity, process, log = await asyncio.to_thread(spawn_host, **spawn_kwargs)
+            if task_id:
+                from pcode.tasks import TaskError, TaskStore
+
+                try:
+                    TaskStore(base).update_claim(task_id, owner_pid=process.pid, host_id=identity)
+                except OSError, TaskError:
+                    pass
             self.transcript.note(f"Starting session {identity}… (log: {log})")
             if prompt:
                 # Its state goes nowhere: this terminal stays on its own session.
@@ -2603,6 +2642,17 @@ class PreviewApp:
                 controller, welcome = await wait_for_host(
                     identity, self, self.activity, process, log
                 )
+        except BaseException:
+            # Release only if spawn never started or the child host already exited; a
+            # still-running host owns the claim and will bind or release it itself.
+            if task_id and (process is None or process.poll() is not None):
+                from pcode.tasks import TaskError, TaskStore
+
+                try:
+                    TaskStore(base).release_claim(task_id)
+                except OSError, TaskError:
+                    pass
+            raise
         finally:
             self.activity.end_wait(wait)
         if prompt:
@@ -3195,6 +3245,130 @@ class PreviewApp:
                     if kind == "partial":
                         self.transcript.warning("[Partial output from an interrupted run]")
 
+    async def browse_todos(self, output: TerminalOutput, session) -> None:
+        """Pick a Backlog or Ready task and start, take, approve, or finish it."""
+        from pcode import worktree
+        from pcode.pick_ui import PickItem
+        from pcode.tasks import TaskError, TaskStore
+
+        self.todo_requested = False
+        store = TaskStore(self.workspace)
+        all_tasks = store.list(include_done=True)
+        pending = [t for t in all_tasks if not t.done and not t.session_id]
+        if not pending:
+            self.transcript.note("No backlog or ready tasks. Add one with `/todo <title>`.")
+            return
+        # Ready items first, then Backlog, preserving newest-first within each group.
+        ordered = [t for t in pending if t.ready] + [t for t in pending if not t.ready]
+        items: list[PickItem] = []
+        for task in ordered:
+            blockers = store.active_blockers(task, all_tasks)
+            if blockers:
+                marker = "blocked"
+                detail = f"{task.id} · blocked by {', '.join(b.id for b in blockers)}"
+            elif task.ready:
+                marker = "ready"
+                detail = task.id
+            else:
+                marker = "backlog"
+                detail = task.id
+            if task.body:
+                first_line = task.body.splitlines()[0].strip()
+                if first_line:
+                    detail = f"{detail} · {first_line[:60]}"
+            items.append(PickItem(id=task.id, label=task.title, detail=detail, marker=marker))
+
+        try:
+            async with self.popup(output, session, title="Tasks") as surface:
+                picked = await surface.pick(
+                    items,
+                    title=f"Tasks ({store.project.name})",
+                    placeholder="Filter tasks…",
+                    empty="No matching tasks.",
+                    style=session.app.style,
+                )
+        except _PopupSuperseded:
+            return
+        if picked is None:
+            return
+        try:
+            task = store.get(picked.id)
+        except TaskError as error:
+            self.transcript.error(str(error))
+            return
+
+        blockers = store.active_blockers(task, all_tasks)
+        actions: list[PickItem] = []
+        if not blockers:
+            actions.append(
+                PickItem(
+                    id="start",
+                    label="Start in new worktree session",
+                    detail="Spawns a background host in its own worktree",
+                )
+            )
+            actions.append(
+                PickItem(
+                    id="take",
+                    label="Take in this session",
+                    detail="Binds this session and sends the task as the next prompt",
+                )
+            )
+        actions.append(
+            PickItem(
+                id="toggle_ready",
+                label="Move to Backlog" if task.ready else "Mark Ready",
+                detail="Approve for pickup" if not task.ready else "Return to Backlog",
+            )
+        )
+        actions.append(PickItem(id="done", label="Mark Done", detail="Archive as completed"))
+        actions.append(PickItem(id="delete", label="Delete", detail="Remove the task file"))
+
+        try:
+            async with self.popup(output, session, title=task.title) as surface:
+                chosen = await surface.pick(
+                    actions,
+                    title=f"{task.id}: {task.title}",
+                    placeholder="Choose action…",
+                    style=session.app.style,
+                )
+        except _PopupSuperseded:
+            return
+        if chosen is None:
+            return
+
+        try:
+            if chosen.id == "toggle_ready":
+                updated = store.update(task.id, ready=not task.ready)
+                col = "Ready" if updated.ready else "Backlog"
+                self.transcript.note(f"Moved {updated.id} to {col}: {updated.title}")
+            elif chosen.id == "done":
+                updated = store.update(task.id, done=True)
+                self.transcript.note(f"Marked {updated.id} done: {updated.title}")
+            elif chosen.id == "delete":
+                removed = store.delete(task.id)
+                self.transcript.note(f"Deleted task {removed.id}: {removed.title}")
+            elif chosen.id == "take":
+                claimed = store.claim(task.id)
+                try:
+                    self.controller.bind_task(claimed.id)
+                    self.controller.submit(claimed.prompt_text(), self.send_mode)
+                except BaseException:
+                    store.release_claim(claimed.id)
+                    raise
+            elif chosen.id == "start":
+                if not self.model:
+                    raise ValueError("Starting a task session needs a model.")
+                in_git = worktree.project_checkout(self.workspace) is not None
+                claimed = store.claim(task.id)
+                await self.start_host_session(
+                    claimed.prompt_text(),
+                    task_id=claimed.id,
+                    worktree_flag=in_git,
+                )
+        except (OSError, TaskError, ValueError) as error:
+            self.transcript.error(str(error))
+
     def quit(self, argument: str) -> None:
         self.running = False
 
@@ -3391,6 +3565,8 @@ class PreviewApp:
                 await self.choose_tree(output, session)
             if self.session_requested:
                 await self.choose_session(output, session)
+            if self.todo_requested:
+                await self.browse_todos(output, session)
             if self.switch_requested is not None:
                 await self.switch_session(output, session)
             if self.fork_requested is not None:
@@ -4126,6 +4302,11 @@ def main() -> None:
         help="Stay in the current checkout even when the worktree default is on",
     )
     parser.add_argument(
+        "--task",
+        metavar="ID",
+        help="Claim a local task card, start a session for it, and send its body first",
+    )
+    parser.add_argument(
         "--sandbox",
         action="store_true",
         help="Run this session inside the filesystem and credential sandbox",
@@ -4711,20 +4892,47 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
         prompt_trust(workspace, ask=ask)
+        claimed_task = None
+        task_store = None
+        worktree_arg = args.worktree
+        if args.task:
+            from pcode import worktree as _wt
+            from pcode.tasks import TaskStore
+
+            task_store = TaskStore(workspace)
+            claimed_task = task_store.claim(args.task)
+            if not args.prompt:
+                args.prompt = claimed_task.prompt_text()
+            if (
+                worktree_arg is None
+                and not args.no_worktree
+                and _wt.main_checkout(workspace) is not None
+            ):
+                worktree_arg = True
         model = saved_model or args.model or load_preferences().get("model")
-        identity, process, log = spawn_host(
-            identity=app_host_id(),
-            model=model,
-            workspace=workspace,
-            resume=resume,
-            session_dir=args.session_dir,
-            no_save=args.no_save,
-            worktree=args.worktree,
-            no_worktree=args.no_worktree,
-            sandbox=True if args.sandbox else (False if args.no_sandbox else None),
-            fork=args.fork,
-            fork_turn=args.fork_turn,
-        )
+        try:
+            spawn_kwargs = {
+                "identity": app_host_id(),
+                "model": model,
+                "workspace": workspace,
+                "resume": resume,
+                "session_dir": args.session_dir,
+                "no_save": args.no_save,
+                "worktree": worktree_arg,
+                "no_worktree": args.no_worktree,
+                "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
+                "fork": args.fork,
+                "fork_turn": args.fork_turn,
+            }
+            if claimed_task is not None:
+                spawn_kwargs["task_id"] = claimed_task.id
+            identity, process, log = spawn_host(**spawn_kwargs)
+        except BaseException:
+            if task_store is not None and claimed_task is not None:
+                task_store.release_claim(claimed_task.id)
+            raise
+        if task_store is not None and claimed_task is not None:
+            task_store.update_claim(claimed_task.id, owner_pid=process.pid, host_id=identity)
         launch = HostLaunch(identity, process, log)
     app = PreviewApp(
         theme=args.theme,
@@ -4895,6 +5103,18 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parser.error("--fork-turn needs --fork")
     if args.fork and args.attach is not None:
         parser.error("--fork cannot be combined with --attach")
+    if args.task and (
+        args.resume
+        or args.fork
+        or args.attach is not None
+        or args.no_save
+        or args.theme_preview
+        or args.sessions
+    ):
+        parser.error(
+            "--task cannot be combined with --continue, --fork, --attach, "
+            "--no-save, --theme-preview, or --sessions"
+        )
     if args.spawn_only is not None:
         from pcode.app_spawn import spawn_only
 
@@ -4906,11 +5126,11 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.print:
         if args.theme_preview or args.sessions:
             parser.error("--print cannot be combined with --theme-preview or --sessions")
-        if args.prompt is None:
+        if args.prompt is None and not args.task:
             if sys.stdin.isatty():
                 parser.error("--print needs a PROMPT argument or text on stdin")
             args.prompt = sys.stdin.read()
-        if not args.prompt.strip():
+        if args.prompt is not None and not args.prompt.strip() and not args.task:
             parser.error("--print needs a non-empty prompt")
     if args.sessions:
         from pcode.sessions import compact_snapshots, list_sessions, session_root
@@ -5065,35 +5285,61 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         # Before the worktree, whose setup script is one of the things being
         # trusted. --print has no one to ask, so untrusted code is skipped.
         prompt_trust(workspace, ask=None if args.print else ask)
+        claimed_task = None
+        task_store = None
+        worktree_arg = args.worktree
+        if args.task:
+            from pcode import worktree as _wt
+            from pcode.tasks import TaskStore
+
+            task_store = TaskStore(workspace)
+            claimed_task = task_store.claim(args.task)
+            if not args.prompt:
+                args.prompt = claimed_task.prompt_text()
+            if (
+                worktree_arg is None
+                and not args.no_worktree
+                and _wt.main_checkout(workspace) is not None
+            ):
+                worktree_arg = True
         session_id = None
-        if not args.resume and not args.no_worktree and not args.theme_preview:
-            workspace, session_id = _enter_worktree(workspace, args.worktree)
-        app = PreviewApp(
-            theme=args.theme,
-            model=args.model,
-            workspace=workspace,
-            saved_session=saved,
-            save=not args.no_save,
-            session_dir=args.session_dir,
-            resume=bool(args.resume),
-            initial_prompt=args.prompt,
-            session_id=session_id,
-            # Keep stdout for the reply alone when printing.
-            console=Console(stderr=True) if args.print else None,
-        )
-        if args.print:
-            ok = app.run_print(args.prompt)
-            _leave_worktree_on_exit(app, ask=None, owner=session_id)
-            if not ok:
-                parser.exit(1)
-        else:
-            app.run()
-            # `is True`: tests stand a Mock in for the app, which answers every attribute.
-            if app.hosted is True or app.moved_to_host is True:
-                # Moved to a host meanwhile (/detach, /attach): leave as a hosted terminal does.
-                _leave_host(app)
+        try:
+            if not args.resume and not args.no_worktree and not args.theme_preview:
+                workspace, session_id = _enter_worktree(workspace, worktree_arg)
+            app = PreviewApp(
+                theme=args.theme,
+                model=args.model,
+                workspace=workspace,
+                saved_session=saved,
+                save=not args.no_save,
+                session_dir=args.session_dir,
+                resume=bool(args.resume),
+                initial_prompt=args.prompt,
+                session_id=session_id,
+                task_id=claimed_task.id if claimed_task is not None else None,
+                # Keep stdout for the reply alone when printing.
+                console=Console(stderr=True) if args.print else None,
+            )
+            if args.print:
+                ok = app.run_print(args.prompt)
+                _leave_worktree_on_exit(app, ask=None, owner=session_id)
+                if not ok:
+                    parser.exit(1)
             else:
-                _leave_worktree_on_exit(app, owner=session_id)
+                app.run()
+                # `is True`: tests stand a Mock in for the app, which answers every attribute.
+                if app.hosted is True or app.moved_to_host is True:
+                    # Moved to a host meanwhile (/detach, /attach): leave as a hosted terminal does.
+                    _leave_host(app)
+                else:
+                    _leave_worktree_on_exit(app, owner=session_id)
+        finally:
+            if (
+                task_store is not None
+                and claimed_task is not None
+                and (app is None or app.controller.task_id == claimed_task.id)
+            ):
+                task_store.release_claim(claimed_task.id)
     except Exception as error:
         parser.exit(2, error_message(error) + "\n")
     finally:

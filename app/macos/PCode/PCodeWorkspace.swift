@@ -1788,6 +1788,18 @@ final class PCodeWorkspace: ObservableObject {
     private var allHostStatuses: [String: PCodeHostStatus] = [:]
     private var historyByID: [String: PCodeSessionInfo] = [:]
     private var hostWatcherSubscription: AnyCancellable?
+    let taskWatcher = PCodeTaskWatcher()
+    private var taskWatcherSubscription: AnyCancellable?
+    @Published private(set) var tasksByProject: [String: [PCodeTask]] = [:]
+    @Published var showingBoard = false
+    @Published var boardProjectPath: String?
+    @Published var showingQuickAddTask = false
+    @Published var quickAddProjectPath: String?
+    @Published var quickAddInitialReady = false
+    @Published var editingTask: PCodeTaskEditTarget?
+    @Published var collapsedBacklogFolders: Set<String> = []
+    /// Tasks taken in a blank pane before its session ID was created; bound on first report.
+    private var pendingTakenTasks: [UUID: [(project: String, taskID: String)]] = [:]
 
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
@@ -2020,6 +2032,12 @@ final class PCodeWorkspace: ObservableObject {
             .sink { [weak self] statuses in
                 self?.handleHostStatusesUpdate(statuses)
             }
+        taskWatcherSubscription = taskWatcher.$tasksByProject
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] map in
+                guard let self, self.tasksByProject != map else { return }
+                self.tasksByProject = map
+            }
         reconcileTimer = Timer.scheduledTimer(
             withTimeInterval: Self.reconcileInterval, repeats: true
         ) { [weak self] _ in
@@ -2033,6 +2051,15 @@ final class PCodeWorkspace: ObservableObject {
     /// pcode reported the session and host a pane holds: from its terminal
     /// (`pcode;session;...`), or from a native composer's host.
     func sessionReported(_ pane: PCodeSessionPane, sessionID: String?, hostID: String?) {
+        if let sessionID, !sessionID.isEmpty, let pendingList = pendingTakenTasks.removeValue(forKey: pane.id) {
+            var reloaded = Set<String>()
+            for pending in pendingList {
+                _ = try? PCodeTaskStore.bindSession(sessionID, id: pending.taskID, projectPath: pending.project)
+                if reloaded.insert(pending.project).inserted {
+                    taskWatcher.reload(projectPath: pending.project)
+                }
+            }
+        }
         let old = pane.sessionID
         pane.sessionID = sessionID
         // `/new` or `/resume` swapped sessions: the previous one's response time, label and lineage no longer apply.
@@ -2600,6 +2627,7 @@ final class PCodeWorkspace: ObservableObject {
                     }
                 }
                 self.publishHistory()
+                self.syncWatchedTaskProjects()
                 PCodeStartupTrace.mark("sidebar history set", once: true)
                 let callbacks = self.pendingHistoryCallbacks
                 self.pendingHistoryCallbacks.removeAll()
@@ -3462,6 +3490,7 @@ final class PCodeWorkspace: ObservableObject {
             adopt(pane)
             panes.insert(pane, at: 0)
             select(pane)
+            syncWatchedTaskProjects()
         }
     }
 
@@ -3611,6 +3640,7 @@ final class PCodeWorkspace: ObservableObject {
                 pinnedFolders.insert(normalized, at: 0)
             }
         }
+        syncWatchedTaskProjects()
         return true
     }
 
@@ -3819,6 +3849,401 @@ final class PCodeWorkspace: ObservableObject {
             createdPane = pane
         }
         return createdPane
+    }
+
+    // MARK: Tasks & Board
+
+    var effectiveBoardProjectPath: String {
+        if let explicit = boardProjectPath, !explicit.isEmpty {
+            return Self.normalizePath(explicit)
+        }
+        if let pane = selectedPane {
+            return projectPath(for: pane)
+        }
+        if let first = projectGroups.first {
+            return first.path
+        }
+        return ""
+    }
+
+    func syncWatchedTaskProjects() {
+        var paths = projectGroups.map(\.path)
+        if let explicit = boardProjectPath, !explicit.isEmpty {
+            paths.append(explicit)
+        }
+        taskWatcher.setProjects(paths)
+    }
+
+    func tasks(for projectPath: String) -> [PCodeTask] {
+        let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else { return [] }
+        if let cached = tasksByProject[normalized] {
+            return cached
+        }
+        // Never perform synchronous disk I/O inside SwiftUI body: trigger an async watch/load.
+        taskWatcher.ensureWatched(normalized)
+        return []
+    }
+
+    func toggleBacklogCollapsed(_ projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        if collapsedBacklogFolders.remove(normalized) != nil {
+            return
+        }
+        collapsedBacklogFolders.insert(normalized)
+    }
+
+    func toggleBoard(for projectPath: String? = nil) {
+        if showingBoard {
+            if let projectPath, Self.normalizePath(projectPath) != effectiveBoardProjectPath {
+                openBoard(for: projectPath)
+            } else {
+                closeBoard()
+            }
+        } else {
+            openBoard(for: projectPath ?? effectiveBoardProjectPath)
+        }
+    }
+
+    func openBoard(for projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        peek.dismiss(restoreFocus: false)
+        showingDirectoryPicker = false
+        showingStandaloneBrowser = false
+        if !normalized.isEmpty {
+            boardProjectPath = normalized
+            taskWatcher.reload(projectPath: normalized)
+        }
+        syncWatchedTaskProjects()
+        showingBoard = true
+    }
+
+    func closeBoard() {
+        showingBoard = false
+    }
+
+    func openQuickAddTask(for projectPath: String? = nil, ready: Bool = false) {
+        let target = projectPath.map(Self.normalizePath) ?? effectiveBoardProjectPath
+        let resolved = target.isEmpty ? Self.normalizePath(NSHomeDirectory()) : target
+        quickAddProjectPath = resolved
+        quickAddInitialReady = ready
+        showingQuickAddTask = true
+    }
+
+    @discardableResult
+    func addTask(
+        title: String,
+        body: String = "",
+        ready: Bool = false,
+        blockedBy: [String] = [],
+        projectPath: String
+    ) -> PCodeTask? {
+        let normalized = Self.normalizePath(projectPath)
+        guard let created = try? PCodeTaskStore.create(
+            projectPath: normalized,
+            title: title,
+            body: body,
+            ready: ready,
+            blockedBy: blockedBy
+        ) else {
+            return nil
+        }
+        taskWatcher.reload(projectPath: normalized)
+        return created
+    }
+
+    func saveTask(_ task: PCodeTask, projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        _ = try? PCodeTaskStore.save(task, projectPath: normalized)
+        taskWatcher.reload(projectPath: normalized)
+    }
+
+    func setTaskReady(_ ready: Bool, id: String, projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        _ = try? PCodeTaskStore.setReady(ready, id: id, projectPath: normalized)
+        taskWatcher.reload(projectPath: normalized)
+    }
+
+    func setTaskDone(_ done: Bool, id: String, projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        _ = try? PCodeTaskStore.setDone(done, id: id, projectPath: normalized)
+        taskWatcher.reload(projectPath: normalized)
+    }
+
+    func deleteTask(id: String, projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        PCodeTaskStore.delete(id: id, projectPath: normalized)
+        taskWatcher.reload(projectPath: normalized)
+    }
+
+    func moveTask(id: String, projectPath: String, to column: PCodeTaskColumn) {
+        let normalized = Self.normalizePath(projectPath)
+        let all = tasks(for: normalized)
+        guard let task = all.first(where: { $0.id == id }) else { return }
+        switch column {
+        case .backlog:
+            guard task.sessionID.isEmpty else { return }
+            setTaskReady(false, id: id, projectPath: normalized)
+        case .ready:
+            guard task.sessionID.isEmpty else { return }
+            setTaskReady(true, id: id, projectPath: normalized)
+        case .running:
+            guard task.sessionID.isEmpty, !task.done else { return }
+            let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let blockers = PCodeTaskBoard.activeBlockers(for: task, in: byID)
+            if !blockers.isEmpty {
+                selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
+                return
+            }
+            startTask(task, projectPath: normalized, switchToSession: false)
+        case .needsYou:
+            break
+        case .done:
+            setTaskDone(true, id: id, projectPath: normalized)
+        }
+    }
+
+    @discardableResult
+    func startTask(
+        _ task: PCodeTask,
+        projectPath: String,
+        switchToSession: Bool = true
+    ) -> PCodeSessionPane? {
+        let normalized = Self.normalizePath(projectPath)
+        // Re-read from disk so we never double-start a card that was already claimed or started.
+        let latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
+        let all = tasks(for: normalized)
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        guard blockers.isEmpty else {
+            selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
+            return nil
+        }
+        if panes.contains(where: { $0.composer?.pendingTaskID == latest.id }) {
+            selectedPane?.composer?.showToast("Task \(latest.id) is already starting.")
+            return nil
+        }
+        guard latest.sessionID.isEmpty, !latest.done else {
+            if !latest.sessionID.isEmpty {
+                _ = openSessionByID(latest.sessionID)
+            }
+            return nil
+        }
+        if PCodeTaskStore.isClaimed(id: latest.id, projectPath: normalized) {
+            selectedPane?.composer?.showToast("Task \(latest.id) is already being started by another process.")
+            return nil
+        }
+        hiddenFolders.remove(normalized)
+        collapsedFolders.remove(normalized)
+        showingDirectoryPicker = false
+
+        var args = ["--host", "--task", latest.id]
+        if !PCodeNativeComposer.enabled, !latest.promptText.isEmpty {
+            args += ["--", latest.promptText]
+        }
+        guard let pane = makePane(
+            args: args,
+            directory: normalized,
+            projectPath: normalized,
+            sessionID: nil,
+            taskID: latest.id
+        ) else { return nil }
+        pane.openedLabel = latest.title
+        adopt(pane)
+        panes.insert(pane, at: 0)
+        schedulePresize()
+        saveOpen()
+        if !latest.promptText.isEmpty {
+            // Literal prompt submission: never treat leading `/` or `!` as a slash/shell command.
+            _ = pane.composer?.submitPrompt(latest.promptText)
+        }
+        if switchToSession {
+            showingBoard = false
+            select(pane)
+        }
+        syncWatchedTaskProjects()
+        return pane
+    }
+
+    func takeTask(_ task: PCodeTask, in pane: PCodeSessionPane) {
+        let project = projectPath(for: pane)
+        let latest = PCodeTaskStore.get(id: task.id, projectPath: project) ?? task
+        let all = tasks(for: project)
+        let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
+        guard blockers.isEmpty else {
+            pane.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
+            return
+        }
+        guard latest.sessionID.isEmpty, !latest.done else {
+            pane.composer?.showToast("Task \(latest.id) is already started or done.")
+            return
+        }
+        if PCodeTaskStore.isClaimed(id: latest.id, projectPath: project) {
+            pane.composer?.showToast("Task \(latest.id) is already being started by another process.")
+            return
+        }
+        guard let composer = pane.composer else {
+            return
+        }
+        if let sid = pane.sessionID, !sid.isEmpty {
+            _ = try? PCodeTaskStore.bindSession(sid, id: latest.id, projectPath: project)
+            taskWatcher.reload(projectPath: project)
+        } else {
+            pendingTakenTasks[pane.id, default: []].append((project: project, taskID: latest.id))
+        }
+        showingBoard = false
+        select(pane)
+        if !latest.promptText.isEmpty {
+            _ = composer.submitPrompt(latest.promptText)
+        }
+    }
+
+    @discardableResult
+    func openSessionByID(_ sessionID: String) -> PCodeSessionPane? {
+        let needle = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return nil }
+        if let pane = panes.first(where: { $0.sessionID == needle || ($0.sessionID?.hasPrefix(needle) ?? false) }) {
+            showingBoard = false
+            select(pane)
+            return pane
+        }
+        if let info = historyByID[needle] ?? allHistory.first(where: { $0.id == needle || $0.id.hasPrefix(needle) }) {
+            showingBoard = false
+            open(info, select: true)
+            return panes.first(where: { $0.sessionID == info.id })
+        }
+        selectedPane?.composer?.showToast("Session \(String(needle.prefix(8))) not found.")
+        return nil
+    }
+
+    @discardableResult
+    func openBoardCard(_ card: PCodeBoardCard) -> PCodeSessionPane? {
+        if let paneID = card.session?.paneID, let pane = panes.first(where: { $0.id == paneID }) {
+            showingBoard = false
+            select(pane)
+            return pane
+        }
+        if let sid = card.sessionID {
+            return openSessionByID(sid)
+        }
+        return nil
+    }
+
+    func mergeBoardCard(_ card: PCodeBoardCard) {
+        guard let targetSessionID = card.sessionID, !targetSessionID.isEmpty,
+              let pane = openBoardCard(card),
+              pane.sessionID == targetSessionID
+        else {
+            selectedPane?.composer?.showToast("Could not open the session for this card to merge.")
+            return
+        }
+        // Use `sendSessionCommand` so an open `/btw` drawer never intercepts `/worktree finish`.
+        DispatchQueue.main.async {
+            pane.composer?.sendSessionCommand("/worktree finish")
+        }
+    }
+
+    func boardColumns(for projectPath: String) -> [PCodeTaskColumn: [PCodeBoardCard]] {
+        let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else {
+            return Dictionary(uniqueKeysWithValues: PCodeTaskColumn.allCases.map { ($0, []) })
+        }
+        let projectTasks = tasks(for: normalized)
+        var snapshots: [PCodeBoardSessionSnapshot] = []
+        var seenSessionIDs = Set<String>()
+
+        for pane in panes where self.projectPath(for: pane) == normalized {
+            guard let sid = pane.sessionID, !sid.isEmpty else { continue }
+            seenSessionIDs.insert(sid)
+            let saved = info(for: pane)
+            let resolution = statusResolution(for: .pane(pane))
+            let plan = pane.composer?.state.plan ?? []
+            let planCount = PCodePlanProgress.count(plan)
+            let headline = PCodePlanProgress.headline(plan)
+            snapshots.append(PCodeBoardSessionSnapshot(
+                sessionID: sid,
+                paneID: pane.id,
+                title: displayTitle(for: pane),
+                activity: resolution.activity,
+                failureReason: resolution.failureReason,
+                isUnread: isUnread(.pane(pane)),
+                isOpenPane: true,
+                isHosted: pane.hostStatus != nil,
+                worktreeName: saved?.worktreeName ?? pane.worktreeName,
+                planCompleted: planCount.completed,
+                planTotal: planCount.total,
+                planHeadline: headline,
+                updatedDate: pane.lastResponseDate(saved: saved)
+            ))
+        }
+
+        if let group = projectGroups.first(where: { $0.path == normalized }) {
+            for hosted in group.hostedSessions where seenSessionIDs.insert(hosted.info.id).inserted {
+                let resolution = statusResolution(for: .hosted(hosted))
+                snapshots.append(PCodeBoardSessionSnapshot(
+                    sessionID: hosted.info.id,
+                    paneID: nil,
+                    title: hosted.title,
+                    activity: resolution.activity,
+                    failureReason: resolution.failureReason,
+                    isUnread: isUnread(.hosted(hosted)),
+                    isOpenPane: false,
+                    isHosted: true,
+                    worktreeName: hosted.info.worktreeName,
+                    planCompleted: 0,
+                    planTotal: 0,
+                    planHeadline: nil,
+                    updatedDate: hosted.updatedDate
+                ))
+            }
+            for saved in group.recentSessions where seenSessionIDs.insert(saved.id).inserted {
+                let resolution = statusResolution(for: .recent(saved))
+                snapshots.append(PCodeBoardSessionSnapshot(
+                    sessionID: saved.id,
+                    paneID: nil,
+                    title: saved.label,
+                    activity: resolution.activity,
+                    failureReason: resolution.failureReason,
+                    isUnread: isUnread(.recent(saved)),
+                    isOpenPane: false,
+                    isHosted: false,
+                    worktreeName: saved.worktreeName,
+                    planCompleted: 0,
+                    planTotal: 0,
+                    planHeadline: nil,
+                    updatedDate: saved.updatedDate
+                ))
+            }
+        }
+
+        let referencedIDs = Set(projectTasks.map(\.sessionID).filter { !$0.isEmpty })
+        for sid in referencedIDs where seenSessionIDs.insert(sid).inserted {
+            if let saved = historyByID[sid] ?? allHistory.first(where: { $0.id == sid }) {
+                let resolution = statusResolution(for: .recent(saved))
+                snapshots.append(PCodeBoardSessionSnapshot(
+                    sessionID: saved.id,
+                    paneID: nil,
+                    title: saved.label,
+                    activity: resolution.activity,
+                    failureReason: resolution.failureReason,
+                    isUnread: isUnread(.recent(saved)),
+                    isOpenPane: false,
+                    isHosted: allHostStatuses[saved.id] != nil,
+                    worktreeName: saved.worktreeName,
+                    planCompleted: 0,
+                    planTotal: 0,
+                    planHeadline: nil,
+                    updatedDate: saved.updatedDate
+                ))
+            }
+        }
+
+        let startingIDs = Set(
+            panes.filter { self.projectPath(for: $0) == normalized }
+                .compactMap { $0.composer?.pendingTaskID }
+        )
+        return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots, startingTaskIDs: startingIDs)
     }
 
     // MARK: Path & time helpers
@@ -4494,8 +4919,6 @@ final class PCodeWorkspace: ObservableObject {
                 row: rows[entry.id],
                 depth: entry.depth,
                 isFork: entry.isFork,
-                isLastSibling: entry.isLastSibling,
-                ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
                 directChildCount: entry.directChildCount,
                 totalDescendantCount: entry.totalDescendantCount,
                 isCollapsed: entry.isCollapsed,
@@ -4619,6 +5042,7 @@ final class PCodeWorkspace: ObservableObject {
     func select(_ pane: PCodeSessionPane) {
         peek.dismiss(restoreFocus: false)
         showingStandaloneBrowser = false
+        showingBoard = false
         let previous = selectedPane
         let changing = selected != pane.id
         if changing, let leaving = previous {
@@ -4852,6 +5276,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Not from inside one of their callbacks.
     func close(_ pane: PCodeSessionPane) {
         peek.clearHover(paneID: pane.id)
+        pendingTakenTasks.removeValue(forKey: pane.id)
         guard let index = panes.firstIndex(where: { $0 === pane }) else { return }
         if selected == pane.id {
             recordLastSeen(pane)
@@ -4984,7 +5409,8 @@ final class PCodeWorkspace: ObservableObject {
         directory: String,
         projectPath: String? = nil,
         sessionID: String?,
-        fork: PCodeForkSpawnOptions? = nil
+        fork: PCodeForkSpawnOptions? = nil,
+        taskID: String? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -5009,7 +5435,8 @@ final class PCodeWorkspace: ObservableObject {
                 directory: resolvedDir,
                 projectPath: resolvedProject,
                 sessionID: sessionID,
-                fork: fork
+                fork: fork,
+                taskID: taskID
             )
         }
         guard let app = ghostty.app else { return nil }
@@ -5064,12 +5491,13 @@ final class PCodeWorkspace: ObservableObject {
         projectPath: String,
         sessionID: String?,
         existingHostID: String? = nil,
-        fork: PCodeForkSpawnOptions? = nil
+        fork: PCodeForkSpawnOptions? = nil,
+        taskID: String? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
-            existingHostID: existingHostID, fork: fork)
+            existingHostID: existingHostID, fork: fork, taskID: taskID)
         let pane = PCodeSessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,
@@ -5429,6 +5857,17 @@ struct PCodeWorkspaceView: View {
                         .transition(.opacity)
                 }
 
+                if workspace.showingQuickAddTask {
+                    PCodeQuickAddTaskOverlay(
+                        workspace: workspace,
+                        initialProjectPath: workspace.quickAddProjectPath ?? workspace.effectiveBoardProjectPath,
+                        initialReady: workspace.quickAddInitialReady,
+                        onDismiss: { workspace.showingQuickAddTask = false }
+                    )
+                    .transition(.opacity)
+                    .zIndex(25)
+                }
+
                 if workspace.usagePopoverShown {
                     GeometryReader { geo in
                         ZStack(alignment: .topTrailing) {
@@ -5496,6 +5935,10 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("p", modifiers: [.command, .option])
                 Button("") { workspace.toggleUsagePopover() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
+                Button("") { workspace.toggleBoard() }
+                    .keyboardShortcut("b", modifiers: [.command, .option])
+                Button("") { workspace.openQuickAddTask() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -5522,11 +5965,22 @@ struct PCodeWorkspaceView: View {
                 onDismiss: { projectSettingsGroup = nil }
             )
         }
+        .sheet(item: $workspace.editingTask) { target in
+            PCodeTaskDetailSheet(
+                workspace: workspace,
+                projectPath: target.projectPath,
+                task: target.task,
+                onDismiss: { workspace.editingTask = nil }
+            )
+        }
     }
 
     private var detailPane: some View {
         ZStack {
-            if let pane = workspace.selectedPane {
+            if workspace.showingBoard {
+                PCodeBoardView(workspace: workspace)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let pane = workspace.selectedPane {
                 // Keep `PCodeInspectorSplit` outside `.id(pane.id)` so a pinned tab's `WKWebView`
                 // stays mounted in the window across session switches instead of being torn down
                 // or losing its compositor surface.
@@ -5592,6 +6046,11 @@ struct PCodeWorkspaceView: View {
                 .help("Open or add project… (⌘⇧N)")
             Button { workspace.newSession() } label: { Image(systemName: "square.and.pencil") }
                 .help("New session in current project (⌘N)")
+            Button { workspace.toggleBoard() } label: {
+                Image(systemName: "rectangle.3.group")
+                    .foregroundStyle(workspace.showingBoard ? Color.accentColor : Color.primary)
+            }
+            .help("Toggle Task Board (⌥⌘B)")
             Button { workspace.openBrowserFromToolbar() } label: { Image(systemName: "globe") }
                 .help("Open browser (⌥⌘4)")
             Button { workspace.toggleSidebarAutoHide() } label: {
@@ -5772,6 +6231,8 @@ struct PCodeWorkspaceView: View {
 
     @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
+        Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
+        Button("Open Task Board") { workspace.openBoard(for: group.path) }
         Button("Project Settings…") { projectSettingsGroup = group }
         if workspace.folderHeights[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }
@@ -6196,6 +6657,8 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     menu: rowMenu
                 )
             }
+
+            PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
 
             if group.remainingRecentCount > 0 {
                 let remaining = group.remainingRecentCount
@@ -6846,82 +7309,74 @@ private struct PCodeSessionRow<Actions: View>: View {
         // one; a starred row or parent with forks keeps the line so its badge stays visible.
         let hasForkToggle = (forkEntry?.directChildCount ?? 0) > 0 && onToggleForkCollapse != nil
         let hasSecondLine = !subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle
-        let isNested = forkEntry?.isNested == true
-        HStack(spacing: 0) {
-            if let entry = forkEntry, entry.isNested {
-                PCodeSidebarForkRail(
-                    depth: entry.depth,
-                    isLastSibling: entry.isLastSibling,
-                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings
-                )
-            }
-            HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
-                Group {
-                    if isDraft {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
-                    }
+        // A nested fork is indented under its parent; its branch glyph says the rest.
+        let forkIndent = CGFloat(forkEntry?.depth ?? 0) * PCodeSidebarForkTree.indentPerLevel
+        HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
+            Group {
+                if isDraft {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
                 }
-                .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
-                // The title gets the whole first line; the change chip, star and … menu
-                // sit at the trailing end of the subtitle line, so the title isn't cut
-                // short to make room for them (or for the menu while it's hidden).
-                VStack(alignment: .leading, spacing: 1) {
+            }
+            .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+            // The title gets the whole first line; the change chip, star and … menu
+            // sit at the trailing end of the subtitle line, so the title isn't cut
+            // short to make room for them (or for the menu while it's hidden).
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if forkEntry?.isFork == true {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.75))
+                            .help(forkHelpText)
+                    }
+                    Text(title)
+                        .fontWeight(unread ? .semibold : .regular)
+                        .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+                        .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                    if !hasSecondLine { trailingControls }
+                }
+                if hasSecondLine {
                     HStack(spacing: 4) {
-                        if forkEntry?.isFork == true {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.secondary.opacity(0.75))
-                                .help(forkHelpText)
-                        }
-                        Text(title)
-                            .fontWeight(unread ? .semibold : .regular)
-                            .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                        Text(subtitleText)
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
-                            .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
-                        if !hasSecondLine { trailingControls }
+                            .accessibilityHidden(true)
+                        trailingControls
                     }
-                    if hasSecondLine {
-                        HStack(spacing: 4) {
-                            Text(subtitleText)
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityHidden(true)
-                            trailingControls
-                        }
-                        // Sized to the chip (the tallest control) so it never spills
-                        // toward the title.
-                        .frame(height: 15)
-                    }
+                    // Sized to the chip (the tallest control) so it never spills
+                    // toward the title.
+                    .frame(height: 15)
                 }
             }
-            .padding(.horizontal, PCodeSidebarLayout.rowPadding)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor.opacity(0.22)
-                            : (hovering ? Color.primary.opacity(0.06) : Color.clear)
-                    )
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { onSelect() }
-            .onHover { inside in
-                hovering = inside
-                onHoverChange?(inside)
-            }
         }
-        .padding(.leading, isNested ? 4 : 0)
+        .padding(.horizontal, PCodeSidebarLayout.rowPadding)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(
+                    isSelected
+                        ? Color.accentColor.opacity(0.22)
+                        : (hovering ? Color.primary.opacity(0.06) : Color.clear)
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+        .onHover { inside in
+            hovering = inside
+            onHoverChange?(inside)
+        }
+        .padding(.leading, forkIndent)
         .animation(.easeOut(duration: 0.15), value: unread)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }

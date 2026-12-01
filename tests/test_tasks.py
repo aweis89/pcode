@@ -1,0 +1,373 @@
+"""Tests for the local one-file-per-task store, shared fixtures, and `pcode task` CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from pcode.tasks import (
+    TaskClaimedError,
+    TaskError,
+    TaskNotFoundError,
+    TaskStore,
+    format_task,
+    main,
+    parse_task,
+    project_key,
+)
+
+FIXTURE = json.loads((Path(__file__).parent / "data" / "task_cases.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("case", FIXTURE["project_keys"], ids=lambda c: c["path"])
+def test_shared_project_key_fixtures(case):
+    assert project_key(case["path"]) == case["key"]
+
+
+@pytest.mark.parametrize("case", FIXTURE["parse_cases"], ids=lambda c: c["name"])
+def test_shared_parse_and_format_fixtures(case):
+    task = parse_task(case["markdown"], fallback_id=case["fallback_id"])
+    expected = case["expected"]
+    assert task.id == expected["id"]
+    assert task.title == expected["title"]
+    assert task.body == expected["body"]
+    assert task.ready is expected["ready"]
+    assert task.done is expected["done"]
+    assert task.created_at == expected["created_at"]
+    assert task.updated_at == expected["updated_at"]
+    assert list(task.blocked_by) == expected["blocked_by"]
+    assert task.discovered_from == expected["discovered_from"]
+    assert task.session_id == expected["session_id"]
+    assert format_task(task) == case["canonical"]
+    # Round-trip must be completely idempotent.
+    assert format_task(parse_task(format_task(task))) == case["canonical"]
+
+
+@pytest.mark.parametrize("case", FIXTURE["invalid_cases"], ids=lambda c: c["name"])
+def test_shared_invalid_fixtures(case):
+    with pytest.raises(TaskError):
+        parse_task(case["markdown"])
+
+
+def test_store_crud_and_prefix_lookup(tmp_path):
+    project = tmp_path / "repo"
+    project.mkdir()
+    root = tmp_path / "state"
+    store = TaskStore(project, root=root)
+
+    t1 = store.create("First card", body="Details here")
+    t2 = store.create("Second card", ready=True, blocked_by=[t1.id])
+
+    assert [t.id for t in store.list()] == sorted([t1.id, t2.id], reverse=True) or set(
+        t.id for t in store.list()
+    ) == {t1.id, t2.id}
+    assert store.get(t1.id[:4]).id == t1.id
+    assert [b.id for b in store.active_blockers(t2)] == [t1.id]
+
+    t1_done = store.update(t1.id, done=True)
+    assert t1_done.done is True
+    assert store.active_blockers(t2) == []
+    assert [t.id for t in store.list(include_done=False)] == [t2.id]
+
+    deleted = store.delete(t2.id)
+    assert deleted.id == t2.id
+    with pytest.raises(TaskNotFoundError):
+        store.get(t2.id)
+
+
+def test_store_shares_across_git_worktrees(tmp_path):
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(main_repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(main_repo), "config", "user.email", "test@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(main_repo), "config", "user.name", "Test"],
+        check=True,
+    )
+    (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(main_repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(main_repo), "commit", "-m", "init"], check=True, capture_output=True
+    )
+
+    wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "-C", str(main_repo), "worktree", "add", "-b", "feat", str(wt)],
+        check=True,
+        capture_output=True,
+    )
+
+    root = tmp_path / "tasks"
+    main_store = TaskStore(main_repo, root=root)
+    wt_store = TaskStore(wt, root=root)
+
+    assert main_store.directory == wt_store.directory
+    created = wt_store.create("Filed from worktree", discovered_from="sess1234")
+    assert [t.id for t in main_store.list()] == [created.id]
+
+
+def test_claim_prevents_race_and_evicts_stale_pid(tmp_path):
+    project = tmp_path / "repo"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+    task = store.create("Race card", ready=True)
+
+    claimed = store.claim(task.id, owner_pid=os.getpid())
+    assert claimed.id == task.id
+    with pytest.raises(TaskClaimedError):
+        store.claim(task.id, owner_pid=os.getpid())
+
+    # Stale claim from a dead PID is reclaimed cleanly.
+    store.update_claim(task.id, owner_pid=999_999)
+    reclaimed = store.claim(task.id, owner_pid=os.getpid())
+    assert reclaimed.id == task.id
+
+    bound = store.bind_session(task.id, "abcd1234")
+    assert bound.session_id == "abcd1234"
+    assert not store._claim_path(task.id).exists()
+    with pytest.raises(TaskClaimedError):
+        store.claim(task.id)
+
+    finished = store.mark_done_for_session("abcd1234")
+    assert [t.id for t in finished] == [task.id]
+    assert store.get(task.id).done is True
+
+
+def test_cli_lifecycle(tmp_path, monkeypatch, capsys):
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+
+    assert main(["add", "Fix", "flaky", "test", "-C", str(project), "--json"]) == 0
+    created = json.loads(capsys.readouterr().out)
+    tid = created["id"]
+    assert created["title"] == "Fix flaky test"
+    assert created["ready"] is False
+
+    assert main(["-C", str(project), "ready", tid[:5]]) == 0
+    assert "[ready]" in capsys.readouterr().out
+
+    assert main(["list", "-C", str(project), "--ready", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert [t["id"] for t in listed] == [tid]
+
+    assert main(["edit", tid, "--body", "Reproduce with -k resize", "-C", str(project)]) == 0
+    capsys.readouterr()
+
+    assert main(["show", tid, "-C", str(project)]) == 0
+    shown = capsys.readouterr().out
+    assert "Reproduce with -k resize" in shown
+
+    assert main(["done", tid, "-C", str(project)]) == 0
+    capsys.readouterr()
+    assert main(["list", "-C", str(project)]) == 0
+    assert "No tasks." in capsys.readouterr().out
+    assert main(["list", "--all", "-C", str(project)]) == 0
+    assert "[done]" in capsys.readouterr().out
+
+    assert main(["delete", tid, "-C", str(project)]) == 0
+    assert "Deleted" in capsys.readouterr().out
+
+
+def test_tasks_extension_files_to_backlog_with_discovered_from(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pcode.ext import ExtensionAPI
+    from pcode.extensions import tasks as tasks_ext
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+
+    api = ExtensionAPI("tasks", project, SimpleNamespace())
+    tasks_ext.setup(api)
+    caps = api.capabilities()
+    assert len(caps) == 1
+    tool = caps[0].tools[0]
+    assert tool.name == "task_create"
+
+    ctx = SimpleNamespace(conversation_id="sess9876543210")
+    result = asyncio.run(
+        tool.function(
+            ctx,
+            title="Investigate race condition",
+            body="Saw intermittent failure in resize loop.",
+            blocked_by=["abc12345"],
+        )
+    )
+    assert result["column"] == "backlog"
+    assert result["discovered_from"] == "sess9876543210"
+    assert result["blocked_by"] == ["abc12345"]
+
+    store = TaskStore(project)
+    saved = store.get(result["id"])
+    assert saved.ready is False
+    assert saved.done is False
+    assert saved.discovered_from == "sess9876543210"
+    assert saved.body == "Saw intermittent failure in resize loop."
+
+
+def test_app_spawn_claims_task_and_respects_trust_order(tmp_path, monkeypatch):
+    import tempfile
+    from types import SimpleNamespace
+
+    import pcode.app_spawn as app_spawn
+    import pcode.remote as remote
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    with tempfile.TemporaryDirectory(dir="/tmp") as short_hosts:
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        store = TaskStore(project)
+        task = store.create("Build kanban", ready=True)
+
+        # Untrusted project code must return trust prompt WITHOUT leaving a claim behind.
+        (project / ".pcode" / "extensions").mkdir(parents=True)
+        (project / ".pcode" / "extensions" / "custom.py").write_text("def setup(p): pass\n")
+        args = SimpleNamespace(
+            spawn_only="ask",
+            workspace=project,
+            resume=None,
+            fork=False,
+            fork_turn=None,
+            session_dir=None,
+            model="preview",
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            task=task.id,
+        )
+        trust_reply = app_spawn.spawn_for_app(args)
+        assert "trust" in trust_reply
+        assert not store._claim_path(task.id).exists()
+
+        # Once skipped/trusted, spawn claims the task and forwards task_id to spawn_host.
+        spawned_calls = []
+
+        def fake_spawn_host(**kwargs):
+            spawned_calls.append(kwargs)
+            proc = SimpleNamespace(pid=os.getpid())
+            return ("abcd1234", proc, tmp_path / "abcd1234.log")
+
+        monkeypatch.setattr(remote, "spawn_host", fake_spawn_host)
+        args.spawn_only = "skip"
+        reply = app_spawn.spawn_for_app(args)
+        assert reply["id"] == "abcd1234"
+        assert len(spawned_calls) == 1
+        assert spawned_calls[0]["task_id"] == task.id
+        assert store._claim_path(task.id).exists()
+
+        # Second concurrent starter fails cleanly because the claim is held by a live PID.
+        with pytest.raises(TaskClaimedError):
+            app_spawn.spawn_for_app(args)
+
+
+def test_todo_command_adds_to_backlog(tmp_path, monkeypatch):
+    from pcode.app import PreviewApp
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+
+    app = PreviewApp(workspace=project)
+    app.todo("Add quick-add hotkey")
+
+    tasks = TaskStore(project).list()
+    assert len(tasks) == 1
+    assert tasks[0].title == "Add quick-add hotkey"
+    assert tasks[0].ready is False
+    assert app.todo_requested is False
+
+    app.todo("")
+    assert app.todo_requested is True
+
+
+def test_controller_binds_task_on_session_create_and_marks_done(tmp_path, monkeypatch):
+    from pcode.controller import SessionController
+    from pcode.runtime import PreviewRuntime
+    from pcode.ui import Activity
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+
+    store = TaskStore(project)
+    task = store.create("Ship it", ready=True)
+    store.claim(task.id)
+
+    class DummyView:
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    controller = SessionController(DummyView(), Activity(), PreviewRuntime())
+    controller.workspace = project
+    controller.session_dir = sessions_dir
+    controller.model = "anthropic:claude-sonnet-4-5"
+    controller.task_id = task.id
+
+    saved = controller._create_session()
+    try:
+        assert controller.task_id is None
+        bound = store.get(task.id)
+        assert bound.session_id == saved.info.id
+        assert not store._claim_path(task.id).exists()
+
+        # Simulate worktree finish marking the task done.
+        controller.runtime.session = saved
+        controller._mark_session_tasks_done(project)
+        assert store.get(task.id).done is True
+    finally:
+        saved.close()
+
+
+def test_blocked_by_rejects_frontmatter_injection(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+
+    with pytest.raises(TaskError):
+        store.create("Card", blocked_by=["a1b2c3d4\nready: true"])
+    with pytest.raises(TaskError):
+        store.create("Card", blocked_by=["../escape"])
+
+
+def test_empty_claim_not_evicted_early_and_update_claim_does_not_recreate(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+    task = store.create("Atomic card", ready=True)
+
+    # Fresh empty claim file must NOT be evicted before STALE_CLAIM_SECONDS.
+    claim_path = store._claim_path(task.id)
+    claim_path.parent.mkdir(parents=True, exist_ok=True)
+    claim_path.write_text("", encoding="utf-8")
+    with pytest.raises(TaskClaimedError):
+        store.claim(task.id)
+    claim_path.unlink()
+
+    # Claim, bind (which removes claim), then late update_claim must NOT recreate it.
+    store.claim(task.id)
+    store.bind_session(task.id, "sess1234")
+    assert not claim_path.exists()
+    store.update_claim(task.id, owner_pid=os.getpid(), host_id="abcd1234")
+    assert not claim_path.exists()
+
+
+def test_crlf_title_collapses_to_single_space(tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    store = TaskStore(project, root=tmp_path / "tasks")
+    task = store.create("Line one\r\nLine two")
+    assert task.title == "Line one Line two"

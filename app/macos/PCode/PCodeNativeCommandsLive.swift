@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 /// The `Context` for a real pane: its composer session, the host connection, and
 /// the workspace window it lives in. `PCodeHostRequests` builds one per command.
@@ -154,6 +155,25 @@ extension PCodeNativeCommands {
             }
             MainActor.assumeIsolated {
                 pane?.transcriptScrollView?.transcriptDocumentView.showThinking = shown
+            }
+        case .todo(let text):
+            guard let workspace else { return }
+            let project = pane.map { workspace.projectPath(for: $0) } ?? session.directory
+            if let text, !text.isEmpty {
+                if let created = workspace.addTask(title: text, projectPath: project) {
+                    toast("Added to backlog (\(created.id)): \(created.title)")
+                } else {
+                    toast("Could not add task to backlog.")
+                }
+            } else {
+                present(.sheet(title: "Project Tasks") { dismiss in
+                    AnyView(PCodeTodoPickerSheet(
+                        workspace: workspace,
+                        projectPath: project,
+                        currentPane: pane,
+                        onDismiss: dismiss
+                    ))
+                })
             }
         }
     }

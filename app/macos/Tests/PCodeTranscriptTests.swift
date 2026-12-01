@@ -2955,7 +2955,7 @@ struct PCodeTranscriptTests {
             #expect(payload.totalCount == 3)
             #expect(payload.succeededCount == 2)
             #expect(payload.failedCount == 1)
-            #expect(payload.plainSummaryText == "2 ok · 1 failed · 2 edits · 1 shell (1 failed)")
+            #expect(payload.plainSummaryText == "3 tools · 2 edits · 1 shell · 1 failed")
         } else {
             Issue.record("Expected toolGroup payload")
         }
@@ -2993,14 +2993,18 @@ struct PCodeTranscriptTests {
         }
         let nonzero = call(failed: false, exitCode: 1)
         #expect(nonzero.exitedNonZero)
-        #expect(PCodeToolCardView.settledMark(for: nonzero).symbol == "exclamationmark.circle.fill")
+        let nonzeroMark = PCodeToolCardView.settledMark(for: nonzero)
+        #expect(nonzeroMark.symbol == "exclamationmark.circle")
+        #expect(nonzeroMark.weight == .regular)
 
         let hard = call(failed: true, exitCode: 127)
         #expect(!hard.exitedNonZero)
-        #expect(PCodeToolCardView.settledMark(for: hard).symbol == "xmark.circle.fill")
+        let hardMark = PCodeToolCardView.settledMark(for: hard)
+        #expect(hardMark.symbol == "xmark.circle")
+        #expect(hardMark.weight == .regular)
 
         // Older transcripts carry no exit code: `failed` alone decides, as before.
-        #expect(PCodeToolCardView.settledMark(for: call(failed: true, exitCode: nil)).symbol == "xmark.circle.fill")
+        #expect(PCodeToolCardView.settledMark(for: call(failed: true, exitCode: nil)).symbol == "xmark.circle")
         #expect(PCodeToolCardView.settledMark(for: call(failed: false, exitCode: nil)).symbol == "checkmark.circle.fill")
         #expect(PCodeToolCardView.settledMark(for: call(failed: false, exitCode: 0)).symbol == "checkmark.circle.fill")
     }
@@ -4898,7 +4902,7 @@ struct PCodeTranscriptTests {
             Issue.record("Expected single-category toolGroup for 5 reads")
         }
 
-        // Adding a failure in the same category restores the ok/failed lead.
+        // Adding a failure in the same category keeps the single-category lead with a quiet trailing count.
         var withFailure = Array(fiveReads.prefix(2))
         withFailure.append(PCodeTranscriptItem(
             id: "call-fail",
@@ -4912,9 +4916,9 @@ struct PCodeTranscriptTests {
             expandedGroupIDs: [],
             absorbPulses: [:])
         if case .toolGroup(let payload) = failedGroup.items[0].payload {
-            #expect(payload.plainSummaryText == "2 ok · 1 failed · 3 reads (1 failed)")
+            #expect(payload.plainSummaryText == "3 reads · 1 failed")
             let rendered = PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme)
-            #expect(rendered.string == "2 ok · 1 failed · 3 reads (1 failed)")
+            #expect(rendered.string == "3 reads · 1 failed")
         } else {
             Issue.record("Expected failed single-category toolGroup")
         }
@@ -5124,10 +5128,21 @@ struct PCodeTranscriptTests {
             onToggle: {})
         #expect(mixedCard.layer?.borderWidth == 0)
         #expect(mixedCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
-        #expect(mixedAttr.string.contains("1 ok"))
-        #expect(mixedAttr.string.contains("1 failed"))
+        #expect(mixedAttr.string == "2 tools · 1 read · 1 shell · 1 failed")
+        #expect(!mixedAttr.string.contains("ok"))
+        // Mixed group (e.g. a retried tool) stays calm with a neutral check rather than a red alert icon.
+        let mixedIcon = PCodeToolGroupCardView.iconSpec(for: mixedPayload, theme: theme)
+        #expect(mixedIcon.symbol == "checkmark.circle.fill")
+        #expect(mixedIcon.tint == theme.secondaryForeground.withAlphaComponent(0.72))
 
-        // All-failed collapsed group also keeps the calm borderless surface and stack position.
+        // Trailing failure count uses the desaturated tool-failure tint, never raw systemRed.
+        let failedRange = (mixedAttr.string as NSString).range(of: "1 failed")
+        #expect(failedRange.location != NSNotFound)
+        let failedColor = mixedAttr.attribute(.foregroundColor, at: failedRange.location, effectiveRange: nil) as? NSColor
+        #expect(failedColor == theme.toolFailureForeground)
+        #expect(failedColor != .systemRed)
+
+        // All-failed collapsed group also keeps the calm borderless surface and uses a subtle outline mark.
         let allFailedPayload = PCodeToolGroupPayload(
             entries: [PCodeToolGroupEntry(id: "c2", content: .tool(failCall), depth: 0)],
             isExpanded: false)
@@ -5144,6 +5159,114 @@ struct PCodeTranscriptTests {
             onToggle: {})
         #expect(failCard.layer?.borderWidth == 0)
         #expect(failCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
+        #expect(failAttr.string == "1 shell · 1 failed")
+        let allFailedIcon = PCodeToolGroupCardView.iconSpec(for: allFailedPayload, theme: theme)
+        #expect(allFailedIcon.symbol == "xmark.circle")
+        #expect(allFailedIcon.weight == .regular)
+        #expect(allFailedIcon.tint == theme.toolFailureForeground)
+    }
+
+    @Test @MainActor func subtleToolFailureStylingStaysMutedOnLightAndDarkThemes() {
+        let solarizedLight = PCodeTranscriptTheme.make(
+            background: NSColor(srgbRed: 0.99, green: 0.96, blue: 0.89, alpha: 1),
+            foreground: NSColor(srgbRed: 0.40, green: 0.48, blue: 0.51, alpha: 1))
+        let standardLight = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let dark = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+
+        for theme in [solarizedLight, standardLight, dark] {
+            let srgb = theme.toolFailureForeground.usingColorSpace(.sRGB)
+            let bg = theme.background.usingColorSpace(.sRGB)
+            #expect(srgb != nil)
+            if let srgb, let bg {
+                // Desaturated and lower opacity so it reads like secondary metadata, not an alert.
+                let a = srgb.alphaComponent
+                #expect(a < 0.80)
+                let cr = srgb.redComponent * a + bg.redComponent * (1 - a)
+                let cg = srgb.greenComponent * a + bg.greenComponent * (1 - a)
+                let cb = srgb.blueComponent * a + bg.blueComponent * (1 - a)
+                let chroma = max(cr, cg, cb) - min(cr, cg, cb)
+                #expect(chroma < 0.25)
+            }
+
+            // Failed tool card exit tag uses muted toolFailureForeground; non-zero exit stays neutral
+            // in both collapsed and expanded headers.
+            let failedCall = PCodePeekToolCall(
+                id: 1, name: "shell", detail: "pytest", failed: true, elapsedSeconds: 0.3,
+                command: "pytest", exitCode: 2)
+            let nonZeroCall = PCodePeekToolCall(
+                id: 2, name: "shell", detail: "grep missing", failed: false, elapsedSeconds: 0.1,
+                command: "grep missing", exitCode: 1)
+            for expanded in [false, true] {
+                let failedAttr = PCodeToolCardView.attributedText(
+                    for: failedCall, isExpanded: expanded, typography: snap, theme: theme)
+                let failedExitRange = (failedAttr.string as NSString).range(of: "exit 2")
+                #expect(failedExitRange.location != NSNotFound)
+                let failedExitColor = failedAttr.attribute(.foregroundColor, at: failedExitRange.location, effectiveRange: nil) as? NSColor
+                #expect(failedExitColor == theme.toolFailureForeground)
+
+                let nonZeroAttr = PCodeToolCardView.attributedText(
+                    for: nonZeroCall, isExpanded: expanded, typography: snap, theme: theme)
+                let nonZeroExitRange = (nonZeroAttr.string as NSString).range(of: "exit 1")
+                #expect(nonZeroExitRange.location != NSNotFound)
+                let nonZeroExitColor = nonZeroAttr.attribute(.foregroundColor, at: nonZeroExitRange.location, effectiveRange: nil) as? NSColor
+                #expect(nonZeroExitColor == theme.secondaryForeground.withAlphaComponent(0.72))
+            }
+
+            // Failed diff card uses the same subtle outline cross.
+            let failedDiffIcon = PCodeDiffCardView.settledIconSpec(failed: true, theme: theme)
+            #expect(failedDiffIcon.symbol == "xmark.circle")
+            #expect(failedDiffIcon.weight == .regular)
+            #expect(failedDiffIcon.tint == theme.toolFailureForeground)
+
+            // Nested window glyphs match the muted palette.
+            let failGlyph = PCodeToolGroupCardView.windowGlyph(
+                for: PCodeToolGroupEntry(id: "f", content: .tool(failedCall), depth: 1),
+                theme: theme)
+            #expect(failGlyph.0 == "✗")
+            #expect(failGlyph.1 == theme.toolFailureForeground)
+
+            let nonZeroGlyph = PCodeToolGroupCardView.windowGlyph(
+                for: PCodeToolGroupEntry(id: "nz", content: .tool(nonZeroCall), depth: 1),
+                theme: theme)
+            #expect(nonZeroGlyph.0 == "•")
+            #expect(nonZeroGlyph.1 == theme.secondaryForeground.withAlphaComponent(0.68))
+
+            // Single- and multi-category groups with both running and failed calls keep plain/attributed parity.
+            let runningShell = PCodePeekToolCall(
+                id: 3, name: "shell", detail: "make test", failed: false, elapsedSeconds: nil,
+                command: "make test", isRunning: true, startedAt: Date())
+            let okRead = PCodePeekToolCall(
+                id: 4, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: "")
+
+            let singleRunningFailed = PCodeToolGroupPayload(
+                entries: [
+                    PCodeToolGroupEntry(id: "s1", content: .tool(failedCall), depth: 1),
+                    PCodeToolGroupEntry(id: "s2", content: .tool(runningShell), depth: 1),
+                ],
+                isExpanded: false)
+            #expect(singleRunningFailed.plainSummaryText == "2 shells · 1 running · 1 failed")
+            #expect(PCodeToolGroupCardView.attributedText(for: singleRunningFailed, typography: snap, theme: theme).string == singleRunningFailed.plainSummaryText)
+
+            let multiRunningFailed = PCodeToolGroupPayload(
+                entries: [
+                    PCodeToolGroupEntry(id: "m1", content: .tool(okRead), depth: 1),
+                    PCodeToolGroupEntry(id: "m2", content: .tool(failedCall), depth: 1),
+                    PCodeToolGroupEntry(id: "m3", content: .tool(runningShell), depth: 1),
+                ],
+                isExpanded: false)
+            #expect(multiRunningFailed.plainSummaryText == "3 tools · 1 running · 2 shells · 1 read · 1 failed")
+            #expect(PCodeToolGroupCardView.attributedText(for: multiRunningFailed, typography: snap, theme: theme).string == multiRunningFailed.plainSummaryText)
+
+            // Turn-level errors and turn-failed status remain full-contrast systemRed.
+            let noteAttr = PCodeNoteRowView.attributedText(for: "Turn failed", tone: .error, typography: snap, theme: theme)
+            let noteColor = noteAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            #expect(noteColor == .systemRed)
+
+            let statusAttr = PCodeStatusRowView.attributedText(for: .failed, typography: snap, theme: theme)
+            let statusColor = statusAttr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+            #expect(statusColor == .systemRed)
+        }
     }
 
     @Test @MainActor func reducerSuppressesDuplicateFailedBadgeWhenErrorNoteEmitted() {

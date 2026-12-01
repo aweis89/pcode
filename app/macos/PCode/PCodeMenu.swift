@@ -86,10 +86,12 @@ enum PCodeMenu {
                 removeItems(in: fileMenu, actions: fileWorkspaceRemovedActions)
                 PCodeSessionSearchMenu.shared.install(in: fileMenu)
                 PCodeForkMenu.shared.install(in: fileMenu)
+                PCodeBoardMenu.shared.installInFileMenu(fileMenu)
             }
 
             if let viewMenu = submenu(named: "View", in: menu) {
                 removeItems(in: viewMenu, actions: viewWorkspaceRemovedActions)
+                PCodeBoardMenu.shared.installInViewMenu(viewMenu)
             }
 
             if let windowMenu = submenu(named: "Window", in: menu) {

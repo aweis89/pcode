@@ -303,6 +303,9 @@ struct PCodeCommandCatalog: Equatable, Sendable {
             "/switch", "Search sessions by title and conversation, or give a session's ID",
             aliases: ["/resume", "/attach"], freeArguments: true, group: "Session", handling: .native),
         PCodeCommand(
+            "/todo", "Add a backlog task, or browse project tasks to approve, start, or take here",
+            freeArguments: true, group: "Session", handling: .native),
+        PCodeCommand(
             "/fork", "Fork this session into a new parallel session (with a prompt, runs in background)",
             freeArguments: true, group: "Session", handling: .native),
         PCodeCommand("/restart", "Restart this session's host on the pcode installed now, continuing a running turn", group: "Session", handling: .native),

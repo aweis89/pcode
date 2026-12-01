@@ -82,6 +82,7 @@ TERMINAL_COMMANDS = frozenset(
         "/tree",
         "/agents",
         "/resume",
+        "/todo",
         "/attach",
         "/switch",  # /attach's old name, kept as its alias
         "/fork",
@@ -173,6 +174,7 @@ INTENTS = frozenset(
         "stop_jobs",
         "watch_job",
         "cancel_asides",
+        "bind_task",
     }
 )
 QUERIES = frozenset(
@@ -631,6 +633,9 @@ class SessionController:
         # The session ID this process's worktree was claimed for (never
         # consumed): it still owns the worktree after `/new` swaps sessions.
         self.worktree_owner: str | None = None
+        # Pending local task ID (`--task ID` or `/todo` take) to bind once a
+        # saved session exists, so the card points at this session on disk.
+        self.task_id: str | None = None
         self._saved_session = None
         self.resuming = False
         # Whether the resumed conversation is on screen already (a terminal
@@ -3567,7 +3572,51 @@ class SessionController:
 
             # A `/new` session inherits the worktree made for this process.
             adopt(self.workspace, self.worktree_owner, session.info.id)
+        if self.task_id:
+            self._bind_task_to_session(self.task_id, session.info.id)
+            self.task_id = None
         return session
+
+    def bind_task(self, task_id: str) -> None:
+        """Bind a local task to the current session, or remember it until one is created."""
+        session = getattr(self.runtime, "session", None)
+        if session is not None and getattr(session, "info", None) is not None:
+            self._bind_task_to_session(task_id, session.info.id)
+            if self.task_id and self.task_id != task_id:
+                self._release_task_claim(self.task_id)
+            self.task_id = None
+        else:
+            if self.task_id and self.task_id != task_id:
+                self._release_task_claim(self.task_id)
+            self.task_id = task_id
+
+    def _release_task_claim(self, task_id: str) -> None:
+        from pcode.tasks import TaskError, TaskStore
+
+        try:
+            TaskStore(self.workspace).release_claim(task_id)
+        except OSError, TaskError:
+            pass
+
+    def _bind_task_to_session(self, task_id: str, session_id: str) -> None:
+        from pcode.tasks import TaskError, TaskStore
+
+        try:
+            TaskStore(self.workspace).bind_session(task_id, session_id)
+        except OSError, TaskError:
+            pass
+
+    def _mark_session_tasks_done(self, project: Path) -> None:
+        session = getattr(self.runtime, "session", None)
+        session_id = getattr(getattr(session, "info", None), "id", None)
+        if not session_id:
+            return
+        from pcode.tasks import TaskError, TaskStore
+
+        try:
+            TaskStore(project).mark_done_for_session(session_id)
+        except OSError, TaskError:
+            pass
 
     async def warn_outdated(self) -> None:
         """Warn when PyPI has a newer release. Run as a background task: it may hit the network."""
@@ -3934,6 +3983,7 @@ class SessionController:
             def finish() -> list[str]:
                 result = worktree.finish(linked)
                 self.workspace_removed = True
+                self._mark_session_tasks_done(linked.main)
                 self._leave_worktree(linked)
                 self.running = False
                 return [f"\u2713 {result}"]

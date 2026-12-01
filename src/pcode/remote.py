@@ -534,6 +534,9 @@ class RemoteController:
     def watch_job(self, job_id) -> None:
         self.peer.notify("watch_job", job_id)
 
+    def bind_task(self, task_id: str) -> None:
+        self.peer.notify("bind_task", task_id)
+
     async def query(self, name: str, *args):
         with self.activity.waiting("Waiting for the session host"):
             return await self.peer.request("query", name, *args)
@@ -651,6 +654,7 @@ def spawn_host(
     sandbox: bool | None = None,
     fork: bool = False,
     fork_turn: str | None = None,
+    task_id: str | None = None,
     directory: Path | None = None,
     profile: RemoteProfile | None = None,
     identity: str | None = None,
@@ -694,6 +698,8 @@ def spawn_host(
         argv += ["--session-dir", str(session_dir)]
     if no_save:
         argv.append("--no-save")
+    if task_id:
+        argv += ["--task", task_id]
     if profile is not None:
         # The profile always makes a worktree; only its name may be chosen.
         argv += ["--remote-profile", profile.to_json()]
