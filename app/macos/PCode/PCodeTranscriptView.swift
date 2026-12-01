@@ -756,6 +756,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     /// Update `showThinking`, optionally without row-shift animation or bottom slack (used when
     /// syncing a newly attached transcript to its host's mode).
     func setShowThinking(_ shown: Bool, animate: Bool) {
+        guard shown != showThinking else { return }
         let previous = animateShowThinkingChanges
         animateShowThinkingChanges = animate
         defer { animateShowThinkingChanges = previous }
@@ -5302,6 +5303,9 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
 
         if contentChanged || replayChanged || (replayActive && speedChanged) {
             if sessionChanged {
+                // Clear the previous session's rows first so changing `showThinking`
+                // does not re-project rows that are about to be replaced.
+                nsView.transcriptDocumentView.setItems([], pinToBottom: pinToBottom)
                 let initialThinking = PCodeThinkingVisibility.initialVisibility(
                     sessionID: sessionID.isEmpty ? nil : sessionID,
                     hostID: nil)

@@ -463,7 +463,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 self.paceMode = welcome.pacedScrollback
                 documentView.paceMode = welcome.pacedScrollback
                 self.hostHistoryDrawn = true
-                let thinking = welcome.showThinking.map(PCodeThinkingVisibility.isShown(mode:))
+                let thinking = PCodeThinkingVisibility.isShown(optionalMode: welcome.showThinking)
                 if !welcome.hostID.isEmpty {
                     self.connectedHostID = welcome.hostID
                     if let thinking {
@@ -472,9 +472,6 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 }
                 let historyChanged = self.shownHistory != welcome.history
                 let thinkingChanged = thinking != nil && thinking != documentView.showThinking
-                let redraw = Self.welcomeNeedsRedraw(
-                    shown: self.shownHistory, welcome: welcome.history,
-                    showThinking: thinking, shownThinking: documentView.showThinking)
                 if historyChanged {
                     // `loadHistory` replaces everything; clearing first keeps a `showThinking`
                     // change below from re-projecting rows about to be dropped.
@@ -522,10 +519,10 @@ final class PCodeLiveTranscriptController: ObservableObject {
                 }
                 // Kept rows keep the reader's scroll position; catch-up on top of them
                 // follows the bottom only if they were already pinned there.
-                if redraw {
+                if historyChanged {
                     documentView.scrollToBottomAndPin()
                 }
-                if redraw || !welcome.catchUpCalls.isEmpty {
+                if historyChanged || !welcome.catchUpCalls.isEmpty {
                     documentView.revealNewDivider(rescroll: true)
                 }
             },
@@ -553,6 +550,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             onError: { [weak self, weak documentView] message in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
                 self.isConnectingSocket = false
+                self.connectedHostID = nil
                 self.connectedSocketPath = nil
                 self.resetSessionState(sessionID: self.attachedSessionID ?? "")
                 self.onHostEvent?(.sessionState(PCodeHostSessionDelta(busy: false)))
@@ -563,6 +561,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
             onClosed: { [weak self, weak documentView] in
                 guard let self, let documentView, self.attachGeneration == generation else { return }
                 self.isConnectingSocket = false
+                self.connectedHostID = nil
                 self.connectedSocketPath = nil
                 self.resetSessionState(sessionID: self.attachedSessionID ?? "")
                 self.onHostEvent?(.sessionState(PCodeHostSessionDelta(busy: false)))
