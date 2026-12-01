@@ -168,11 +168,10 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// shell tools -> `"$"`). Shared by tool cards, diff rows, and nested group windows.
     static func friendlyToolName(for rawName: String, isShellLike: Bool = false) -> String {
         if PCodeToolGrouper.isDelegateTool(rawName) { return "Sub-agent" }
-        let lower = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if isShellLike || lower == "shell" || lower == "run_command" || lower == "bash" || lower == "wait_for_job" {
-            return "$"
-        }
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
         switch lower {
+        case "shell", "run_command", "bash", "wait_for_job": return "$"
         case "read_file", "read": return "read"
         case "edit_file", "edit": return "edit"
         case "write_file", "write", "create": return "write"
@@ -196,9 +195,10 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         case "stop_command", "stop_job": return "stop"
         case "job_output": return "job output"
         default:
-            if lower.isEmpty { return rawName }
-            let trimmed = lower.hasPrefix("mcp_") ? String(lower.dropFirst(4)) : lower
-            return trimmed.replacingOccurrences(of: "_", with: " ")
+            if isShellLike { return "$" }
+            if trimmed.isEmpty { return rawName }
+            let withoutMCP = lower.hasPrefix("mcp_") ? String(trimmed.dropFirst(4)) : trimmed
+            return withoutMCP.replacingOccurrences(of: "_", with: " ")
         }
     }
 
@@ -206,6 +206,12 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     /// and concise human-friendly labels (`read`, `edit`, `search`, …) for other tools.
     var displayName: String {
         Self.friendlyToolName(for: name, isShellLike: isShellLike)
+    }
+
+    /// Word-based label for contexts where `"$"` reads poorly (VoiceOver, tool count breakdowns).
+    var spokenDisplayName: String {
+        let label = displayName
+        return label == "$" ? "shell" : label
     }
 
     /// A `wait_for_job` call: it streams a running job's output like a `shell` row.

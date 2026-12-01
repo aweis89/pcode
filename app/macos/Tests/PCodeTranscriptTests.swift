@@ -1662,7 +1662,7 @@ struct PCodeTranscriptTests {
         #expect(call.canExpand)
 
         let expanded = PCodeToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
-        #expect(expanded.string.hasPrefix("$ async · j3\nwatching CI · make e2e\n"))
+        #expect(expanded.string.hasPrefix("shell  async · j3\nwatching CI · make e2e\n"))
         #expect(expanded.string.contains("checks: 2/12"))
 
         // The btw drawer redraws a running card when its output grows.
@@ -2809,17 +2809,24 @@ struct PCodeTranscriptTests {
         #expect(doc.items[1].spacingAfter == 0)
         #expect(doc.items[2].spacingAfter == 4)
 
-        // Collapsed running and failed cards share the borderless soft fill of settled cards.
+        // Collapsed running and failed cards share the borderless soft fill and stacked corners of settled cards.
         let runningCard = PCodeToolCardView()
         let runningAttr = PCodeToolCardView.attributedText(for: running, isExpanded: false, typography: snap, theme: theme)
         _ = runningCard.configure(call: running, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .middle, onToggle: {})
         #expect(runningCard.layer?.borderWidth == 0)
+        #expect(runningCard.layer?.maskedCorners == PCodeToolStackPosition.middle.maskedCorners)
 
         let failedCard = PCodeToolCardView()
         let failedAttr = PCodeToolCardView.attributedText(for: failed, isExpanded: false, typography: snap, theme: theme)
         _ = failedCard.configure(call: failed, isExpanded: false, attributedText: failedAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .bottom, onToggle: {})
         #expect(failedCard.layer?.borderWidth == 0)
+        #expect(failedCard.layer?.maskedCorners == PCodeToolStackPosition.bottom.maskedCorners)
         #expect(failedAttr.string.contains("exit 1"))
+
+        // When detail already includes the exit code (e.g. pcode's shell summary), do not duplicate it.
+        let withInlineExit = PCodePeekToolCall(id: 4, name: "shell", detail: "pytest → j4 · exit 1", failed: false, elapsedSeconds: 0.2, command: "pytest", exitCode: 1)
+        let inlineExitAttr = PCodeToolCardView.attributedText(for: withInlineExit, isExpanded: false, typography: snap, theme: theme)
+        #expect(inlineExitAttr.string.components(separatedBy: "exit 1").count == 2)
     }
 
     @Test func friendlyToolNamesAreConciseAndHumanReadable() {
@@ -2827,6 +2834,7 @@ struct PCodeTranscriptTests {
         #expect(PCodePeekToolCall.friendlyToolName(for: "bash") == "$")
         #expect(PCodePeekToolCall.friendlyToolName(for: "run_command") == "$")
         #expect(PCodePeekToolCall.friendlyToolName(for: "wait_for_job") == "$")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "start_command", isShellLike: true) == "start")
         #expect(PCodePeekToolCall.friendlyToolName(for: "read_file") == "read")
         #expect(PCodePeekToolCall.friendlyToolName(for: "edit_file") == "edit")
         #expect(PCodePeekToolCall.friendlyToolName(for: "write_file") == "write")
@@ -2835,6 +2843,7 @@ struct PCodeTranscriptTests {
         #expect(PCodePeekToolCall.friendlyToolName(for: "list_directory") == "list")
         #expect(PCodePeekToolCall.friendlyToolName(for: "delegate_task") == "Sub-agent")
         #expect(PCodePeekToolCall.friendlyToolName(for: "mcp_pcode_list_hosts") == "pcode list hosts")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "Answering…") == "Answering…")
     }
 
     @Test func groupWindowRowGlyphSeparatesNonZeroExitFromFailure() {

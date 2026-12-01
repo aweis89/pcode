@@ -126,7 +126,7 @@ struct PCodeToolGroupEntry: Equatable {
     var toolName: String {
         switch content {
         case .tool(let call): return call.name
-        case .diff(let diff): return diff.displayToolName
+        case .diff(let diff): return diff.rawToolName
         }
     }
 

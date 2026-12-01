@@ -45,9 +45,12 @@ struct PCodeDiffPayload: Equatable {
         self.elapsedSeconds = elapsedSeconds
     }
 
+    var rawToolName: String {
+        !toolName.isEmpty ? toolName : (operation.isEmpty ? "edit_file" : operation)
+    }
+
     var displayToolName: String {
-        let raw = !toolName.isEmpty ? toolName : (operation.isEmpty ? "edit_file" : operation)
-        return PCodePeekToolCall.friendlyToolName(for: raw)
+        PCodePeekToolCall.friendlyToolName(for: rawToolName)
     }
 
     var formattedElapsed: String? {

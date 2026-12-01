@@ -1756,8 +1756,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         style.maximumLineHeight = lineHeight
         style.lineBreakMode = isExpanded ? .byWordWrapping : .byTruncatingTail
 
-        let displayName = call.displayName
-        let isShellPrompt = displayName == "$"
+        let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
+        let rawDisplayName = call.displayName
+        let isShellPrompt = rawDisplayName == "$"
+        // Keep `"$"` for compact one-line commands; use `"shell"` when expanded (line 1 sits
+        // above the command) or when no command/badge text is present yet.
+        let displayName = (isShellPrompt && (isExpanded || (summary.isEmpty && call.asyncBadgeText == nil)))
+            ? "shell"
+            : rawDisplayName
         let nameColor: NSColor = call.isRunning ? theme.accent : theme.secondaryForeground
         out.append(NSAttributedString(
             string: displayName,
@@ -1767,7 +1773,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 .paragraphStyle: style,
             ]))
 
-        let leadSeparator = isShellPrompt ? " " : "  "
+        let leadSeparator = displayName == "$" ? " " : "  "
         if let badge = call.asyncBadgeText {
             let badgeColor = call.isRunning
                 ? theme.accent.withAlphaComponent(0.78)
@@ -1781,7 +1787,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ]))
         }
 
-        let summary = call.isJobWait ? call.jobSubjectText : call.summaryText
         if !summary.isEmpty {
             let displaySummary: String
             if isExpanded {
@@ -1800,8 +1805,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ]))
         }
 
+        let exitTagCode: Int? = {
+            guard !call.isRunning, let code = call.exitCode, code != 0 else { return nil }
+            let marker = "exit \(code)"
+            if summary.contains(marker) || (call.asyncBadgeText?.contains(marker) == true) {
+                return nil
+            }
+            return code
+        }()
+
         if isExpanded, !call.isRunning {
-            if let code = call.exitCode, code != 0 {
+            if let code = exitTagCode {
                 let exitColor = call.failed
                     ? NSColor.systemRed.withAlphaComponent(0.82)
                     : NSColor.systemOrange.withAlphaComponent(0.85)
@@ -1859,7 +1873,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                         ]))
                 }
             } else {
-                if let code = call.exitCode, code != 0 {
+                if let code = exitTagCode {
                     let exitColor = call.failed
                         ? NSColor.systemRed.withAlphaComponent(0.82)
                         : NSColor.systemOrange.withAlphaComponent(0.85)
@@ -2389,7 +2403,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     /// A window row's status glyph: running, failed, ran but exited non-zero, or ok.
-    /// Only a hard failure is red; a non-zero exit gets the card's muted dot.
+    /// Hard failures get a subtle red cross; non-zero exits get an amber dot.
     static func windowGlyph(for entry: PCodeToolGroupEntry, theme: PCodeTranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", theme.accent) }
         if entry.failed { return ("✗", NSColor.systemRed.withAlphaComponent(0.82)) }
