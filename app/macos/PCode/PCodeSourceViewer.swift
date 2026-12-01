@@ -363,7 +363,7 @@ struct PCodeSourceViewer: View {
             useThemeBackground: true,
             font: codeFont,
             lineHeightMultiple: 1.32,
-            wrapLines: false,
+            wrapLines: store.wrapLines,
             tabWidth: 4,
             bracketPairEmphasis: .flash
         )
