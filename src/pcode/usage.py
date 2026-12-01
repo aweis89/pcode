@@ -24,7 +24,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx2
@@ -32,7 +32,14 @@ import httpx2
 USAGE_JSON_COMMAND = "--usage-json"
 CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 TIMEOUT = httpx2.Timeout(15, connect=5)
-CLAUDE_USAGE_ARGS = ("-p", "/usage", "--output-format", "json", "--no-session-persistence")
+CLAUDE_USAGE_ARGS = (
+    "-p",
+    "/usage",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--no-session-persistence",
+)
 CLAUDE_USAGE_TIMEOUT = 30
 CLAUDE_AUTH_STATUS_TIMEOUT = 2.0
 ANTIGRAVITY_USAGE_ARGS = ("-p", "/usage", "--output-format", "json")
@@ -236,10 +243,99 @@ def _claude_executable() -> tuple[str, dict[str, str]]:
     return executable, env
 
 
+_CLAUDE_COST_ONLY_PREFIXES = ("Total cost:", "Estimated cost:")
+_ZERO_DECIMAL_CURRENCIES = frozenset(
+    {
+        "BIF",
+        "CLP",
+        "DJF",
+        "GNF",
+        "JPY",
+        "KMF",
+        "KRW",
+        "MGA",
+        "PYG",
+        "RWF",
+        "UGX",
+        "VND",
+        "VUV",
+        "XAF",
+        "XOF",
+        "XPF",
+    }
+)
+_CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"}
+
+
+def _finite_number(value: object) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def _currency_code(value: object) -> str:
+    if isinstance(value, str):
+        cleaned = value.strip().upper()
+        if len(cleaned) == 3 and cleaned.isalpha():
+            return cleaned
+    return "USD"
+
+
+def _minor_to_major(minor: float, currency: str) -> float:
+    decimals = 0 if currency in _ZERO_DECIMAL_CURRENCIES else 2
+    return round(minor / (10**decimals), decimals)
+
+
+def _format_money(amount: float, currency: str) -> str:
+    decimals = 0 if currency in _ZERO_DECIMAL_CURRENCIES else 2
+    symbol = _CURRENCY_SYMBOLS.get(currency)
+    if symbol is not None:
+        return f"{symbol}{amount:,.{decimals}f}"
+    return f"{amount:,.{decimals}f} {currency}"
+
+
+def _next_month_utc_timestamp(now: float) -> float:
+    """UTC midnight on the 1st of the next calendar month (when monthly caps reset)."""
+    dt = datetime.fromtimestamp(now, tz=UTC)
+    year, month = (dt.year + 1, 1) if dt.month == 12 else (dt.year, dt.month + 1)
+    return datetime(year, month, 1, tzinfo=UTC).timestamp()
+
+
+def _parse_claude_output(stdout: str) -> tuple[dict | None, dict | None]:
+    """Parse `claude -p /usage` output (NDJSON stream-json or single JSON object)."""
+    result_event: dict | None = None
+    usage_report: dict | None = None
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        event_type = obj.get("type")
+        if event_type == "assistant" and isinstance(obj.get("usage_report"), dict):
+            usage_report = obj["usage_report"]
+        elif event_type == "result":
+            result_event = obj
+        elif result_event is None and isinstance(obj.get("result"), str):
+            result_event = obj
+    if result_event is None and stdout.strip():
+        try:
+            obj = json.loads(stdout)
+        except ValueError:
+            obj = None
+        if isinstance(obj, dict):
+            result_event = obj
+    return result_event, usage_report
+
+
 def _fetch_claude_report(
     *, executable: str | None = None, env: dict[str, str] | None = None
-) -> str:
-    """Run `claude -p /usage` headless and return its raw report text."""
+) -> tuple[str, dict | None]:
+    """Run `claude -p /usage` headless and return `(report_text, usage_report)`."""
     if executable is None or env is None:
         executable, env = _claude_executable()
     try:
@@ -257,10 +353,7 @@ def _fetch_claude_report(
         raise UsageUnavailable("Claude Code did not answer in time.", timed_out=True) from None
     except OSError as error:
         raise UsageUnavailable(f"Could not run Claude Code ({type(error).__name__}).") from None
-    try:
-        data = json.loads(result.stdout)
-    except ValueError:
-        data = None
+    data, usage_report = _parse_claude_output(result.stdout)
     if not isinstance(data, dict) or not isinstance(data.get("result"), str):
         detail = (result.stderr or "").strip().splitlines()[:1]
         reason = f": {detail[0]}" if detail else ""
@@ -268,7 +361,7 @@ def _fetch_claude_report(
     if data.get("is_error"):
         first = data["result"].strip().splitlines()[:1]
         raise UsageUnavailable(first[0] if first else "Claude Code's /usage failed.")
-    return data["result"]
+    return data["result"], usage_report
 
 
 def _start_claude_auth_status(executable: str, env: dict[str, str]) -> subprocess.Popen[str] | None:
@@ -314,23 +407,91 @@ def _reap_process(process: subprocess.Popen[str] | None) -> None:
                 process.stdout.close()
 
 
-def claude_usage() -> list[str]:
-    """The plan limits Claude Code's own `/usage` reports, run headless.
+def _extract_claude_structured(
+    usage_report: dict | None,
+) -> tuple[list[dict], dict | None]:
+    """Extract structured rate-limit windows and monthly spend from `usage_report`."""
+    rate_limits = usage_report.get("rate_limits") if isinstance(usage_report, dict) else None
+    if not isinstance(rate_limits, dict):
+        return [], None
 
-    `claude -p /usage` answers locally from the CLI's login without a model
-    turn, so pcode never reads Claude Code's token.
-    """
-    return claude_lines(_fetch_claude_report())
+    windows: list[dict] = []
+    raw_limits = rate_limits.get("limits")
+    if isinstance(raw_limits, list):
+        session_pct: int | None = None
+        session_reset: float | None = None
+        weekly_all_pct: int | None = None
+        weekly_all_reset: float | None = None
+        weekly_any_pct: int | None = None
+        weekly_any_reset: float | None = None
+        for entry in raw_limits:
+            if not isinstance(entry, dict):
+                continue
+            pct = _finite_number(entry.get("percent"))
+            if pct is None:
+                continue
+            kind = entry.get("kind")
+            group = entry.get("group")
+            reset_at = _iso_timestamp(entry.get("resets_at"))
+            if session_pct is None and kind == "session":
+                session_pct = _clamp_percent(pct)
+                session_reset = reset_at
+            elif weekly_all_pct is None and kind == "weekly_all":
+                weekly_all_pct = _clamp_percent(pct)
+                weekly_all_reset = reset_at
+            elif weekly_any_pct is None and (
+                (isinstance(kind, str) and kind.startswith("weekly")) or group == "weekly"
+            ):
+                weekly_any_pct = _clamp_percent(pct)
+                weekly_any_reset = reset_at
+        if session_pct is not None:
+            item: dict = {"key": "5h", "label": "5h", "used_percent": session_pct}
+            if session_reset is not None:
+                item["reset_at"] = session_reset
+            windows.append(item)
+        if weekly_all_pct is not None:
+            weekly_pct, weekly_reset = weekly_all_pct, weekly_all_reset
+        else:
+            weekly_pct, weekly_reset = weekly_any_pct, weekly_any_reset
+        if weekly_pct is not None:
+            item = {"key": "weekly", "label": "wk", "used_percent": weekly_pct}
+            if weekly_reset is not None:
+                item["reset_at"] = weekly_reset
+            windows.append(item)
+
+    extra_spend: dict | None = None
+    extra = rate_limits.get("extra_usage")
+    if isinstance(extra, dict) and extra.get("is_enabled") is True:
+        used_minor = _finite_number(extra.get("used_credits"))
+        if used_minor is not None and used_minor >= 0:
+            currency = _currency_code(extra.get("currency"))
+            used_amount = _minor_to_major(used_minor, currency)
+            limit_minor = _finite_number(extra.get("monthly_limit"))
+            if limit_minor is not None and limit_minor > 0:
+                limit_amount = _minor_to_major(limit_minor, currency)
+                utilization = _finite_number(extra.get("utilization"))
+                raw_pct = (
+                    utilization if utilization is not None else (used_minor / limit_minor) * 100.0
+                )
+                extra_spend = {
+                    "used_amount": used_amount,
+                    "limit_amount": limit_amount,
+                    "used_percent": _clamp_percent(raw_pct),
+                    "currency": currency,
+                }
+            else:
+                extra_spend = {
+                    "used_amount": used_amount,
+                    "limit_amount": None,
+                    "used_percent": None,
+                    "currency": currency,
+                }
+
+    return windows, extra_spend
 
 
-def claude_summary(report: str, now: float | None = None, *, email: str | None = None) -> dict:
-    """Structured session/weekly percentage summary from Claude Code's `/usage` text."""
-    cleaned_email = _clean_email(email)
-    if report.lstrip().startswith("Total cost:"):
-        summary: dict = {"provider": "claude", "windows": []}
-        if cleaned_email:
-            summary["email"] = cleaned_email
-        return summary
+def _parse_claude_text_windows(report: str, now: float | None = None) -> list[dict]:
+    """Fallback parser for session/weekly limits in Claude Code's plain-text `/usage`."""
     section = report.split(CLAUDE_BREAKDOWN_HEADING, 1)[0]
     session_pct: int | None = None
     session_reset: float | None = None
@@ -366,6 +527,58 @@ def claude_summary(report: str, now: float | None = None, *, email: str | None =
         if weekly_reset is not None:
             item["reset_at"] = weekly_reset
         windows.append(item)
+    return windows
+
+
+def claude_usage() -> list[str]:
+    """The plan limits Claude Code's own `/usage` reports, run headless.
+
+    `claude -p /usage` answers locally from the CLI's login without a model
+    turn, so pcode never reads Claude Code's token.
+    """
+    report, usage_report = _fetch_claude_report()
+    return claude_lines(report, usage_report=usage_report)
+
+
+def claude_summary(
+    report: str,
+    now: float | None = None,
+    *,
+    email: str | None = None,
+    usage_report: dict | None = None,
+) -> dict:
+    """Structured session/weekly/monthly summary from Claude Code's `/usage` output."""
+    cleaned_email = _clean_email(email)
+    if report.lstrip().startswith(_CLAUDE_COST_ONLY_PREFIXES) and not isinstance(
+        usage_report, dict
+    ):
+        summary: dict = {"provider": "claude", "windows": []}
+        if cleaned_email:
+            summary["email"] = cleaned_email
+        return summary
+
+    structured_windows, extra_spend = _extract_claude_structured(usage_report)
+    windows = structured_windows or _parse_claude_text_windows(report, now=now)
+
+    if (
+        extra_spend is not None
+        and extra_spend["limit_amount"] is not None
+        and extra_spend["used_percent"] is not None
+    ):
+        now_ts = time.time() if now is None else now
+        key, label = ("extra_usage", "extra") if windows else ("monthly", "mo")
+        windows.append(
+            {
+                "key": key,
+                "label": label,
+                "used_percent": extra_spend["used_percent"],
+                "reset_at": _next_month_utc_timestamp(now_ts),
+                "used_amount": extra_spend["used_amount"],
+                "limit_amount": extra_spend["limit_amount"],
+                "currency": extra_spend["currency"],
+            }
+        )
+
     summary = {"provider": "claude", "windows": windows}
     if cleaned_email:
         summary["email"] = cleaned_email
@@ -377,7 +590,7 @@ def claude_usage_summary() -> dict:
     auth_proc = _start_claude_auth_status(executable, env)
     try:
         try:
-            report = _fetch_claude_report(executable=executable, env=env)
+            report, usage_report = _fetch_claude_report(executable=executable, env=env)
         except UsageUnavailable as error:
             if auth_proc is not None and (not error.timed_out or auth_proc.poll() is not None):
                 if email := _read_claude_email(auth_proc):
@@ -386,18 +599,45 @@ def claude_usage_summary() -> dict:
                     ) from None
             raise
         email = _read_claude_email(auth_proc) if auth_proc is not None else None
-        return claude_summary(report, email=email)
+        return claude_summary(report, email=email, usage_report=usage_report)
     finally:
         _reap_process(auth_proc)
 
 
-def claude_lines(report: str) -> list[str]:
+def claude_lines(
+    report: str,
+    *,
+    usage_report: dict | None = None,
+    now: float | None = None,
+) -> list[str]:
     """The limits part of the CLI's report, without its local usage breakdown."""
     # Without a subscription login the CLI reports this session's cost instead.
-    if report.lstrip().startswith("Total cost:"):
+    if report.lstrip().startswith(_CLAUDE_COST_ONLY_PREFIXES) and not isinstance(
+        usage_report, dict
+    ):
         return ["No Claude subscription login; run /login claude."]
-    report = report.split(CLAUDE_BREAKDOWN_HEADING, 1)[0]
-    lines = [line.strip() for line in report.splitlines() if line.strip()]
+    section = report.split(CLAUDE_BREAKDOWN_HEADING, 1)[0]
+    lines = [line.strip() for line in section.splitlines() if line.strip()]
+    structured_windows, extra_spend = _extract_claude_structured(usage_report)
+    if extra_spend is not None and not any(
+        any(token in line.lower() for token in ("spend limit", "monthly limit", "extra usage"))
+        for line in lines
+    ):
+        has_rate_limits = bool(structured_windows) or any(
+            _CLAUDE_SESSION_RE.match(line) or _CLAUDE_WEEKLY_ANY_RE.match(line) for line in lines
+        )
+        used_str = _format_money(extra_spend["used_amount"], extra_spend["currency"])
+        if extra_spend["limit_amount"] is not None and extra_spend["used_percent"] is not None:
+            limit_str = _format_money(extra_spend["limit_amount"], extra_spend["currency"])
+            prefix = "Extra usage" if has_rate_limits else "Monthly limit"
+            now_ts = time.time() if now is None else now
+            resets = _next_month_utc_timestamp(now_ts)
+            spend_line = f"{prefix}: {used_str} / {limit_str} ({extra_spend['used_percent']}% used)"
+            if resets > now_ts:
+                spend_line += f", resets in {duration(resets - now_ts)}"
+            lines.append(spend_line)
+        elif not has_rate_limits:
+            lines.append(f"Monthly spend: {used_str} (no monthly limit)")
     return lines or ["No limits reported for this login."]
 
 

@@ -467,7 +467,7 @@ struct PCodeHostStateTests {
         }
         #expect(weekly(40, daysLeft: 7.05).evenPacePercent(now: now) == 0)
         #expect(
-            PCodeUsageWindow(key: "monthly", label: "mo", usedPercent: 40, resetAt: now.timeIntervalSince1970 + day)
+            PCodeUsageWindow(key: "custom", label: "custom", usedPercent: 40, resetAt: now.timeIntervalSince1970 + day)
                 .pace(now: now) == nil)
 
         // The style colours by pace when known, else by how full the window is.
@@ -745,6 +745,78 @@ struct PCodeHostStateTests {
         enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(1500))
         #expect(enterpriseStore.windows(forProvider: "claude").isEmpty)
         #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
+    }
+
+    @Test func monthlySpendWindowDecodesFormatsAndCalculatesPace() throws {
+        // 2027-01-01T00:00:00Z (Dec 31 5:00pm in UTC-7).
+        let jan1UTC = Date(timeIntervalSince1970: 1_798_761_600)
+        // Dec 1 2026 21:00 UTC (30d 3h before reset).
+        let dec1UTC = Date(timeIntervalSince1970: 1_796_158_800)
+        // Dec 31 2026 12:00 UTC (12h before reset).
+        let dec31NoonUTC = Date(timeIntervalSince1970: 1_798_718_400)
+        // Dec 16 2026 12:00 UTC (exact midpoint of 31-day December).
+        let decMidUTC = Date(timeIntervalSince1970: 1_797_422_400)
+
+        let payload = """
+        {"provider":"claude","windows":[{"key":"monthly","label":"mo","used_percent":1,"reset_at":1798761600.0,"used_amount":5.23,"limit_amount":800.0,"currency":"USD"}],"email":"user@company.example"}
+        """
+        let decoded = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(payload.utf8))
+        #expect(decoded.hasLimits)
+        #expect(decoded.displayEmail == "user@company.example")
+        let monthly = try #require(decoded.windows.first)
+        #expect(monthly.isSpendLimit)
+        #expect(monthly.popoverLabel == "Monthly limit")
+        #expect(monthly.spendDescription == "$5.23 of $800.00")
+        #expect(monthly.titleBarLabel(verbose: true, now: dec1UTC) == nil)
+        #expect(monthly.titleBarLabel(verbose: false, now: dec1UTC) == nil)
+        #expect(monthly.titleBarValue(verbose: true) == "$5.23/$800")
+        #expect(monthly.titleBarValue(verbose: false) == "$5/$800")
+        #expect(abs(monthly.fillRatio - (5.23 / 800.0)) < 1e-6)
+
+        // Reset label shows local calendar date >24h out, and countdown within 24h.
+        let phoenixTZ = try #require(TimeZone(secondsFromGMT: -7 * 3600))
+        let utcTZ = try #require(TimeZone(secondsFromGMT: 0))
+        #expect(monthly.resetDescription(now: dec1UTC, timeZone: phoenixTZ) == "resets Dec 31")
+        #expect(monthly.resetDescription(now: dec1UTC, timeZone: utcTZ) == "resets Jan 1")
+        #expect(monthly.resetDescription(now: dec31NoonUTC, timeZone: phoenixTZ) == "resets in 12h")
+
+        // Month length is 31 days for December (Dec 1 -> Jan 1 UTC) so midpoint pace is 50%.
+        let monthLength = try #require(monthly.length)
+        #expect(abs(monthLength - (31.0 * 86_400.0)) < 1.0)
+        let midPace = try #require(monthly.evenPacePercent(now: decMidUTC))
+        #expect(abs(midPace - 50.0) < 0.01)
+        #expect(monthly.pace(now: decMidUTC) == .onTrack)
+
+        // Compact spend formatting edge cases: zero, sub-dollar, large, CAD, JPY.
+        #expect(PCodeUsageWindow.formatSpendCompact(used: 0, limit: 800, currency: "USD", verbose: true) == "$0/$800")
+        #expect(PCodeUsageWindow.formatSpendCompact(used: 0.5, limit: 800, currency: "USD", verbose: false) == "$0.50/$800")
+        #expect(PCodeUsageWindow.formatSpendCompact(used: 125.4, limit: 800, currency: "USD", verbose: true) == "$125/$800")
+        #expect(PCodeUsageWindow.formatSpendCompact(used: 5.23, limit: 800, currency: "CAD", verbose: true) == "5.23/800 CAD")
+        #expect(PCodeUsageWindow.formatSpendCompact(used: 500, limit: 80_000, currency: "JPY", verbose: true) == "¥500/¥80,000")
+
+        // Titlebar keeps enterprise monthly spend when it is the sole window, but omits
+        // overage `extra_usage` when primary rate-limit windows are already shown.
+        #expect(decoded.titleBarWindows(forModel: "claude:claude-opus").map(\.key) == ["monthly"])
+        let subWithExtra = PCodeProviderUsage(
+            provider: "claude",
+            windows: [
+                PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 10),
+                PCodeUsageWindow(key: "weekly", label: "wk", usedPercent: 20),
+                PCodeUsageWindow(
+                    key: "extra_usage",
+                    label: "extra",
+                    usedPercent: 25,
+                    resetAt: jan1UTC.timeIntervalSince1970,
+                    usedAmount: 12.5,
+                    limitAmount: 50,
+                    currency: "USD"
+                ),
+            ],
+            email: "pro@example.com"
+        )
+        #expect(subWithExtra.windows(forModel: "claude:claude-opus").map(\.key) == ["5h", "weekly", "extra_usage"])
+        #expect(subWithExtra.titleBarWindows(forModel: "claude:claude-opus").map(\.key) == ["5h", "weekly"])
+        #expect(subWithExtra.windows.last?.popoverLabel == "Extra usage")
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {

@@ -54,6 +54,9 @@ def test_claude_usage_asks_the_cli_with_a_scrubbed_environment(monkeypatch):
     ]
     ((args, kwargs),) = calls
     assert args[:3] == ["/bin/claude", "-p", "/usage"]
+    assert "--output-format" in args
+    assert args[args.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in args
     assert "--no-session-persistence" in args
     # No user or project hooks run, and the CLI never waits on input.
     assert args[-2:] == ["--setting-sources", ""]
@@ -64,6 +67,8 @@ def test_claude_usage_asks_the_cli_with_a_scrubbed_environment(monkeypatch):
 
 def test_claude_usage_without_a_subscription_login(monkeypatch):
     fake_cli(monkeypatch, cli_json("Total cost:            $0.0000\nUsage: 0 input, 0 output"))
+    assert usage.claude_usage() == ["No Claude subscription login; run /login claude."]
+    fake_cli(monkeypatch, cli_json("Estimated cost:        $0.0000\nUsage: 0 input, 0 output"))
     assert usage.claude_usage() == ["No Claude subscription login; run /login claude."]
 
 
@@ -851,3 +856,174 @@ def test_print_usage_json_forwards_profile_env_to_claude_auth_status(monkeypatch
     payload = json.loads(capsys.readouterr().out)
     assert payload["email"] == "work@company.example"
     assert seen_auth_env["CLAUDE_CONFIG_DIR"] == str(profiles.profile_dir(work.id) / "claude")
+
+
+def _cli_stream(result: str, usage_report: dict | None = None, *, is_error: bool = False) -> str:
+    events: list[dict] = [{"type": "system", "subtype": "init"}]
+    assistant: dict = {"type": "assistant", "message": {"role": "assistant", "content": result}}
+    if usage_report is not None:
+        assistant["usage_report"] = usage_report
+    events.append(assistant)
+    events.append({"type": "result", "is_error": is_error, "num_turns": 0, "result": result})
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def test_claude_enterprise_monthly_spend_from_stream_json(monkeypatch):
+    enterprise_text = (
+        "You are currently using your subscription to power your Claude Code usage\n\n"
+        "What's contributing to your usage?\n"
+        "Last 24h · 10 requests · 2 sessions\n"
+    )
+    usage_report = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 80000,
+                "used_credits": 523,
+                "utilization": 0.65375,
+                "currency": "USD",
+            },
+        }
+    }
+    dec_now = datetime(2026, 12, 1, 21, 0, tzinfo=UTC).timestamp()
+    jan_reset = datetime(2027, 1, 1, 0, 0, tzinfo=UTC).timestamp()
+
+    assert usage.claude_summary(
+        enterprise_text,
+        now=dec_now,
+        email="user@company.example",
+        usage_report=usage_report,
+    ) == {
+        "provider": "claude",
+        "windows": [
+            {
+                "key": "monthly",
+                "label": "mo",
+                "used_percent": 1,
+                "reset_at": jan_reset,
+                "used_amount": 5.23,
+                "limit_amount": 800.0,
+                "currency": "USD",
+            }
+        ],
+        "email": "user@company.example",
+    }
+
+    assert usage.claude_lines(enterprise_text, usage_report=usage_report, now=dec_now) == [
+        "You are currently using your subscription to power your Claude Code usage",
+        "Monthly limit: $5.23 / $800.00 (1% used), resets in 30d 3h",
+    ]
+
+    # End-to-end through _fetch_claude_report / claude_usage_summary with NDJSON stream-json.
+    fake_cli(monkeypatch, _cli_stream(enterprise_text, usage_report))
+    auth_json = json.dumps({"loggedIn": True, "email": "user@company.example"})
+    monkeypatch.setattr(usage.subprocess, "Popen", lambda *a, **kw: _FakeAuthProc(auth_json))
+    summary = usage.claude_usage_summary()
+    assert summary["email"] == "user@company.example"
+    assert len(summary["windows"]) == 1
+    assert summary["windows"][0]["key"] == "monthly"
+    assert summary["windows"][0]["used_amount"] == 5.23
+    assert summary["windows"][0]["limit_amount"] == 800.0
+    assert summary["windows"][0]["currency"] == "USD"
+
+
+def test_claude_structured_limits_and_extra_usage_variants():
+    mar_now = datetime(2026, 3, 15, 12, 0, tzinfo=UTC).timestamp()
+    apr_reset = datetime(2026, 4, 1, 0, 0, tzinfo=UTC).timestamp()
+    weekly_iso = "2026-03-22T01:00:00+00:00"
+    weekly_ts = datetime(2026, 3, 22, 1, 0, tzinfo=UTC).timestamp()
+
+    # Subscription with structured limits + enabled extra usage appends an extra_usage window.
+    sub_report = {
+        "rate_limits": {
+            "limits": [
+                {"kind": "session", "group": "session", "percent": 12, "resets_at": None},
+                {"kind": "weekly_all", "group": "weekly", "percent": 34, "resets_at": weekly_iso},
+                {"kind": "weekly_scoped", "group": "weekly", "percent": 5, "resets_at": weekly_iso},
+            ],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 5000,
+                "used_credits": 1250,
+                "utilization": None,
+                "currency": "EUR",
+            },
+        }
+    }
+    assert usage.claude_summary("", now=mar_now, usage_report=sub_report) == {
+        "provider": "claude",
+        "windows": [
+            {"key": "5h", "label": "5h", "used_percent": 12},
+            {"key": "weekly", "label": "wk", "used_percent": 34, "reset_at": weekly_ts},
+            {
+                "key": "extra_usage",
+                "label": "extra",
+                "used_percent": 25,
+                "reset_at": apr_reset,
+                "used_amount": 12.5,
+                "limit_amount": 50.0,
+                "currency": "EUR",
+            },
+        ],
+    }
+
+    # Disabled extra usage is omitted even when monthly_limit is populated.
+    disabled_extra = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": False,
+                "monthly_limit": 10000,
+                "used_credits": 0,
+                "utilization": 0,
+                "currency": "USD",
+            },
+        }
+    }
+    assert usage.claude_summary("No limits", now=mar_now, usage_report=disabled_extra) == {
+        "provider": "claude",
+        "windows": [],
+    }
+
+    # Unlimited monthly spend: CLI prints spend line; summary keeps bounded windows empty.
+    unlimited = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": None,
+                "used_credits": 4250,
+                "utilization": None,
+                "currency": "CAD",
+            },
+        }
+    }
+    assert usage.claude_summary("", now=mar_now, usage_report=unlimited)["windows"] == []
+    assert usage.claude_lines("", usage_report=unlimited, now=mar_now) == [
+        "Monthly spend: 42.50 CAD (no monthly limit)"
+    ]
+
+    # Zero-decimal currency (JPY) converts without dividing by 100.
+    jpy_report = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 80000,
+                "used_credits": 500,
+                "utilization": None,
+                "currency": "jpy",
+            },
+        }
+    }
+    jpy_summary = usage.claude_summary("", now=mar_now, usage_report=jpy_report)
+    assert jpy_summary["windows"][0]["used_amount"] == 500
+    assert jpy_summary["windows"][0]["limit_amount"] == 80000
+    assert jpy_summary["windows"][0]["currency"] == "JPY"
+    assert usage.claude_lines("", usage_report=jpy_report, now=mar_now) == [
+        "Monthly limit: ¥500 / ¥80,000 (1% used), resets in 16d 12h"
+    ]
+
+    # Logged-out "Estimated cost:" report without usage_report yields empty windows.
+    assert usage.claude_summary("Estimated cost: $0.0000") == {"provider": "claude", "windows": []}
