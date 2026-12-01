@@ -3581,6 +3581,107 @@ struct PCodeTranscriptTests {
         #expect(!doc.subviews.filter { $0.frame.intersects(visible) }.isEmpty)
     }
 
+    @Test @MainActor func resizeAndPromptStylePreserveScrolledUpPosition() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 900, height: 500)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.showThinking = false
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 30))
+
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: 200))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.prepareContent(in: doc.visibleRect)
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+
+        // Resizing a wide window must not yank a scrolled-up reader to the bottom.
+        scrollView.frame.size.width = 1040
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(scrollView.contentView.bounds.origin.y < 400)
+
+        // Changing prompt style while scrolled up must also keep the reader near the top.
+        doc.promptStyle = doc.promptStyle.next
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(scrollView.contentView.bounds.origin.y < 400)
+    }
+
+    @Test @MainActor func presentationToggleWhilePausedAwayDoesNotMarkUnread() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 500)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.showThinking = false
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 20))
+
+        var jumpToBottomVisible = false
+        doc.onJumpToBottomVisibilityChanged = { jumpToBottomVisible = $0 }
+        doc.setPaneActive(false)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+
+        // Expanding thinking while paused away is a presentation change, not new streaming content.
+        doc.showThinking = true
+        #expect(!jumpToBottomVisible)
+    }
+
+    @Test @MainActor func hidingFullViewportThinkingBlockWhileScrolledUpAnchorsToFollowingRow() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 240)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        var history: [PCodeHostEvent] = []
+        for turn in 0..<10 {
+            history.append(.turnStarted(prompt: "Turn \(turn)", isSide: false, runID: "r\(turn)"))
+            let thinkingBody = (turn == 4)
+                ? String(repeating: "A long paragraph of model reasoning that fills more than one viewport height.\n\n", count: 14)
+                : "Short thought \(turn)"
+            history.append(.thinking(text: thinkingBody, elapsedSeconds: 3))
+            history.append(.message(markdown: "Answer \(turn) after thinking."))
+            history.append(.turnEnded(status: .complete))
+        }
+        reducer.loadHistory(history)
+
+        // Scroll right into the middle of turn 4's huge thinking block so it is the ONLY row in `vis`.
+        let hugeIdx = doc.items.firstIndex { item in
+            if case .thinking(let payload) = item.payload {
+                return payload.text.contains("fills more than one viewport height")
+            }
+            return false
+        }!
+        let followingID = doc.items[(hugeIdx + 1)...].first { $0.kind != .thinking }!.id
+        // Measure the huge thinking row first so its height exceeds the 240pt viewport.
+        doc.unpinFromBottom()
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.entries[hugeIdx].yOffset))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.prepareContent(in: doc.visibleRect)
+        let hugeEntry = doc.layoutEngine.entries[hugeIdx]
+        #expect(hugeEntry.height > 260)
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: hugeEntry.yOffset + 20))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+        doc.prepareContent(in: doc.visibleRect)
+
+        doc.showThinking = false
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        let visible = doc.visibleRect
+        #expect(!doc.subviews.filter { $0.frame.intersects(visible) }.isEmpty)
+        let followingIdx = doc.items.firstIndex { $0.id == followingID }!
+        let followingEntry = doc.layoutEngine.entries[followingIdx]
+        let followingRect = CGRect(x: 0, y: followingEntry.yOffset, width: 760, height: followingEntry.height)
+        #expect(followingRect.intersects(visible))
+    }
+
     @Test @MainActor func btwItemSyncDiffsAgainstRawItemsWhenGrouped() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)

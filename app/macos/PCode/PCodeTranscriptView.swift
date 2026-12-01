@@ -776,7 +776,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             guard promptStyle != oldValue else { return }
             appearanceGeneration &+= 1
             clearAttributedCache()
-            settlingAtTrueBottom {
+            if stickyBottom.shouldProgrammaticallyPin {
+                settlingAtTrueBottom {
+                    layoutEngine.invalidateAllMeasurements()
+                    remountVisibleViews()
+                }
+            } else {
+                resetBottomSlack()
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
             }
@@ -1746,10 +1752,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 if let groupedID = groupIDByRawItemID[oldItem.id], survivingIDs.contains(groupedID) {
                     return groupedID
                 }
-                if case .toolGroup(let group) = oldItem.payload,
-                   let firstEntryID = group.entries.first(where: { survivingIDs.contains($0.id) })?.id
-                {
-                    return firstEntryID
+                if case .toolGroup(let group) = oldItem.payload {
+                    for entry in group.entries where survivingIDs.contains(entry.id) {
+                        return entry.id
+                    }
+                    for entry in group.entries {
+                        if let mergedGroupID = groupIDByRawItemID[entry.id], survivingIDs.contains(mergedGroupID) {
+                            return mergedGroupID
+                        }
+                    }
                 }
                 return nil
             }
@@ -1889,7 +1900,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
 
         mountViews(in: visibleRect)
-        markUnreadIfOverflowedWhilePaused()
+        if !settlePresentationToggle {
+            markUnreadIfOverflowedWhilePaused()
+        }
 
         // CoreAnimation polish (GPU-only, never mutates layout). Motion is measured on screen:
         // pinned to the bottom, a fold also moves the scroll origin, so document-space deltas
@@ -2991,8 +3004,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         super.setFrameSize(newSize)
         if widthChanged {
             lastContentWidth = newSize.width
-            // Rewrapping is a resize, not streaming: let the view settle at the true bottom.
-            settlingAtTrueBottom {
+            // Rewrapping is a resize, not streaming: let a pinned view settle at the true bottom
+            // without yanking a scrolled-up or paused reader away from their position.
+            if stickyBottom.shouldProgrammaticallyPin {
+                settlingAtTrueBottom {
+                    layoutEngine.invalidateAllMeasurements()
+                    remountVisibleViews()
+                }
+            } else {
+                resetBottomSlack()
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
             }
