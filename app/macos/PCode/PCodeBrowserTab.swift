@@ -49,7 +49,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private(set) var isClosed = false
 
     private var humanContinuation: CheckedContinuation<String, Never>?
-    private var pauseWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var humanHandoffOwnerID: UUID?
+    private var pauseWaiters: [(ownerID: UUID?, cont: CheckedContinuation<Bool, Never>)] = []
+    private var agentActionLockHeld = false
+    private var agentActionLockWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// Called on every committed main-frame document (any picker or fill status is stale),
     /// with the URL it committed at.
@@ -227,12 +230,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         resolveNavigation(.failure(BrowserError.cancelled))
         if let cont = humanContinuation {
             humanContinuation = nil
+            humanHandoffOwnerID = nil
             cont.resume(returning: "cancelled")
         }
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
+        for entry in waiters {
+            entry.cont.resume(returning: false)
         }
         isWaitingForHuman = false
         isPausedByUser = false
@@ -358,6 +362,26 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     // MARK: - Per-Tab Pause & Human Handoff
 
+    /// Serializes agent page actions on this tab across concurrent callers/sessions so
+    /// `@eN` DOM refs, navigations, and screenshot masking cannot interleave.
+    func withAgentActionLock<T>(_ body: () async -> T) async -> T {
+        if agentActionLockHeld {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                agentActionLockWaiters.append(cont)
+            }
+        }
+        agentActionLockHeld = true
+        defer {
+            if !agentActionLockWaiters.isEmpty {
+                let next = agentActionLockWaiters.removeFirst()
+                next.resume()
+            } else {
+                agentActionLockHeld = false
+            }
+        }
+        return await body()
+    }
+
     func takeControl(reason: String? = nil) {
         guard !isClosed else { return }
         isPausedByUser = true
@@ -374,48 +398,92 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         humanHandoffReason = nil
         if let cont = humanContinuation {
             humanContinuation = nil
+            humanHandoffOwnerID = nil
             cont.resume(returning: "resumed")
         }
         let waiters = pauseWaiters
         pauseWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: true)
+        for entry in waiters {
+            entry.cont.resume(returning: true)
         }
     }
 
     func cancelHumanHandoff() {
+        let wasWaitingForHuman = isWaitingForHuman
         isWaitingForHuman = false
-        isPausedByUser = false
-        humanHandoffReason = nil
+        // Rejecting an agent-initiated handoff must not silently clear an explicit user pause.
+        if !wasWaitingForHuman {
+            isPausedByUser = false
+            humanHandoffReason = nil
+        } else if !isPausedByUser {
+            humanHandoffReason = nil
+        } else {
+            humanHandoffReason = "Paused by you. Interact with the page, then click Resume Agent."
+        }
         if let cont = humanContinuation {
             humanContinuation = nil
+            humanHandoffOwnerID = nil
             cont.resume(returning: "cancelled")
         }
-        let waiters = pauseWaiters
-        pauseWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
+        if !isPausedByUser {
+            let waiters = pauseWaiters
+            pauseWaiters.removeAll()
+            for entry in waiters {
+                entry.cont.resume(returning: false)
+            }
+        }
+    }
+
+    /// Cancels only the handoff and pause waiters belonging to `ownerID` (e.g., when a
+    /// session disables `/browser off` or closes), never clearing `isPausedByUser` or
+    /// another session's handoff on a shared pinned tab.
+    func cancelOwnedHandoffs(ownerID: UUID) {
+        if humanHandoffOwnerID == ownerID {
+            isWaitingForHuman = false
+            humanHandoffOwnerID = nil
+            if !isPausedByUser {
+                humanHandoffReason = nil
+            }
+            if let cont = humanContinuation {
+                humanContinuation = nil
+                cont.resume(returning: "cancelled")
+            }
+        }
+        var remaining: [(ownerID: UUID?, cont: CheckedContinuation<Bool, Never>)] = []
+        var cancelled: [CheckedContinuation<Bool, Never>] = []
+        for entry in pauseWaiters {
+            if entry.ownerID == ownerID {
+                cancelled.append(entry.cont)
+            } else {
+                remaining.append(entry)
+            }
+        }
+        pauseWaiters = remaining
+        for cont in cancelled {
+            cont.resume(returning: false)
         }
     }
 
     /// Suspends until this tab is resumed (`true`) or cancelled/closed (`false`).
-    func waitForResume() async -> Bool {
+    func waitForResume(ownerID: UUID? = nil) async -> Bool {
         guard !isClosed else { return false }
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
-            pauseWaiters.append(cont)
+            pauseWaiters.append((ownerID: ownerID, cont: cont))
         }
     }
 
     /// Suspends until the user resumes (`"resumed"`), cancels (`"cancelled"`), or another
     /// handoff supersedes this one (`"superseded"`).
-    func requestHumanHandoff(reason: String) async -> String {
+    func requestHumanHandoff(reason: String, ownerID: UUID? = nil) async -> String {
         guard !isClosed else { return "cancelled" }
         _ = webView
         if let existing = humanContinuation {
             humanContinuation = nil
+            humanHandoffOwnerID = nil
             existing.resume(returning: "superseded")
         }
         isWaitingForHuman = true
+        humanHandoffOwnerID = ownerID
         humanHandoffReason = reason
         return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
             self.humanContinuation = cont

@@ -123,4 +123,87 @@ struct PCodePinnedBrowserTests {
         state.applySession(["browser_pane": false])
         #expect(!state.browserPaneEnabled)
     }
+
+    @Test func hubTeardownReconcilesStoresWithOnlyPinnedTabs() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let hub = PCodePinnedBrowserHub(settings: settings)
+        let store = PCodeInspectorBrowserStore(projectPath: nil, settings: settings, pinnedHub: hub)
+        defer { store.teardown() }
+
+        let onlyTab = store.activeTab
+        store.pinTab(onlyTab.id)
+        #expect(store.sessionTabs.isEmpty)
+        #expect(store.tabs.count == 1)
+
+        // Tearing down the hub must leave every live store with a valid blank tab (never crash).
+        hub.teardown()
+        #expect(onlyTab.isClosed)
+        #expect(store.tabs.count == 1)
+        #expect(store.activeTab.id != onlyTab.id)
+    }
+
+    @Test func sessionBOffDoesNotUnpausePinnedTabOrCancelSessionAHandoff() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let hub = PCodePinnedBrowserHub(settings: settings)
+        let storeA = PCodeInspectorBrowserStore(projectPath: nil, settings: settings, pinnedHub: hub)
+        let storeB = PCodeInspectorBrowserStore(projectPath: nil, settings: settings, pinnedHub: hub)
+        defer {
+            storeA.teardown()
+            storeB.teardown()
+            hub.teardown()
+        }
+
+        let pinned = storeA.activeTab
+        storeA.pinTab(pinned.id)
+
+        // Session A starts a human handoff on the pinned tab.
+        let handoffA = Task { @MainActor in
+            await storeA.performRPCAction(
+                "request_human",
+                params: ["tab_id": pinned.id.uuidString, "reason": "Session A login"]
+            )
+        }
+        await Task.yield()
+        #expect(pinned.isWaitingForHuman)
+
+        // Session B running `/browser off` (`cancel_handoff`) must NOT cancel Session A's handoff.
+        _ = await storeB.performRPCAction("cancel_handoff", params: [:])
+        #expect(pinned.isWaitingForHuman)
+        #expect(pinned.humanHandoffReason == "Session A login")
+
+        // Session A resuming completes Session A's handoff cleanly.
+        storeA.resumeAgent(tabID: pinned.id)
+        let resA = await handoffA.value
+        #expect((resA["ok"] as? Bool) == true)
+
+        // User pausing the pinned tab must NOT be cleared by Session B's `cancel_handoff` either.
+        storeA.takeControl(tabID: pinned.id)
+        #expect(pinned.isPausedByUser)
+        _ = await storeB.performRPCAction("cancel_handoff", params: [:])
+        #expect(pinned.isPausedByUser)
+        storeA.resumeAgent(tabID: pinned.id)
+    }
+
+    @Test func closeTabWaitsWhileTabIsPaused() async {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let tab1 = store.activeTab
+        let tab2 = store.newTab()
+        store.selectTab(tab1.id)
+        store.takeControl(tabID: tab1.id)
+
+        let closeTask = Task { @MainActor in
+            await store.performRPCAction("close_tab", params: ["tab_id": tab1.id.uuidString])
+        }
+        await Task.yield()
+        // Still open while paused.
+        #expect(store.tab(withID: tab1.id) != nil)
+        #expect(store.tab(withID: tab2.id) != nil)
+
+        store.cancelHumanHandoff(tabID: tab1.id)
+        let result = await closeTask.value
+        #expect((result["ok"] as? Bool) == false)
+        #expect(store.tab(withID: tab1.id) != nil)
+    }
 }

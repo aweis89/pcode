@@ -1113,6 +1113,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                         completion(["ok": false, "error": "Session closed"])
                         return
                     }
+                    if action != "open" && action != "cancel_handoff",
+                       self.composer?.state.browserPaneEnabled != true
+                    {
+                        completion(["ok": false, "error": "Side-pane browser control is off."])
+                        return
+                    }
                     if ["open", "navigate", "request_human", "screenshot", "new_tab", "switch_tab"].contains(action) {
                         self.inspectorState.openBrowser()
                     }
@@ -1980,6 +1986,8 @@ final class PCodeWorkspace: ObservableObject {
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
             if let surface = pane.surface { PCode.retire(surface) }
+            pane.composer?.onBrowserAction = nil
+            MainActor.assumeIsolated { pane.browserStore.teardown() }
             pane.composer?.stop()
             self.saveOpen()
         }
@@ -7210,6 +7218,10 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         }
         workspace.peek.dismiss(restoreFocus: false)
         MainActor.assumeIsolated {
+            for pane in workspace.panes {
+                pane.composer?.onBrowserAction = nil
+                pane.browserStore.teardown()
+            }
             workspace.teardownStandaloneBrowser()
         }
         workspace.sidebarWindowWillClose()

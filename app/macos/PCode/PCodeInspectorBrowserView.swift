@@ -497,24 +497,40 @@ private struct PCodeBrowserAgentPill: View {
             .help("Agent browser control is on (/browser pane). Click to pause or turn off.")
 
         case .off:
-            Button {
-                onSetAgentEnabled?(true)
-            } label: {
-                pillLabel(
-                    dotColor: .secondary.opacity(0.5),
-                    fullText: "Agent Off",
-                    compactIcon: "sparkles",
-                    foreground: .secondary,
-                    background: Color.primary.opacity(0.06)
+            if tab.isPinned && (!canToggleAgent || onSetAgentEnabled == nil) {
+                Button {
+                    store.takeControl(tabID: tab.id)
+                } label: {
+                    pillLabel(
+                        dotColor: .secondary.opacity(0.5),
+                        fullText: "Pause Tab",
+                        compactIcon: "hand.raised",
+                        foreground: .secondary,
+                        background: Color.primary.opacity(0.06)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Pause agent actions on this pinned tab")
+            } else {
+                Button {
+                    onSetAgentEnabled?(true)
+                } label: {
+                    pillLabel(
+                        dotColor: .secondary.opacity(0.5),
+                        fullText: "Agent Off",
+                        compactIcon: "sparkles",
+                        foreground: .secondary,
+                        background: Color.primary.opacity(0.06)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!canToggleAgent || onSetAgentEnabled == nil)
+                .help(
+                    canToggleAgent
+                        ? "Enable agent browser control (/browser pane)"
+                        : "Open a session to enable agent browser control"
                 )
             }
-            .buttonStyle(.plain)
-            .disabled(!canToggleAgent || onSetAgentEnabled == nil)
-            .help(
-                canToggleAgent
-                    ? "Enable agent browser control (/browser pane)"
-                    : "Open a session to enable agent browser control"
-            )
         }
     }
 

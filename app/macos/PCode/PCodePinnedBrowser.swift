@@ -92,6 +92,18 @@ final class PCodePinnedBrowserHub: ObservableObject {
         for tab in all {
             tab.isPinned = false
             tab.teardown()
+            for store in liveStores {
+                store.notePinnedTabClosed(tab.id)
+            }
+        }
+        for store in liveStores {
+            store.reconcileActiveTabAfterPinnedChange()
+        }
+    }
+
+    func cancelOwnedHandoffs(ownerID: UUID) {
+        for tab in tabs {
+            tab.cancelOwnedHandoffs(ownerID: ownerID)
         }
     }
 
@@ -120,12 +132,20 @@ final class PCodePinnedBrowserHub: ObservableObject {
         }
         tab.agentNavigationGate = { [weak self] url, initiatorOrigin in
             guard let self else { return nil }
-            for store in self.liveStores where store.hasActiveAgentScope(for: tabID) {
-                if let task = store.agentNavigationCheck(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID) {
-                    return task
+            let tasks = self.liveStores
+                .filter { $0.hasActiveAgentScope(for: tabID) }
+                .compactMap { $0.agentNavigationCheck(for: url, initiatorOrigin: initiatorOrigin, tabID: tabID) }
+            guard !tasks.isEmpty else { return nil }
+            if tasks.count == 1 { return tasks[0] }
+            return Task { @MainActor in
+                var allAllowed = true
+                for task in tasks {
+                    if !(await task.value) {
+                        allAllowed = false
+                    }
                 }
+                return allAllowed
             }
-            return nil
         }
         tab.onDocumentCommitted = { [weak self] url in
             guard let self else { return }

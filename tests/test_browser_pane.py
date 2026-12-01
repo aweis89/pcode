@@ -138,6 +138,8 @@ def test_pane_browser_tools_dispatch_and_handle_screenshot(tmp_path):
         ]
     )
 
+    browser_state.STATE.enabled = True
+    browser_state.STATE.pane = True
     ui = ExtensionUI(browser_action=fake_action)
     pcode_api = type("FakePcode", (), {"ui": ui})()
     cap = pane_browser_capability(pcode_api)
@@ -203,6 +205,8 @@ def test_pane_browser_tab_tools_dispatch_and_format():
             },
         ]
     )
+    browser_state.STATE.enabled = True
+    browser_state.STATE.pane = True
     ui = ExtensionUI(browser_action=fake_action)
     tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
 
@@ -295,6 +299,8 @@ def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
             },
         ]
     )
+    browser_state.STATE.enabled = True
+    browser_state.STATE.pane = True
     ui = ExtensionUI(browser_action=fake_action)
     tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
 
@@ -323,6 +329,8 @@ def test_pane_browser_profiles_and_trust_blocks_reach_the_agent():
 
 def _pinning_tools(responses):
     fake_action = AsyncMock(side_effect=responses)
+    browser_state.STATE.enabled = True
+    browser_state.STATE.pane = True
     ui = ExtensionUI(browser_action=fake_action)
     tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
     return tools, fake_action
@@ -481,6 +489,8 @@ def test_pane_browser_tools_report_auth_wall_pauses():
             {"ok": True, "message": "Typed into @e3 and submitted."},
         ]
     )
+    browser_state.STATE.enabled = True
+    browser_state.STATE.pane = True
     ui = ExtensionUI(browser_action=fake_action)
     tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
 
@@ -589,7 +599,7 @@ def test_controller_set_browser_pane_syncs_state_and_reloads(tmp_path, fresh_sta
     assert fresh_state.pane is False
     assert controller._browser_pane_enabled() is False
     assert reloads == 2
-    assert browser_actions == [("cancel_handoff", {})]
+    assert browser_actions == [("open", {}), ("cancel_handoff", {})]
 
     # Refuses when another browser mode (Chrome) is already active.
     fresh_state.enabled = True
@@ -598,3 +608,24 @@ def test_controller_set_browser_pane_syncs_state_and_reloads(tmp_path, fresh_sta
     assert refused["ok"] is False
     assert refused["enabled"] is False
     assert fresh_state.pane is False
+
+
+def test_pane_browser_capability_blocks_actions_when_disabled_mid_turn(fresh_state):
+    fresh_state.enabled = True
+    fresh_state.pane = True
+    fake_action = AsyncMock(return_value={"ok": True, "tabs": []})
+    ui = ExtensionUI(browser_action=fake_action)
+    tools = pane_browser_capability(type("FakePcode", (), {"ui": ui})()).get_toolset().tools
+
+    # Flip off mid-turn: both page and tab tools refuse immediately without calling RPC.
+    fresh_state.enabled = False
+    fresh_state.pane = False
+
+    async def scenario():
+        nav = await tools["browser_navigate"].function("https://example.com")
+        tabs = await tools["browser_tabs"].function()
+        assert "Side-pane browser control is off." in nav
+        assert "Side-pane browser control is off." in tabs
+
+    asyncio.run(scenario())
+    fake_action.assert_not_called()

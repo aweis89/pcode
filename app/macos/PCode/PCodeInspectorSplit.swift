@@ -842,17 +842,12 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 PCodePaneBrowserWithComposer(composer: composer, store: browserStore)
                     .id(ObjectIdentifier(browserStore))
             } else {
+                // Terminal-backed panes do not host `onBrowserAction` RPCs, so keep agent toggle off.
                 PCodeInspectorBrowserView(
                     store: browserStore,
                     agentEnabled: false,
-                    canToggleAgent: pane.sessionID != nil || pane.controlHostID != nil,
-                    onSetAgentEnabled: { enabled in
-                        PCodeHostControlRPC.setBrowserPane(
-                            enabled,
-                            sessionID: pane.sessionID,
-                            hostID: pane.controlHostID
-                        )
-                    }
+                    canToggleAgent: false,
+                    onSetAgentEnabled: nil
                 )
                 .id(ObjectIdentifier(browserStore))
             }
