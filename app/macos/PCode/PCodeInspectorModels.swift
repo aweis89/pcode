@@ -61,7 +61,7 @@ enum PCodeActivityFilter: String, CaseIterable, Equatable, Hashable, Sendable {
     var title: String {
         switch self {
         case .all: return "All"
-        case .agents: return "Agents"
+        case .agents: return "Sub-agents"
         case .commands: return "Commands"
         }
     }

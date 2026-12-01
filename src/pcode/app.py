@@ -2987,7 +2987,7 @@ class PreviewApp:
 
     def agents(self, argument: str) -> None:
         if not self.activity.workers.items:
-            self.transcript.note("No agents yet. They appear once the model delegates a task.")
+            self.transcript.note("No sub-agents yet. They appear once the model delegates a task.")
             return
         self.worker_view_requested = True
 
@@ -2995,7 +2995,7 @@ class PreviewApp:
         from pcode.worker_ui import WorkerBrowser
 
         self.worker_view_requested = False
-        async with self.popup(output, session, title="Agents") as surface:
+        async with self.popup(output, session, title="Sub-agents") as surface:
             browser = WorkerBrowser(
                 self.activity.workers,
                 rich_theme=self.transcript.rich_theme,

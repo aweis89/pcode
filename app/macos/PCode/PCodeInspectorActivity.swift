@@ -495,7 +495,7 @@ struct PCodeInspectorActivityView: View {
                 segments: [
                     .init(value: PCodeActivityFilter.all, title: "All"),
                     .init(
-                        value: PCodeActivityFilter.agents, title: "Agents",
+                        value: PCodeActivityFilter.agents, title: PCodeActivityFilter.agents.title,
                         badge: agentsStore.rootAgents.isEmpty ? nil : "\(agentsStore.rootAgents.count)"),
                     .init(
                         value: PCodeActivityFilter.commands, title: "Commands",

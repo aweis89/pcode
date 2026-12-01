@@ -209,7 +209,7 @@ def test_dashboard_row_and_header_formatting():
     assert "182k" in line and " iso " in line and line.endswith("fix parser")
     assert row(workers.get("d2")).split()[:3] == ["w2", "—", "—"]
     assert [tokens(n) for n in (0, 950, 182_400, 1_250_000)] == ["—", "950", "182k", "1.2M"]
-    assert header(workers) == "Agents · 2 this session · 2 running · 183k tokens"
+    assert header(workers) == "Sub-agents · 2 this session · 2 running · 183k tokens"
     workers.record(WorkerStatus("d2", "w2", question="Ok?"))
     assert "· 1 waiting on answer ·" in header(workers)
 

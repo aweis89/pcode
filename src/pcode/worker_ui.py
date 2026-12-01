@@ -78,7 +78,7 @@ def row(worker: Worker, width: int = 90) -> str:
 
 def header(workers: Workers) -> str:
     """Counts across the session's workers, for the line above the list."""
-    line = f"Agents · {len(workers.items)} this session · {workers.running()} running"
+    line = f"Sub-agents · {len(workers.items)} this session · {workers.running()} running"
     if waiting := workers.waiting():
         line += f" · {waiting} waiting on answer"
     return line + f" · {tokens(workers.tokens())} tokens"
@@ -111,7 +111,7 @@ def tool_line(event) -> Text:
 def details(worker: Worker | None, *, code_theme: str, show_thinking: bool) -> list:
     """The worker's assignment, plan, then everything it said and did, in order."""
     if worker is None:
-        return [Text("Agents appear here once the model delegates a task.", style="dim")]
+        return [Text("Sub-agents appear here once the model delegates a task.", style="dim")]
     blocks: list = [
         TaskPrompt(literal(worker.task)),
         Text(
@@ -241,13 +241,17 @@ class WorkerBrowser:
         output = HSplit([question, Frame(self.detail, title="Output")])
         wide = VSplit(
             [
-                Frame(self.list, title="Agents", width=Dimension(weight=2)),
+                Frame(self.list, title="Sub-agents", width=Dimension(weight=2)),
                 HSplit([output], width=Dimension(weight=3)),
             ]
         )
         narrow = HSplit(
             [
-                Frame(self.list, title="Agents", height=lambda: list_pane_height(len(self.items))),
+                Frame(
+                    self.list,
+                    title="Sub-agents",
+                    height=lambda: list_pane_height(len(self.items)),
+                ),
                 output,
             ]
         )
@@ -274,7 +278,7 @@ class WorkerBrowser:
     def refresh(self, *, force: bool = True) -> None:
         """Rebuild the list from the current records, keeping the selection."""
         self.items = list(self.workers.items)
-        lines = [row(worker) for worker in self.items] or ["No agents yet"]
+        lines = [row(worker) for worker in self.items] or ["No sub-agents yet"]
         index = next(
             (i for i, worker in enumerate(self.items) if worker.call_id == self.selected),
             max(0, len(self.items) - 1),
