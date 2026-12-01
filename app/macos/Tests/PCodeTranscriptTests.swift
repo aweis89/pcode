@@ -989,7 +989,7 @@ struct PCodeTranscriptTests {
         #expect(copied.contains("a\t1"))
         #expect(!copied.contains("**a**"))
         // Tool & status copy exact rendered labels (settled duration is right-aligned outside textView).
-        #expect(copied.contains("read_file  app/macos/PCode/PCodePeek.swift"))
+        #expect(copied.contains("read  app/macos/PCode/PCodePeek.swift"))
         #expect(copied.contains("In progress"))
     }
 
@@ -1654,7 +1654,7 @@ struct PCodeTranscriptTests {
             purpose: "watching CI")
 
         let compact = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
-        #expect(compact.string.hasPrefix("shell  async · j3  watching CI · make e2e"))
+        #expect(compact.string.hasPrefix("$ async · j3  watching CI · make e2e"))
         // The newest line streams on a row of its own, under the command, while collapsed.
         #expect(compact.string.hasSuffix("\nlive · 2 lines  checks: 2/12"))
         #expect(!compact.string.contains("checks: 1/12"))
@@ -1662,7 +1662,7 @@ struct PCodeTranscriptTests {
         #expect(call.canExpand)
 
         let expanded = PCodeToolCardView.attributedText(for: call, isExpanded: true, typography: snap, theme: theme)
-        #expect(expanded.string.hasPrefix("shell  async · j3\nwatching CI · make e2e\n"))
+        #expect(expanded.string.hasPrefix("$ async · j3\nwatching CI · make e2e\n"))
         #expect(expanded.string.contains("checks: 2/12"))
 
         // The btw drawer redraws a running card when its output grows.
@@ -1893,7 +1893,8 @@ struct PCodeTranscriptTests {
             #expect(runningCall.canExpand)
             #expect(!expanded)
             let compact = PCodeToolCardView.attributedText(for: runningCall, isExpanded: false, typography: snap, theme: theme)
-            #expect(compact.string.contains("running"))
+            #expect(compact.string.hasPrefix("$ "))
+            #expect(!compact.string.contains("· running"))
             let waiting = PCodeToolCardView.attributedText(for: runningCall, isExpanded: true, typography: snap, theme: theme)
             #expect(waiting.string.contains("Waiting for output"))
         } else {
@@ -2775,7 +2776,7 @@ struct PCodeTranscriptTests {
         }
         let nonzero = call(failed: false, exitCode: 1)
         #expect(nonzero.exitedNonZero)
-        #expect(PCodeToolCardView.settledMark(for: nonzero).symbol == "circle.fill")
+        #expect(PCodeToolCardView.settledMark(for: nonzero).symbol == "exclamationmark.circle.fill")
 
         let hard = call(failed: true, exitCode: 127)
         #expect(!hard.exitedNonZero)
@@ -2785,6 +2786,55 @@ struct PCodeTranscriptTests {
         #expect(PCodeToolCardView.settledMark(for: call(failed: true, exitCode: nil)).symbol == "xmark.circle.fill")
         #expect(PCodeToolCardView.settledMark(for: call(failed: false, exitCode: nil)).symbol == "checkmark.circle.fill")
         #expect(PCodeToolCardView.settledMark(for: call(failed: false, exitCode: 0)).symbol == "checkmark.circle.fill")
+    }
+
+    @Test @MainActor func runningAndFailedCollapsedToolsStackFlushWithoutBorderFlash() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        doc.groupTools = false
+
+        let settled = PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: "")
+        let running = PCodePeekToolCall(id: 2, name: "shell", detail: "pytest", failed: false, elapsedSeconds: nil, command: "pytest", isRunning: true, startedAt: Date())
+        let failed = PCodePeekToolCall(id: 3, name: "shell", detail: "grep missing", failed: true, elapsedSeconds: 0.2, command: "grep missing", exitCode: 1)
+
+        doc.setItems([
+            PCodeTranscriptItem(id: "t1", payload: .tool(settled, isExpanded: false), spacingAfter: 4),
+            PCodeTranscriptItem(id: "t2", payload: .tool(running, isExpanded: false), spacingAfter: 4),
+            PCodeTranscriptItem(id: "t3", payload: .tool(failed, isExpanded: false), spacingAfter: 4),
+        ], pinToBottom: true)
+
+        // Running and failed collapsed rows stack seamlessly (spacingAfter == 0) so settling causes zero vertical jump.
+        #expect(doc.items[0].spacingAfter == 0)
+        #expect(doc.items[1].spacingAfter == 0)
+        #expect(doc.items[2].spacingAfter == 4)
+
+        // Collapsed running and failed cards share the borderless soft fill of settled cards.
+        let runningCard = PCodeToolCardView()
+        let runningAttr = PCodeToolCardView.attributedText(for: running, isExpanded: false, typography: snap, theme: theme)
+        _ = runningCard.configure(call: running, isExpanded: false, attributedText: runningAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .middle, onToggle: {})
+        #expect(runningCard.layer?.borderWidth == 0)
+
+        let failedCard = PCodeToolCardView()
+        let failedAttr = PCodeToolCardView.attributedText(for: failed, isExpanded: false, typography: snap, theme: theme)
+        _ = failedCard.configure(call: failed, isExpanded: false, attributedText: failedAttr, width: 480, theme: theme, selectedRange: nil, stackPosition: .bottom, onToggle: {})
+        #expect(failedCard.layer?.borderWidth == 0)
+        #expect(failedAttr.string.contains("exit 1"))
+    }
+
+    @Test func friendlyToolNamesAreConciseAndHumanReadable() {
+        #expect(PCodePeekToolCall.friendlyToolName(for: "shell") == "$")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "bash") == "$")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "run_command") == "$")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "wait_for_job") == "$")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "read_file") == "read")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "edit_file") == "edit")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "write_file") == "write")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "search_files") == "search")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "find_files") == "find")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "list_directory") == "list")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "delegate_task") == "Sub-agent")
+        #expect(PCodePeekToolCall.friendlyToolName(for: "mcp_pcode_list_hosts") == "pcode list hosts")
     }
 
     @Test func groupWindowRowGlyphSeparatesNonZeroExitFromFailure() {
@@ -4448,7 +4498,7 @@ struct PCodeTranscriptTests {
         #expect(mixedAttr.string.contains("1 ok"))
         #expect(mixedAttr.string.contains("1 failed"))
 
-        // All-failed group gets the red border and breaks out to standalone corners.
+        // All-failed collapsed group also keeps the calm borderless surface and stack position.
         let allFailedPayload = PCodeToolGroupPayload(
             entries: [PCodeToolGroupEntry(id: "c2", content: .tool(failCall), depth: 0)],
             isExpanded: false)
@@ -4463,8 +4513,8 @@ struct PCodeTranscriptTests {
             selectedRange: nil,
             stackPosition: .top,
             onToggle: {})
-        #expect(failCard.layer?.borderWidth == 1)
-        #expect(failCard.layer?.maskedCorners == PCodeToolStackPosition.standalone.maskedCorners)
+        #expect(failCard.layer?.borderWidth == 0)
+        #expect(failCard.layer?.maskedCorners == PCodeToolStackPosition.top.maskedCorners)
     }
 
     @Test @MainActor func reducerSuppressesDuplicateFailedBadgeWhenErrorNoteEmitted() {

@@ -3166,25 +3166,25 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         wakeRevealIfVisible()
     }
 
-    private static func isSettledStackableTool(_ item: PCodeTranscriptItem) -> Bool {
+    private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
-        case .tool(let call, let isExpanded):
-            return !call.isRunning && !call.failed && !isExpanded
+        case .tool(_, let isExpanded):
+            return !isExpanded
         case .toolGroup(let payload):
-            let allFailed = payload.failedCount > 0 && payload.succeededCount == 0
-            return !payload.isExpanded && !allFailed && payload.runningCount == 0
+            return !payload.isExpanded
         default:
             return false
         }
     }
 
-    /// Collapse vertical gaps between consecutive settled, collapsed tool rows at the same
-    /// depth so they render as one continuous rounded container.
+    /// Collapse vertical gaps between consecutive collapsed tool/group rows at the same
+    /// depth (including running and failed ones) so they render as one continuous rounded
+    /// container and never jump vertically when a running call settles.
     private static func normalizeStackedToolSpacings(_ list: inout [PCodeTranscriptItem]) {
         guard list.count > 1 else { return }
         for i in 0..<(list.count - 1) {
-            if isSettledStackableTool(list[i]),
-               isSettledStackableTool(list[i + 1]),
+            if isStackableTool(list[i]),
+               isStackableTool(list[i + 1]),
                list[i].depth == list[i + 1].depth
             {
                 list[i] = list[i].withSpacingAfter(0)
@@ -3212,8 +3212,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         for i in lo...hi {
             let item = items[i]
             let joinsNext = (i + 1) < items.count
-                && Self.isSettledStackableTool(item)
-                && Self.isSettledStackableTool(items[i + 1])
+                && Self.isStackableTool(item)
+                && Self.isStackableTool(items[i + 1])
                 && item.depth == items[i + 1].depth
             let desired: CGFloat = joinsNext ? 0 : baseSpacingAfter(for: item)
             if abs(item.spacingAfter - desired) > 0.001 {
@@ -3224,15 +3224,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     private func toolStackPosition(at index: Int) -> PCodeToolStackPosition {
-        guard index >= 0 && index < items.count, Self.isSettledStackableTool(items[index]) else {
+        guard index >= 0 && index < items.count, Self.isStackableTool(items[index]) else {
             return .standalone
         }
         let depth = items[index].depth
         let joinsPrev = index > 0
-            && Self.isSettledStackableTool(items[index - 1])
+            && Self.isStackableTool(items[index - 1])
             && items[index - 1].depth == depth
         let joinsNext = (index + 1) < items.count
-            && Self.isSettledStackableTool(items[index + 1])
+            && Self.isStackableTool(items[index + 1])
             && items[index + 1].depth == depth
         switch (joinsPrev, joinsNext) {
         case (false, false): return .standalone

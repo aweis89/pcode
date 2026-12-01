@@ -46,8 +46,8 @@ struct PCodeDiffPayload: Equatable {
     }
 
     var displayToolName: String {
-        if !toolName.isEmpty { return toolName }
-        return operation.isEmpty ? "edit_file" : operation
+        let raw = !toolName.isEmpty ? toolName : (operation.isEmpty ? "edit_file" : operation)
+        return PCodePeekToolCall.friendlyToolName(for: raw)
     }
 
     var formattedElapsed: String? {
