@@ -32,7 +32,10 @@ struct PCodeSourceViewer: View {
     var body: some View {
         VStack(spacing: 0) {
             if !store.openBuffers.isEmpty {
-                openTabsStrip
+                HStack(spacing: 0) {
+                    openTabsStrip
+                    PCodeLSPStatusBadge(lsp: store.lsp, path: store.activeFilePath)
+                }
                 Divider().opacity(0.5)
             }
 
@@ -40,6 +43,8 @@ struct PCodeSourceViewer: View {
                 conflictBanner(for: buffer)
                 Divider().opacity(0.5)
             }
+
+            PCodeLSPHintStrip(lsp: store.lsp, path: store.activeFilePath)
 
             editorArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

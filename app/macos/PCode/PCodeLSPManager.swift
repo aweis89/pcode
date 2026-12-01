@@ -30,6 +30,9 @@ final class PCodeLSPManager: ObservableObject {
     var openLocation: ((_ path: String, _ line: Int) -> Void)?
 
     var debounceInterval: TimeInterval = 0.15
+    /// How long a "not installed" verdict stands before the next use (opening a file, the
+    /// app becoming active) looks for the server again, so installing one needs no restart.
+    var recheckInterval: TimeInterval = 10
 
     private var sessionDirectory: String
     private let environment: PCodeLSPEnvironment
@@ -43,6 +46,9 @@ final class PCodeLSPManager: ObservableObject {
         /// Not installed / disabled, or crashed too often: don't try again until
         /// `reloadRegistry()`.
         var isDisabled = false
+        /// When the server was found missing; such a slot is retried after
+        /// `recheckInterval`, unlike one that crashed too often.
+        var notInstalledSince: Date?
         var saveIncludesText = false
         var startedAt = Date.distantPast
         var triggerCharacters: Set<String> = []
@@ -75,7 +81,8 @@ final class PCodeLSPManager: ObservableObject {
     init(
         sessionDirectory: String,
         registry: PCodeLSPRegistry? = nil,
-        environment: PCodeLSPEnvironment = .shared
+        environment: PCodeLSPEnvironment = .shared,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.sessionDirectory = sessionDirectory
         let load: () -> PCodeLSPRegistry = registry.map { fixed in { fixed } } ?? { PCodeLSPManager.defaultRegistry() }
@@ -87,12 +94,22 @@ final class PCodeLSPManager: ObservableObject {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { _ in
             lifetime.terminateAll()
-        })
-        lifetime.addObserver(NotificationCenter.default.addObserver(
+        }, in: .default)
+        lifetime.addObserver(notificationCenter.addObserver(
             forName: PCodeLSPConfigStore.didChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadRegistry() }
-        })
+        }, in: notificationCenter)
+        lifetime.addObserver(notificationCenter.addObserver(
+            forName: PCodeLSPConfigStore.recheckNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recheckMissingServers(force: true) }
+        }, in: notificationCenter)
+        lifetime.addObserver(NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recheckMissingServers() }
+        }, in: .default)
     }
 
     deinit {
@@ -142,6 +159,36 @@ final class PCodeLSPManager: ObservableObject {
         Task { await environment.invalidate() }
         // Includes buffers in a language that was just enabled.
         syncOpenBuffers(lastBuffers)
+    }
+
+    /// Whether a server found missing at `since` should be looked for again.
+    nonisolated static func isRecheckDue(notInstalledSince since: Date?, interval: TimeInterval, now: Date = Date()) -> Bool {
+        guard let since else { return false }
+        return now.timeIntervalSince(since) >= interval
+    }
+
+    /// Looks again for servers found missing at least `recheckInterval` ago that open
+    /// documents still want (the user may have just installed one). Pass `force: true`
+    /// for an explicit user re-check that should not wait for `recheckInterval`.
+    func recheckMissingServers(force: Bool = false) {
+        let wanted = Set(documents.values.map(\.key))
+        for (key, slot) in slots where slot.notInstalledSince != nil && wanted.contains(key) {
+            ensureClient(key, forceRecheck: force)
+        }
+    }
+
+    /// Re-checks or retries the language server for `path` right away (from the editor
+    /// hint strip), re-capturing its project environment and resetting crash backoff.
+    func retryServer(forPath path: String) {
+        guard let doc = documents[path] else { return }
+        var slot = slots[doc.key] ?? Slot()
+        guard slot.client == nil, !slot.isStarting else { return }
+        slot.isDisabled = false
+        slot.notInstalledSince = nil
+        slot.crashCount = 0
+        slot.nextRetry = Date.distantPast
+        slots[doc.key] = slot
+        ensureClient(doc.key, forceRecheck: true)
     }
 
     // MARK: - Document Sync
@@ -395,8 +442,18 @@ final class PCodeLSPManager: ObservableObject {
 
     /// Starts the server for `key` unless it is running, starting, disabled or backing
     /// off after a crash.
-    private func ensureClient(_ key: PCodeLSPServerKey) {
+    private func ensureClient(_ key: PCodeLSPServerKey, forceRecheck: Bool = false) {
         var slot = slots[key] ?? Slot()
+        // A missing server may have been installed since; look again (with a fresh
+        // environment, in case it came with a PATH change) once the verdict is stale.
+        var recheck = forceRecheck
+        if slot.isDisabled,
+           forceRecheck || Self.isRecheckDue(notInstalledSince: slot.notInstalledSince, interval: recheckInterval)
+        {
+            slot.isDisabled = false
+            slot.notInstalledSince = nil
+            recheck = true
+        }
         guard slot.client == nil, !slot.isStarting, !slot.isDisabled, Date() >= slot.nextRetry,
               let config = registry.server(id: key.serverID)
         else { return }
@@ -411,6 +468,7 @@ final class PCodeLSPManager: ObservableObject {
 
         let environment = self.environment
         Task { [weak self] in
+            if recheck { await environment.invalidate(directory: key.root) }
             let env = await environment.environment(for: key.root)
             let resolved = await Task.detached(priority: .userInitiated) {
                 PCodeLSPLaunchResolver.resolve(config, environment: env, workingDirectory: key.root)
@@ -448,6 +506,7 @@ final class PCodeLSPManager: ObservableObject {
         guard var slot = slots[key], slot.generation == generation else { return }
         slot.isStarting = false
         slot.isDisabled = true
+        if case .notInstalled = reason { slot.notInstalledSince = Date() }
         slots[key] = slot
         statuses[key.serverID] = .unavailable(reason)
         PCodeLSPLog.logger.notice("\(key.serverID, privacy: .public): \(reason.message, privacy: .public)")
@@ -528,7 +587,7 @@ final class PCodeLSPManager: ObservableObject {
 final class PCodeLSPLifetime: @unchecked Sendable {
     private let lock = NSLock()
     private var clients: [ObjectIdentifier: PCodeLSPClient] = [:]
-    private var observers: [NSObjectProtocol] = []
+    private var observers: [(NotificationCenter, NSObjectProtocol)] = []
 
     func add(_ client: PCodeLSPClient) {
         lock.lock()
@@ -542,13 +601,13 @@ final class PCodeLSPLifetime: @unchecked Sendable {
         lock.unlock()
     }
 
-    func addObserver(_ observer: NSObjectProtocol) {
+    func addObserver(_ observer: NSObjectProtocol, in center: NotificationCenter) {
         lock.lock()
-        observers.append(observer)
+        observers.append((center, observer))
         lock.unlock()
     }
 
-    private func takeAll() -> ([PCodeLSPClient], [NSObjectProtocol]) {
+    private func takeAll() -> ([PCodeLSPClient], [(NotificationCenter, NSObjectProtocol)]) {
         lock.lock()
         defer { lock.unlock() }
         let taken = (Array(clients.values), observers)
@@ -560,7 +619,9 @@ final class PCodeLSPLifetime: @unchecked Sendable {
     /// Workspace closed: a polite `shutdown`/`exit` in the background.
     func shutdownAll() {
         let (clients, observers) = takeAll()
-        observers.forEach(NotificationCenter.default.removeObserver)
+        for (center, observer) in observers {
+            center.removeObserver(observer)
+        }
         for client in clients {
             Task.detached { await client.shutdown() }
         }

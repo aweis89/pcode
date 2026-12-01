@@ -34,6 +34,15 @@ struct PCodeLSPCommand: Codable, Equatable, Hashable, Sendable {
         guard let first = parts.first, !first.isEmpty else { return nil }
         return PCodeLSPCommand(first, Array(parts.dropFirst()))
     }
+
+    /// The command as a user would type it; `parse` reads it back. Quotes only the
+    /// words that need it.
+    var commandLine: String {
+        ([executable] + arguments).map { word in
+            let plain = !word.isEmpty && word.allSatisfy { $0.isLetter || $0.isNumber || "-_./=:@+,%~".contains($0) }
+            return plain ? word : PCode.shellQuoted(word)
+        }.joined(separator: " ")
+    }
 }
 
 /// A language server the Files editor can use: what it serves (file extensions and the
@@ -51,6 +60,8 @@ struct PCodeLSPServerConfig: Codable, Equatable, Hashable, Sendable, Identifiabl
     /// Files or directories whose presence marks a project root, nearest first.
     var rootMarkers: [String]
     var isEnabled: Bool = true
+    /// How to install the server, shown when it isn't found (settings, editor hint).
+    var installHint: String = ""
 
     func languageID(forPath path: String) -> String? {
         languageIDsByExtension[(path as NSString).pathExtension.lowercased()]
@@ -69,6 +80,49 @@ struct PCodeLSPServerOverride: Codable, Equatable, Sendable {
         self.id = id
         self.isEnabled = isEnabled
         self.command = command
+    }
+
+    /// Changes nothing: dropped from the saved list.
+    var isEmpty: Bool { isEnabled == nil && command == nil }
+}
+
+/// Edits to a saved override list, as the settings UI makes them. Each keeps at most one
+/// override per id, records only what differs from the built-in server, and drops
+/// overrides left empty.
+enum PCodeLSPOverrideEdits {
+    static func setEnabled(
+        _ enabled: Bool, id: String, in overrides: [PCodeLSPServerOverride],
+        builtIn: PCodeLSPRegistry = .builtIn
+    ) -> [PCodeLSPServerOverride] {
+        let builtInEnabled = builtIn.server(id: id)?.isEnabled ?? true
+        return update(id: id, in: overrides) { $0.isEnabled = enabled == builtInEnabled ? nil : enabled }
+    }
+
+    /// `commandLine` empty (or blank) means auto-detect from the built-in candidates.
+    static func setCommandLine(
+        _ commandLine: String, id: String, in overrides: [PCodeLSPServerOverride]
+    ) -> [PCodeLSPServerOverride] {
+        update(id: id, in: overrides) { $0.command = PCodeLSPCommand.parse(commandLine) }
+    }
+
+    static func reset(id: String, in overrides: [PCodeLSPServerOverride]) -> [PCodeLSPServerOverride] {
+        overrides.filter { $0.id != id }
+    }
+
+    private static func update(
+        id: String, in overrides: [PCodeLSPServerOverride], _ change: (inout PCodeLSPServerOverride) -> Void
+    ) -> [PCodeLSPServerOverride] {
+        var result = overrides
+        let index = result.firstIndex { $0.id == id }
+        var override = index.map { result[$0] } ?? PCodeLSPServerOverride(id: id)
+        change(&override)
+        switch (index, override.isEmpty) {
+        case (let i?, true): result.remove(at: i)
+        case (let i?, false): result[i] = override
+        case (nil, false): result.append(override)
+        case (nil, true): break
+        }
+        return result
     }
 }
 
@@ -111,7 +165,8 @@ struct PCodeLSPRegistry: Equatable, Sendable {
                 PCodeLSPCommand("basedpyright-langserver", ["--stdio"]),
                 PCodeLSPCommand("pyright-langserver", ["--stdio"]),
             ],
-            rootMarkers: ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements.txt", ".git"]
+            rootMarkers: ["pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements.txt", ".git"],
+            installHint: "npm i -g basedpyright, or pipx install basedpyright (pyright also works)"
         ),
         PCodeLSPServerConfig(
             id: "typescript",
@@ -123,21 +178,24 @@ struct PCodeLSPRegistry: Equatable, Sendable {
                 "jsx": "javascriptreact",
             ],
             commands: [PCodeLSPCommand("typescript-language-server", ["--stdio"])],
-            rootMarkers: ["tsconfig.json", "jsconfig.json", "package.json", ".git"]
+            rootMarkers: ["tsconfig.json", "jsconfig.json", "package.json", ".git"],
+            installHint: "npm i -g typescript typescript-language-server"
         ),
         PCodeLSPServerConfig(
             id: "go",
             displayName: "Go",
             languageIDsByExtension: ["go": "go"],
             commands: [PCodeLSPCommand("gopls")],
-            rootMarkers: ["go.work", "go.mod", ".git"]
+            rootMarkers: ["go.work", "go.mod", ".git"],
+            installHint: "go install golang.org/x/tools/gopls@latest"
         ),
         PCodeLSPServerConfig(
             id: "rust",
             displayName: "Rust",
             languageIDsByExtension: ["rs": "rust"],
             commands: [PCodeLSPCommand("rust-analyzer")],
-            rootMarkers: ["Cargo.toml", ".git"]
+            rootMarkers: ["Cargo.toml", ".git"],
+            installHint: "rustup component add rust-analyzer"
         ),
         PCodeLSPServerConfig(
             id: "swift",
@@ -147,7 +205,8 @@ struct PCodeLSPRegistry: Equatable, Sendable {
                 PCodeLSPCommand("sourcekit-lsp"),
                 PCodeLSPCommand("sourcekit-lsp", resolveWithXcrun: true),
             ],
-            rootMarkers: ["Package.swift", "buildServer.json", "compile_commands.json", ".git"]
+            rootMarkers: ["Package.swift", "buildServer.json", "compile_commands.json", ".git"],
+            installHint: "Ships with Xcode, or xcode-select --install for the command line tools"
         ),
         PCodeLSPServerConfig(
             id: "c",
@@ -158,7 +217,8 @@ struct PCodeLSPRegistry: Equatable, Sendable {
                 "m": "objective-c", "mm": "objective-cpp",
             ],
             commands: [PCodeLSPCommand("clangd")],
-            rootMarkers: ["compile_commands.json", "compile_flags.txt", ".clangd", ".git"]
+            rootMarkers: ["compile_commands.json", "compile_flags.txt", ".clangd", ".git"],
+            installHint: "xcode-select --install (Xcode's clangd), or brew install llvm and put its bin on PATH"
         ),
     ])
 }
@@ -171,6 +231,7 @@ struct PCodeLSPRegistry: Equatable, Sendable {
 enum PCodeLSPConfigStore {
     static let overridesKey = "PCodeLSPServerOverrides"
     static let didChangeNotification = Notification.Name("PCodeLSPConfigDidChange")
+    static let recheckNotification = Notification.Name("PCodeLSPRecheckRequested")
 
     static func loadOverrides(defaults: UserDefaults = .standard) -> [PCodeLSPServerOverride] {
         guard let data = defaults.data(forKey: overridesKey) else { return [] }
@@ -182,10 +243,16 @@ enum PCodeLSPConfigStore {
         }
     }
 
-    static func saveOverrides(_ overrides: [PCodeLSPServerOverride], defaults: UserDefaults = .standard) {
+    /// Saves and posts `didChangeNotification` on `notificationCenter` (tests pass their
+    /// own so live managers elsewhere don't restart).
+    static func saveOverrides(
+        _ overrides: [PCodeLSPServerOverride],
+        defaults: UserDefaults = .standard,
+        notificationCenter: NotificationCenter = .default
+    ) {
         guard let data = try? JSONEncoder().encode(overrides) else { return }
         defaults.set(data, forKey: overridesKey)
-        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+        notificationCenter.post(name: didChangeNotification, object: nil)
     }
 
     static func loadRegistry(defaults: UserDefaults = .standard) -> PCodeLSPRegistry {

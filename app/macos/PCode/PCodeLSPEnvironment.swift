@@ -6,7 +6,8 @@ import Foundation
 /// `pyright-langserver` are often installed per directory (mise, asdf), so a server is
 /// launched with the environment an interactive login shell has in the project root.
 /// Captured once per directory and cached. Prompt hooks don't run under `-c`, so
-/// direnv's `.envrc` is not loaded (mise's activation runs its hook itself).
+/// direnv's `.envrc` would not load (mise's activation runs its hook itself); when
+/// `direnv` is on the captured `PATH`, its `export json` for the directory is merged in.
 actor PCodeLSPEnvironment {
     static let shared = PCodeLSPEnvironment()
 
@@ -14,7 +15,8 @@ actor PCodeLSPEnvironment {
     static let timeout: TimeInterval = 10
 
     private var cache: [String: [String: String]] = [:]
-    private var inFlight: [String: Task<[String: String], Never>] = [:]
+    private var inFlight: [String: (generation: Int, task: Task<[String: String], Never>)] = [:]
+    private var generation = 0
     private let captureEnvironment: @Sendable (String) -> [String: String]?
 
     /// `capture` reads the environment for a directory (tests pass a fixed one).
@@ -26,20 +28,31 @@ actor PCodeLSPEnvironment {
     /// shell fails or times out.
     func environment(for directory: String) async -> [String: String] {
         if let cached = cache[directory] { return cached }
-        if let task = inFlight[directory] { return await task.value }
+        if let existing = inFlight[directory] { return await existing.task.value }
+        let gen = generation
         let capture = captureEnvironment
         let task = Task.detached(priority: .utility) {
             capture(directory) ?? ProcessInfo.processInfo.environment
         }
-        inFlight[directory] = task
+        inFlight[directory] = (gen, task)
         let env = await task.value
-        inFlight[directory] = nil
-        cache[directory] = env
+        if inFlight[directory]?.generation == gen {
+            inFlight[directory] = nil
+            cache[directory] = env
+        }
         return env
     }
 
     func invalidate() {
+        generation += 1
         cache.removeAll()
+        inFlight.removeAll()
+    }
+
+    func invalidate(directory: String) {
+        generation += 1
+        cache[directory] = nil
+        inFlight[directory] = nil
     }
 
     /// Runs `$SHELL -l -i -c 'echo marker; env -0'` in `directory`, then without `-i`
@@ -50,7 +63,7 @@ actor PCodeLSPEnvironment {
         for flags in [["-l", "-i"], ["-l"]] {
             if let output = run(shell, arguments: flags + ["-c", script], directory: directory),
                let env = parse(output), env["PATH"] != nil {
-                return env
+                return withDirenv(env, in: directory)
             }
         }
         PCodeLSPLog.logger.error("could not read the login shell environment in \(directory, privacy: .public)")
@@ -75,10 +88,40 @@ actor PCodeLSPEnvironment {
         return env.isEmpty ? nil : env
     }
 
-    private nonisolated static func run(_ shell: String, arguments: [String], directory: String) -> Data? {
+    /// `env` with the directory's `.envrc` applied by `direnv export json`, when direnv
+    /// is on its `PATH`. Fails soft: an unallowed or broken `.envrc` leaves `env` as is.
+    nonisolated static func withDirenv(_ env: [String: String], in directory: String) -> [String: String] {
+        guard FileManager.default.fileExists(atPath: directory),
+              let direnv = PCodeExternalEditor.resolveExecutable("direnv", environment: env),
+              let output = run(direnv, arguments: ["export", "json"], directory: directory, environment: env)
+        else { return env }
+        return mergingDirenvExport(output, into: env)
+    }
+
+    /// Applies `direnv export json` output: a JSON object of variables to set, with
+    /// `null` for ones to unset. Empty or unreadable output changes nothing.
+    nonisolated static func mergingDirenvExport(_ output: Data, into env: [String: String]) -> [String: String] {
+        guard !output.isEmpty,
+              let object = try? JSONSerialization.jsonObject(with: output) as? [String: Any]
+        else { return env }
+        var merged = env
+        for (key, value) in object {
+            if let value = value as? String {
+                merged[key] = value
+            } else if value is NSNull {
+                merged[key] = nil
+            }
+        }
+        return merged
+    }
+
+    private nonisolated static func run(
+        _ shell: String, arguments: [String], directory: String, environment: [String: String]? = nil
+    ) -> Data? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
         process.arguments = arguments
+        if let environment { process.environment = environment }
         if FileManager.default.fileExists(atPath: directory) {
             process.currentDirectoryURL = URL(fileURLWithPath: directory, isDirectory: true)
         }
@@ -109,7 +152,7 @@ actor PCodeLSPEnvironment {
             process.terminate()
             // An rc file's background job can hold stdout open past `env`; keep what
             // arrived if it parses.
-            PCodeLSPLog.logger.error("login shell timed out reading the environment")
+            PCodeLSPLog.logger.error("\((shell as NSString).lastPathComponent, privacy: .public) timed out reading the environment")
             return collected.data
         }
         process.waitUntilExit()

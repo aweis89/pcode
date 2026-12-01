@@ -36,7 +36,7 @@ struct PCodeLSPTests {
         let defaults = try #require(UserDefaults(suiteName: "pcode-lsp-tests-\(UUID().uuidString)"))
         #expect(PCodeLSPConfigStore.loadOverrides(defaults: defaults).isEmpty)
         let overrides = [PCodeLSPServerOverride(id: "rust", isEnabled: false)]
-        PCodeLSPConfigStore.saveOverrides(overrides, defaults: defaults)
+        PCodeLSPConfigStore.saveOverrides(overrides, defaults: defaults, notificationCenter: NotificationCenter())
         #expect(PCodeLSPConfigStore.loadOverrides(defaults: defaults) == overrides)
         #expect(PCodeLSPConfigStore.loadRegistry(defaults: defaults).server(id: "rust")?.isEnabled == false)
 
