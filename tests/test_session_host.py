@@ -952,6 +952,26 @@ def test_a_released_host_stops_once_its_terminal_and_work_are_gone_as_a_hibernat
     asyncio.run(run())
 
 
+def test_an_explicit_stop_overrides_a_pending_release(tmp_path, host_dir):
+    """Stopped on purpose, not hibernated: it tidies as any stop does."""
+
+    async def run():
+        host = await start_host("aaaa1111", tmp_path, Script())
+        try:
+            terminal, _, _ = await attach(host)
+            host.controller.command_idle.clear()
+            await request_host(host.entry, "release")
+            assert host.hibernating
+            await request_host(host.entry, "stop")
+            assert host.stopped.is_set() and not host.hibernating
+            terminal.close()
+        finally:
+            host.controller.command_idle.set()
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_a_terminal_attaching_calls_a_release_off(tmp_path, host_dir):
     """The hibernated pane woke before its host had stopped: it carries on as before."""
 

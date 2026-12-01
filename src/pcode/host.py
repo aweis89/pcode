@@ -456,6 +456,8 @@ class _Client:
     def stop(self, keep_worktree: bool = False) -> None:
         # A remote profile keeps its worktree however the host is stopped.
         self.host.keep_worktree = bool(keep_worktree) or remote_profile.active() is not None
+        # Stopped on purpose, not woken later: it tidies as any stop does.
+        self.host.hibernating = False
         self.host.stop()
 
     def stop_if_idle(self, require_detached: bool = False, keep_worktree: bool = False) -> str:

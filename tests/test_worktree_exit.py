@@ -112,6 +112,8 @@ def test_untouched_worktree_with_turns_keeps_session_and_repoints(repo, tmp_path
 
 
 def hibernate(created, session):
+    """As the host does at shutdown: its runtime has let go of the session first."""
+    session.close()
     notes = []
     worktree.leave_worktree(created.path, session, ask=None, notify=notes.append, hibernate=True)
     return " ".join(notes)
@@ -131,6 +133,29 @@ def test_hibernating_removes_an_untouched_worktree_and_waking_recreates_it(repo,
     commit(repo, "later.txt")
     assert _resume_workspace(session.info, None) == created.path
     assert (created.path / "later.txt").exists(), "recreated fresh from the mainline"
+
+
+def test_hibernating_keeps_a_worktree_its_session_was_reopened_in(repo, tmp_path):
+    """Pcode.app gave up waiting for the old host and woke the pane here already."""
+    created, session, _ = make(repo, tmp_path, turns=1)
+    session.close()
+    reopened = SavedSession.open(session.info.id, tmp_path / "sessions")
+    notes = []
+    worktree.leave_worktree(created.path, session, ask=None, notify=notes.append, hibernate=True)
+    assert "kept" in " ".join(notes) and created.path.exists()
+    reopened.close()
+
+
+def test_hibernating_keeps_a_fork_built_on_its_originals_unmerged_work(repo, tmp_path):
+    created, session, _ = make(repo, tmp_path, turns=1)
+    commit(created.path, "original.txt")
+    base = git(created.path, "rev-parse", "HEAD")
+    fork = worktree.create(repo, "pcode-fork", base=base)
+    forked = SavedSession.create("test:local", fork.path, tmp_path / "sessions")
+    forked.info.turns, forked.info.forked_from, forked.info.start_commit = 1, "x", base
+    forked.save_info()
+    assert "kept" in hibernate(fork, forked)
+    assert fork.path.exists(), "restoring from main would lose original.txt"
     session.close()
 
 
@@ -144,7 +169,7 @@ def test_hibernating_keeps_work_and_never_merges(repo, tmp_path):
     (created.path / "README").write_text("edit\n")
     assert "kept" in hibernate(created, session)
     assert created.path.exists()
-    session.close()
+    assert session.info.workspace == str(created.path)
 
 
 def test_ignored_files_do_not_count_as_touched(repo, tmp_path):

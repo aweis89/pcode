@@ -926,7 +926,14 @@ def leave_worktree(
 
     try:
         if hibernate:
-            if untouched:
+            from pcode.sessions import is_open
+
+            # A fork's branch holds its original's unmerged commits, which a
+            # restore from the mainline would not bring back. And Pcode.app
+            # stops waiting for this host after a while: a woken pane may
+            # already be resuming here.
+            reopened = session is not None and is_open(session.directory)
+            if untouched and not abandoned_fork and not reopened:
                 remove(linked)
                 delete_branch(linked, force=abandoned_fork)
                 forget()
