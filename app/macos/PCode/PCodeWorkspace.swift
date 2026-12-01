@@ -4754,12 +4754,12 @@ struct PCodeWorkspaceView: View {
                 }
                     .keyboardShortcut("l", modifiers: .command)
                 Button("") {
-                    guard workspace.selectedGlobalBrowserID == nil else { return }
+                    guard !workspace.showingDirectoryPicker, workspace.selectedGlobalBrowserID == nil else { return }
                     workspace.selectedPane?.composer?.adjustEffort(1)
                 }
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("") {
-                    guard workspace.selectedGlobalBrowserID == nil else { return }
+                    guard !workspace.showingDirectoryPicker, workspace.selectedGlobalBrowserID == nil else { return }
                     workspace.selectedPane?.composer?.adjustEffort(-1)
                 }
                     .keyboardShortcut("p", modifiers: [.command, .option])

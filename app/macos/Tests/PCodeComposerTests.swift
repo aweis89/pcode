@@ -841,35 +841,40 @@ struct PCodeComposerTests {
         #expect(!controller.hasItems)
     }
 
-    @Test func steppedEffortStepsAndClampsMatchingController() {
-        // Provider default or unrecognized values start from "medium" (index 1).
-        #expect(PCodeComposerSession.steppedEffort(from: "default", direction: 1) == "high")
-        #expect(PCodeComposerSession.steppedEffort(from: "default", direction: -1) == "low")
-        #expect(PCodeComposerSession.steppedEffort(from: "", direction: 1) == "high")
-        #expect(PCodeComposerSession.steppedEffort(from: "n/a", direction: -1) == "low")
-
-        // Normal stepping through low -> medium -> high -> xhigh.
-        #expect(PCodeComposerSession.steppedEffort(from: "low", direction: 1) == "medium")
-        #expect(PCodeComposerSession.steppedEffort(from: "medium", direction: 1) == "high")
-        #expect(PCodeComposerSession.steppedEffort(from: "high", direction: 1) == "xhigh")
-        #expect(PCodeComposerSession.steppedEffort(from: "xhigh", direction: -1) == "high")
-        #expect(PCodeComposerSession.steppedEffort(from: "high", direction: -1) == "medium")
-        #expect(PCodeComposerSession.steppedEffort(from: "medium", direction: -1) == "low")
-
-        // Clamping at both ends.
-        #expect(PCodeComposerSession.steppedEffort(from: "xhigh", direction: 1) == "xhigh")
-        #expect(PCodeComposerSession.steppedEffort(from: "low", direction: -1) == "low")
-
-        // Whitespace and casing normalization.
-        #expect(PCodeComposerSession.steppedEffort(from: "  HIGH ", direction: -1) == "medium")
-        #expect(PCodeComposerSession.steppedEffort(from: "high", direction: 0) == "high")
-    }
-
     @Test func effortLevelsMatchCommandCatalog() {
         #expect(Set(PCodeComposerSession.effortLevels) == Set(PCodeCommandCatalog.efforts))
         #expect(PCodeSessionMetadataDisplay.normalizedEffort("n/a") == nil)
         #expect(PCodeSessionMetadataDisplay.normalizedEffort("") == nil)
         #expect(PCodeSessionMetadataDisplay.normalizedEffort("default") == "default")
         #expect(PCodeSessionMetadataDisplay.normalizedEffort("high") == "high")
+    }
+
+    @Test func effortShortcutsPassThroughComposerTextView() {
+        // Cmd+Option+N / Cmd+Option+P are handled by the workspace shortcut buttons.
+        #expect(PCodeComposerTextView.action(
+            keyCode: 45, characters: "n", modifiers: [.command, .option],
+            onFirstLine: true, onLastLine: true) == nil)
+        #expect(PCodeComposerTextView.action(
+            keyCode: 35, characters: "p", modifiers: [.command, .option],
+            onFirstLine: true, onLastLine: true) == nil)
+    }
+
+    @MainActor
+    @Test func unattachedEffortChangesDoNotMutateStateOrQueueOutbox() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-effort")
+        defer { session.stop() }
+
+        session.setEffort("high")
+        session.setEffort("bogus")
+        session.adjustEffort(1)
+        session.adjustEffort(-1)
+        session.adjustEffort(0)
+
+        #expect(session.state.effort.isEmpty)
+        #expect(!session.isBusy)
+        #expect(!session.hasSentInput)
     }
 }

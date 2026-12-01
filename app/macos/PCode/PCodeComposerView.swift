@@ -731,6 +731,11 @@ struct PCodeNativeSessionPaneContent: View {
         .padding(.horizontal, 10)
         .padding(.bottom, 7)
         .frame(height: Self.toolbarHeight)
+        .onChange(of: activeEffort) {
+            if PCodeSessionMetadataDisplay.normalizedEffort($0) == nil {
+                effortPopoverShown = false
+            }
+        }
     }
 
     private func modeBadge(icon: String, title: String, tint: Color) -> some View {
@@ -790,15 +795,10 @@ struct PCodeNativeSessionPaneContent: View {
             Text(effortLabel)
                 .font(.system(size: 10.5, weight: .medium))
                 .lineLimit(1)
-            if interactive {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .opacity(0.55)
-            }
         }
         .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary)
         .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 7)
         .padding(.vertical, 3.5)
         .background(
             Capsule(style: .continuous)
@@ -818,8 +818,10 @@ struct PCodeNativeSessionPaneContent: View {
                         colorScheme: colorScheme,
                         onSelect: { level in
                             effortPopoverShown = false
-                            session.setEffort(level)
-                            session.focus()
+                            if level != effortLabel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                                session.setEffort(level)
+                            }
+                            DispatchQueue.main.async { session.focus() }
                         }
                     )
                 }
@@ -1615,9 +1617,10 @@ private struct PCodeEffortPopover: View {
                         onSelect(option.id)
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: selected ? "checkmark" : "")
+                            Image(systemName: "checkmark")
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.primary)
+                                .opacity(selected ? 1 : 0)
                                 .frame(width: 12, alignment: .center)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(option.title)
