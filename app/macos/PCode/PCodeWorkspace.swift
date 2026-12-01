@@ -5497,7 +5497,7 @@ final class PCodeWorkspace: ObservableObject {
         let launchHostID = existingHostID ?? Self.newHostID()
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
-            existingHostID: existingHostID, fork: fork, taskID: taskID)
+            existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath)
         let pane = PCodeSessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,

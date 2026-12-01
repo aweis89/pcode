@@ -203,6 +203,23 @@ struct PCodeComposerTests {
             == ["--host", "--spawn-only=trust", "-c", "s1"])
     }
 
+    /// Reopen after pcode removed the pane's session worktree: spawn from somewhere that exists.
+    @Test func spawnDirectoryFallsBackWhenWorktreeIsGone() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("spawn-dir-\(UUID().uuidString)").path
+        let project = root + "/project"
+        let worktree = project + "/.worktrees/pcode-abc"
+        try FileManager.default.createDirectory(atPath: worktree, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+
+        #expect(PCodeComposerSession.spawnDirectory(worktree, projectPath: project) == worktree)
+        try FileManager.default.removeItem(atPath: worktree)
+        #expect(PCodeComposerSession.spawnDirectory(worktree, projectPath: project) == project)
+        #expect(PCodeComposerSession.spawnDirectory(worktree, projectPath: nil) == project + "/.worktrees")
+        #expect(PCodeComposerSession.spawnDirectory(worktree, projectPath: root + "/gone")
+            == project + "/.worktrees")
+    }
+
     @Test func nativeComposerFlag() {
         #expect(PCodeNativeComposer.enabled(environment: [:], preferences: [:]))  // On by default.
         #expect(!PCodeNativeComposer.enabled(environment: [:], preferences: ["native_composer": "off"]))

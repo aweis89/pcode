@@ -227,6 +227,8 @@ final class PCodeComposerSession: ObservableObject {
     private var wantsFocus = false
 
     let directory: String
+    /// Where to spawn the host when `directory` is gone: the project's main checkout.
+    let projectPath: String?
 
     // Input (`PCodeComposerSession+Input.swift`)
 
@@ -317,10 +319,12 @@ final class PCodeComposerSession: ObservableObject {
         existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
+        projectPath: String? = nil,
         catalogStore: PCodeCatalogStore = PCodeCatalogStore(),
         history: PCodePromptHistory? = nil
     ) {
         self.directory = directory
+        self.projectPath = projectPath
         self.resumeSessionID = resumeSessionID
         self.pendingFork = fork
         self.pendingTaskID = taskID
@@ -494,7 +498,7 @@ final class PCodeComposerSession: ObservableObject {
         let args = Self.spawnArguments(
             resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID
         )
-        let directory = self.directory
+        let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
             // Panes made right after launch take the direct command, not a login shell each.
@@ -509,6 +513,29 @@ final class PCodeComposerSession: ObservableObject {
                 self.spawned(result, generation: generation)
             }
         }
+    }
+
+    /// Where to run `pcode --spawn-only`. A session worktree can be removed while its
+    /// pane stays open (hibernation, or the host leaving an untouched one), and
+    /// `posix_spawn` cannot `chdir` into a missing directory, so Reopen would fail
+    /// before pcode runs. pcode recreates the worktree itself from the session's
+    /// record; it only needs to start somewhere: the project, else the nearest
+    /// directory still there, else home.
+    static func spawnDirectory(
+        _ directory: String, projectPath: String?, fileManager: FileManager = .default
+    ) -> String {
+        func isDir(_ path: String) -> Bool {
+            var flag: ObjCBool = false
+            return fileManager.fileExists(atPath: path, isDirectory: &flag) && flag.boolValue
+        }
+        if isDir(directory) { return directory }
+        if let projectPath, !projectPath.isEmpty, isDir(projectPath) { return projectPath }
+        var path = directory as NSString
+        while path.length > 1 {
+            path = path.deletingLastPathComponent as NSString
+            if isDir(path as String) { return path as String }
+        }
+        return NSHomeDirectory()
     }
 
     /// How long `--spawn-only` may take (worktree setup runs in the host, not here).
