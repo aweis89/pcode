@@ -277,9 +277,9 @@ final class PCodeInspectorFilesStore: ObservableObject {
         self.lsp.openLocation = { [weak self] path, line in
             _ = self?.openFile(path: path, line: line)
         }
-        // Views observing the store re-render when a server comes up or goes away
-        // (the editor's jump-to-definition delegate depends on it).
-        lspStatusSubscription = self.lsp.$statuses
+        // Views observing the store re-render when a server comes up, pauses, or goes away
+        // (the editor's jump-to-definition delegate and untrusted banner depend on it).
+        lspStatusSubscription = self.lsp.$statusesByKey
             .dropFirst()
             .sink { [weak self] _ in self?.objectWillChange.send() }
     }
@@ -299,6 +299,28 @@ final class PCodeInspectorFilesStore: ObservableObject {
 
     var dirtyBufferCount: Int {
         openBuffers.filter(\.isDirty).count
+    }
+
+    /// Trust scope pausing code intelligence for the active buffer (or any open editable
+    /// buffer with a matching language server), or nil when none are paused for trust.
+    var untrustedLSPScopePath: String? {
+        if let active = activeFilePath,
+           let scope = lsp.status(forPath: active)?.untrustedScopePath {
+            return scope
+        }
+        for buffer in openBuffers where buffer.canEdit {
+            if let scope = lsp.status(forPath: buffer.path)?.untrustedScopePath {
+                return scope
+            }
+        }
+        return nil
+    }
+
+    /// Trusts `scopePath` via `PCodeFolderTrust` and immediately starts any paused
+    /// language servers for open buffers in that scope.
+    @discardableResult
+    func trustLSPFolder(scopePath: String) -> PCodeFolderTrustStatus {
+        lsp.trustFolder(scopePath: scopePath)
     }
 
     func updateSessionDirectory(_ directory: String) {
@@ -343,6 +365,10 @@ final class PCodeInspectorFilesStore: ObservableObject {
         case .editCompleted:
             if !isHistoryReplay {
                 recheckAllOpenFilesOnDisk()
+            }
+        case .sessionState, .sessionChanged, .turnEnded, .note:
+            if !isHistoryReplay {
+                lsp.recheckTrustAndSync()
             }
         case .history(let events):
             for nested in events {

@@ -6,6 +6,7 @@ every request that mixes function tools with a native tool) lands in the middle
 of the editor row. `warnings.warn` prints there too.
 """
 
+import contextlib
 import logging
 import os
 from logging.handlers import RotatingFileHandler
@@ -20,7 +21,24 @@ def library_log_path() -> Path:
     return state / "pcode" / "library.log"
 
 
+class _RedactingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        from pcode.diagnostics import redact
+
+        return redact(super().format(record))
+
+
 class _LibraryLog(RotatingFileHandler):
+    def _open(self):
+        flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(self.baseFilename, flags, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except BaseException:
+            os.close(fd)
+            raise
+        return os.fdopen(fd, self.mode, encoding=self.encoding, errors=self.errors)
+
     def handleError(self, record: logging.LogRecord) -> None:
         # The default prints a traceback to stderr, the very thing this avoids.
         pass
@@ -46,12 +64,14 @@ def install() -> None:
         return
     path = library_log_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(path.parent, 0o700)
     except OSError:
         # Any handler keeps Python's last-resort stderr handler out of it.
         root.addHandler(_Discard())
         return
     # `delay` leaves the file uncreated until something is logged.
     handler = _LibraryLog(path, maxBytes=MAX_BYTES, backupCount=1, delay=True, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(_RedactingFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root.addHandler(handler)

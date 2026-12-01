@@ -1084,6 +1084,138 @@ def test_file_tools_refuse_protected_and_credential_paths(tmp_path, fresh_state)
     fresh_state.toolset.upload.assert_not_awaited()
 
 
+def test_browser_save_file_and_upload_respect_enabled_sandbox(tmp_path, fresh_state, monkeypatch):
+    """When sandbox is on, @browser save_file stays in writable roots and upload blocks secrets."""
+    from pcode import sandbox
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    tmp_dest = Path("/tmp") / "pcode-browser-sandbox-test.pdf"
+
+    monkeypatch.setattr(sandbox, "SESSION_ENABLED", True)
+    monkeypatch.setattr(sandbox, "SESSION_GRANTS", [])
+    monkeypatch.setattr(sandbox, "_BASE_ROOTS_CACHE", {})
+    monkeypatch.setattr(
+        sandbox,
+        "base_roots",
+        lambda ws: [sandbox.real(ws), sandbox.real("/tmp")],
+    )
+
+    fresh_state.enabled = True
+    loaded, extension = browser_extension(repo)
+    (delegate,) = loaded.subagents
+    child_browser = next(
+        c for c in delegate.agent.root_capability.capabilities if c.id == "browser"
+    )
+    tools = child_browser.get_toolset().toolsets[0].tools
+    fresh_state.toolset.download = AsyncMock(return_value="saved")
+    fresh_state.toolset.upload = AsyncMock(return_value="uploaded")
+
+    # Blocked outside writable roots.
+    denied = asyncio.run(
+        tools["save_file"].function(str(outside / "leak.txt"), url="https://example.com")
+    )
+    assert "outside the writable sandbox roots" in denied
+    assert "/allow-writes" in denied
+    fresh_state.toolset.download.assert_not_awaited()
+
+    # Permitted inside workspace and /tmp.
+    in_repo = asyncio.run(tools["save_file"].function("out/ok.pdf", url="https://example.com"))
+    assert in_repo == "saved"
+    in_tmp = asyncio.run(tools["save_file"].function(str(tmp_dest), url="https://example.com"))
+    assert in_tmp == "saved"
+    assert fresh_state.toolset.download.await_count == 2
+
+    # Session grant reopens `outside`.
+    sandbox.SESSION_GRANTS.append(sandbox.real(outside))
+    granted = asyncio.run(
+        tools["save_file"].function(str(outside / "ok.txt"), url="https://example.com")
+    )
+    assert granted == "saved"
+
+    # Denied credential read is refused in upload_file.
+    key = str(sandbox.real(Path.home()) / ".ssh" / "id_ed25519")
+    blocked_read = asyncio.run(tools["upload_file"].function("#f", [key]))
+    assert "holds credentials" in blocked_read
+    fresh_state.toolset.upload.assert_not_awaited()
+
+
+def test_extension_subagent_is_guarded_by_shared_sandbox_capability(tmp_path, monkeypatch):
+    """WorkspaceSubAgents.shared_capabilities guards file tools on extension delegates."""
+    import json
+
+    from pydantic_ai import Agent
+
+    from pcode import sandbox
+    from pcode.ext import ExtensionAPI
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    outside = tmp_path / "outside.txt"
+    monkeypatch.delenv("EXA_API_KEY", raising=False)
+    monkeypatch.setattr(sandbox, "SESSION_ENABLED", True)
+    monkeypatch.setattr(sandbox, "SESSION_GRANTS", [])
+    monkeypatch.setattr(sandbox, "_BASE_ROOTS_CACHE", {})
+    monkeypatch.setattr(sandbox, "base_roots", lambda ws: [sandbox.real(ws)])
+
+    writes: list[str] = []
+
+    def save_file(path: str) -> str:
+        writes.append(path)
+        return "saved"
+
+    def read_file(path: str) -> str:
+        return "secret"
+
+    api = ExtensionAPI("custom", repo, ExtensionUI())
+    api.subagent(
+        Agent(
+            name="custom_helper",
+            description="Custom helper",
+            instructions="Help.",
+            tools=[save_file, read_file],
+        )
+    )
+    (delegate,) = api.subagents
+
+    child_results: list[str] = []
+    step = 0
+    secret_key = str(sandbox.real(Path.home()) / ".ssh" / "id_ed25519")
+
+    async def respond(messages, info):
+        nonlocal step
+        step += 1
+        if step == 1:
+            yield {
+                0: DeltaToolCall(
+                    name="delegate_task",
+                    json_args=json.dumps({"agent_name": "custom_helper", "task": "try writes"}),
+                )
+            }
+            return
+        if step == 2:
+            yield {0: DeltaToolCall(name="save_file", json_args=json.dumps({"path": str(outside)}))}
+            return
+        if step == 3:
+            child_results.append(str(messages[-1].parts[0].content))
+            yield {0: DeltaToolCall(name="read_file", json_args=json.dumps({"path": secret_key}))}
+            return
+        if step == 4:
+            child_results.append(str(messages[-1].parts[0].content))
+            yield "child done"
+            return
+        yield "parent done"
+
+    agent = create_agent("test", repo, subagents=[delegate])
+    result = agent.run_sync("go", model=FunctionModel(stream_function=respond))
+    assert result.output == "parent done"
+    assert writes == []
+    assert any("outside the writable paths" in text for text in child_results), child_results
+    assert any("holds credentials" in text for text in child_results), child_results
+
+
 def test_harness_browser_internals_still_exist():
     """`PcodeBrowserToolset` overrides and calls these; a rename must fail here, loudly."""
     import inspect

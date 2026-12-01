@@ -948,6 +948,30 @@ USER_ONLY = frozenset(
     }
 )
 
+# Settings a repository may override only once its folder is trusted: each can
+# steer model/provider cost, pass pager/command arguments to delta, create or
+# auto-merge worktrees, inject skill directories, disable tool-output
+# truncation, or change host/web behavior.
+TRUSTED_PROJECT_ONLY = frozenset(
+    {
+        "model",
+        "advisor_model",
+        "subagent_models",
+        "manager_worker_model",
+        "effort",
+        "delta_args",
+        "worktree",
+        "worktree_exit",
+        "skill_dirs",
+        "tool_output_mode",
+        "session_host",
+        "session_host_idle_minutes",
+        "claude_idle_processes",
+        "web_search",
+        "web_fetch",
+    }
+)
+
 PROJECT_PREFERENCES = Path(".pcode") / "preferences.json"
 
 # The launch workspace, fixed once by the CLI so every later load_preferences()
@@ -1017,11 +1041,25 @@ def load_user_preferences() -> dict[str, str]:
     return _read_valid(preferences_path())
 
 
+def blocked_project_keys(keys) -> frozenset[str]:
+    """Project preference keys ignored in the current workspace."""
+    if _project_root is not None and (TRUSTED_PROJECT_ONLY & set(keys)):
+        from pcode.trust import is_folder_trusted
+
+        if not is_folder_trusted(_project_root):
+            return USER_ONLY | TRUSTED_PROJECT_ONLY
+    return USER_ONLY
+
+
 def load_preferences() -> dict[str, str]:
     """User defaults with the workspace's `.pcode/preferences.json` layered on top."""
     merged = load_user_preferences()
-    for key, value in _read_valid(project_preferences_path()).items():
-        if key not in USER_ONLY:
+    project = _read_valid(project_preferences_path())
+    if not project:
+        return merged
+    blocked = blocked_project_keys(project)
+    for key, value in project.items():
+        if key not in blocked:
             merged[key] = value
     return merged
 
@@ -1043,7 +1081,8 @@ def subagent_models() -> list[str]:
 
 def from_project(key: str) -> bool:
     """Whether the workspace's `.pcode/preferences.json` decides `key`."""
-    return key not in USER_ONLY and key in _read_valid(project_preferences_path())
+    project = _read_valid(project_preferences_path())
+    return key in project and key not in blocked_project_keys(project)
 
 
 def rejected_project_keys() -> list[str]:
@@ -1136,7 +1175,8 @@ def _model_efforts(path: Path | None) -> dict[str, str]:
 def model_efforts() -> dict[str, str]:
     """Saved effort per model, with the workspace overlay layered on top."""
     merged = _model_efforts(preferences_path())
-    merged.update(_model_efforts(project_preferences_path()))
+    if "effort" not in blocked_project_keys(("effort",)):
+        merged.update(_model_efforts(project_preferences_path()))
     return merged
 
 

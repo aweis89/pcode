@@ -353,6 +353,8 @@ class Listener:
             return "sender"
         if not meta.sent:
             return "not-sent"
+        if incoming.auth_failed:
+            return "auth-failed"
         if incoming.marker or incoming.message_id in self.sent_ids:
             return "own-mail"
         if incoming.auto_submitted not in ("", "no"):

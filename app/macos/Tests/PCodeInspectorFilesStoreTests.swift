@@ -359,4 +359,53 @@ struct PCodeInspectorFilesStoreTests {
         #expect(store.treeEntries.map(\.name) == ["src", "auth", "Token.swift"])
         #expect(store.treeEntries.map(\.depth) == [0, 1, 2])
     }
+
+    @Test @MainActor func untrustedLSPBannerScopeAndTrustAction() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-files-trust-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        try "# README\n".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try "fn main() {}\n".write(to: repo.appendingPathComponent("main.fakelang"), atomically: true, encoding: .utf8)
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        let config = PCodeLSPServerConfig(
+            id: "fake", displayName: "Fake", languageIDsByExtension: ["fakelang": "fake"],
+            commands: [PCodeLSPCommand("pcode-no-such-language-server")], rootMarkers: [".git"]
+        )
+        let lsp = PCodeLSPManager(
+            sessionDirectory: repo.path,
+            registry: PCodeLSPRegistry(servers: [config]),
+            environment: PCodeLSPEnvironment(capture: { _ in ["PATH": "/nonexistent"] }),
+            folderTrust: trust,
+            notificationCenter: NotificationCenter()
+        )
+        defer { lsp.reloadRegistry(PCodeLSPRegistry(servers: [])) }
+
+        let store = PCodeInspectorFilesStore(sessionDirectory: repo.path, lsp: lsp)
+
+        // Files without a matching language server do not show the untrusted LSP banner.
+        _ = store.openFile(path: "README.md")
+        #expect(store.untrustedLSPScopePath == nil)
+
+        // Opening a file with a matching server in an untrusted repo surfaces the banner scope.
+        _ = store.openFile(path: "main.fakelang")
+        let expectedScope = trust.resolvePath(repo.path)
+        #expect(store.untrustedLSPScopePath == expectedScope)
+
+        // Clicking "Trust Folder" persists trust and clears the banner immediately.
+        let status = store.trustLSPFolder(scopePath: expectedScope)
+        #expect(status.trusted == true)
+        #expect(store.untrustedLSPScopePath == nil)
+        #expect(trust.isTrusted(repo.path) == true)
+    }
 }

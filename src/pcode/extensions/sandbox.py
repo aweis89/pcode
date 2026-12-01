@@ -23,8 +23,8 @@ from pcode.jobs import COMMAND_SANDBOX
 
 # `save_file` and `upload_file` are the browser's: one writes what a page
 # serves, the other hands local files to a page.
-WRITE_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "save_file"})
-READ_TOOLS = frozenset({"read_file", "list_files", "grep", "upload_file"})
+WRITE_TOOLS = sandbox.WRITE_TOOLS
+READ_TOOLS = sandbox.READ_TOOLS
 MAX_UNSANDBOXED_OUTPUT = 32_000
 
 INSTRUCTIONS = (

@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import Darwin
 import GhosttyKit
 import UniformTypeIdentifiers
 
@@ -139,14 +140,73 @@ enum DebugSnapshot {
         }
     }
 
-    static func writePNG(_ image: CGImage, to path: String) throws {
+    /// Writes `data` to `path` with `O_NOFOLLOW | O_CLOEXEC` and `0o600` permissions,
+    /// failing on symlinks (`ELOOP`) or non-regular files.
+    static func writePrivateFile(_ data: Data, to path: String) throws {
         let url = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+
+        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else {
+            if errno == ELOOP {
+                throw Failure("output path cannot be a symlink")
+            }
+            throw Failure("cannot write \(path)")
+        }
+
+        var closed = false
+        defer {
+            if !closed {
+                _ = Darwin.close(fd)
+            }
+        }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else {
+            throw Failure("output path must be a regular file")
+        }
+        guard fchmod(fd, mode_t(0o600)) == 0 else {
+            throw Failure("cannot set permissions on \(path)")
+        }
+
+        let wroteAll: Bool = data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return data.isEmpty }
+            var offset = 0
+            while offset < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: offset), raw.count - offset)
+                if n > 0 {
+                    offset += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+        guard wroteAll else {
+            throw Failure("cannot write \(path)")
+        }
+
+        closed = true
+        guard Darwin.close(fd) == 0 else {
+            throw Failure("cannot write \(path)")
+        }
+    }
+
+    static func writePNG(_ image: CGImage, to path: String) throws {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data as CFMutableData,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
             throw Failure("cannot write \(path)")
         }
         CGImageDestinationAddImage(dest, image, nil)
         guard CGImageDestinationFinalize(dest) else { throw Failure("cannot write \(path)") }
+        try writePrivateFile(data as Data, to: path)
     }
 
     /// The crop `args` ask for: `rect` ([x, y, w, h] points), or a surface's
@@ -172,6 +232,153 @@ enum DebugSnapshot {
     /// they can read), not `/tmp`: snapshots show whatever the terminals do.
     static func privateTemp(_ name: String) -> String {
         FileManager.default.temporaryDirectory.appendingPathComponent(name).path
+    }
+
+    enum OutputTargetKind {
+        case pngFile
+        case directory
+    }
+
+    static func defaultAllowedOutputRoots(homeDirectory: String = NSHomeDirectory()) -> [String] {
+        var roots: [String] = ["/tmp", "/private/tmp"]
+        if let envTmp = ProcessInfo.processInfo.environment["TMPDIR"], !envTmp.isEmpty {
+            roots.append(envTmp)
+        }
+        roots.append(FileManager.default.temporaryDirectory.path)
+        roots.append((homeDirectory as NSString).appendingPathComponent(".local/state/pcode/snapshots"))
+        return roots
+    }
+
+    /// Validates an explicit `path` (`snap`) or `dir` (`record`) destination.
+    ///
+    /// Resolves symlinks on existing parent directories, rejects symlinks at the
+    /// final target, requires a `.png` extension for `snap`, refuses hidden
+    /// dotfile components beneath the allowed root as well as `~/.config`,
+    /// `~/.ssh`, and `~/Library`, and restricts destinations to `/tmp`,
+    /// `/private/tmp`, `$TMPDIR`, or `~/.local/state/pcode/snapshots`.
+    static func validateOutputPath(
+        _ rawPath: String,
+        kind: OutputTargetKind,
+        allowedRoots: [String]? = nil,
+        homeDirectory: String = NSHomeDirectory()
+    ) throws -> String {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\0") else {
+            throw Failure("invalid output path")
+        }
+        let expanded: String
+        if trimmed == "~" {
+            expanded = homeDirectory
+        } else if trimmed.hasPrefix("~/") {
+            expanded = (homeDirectory as NSString).appendingPathComponent(String(trimmed.dropFirst(2)))
+        } else {
+            expanded = trimmed
+        }
+        guard expanded.hasPrefix("/") else {
+            throw Failure("output path must be absolute")
+        }
+        let rawComponents = expanded.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        guard !rawComponents.isEmpty else {
+            throw Failure("invalid output path")
+        }
+        if rawComponents.contains("..") || rawComponents.contains(".") {
+            throw Failure("output path cannot contain relative segments")
+        }
+        let filename = rawComponents.last ?? ""
+        switch kind {
+        case .pngFile:
+            guard !filename.hasPrefix("."),
+                  (filename as NSString).pathExtension.lowercased() == "png",
+                  filename.count > 4 else {
+                throw Failure("snapshot path must end with .png and not be a hidden file")
+            }
+        case .directory:
+            guard !filename.hasPrefix(".") else {
+                throw Failure("recording directory cannot be a hidden path")
+            }
+        }
+
+        let normalizedInput = "/" + rawComponents.joined(separator: "/")
+        let canonical = try canonicalizeTargetPath(normalizedInput, rejectTargetSymlink: true)
+
+        let forbiddenRoots = [".config", ".ssh", "Library"].compactMap { subdir -> String? in
+            let path = (homeDirectory as NSString).appendingPathComponent(subdir)
+            return try? canonicalizeTargetPath(path, rejectTargetSymlink: false)
+        }
+        for forbidden in forbiddenRoots {
+            if canonical == forbidden || canonical.hasPrefix(forbidden + "/") {
+                throw Failure("output path is inside a protected directory")
+            }
+        }
+
+        let rawAllowed = allowedRoots ?? defaultAllowedOutputRoots(homeDirectory: homeDirectory)
+        let canonicalRoots = rawAllowed.compactMap { root -> String? in
+            let trimmedRoot = root.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedRoot.isEmpty, trimmedRoot.hasPrefix("/") else { return nil }
+            var clean = trimmedRoot
+            while clean.count > 1, clean.hasSuffix("/") { clean.removeLast() }
+            return try? canonicalizeTargetPath(clean, rejectTargetSymlink: false)
+        }.sorted { $0.count > $1.count }
+
+        var matchedRelative: [String]?
+        for root in canonicalRoots {
+            if canonical == root {
+                if kind == .directory && root != "/tmp" && root != "/private/tmp" {
+                    matchedRelative = []
+                    break
+                }
+                continue
+            }
+            let prefix = root == "/" ? "/" : root + "/"
+            if canonical.hasPrefix(prefix) {
+                let remainder = String(canonical.dropFirst(prefix.count))
+                matchedRelative = remainder.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+                break
+            }
+        }
+        guard let relativeComponents = matchedRelative else {
+            throw Failure("output path must be inside /tmp, $TMPDIR, or ~/.local/state/pcode/snapshots")
+        }
+        if relativeComponents.contains(where: { $0.hasPrefix(".") }) {
+            throw Failure("output path cannot contain hidden dotfiles")
+        }
+        return canonical
+    }
+
+    private static func canonicalizeTargetPath(_ path: String, rejectTargetSymlink: Bool) throws -> String {
+        var cursor = path
+        var trailing: [String] = []
+        var st = stat()
+        while true {
+            if lstat(cursor, &st) == 0 {
+                if rejectTargetSymlink, cursor == path, (st.st_mode & S_IFMT) == S_IFLNK {
+                    throw Failure("output path cannot be a symlink")
+                }
+                guard let resolved = realpath(cursor, nil) else {
+                    throw Failure("output path contains an unresolvable symlink")
+                }
+                defer { free(resolved) }
+                var base = String(cString: resolved)
+                while base.count > 1, base.hasSuffix("/") { base.removeLast() }
+                if trailing.isEmpty { return base }
+                let suffix = trailing.reversed().joined(separator: "/")
+                return base == "/" ? "/" + suffix : base + "/" + suffix
+            }
+            if errno != ENOENT {
+                throw Failure("output path is not accessible")
+            }
+            if cursor == "/" {
+                return path
+            }
+            let ns = cursor as NSString
+            let last = ns.lastPathComponent
+            let parent = ns.deletingLastPathComponent
+            if last.isEmpty || parent == cursor {
+                throw Failure("invalid output path")
+            }
+            trailing.append(last)
+            cursor = parent
+        }
     }
 
     /// A timestamp plus a random suffix: clients snapping in parallel within
@@ -241,7 +448,12 @@ enum DebugSnapshot {
     }
 
     static func snap(_ args: [String: Any]) throws -> [String: Any] {
-        let path = args["path"] as? String ?? privateTemp("ghostty-snap-\(uniqueStamp()).png")
+        let path: String
+        if let requested = args["path"] as? String {
+            path = try validateOutputPath(requested, kind: .pngFile)
+        } else {
+            path = privateTemp("ghostty-snap-\(uniqueStamp()).png")
+        }
         if args["raw"] as? Bool == true {
             // A terminal's own last frame, its whole grid, before any clipping.
             let view = try DebugCommands.surface(args["surface"] as? String)
@@ -262,9 +474,15 @@ enum DebugSnapshot {
 
     static func record(_ args: [String: Any], _ reply: @escaping Reply) throws {
         let window = try DebugCommands.window(args)
+        let dir: String
+        if let requested = args["dir"] as? String {
+            dir = try validateOutputPath(requested, kind: .directory)
+        } else {
+            dir = privateTemp("ghostty-record-\(uniqueStamp())")
+        }
         let recording = Recording(
             window: window,
-            dir: args["dir"] as? String ?? privateTemp("ghostty-record-\(uniqueStamp())"),
+            dir: dir,
             seconds: min((args["seconds"] as? NSNumber)?.doubleValue ?? 2, 30),
             fps: min((args["fps"] as? NSNumber)?.doubleValue ?? 30, 120),
             scale: scale(args, window, default: 0.5),
@@ -405,7 +623,10 @@ enum DebugSnapshot {
                 file["index"] = index
                 if JSONSerialization.isValidJSONObject(file),
                    let data = try? JSONSerialization.data(withJSONObject: file, options: [.prettyPrinted, .sortedKeys]) {
-                    try? data.write(to: URL(fileURLWithPath: (dir as NSString).appendingPathComponent("index.json")))
+                    try? DebugSnapshot.writePrivateFile(
+                        data,
+                        to: (dir as NSString).appendingPathComponent("index.json")
+                    )
                 }
                 DispatchQueue.main.async {
                     reply(result)

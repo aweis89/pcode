@@ -1,5 +1,6 @@
 import AppKit
 import CodeEditSourceEditor
+import Darwin
 import Foundation
 import LanguageServerProtocol
 
@@ -38,6 +39,7 @@ final class PCodeLSPManager: ObservableObject {
 
     private var sessionDirectory: String
     private let environment: PCodeLSPEnvironment
+    let folderTrust: PCodeFolderTrust
 
     private struct Slot {
         var client: PCodeLSPClient?
@@ -87,6 +89,7 @@ final class PCodeLSPManager: ObservableObject {
         sessionDirectory: String,
         registry: PCodeLSPRegistry? = nil,
         environment: PCodeLSPEnvironment = .shared,
+        folderTrust: PCodeFolderTrust = .shared,
         notificationCenter: NotificationCenter = .default
     ) {
         self.sessionDirectory = sessionDirectory
@@ -94,6 +97,7 @@ final class PCodeLSPManager: ObservableObject {
         loadRegistry = load
         self.registry = load()
         self.environment = environment
+        self.folderTrust = folderTrust
         let lifetime = self.lifetime
         lifetime.addObserver(NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -110,11 +114,20 @@ final class PCodeLSPManager: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.recheckMissingServers(force: true) }
         }, in: notificationCenter)
+        lifetime.addObserver(folderTrust.notificationCenter.addObserver(
+            forName: PCodeFolderTrust.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recheckTrustAndSync() }
+        }, in: folderTrust.notificationCenter)
         lifetime.addObserver(NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.recheckMissingServers() }
+            MainActor.assumeIsolated {
+                self?.recheckTrustAndSync()
+                self?.recheckMissingServers()
+            }
         }, in: .default)
+        armTrustWatcherIfNeeded()
     }
 
     deinit {
@@ -146,8 +159,15 @@ final class PCodeLSPManager: ObservableObject {
     }
 
     private func setStatus(_ status: PCodeLSPServerStatus, for key: PCodeLSPServerKey) {
-        statusesByKey[key] = status
-        statuses[key.serverID] = status
+        if statusesByKey[key] == status && statuses[key.serverID] == status {
+            return
+        }
+        if statusesByKey[key] != status {
+            statusesByKey[key] = status
+        }
+        if statuses[key.serverID] != status {
+            statuses[key.serverID] = status
+        }
     }
 
     /// Re-reads overrides (after a settings change): stops every server and reopens the
@@ -214,6 +234,87 @@ final class PCodeLSPManager: ObservableObject {
         slot.nextRetry = Date.distantPast
         slots[doc.key] = slot
         ensureClient(doc.key, forceRecheck: true)
+    }
+
+    /// Marks `scopePath` as trusted via `folderTrust` and immediately re-evaluates any
+    /// language servers paused for untrusted folders.
+    @discardableResult
+    func trustFolder(scopePath: String) -> PCodeFolderTrustStatus {
+        let updated = folderTrust.setTrust(for: scopePath, trusted: true)
+        recheckTrustAndSync()
+        return updated
+    }
+
+    /// Re-evaluates folder trust for all open document server keys, starting any paused
+    /// servers whose workspace is now trusted and stopping any running servers whose
+    /// workspace became untrusted.
+    func recheckTrustAndSync() {
+        armTrustWatcherIfNeeded()
+        let wantedKeys = Set(documents.values.map(\.key))
+        guard !wantedKeys.isEmpty else { return }
+        for key in wantedKeys {
+            let trust = folderTrust.trustStatus(for: key.root)
+            if trust.trusted {
+                if case .pausedUntrusted = statusesByKey[key] {
+                    var slot = slots[key] ?? Slot()
+                    slot.isDisabled = false
+                    slot.notInstalledSince = nil
+                    slot.crashCount = 0
+                    slot.nextRetry = Date.distantPast
+                    slots[key] = slot
+                    ensureClient(key)
+                }
+            } else {
+                let paused = PCodeLSPServerStatus.pausedUntrusted(scopePath: trust.scope.path)
+                if statusesByKey[key] != paused || slots[key]?.client != nil || slots[key]?.isStarting == true {
+                    var slot = slots[key] ?? Slot()
+                    nextGeneration += 1
+                    slot.generation = nextGeneration
+                    slot.isStarting = false
+                    slot.isDisabled = false
+                    if let client = slot.client {
+                        lifetime.remove(client)
+                        slot.client = nil
+                        Task { await client.shutdown() }
+                    }
+                    slots[key] = slot
+                    for (path, var doc) in documents where doc.key == key {
+                        doc.state.markClosedOnServer()
+                        documents[path] = doc
+                    }
+                    setStatus(paused, for: key)
+                }
+            }
+        }
+    }
+
+    private func armTrustWatcherIfNeeded() {
+        guard !lifetime.hasTrustWatcher else { return }
+        let dir = folderTrust.configDirectoryURL.path
+        let fd = Darwin.open(dir, O_EVTONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .delete, .rename],
+            queue: DispatchQueue.global(qos: .utility)
+        )
+        source.setEventHandler { [weak self, weak source] in
+            let flags = source?.data ?? []
+            let dirMoved = !flags.isDisjoint(with: [.delete, .rename])
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if dirMoved {
+                    self.lifetime.setTrustWatcher(nil)
+                    self.armTrustWatcherIfNeeded()
+                }
+                self.recheckTrustAndSync()
+            }
+        }
+        source.setCancelHandler {
+            Darwin.close(fd)
+        }
+        lifetime.setTrustWatcher(source)
+        source.resume()
     }
 
     // MARK: - Document Sync
@@ -302,6 +403,8 @@ final class PCodeLSPManager: ObservableObject {
         pendingChanges.removeValue(forKey: path)?.cancel()
         guard var doc = documents[path] else { return }
         guard let client = slots[doc.key]?.client else {
+            // Skip while paused for an untrusted folder (trust updates go through recheckTrustAndSync).
+            guard statusesByKey[doc.key]?.untrustedScopePath == nil else { return }
             // Restart a crashed server on use; it reopens documents when it is up.
             ensureClient(doc.key)
             return
@@ -478,9 +581,17 @@ final class PCodeLSPManager: ObservableObject {
         return root
     }
 
-    /// Starts the server for `key` unless it is running, starting, disabled or backing
-    /// off after a crash.
+    /// Starts the server for `key` unless it is untrusted, running, starting, disabled or
+    /// backing off after a crash.
     private func ensureClient(_ key: PCodeLSPServerKey, forceRecheck: Bool = false) {
+        let trust = folderTrust.trustStatus(for: key.root)
+        guard trust.trusted else {
+            var slot = slots[key] ?? Slot()
+            slot.isStarting = false
+            slots[key] = slot
+            setStatus(.pausedUntrusted(scopePath: trust.scope.path), for: key)
+            return
+        }
         var slot = slots[key] ?? Slot()
         // A missing server may have been installed since; look again (with a fresh
         // environment, in case it came with a PATH change) once the verdict is stale.
@@ -500,7 +611,9 @@ final class PCodeLSPManager: ObservableObject {
         slot.generation = nextGeneration
         let generation = slot.generation
         slots[key] = slot
-        if forceRecheck || statusesByKey[key] == nil || statusesByKey[key]?.isUsable == true {
+        if forceRecheck || statusesByKey[key] == nil || statusesByKey[key]?.isUsable == true
+            || statusesByKey[key]?.untrustedScopePath != nil
+        {
             setStatus(.starting, for: key)
         }
 
@@ -511,7 +624,7 @@ final class PCodeLSPManager: ObservableObject {
             let resolved = await Task.detached(priority: .userInitiated) {
                 PCodeLSPLaunchResolver.resolve(config, environment: env, workingDirectory: key.root)
             }.value
-            guard let self else { return }
+            guard let self, self.slots[key]?.generation == generation else { return }
             switch resolved {
             case .failure(let reason):
                 self.serverUnavailable(key, generation: generation, reason: reason)
@@ -626,6 +739,7 @@ final class PCodeLSPLifetime: @unchecked Sendable {
     private let lock = NSLock()
     private var clients: [ObjectIdentifier: PCodeLSPClient] = [:]
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    private var trustWatcher: DispatchSourceFileSystemObject?
 
     func add(_ client: PCodeLSPClient) {
         lock.lock()
@@ -645,18 +759,34 @@ final class PCodeLSPLifetime: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func takeAll() -> ([PCodeLSPClient], [(NotificationCenter, NSObjectProtocol)]) {
+    var hasTrustWatcher: Bool {
         lock.lock()
         defer { lock.unlock() }
-        let taken = (Array(clients.values), observers)
+        return trustWatcher != nil
+    }
+
+    func setTrustWatcher(_ source: DispatchSourceFileSystemObject?) {
+        lock.lock()
+        let previous = trustWatcher
+        trustWatcher = source
+        lock.unlock()
+        previous?.cancel()
+    }
+
+    private func takeAll() -> ([PCodeLSPClient], [(NotificationCenter, NSObjectProtocol)], DispatchSourceFileSystemObject?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let taken = (Array(clients.values), observers, trustWatcher)
         clients.removeAll()
         observers.removeAll()
+        trustWatcher = nil
         return taken
     }
 
     /// Workspace closed: a polite `shutdown`/`exit` in the background.
     func shutdownAll() {
-        let (clients, observers) = takeAll()
+        let (clients, observers, watcher) = takeAll()
+        watcher?.cancel()
         for (center, observer) in observers {
             center.removeObserver(observer)
         }
@@ -667,7 +797,8 @@ final class PCodeLSPLifetime: @unchecked Sendable {
 
     /// App quitting: no time for a handshake.
     func terminateAll() {
-        let (clients, _) = takeAll()
+        let (clients, _, watcher) = takeAll()
+        watcher?.cancel()
         clients.forEach { $0.terminateNow() }
     }
 }

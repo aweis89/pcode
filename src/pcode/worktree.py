@@ -84,13 +84,33 @@ def _read_main_checkout(path: Path) -> Path | None | object:
             if dot_git.is_dir():
                 return directory
             if dot_git.is_file():
+                dir_resolved = directory.resolve()
+                if dot_git.is_symlink() and not dot_git.resolve().is_relative_to(dir_resolved):
+                    return _ASK_GIT
                 line = dot_git.read_text(errors="replace").strip()
                 if not line.startswith("gitdir:"):
                     return _ASK_GIT
-                gitdir = directory / line.removeprefix("gitdir:").strip()
-                common = gitdir / (gitdir / "commondir").read_text().strip()
-                common = common.resolve()
+                gitdir = (directory / line.removeprefix("gitdir:").strip()).resolve()
+                commondir_file = gitdir / "commondir"
+                if not commondir_file.is_file():
+                    return _ASK_GIT
+                common = (gitdir / commondir_file.read_text(errors="replace").strip()).resolve()
                 if common.name != ".git" or not common.is_dir():
+                    return _ASK_GIT
+                # Require bidirectional worktree registration so an untrusted
+                # repo cannot spoof a `.git` file pointing at another repo.
+                if gitdir.parent != (common / "worktrees").resolve():
+                    return _ASK_GIT
+                backref_file = gitdir / "gitdir"
+                if not backref_file.is_file():
+                    return _ASK_GIT
+                backref_raw = backref_file.read_text(errors="replace").strip()
+                if not backref_raw:
+                    return _ASK_GIT
+                backref = Path(backref_raw)
+                if not backref.is_absolute():
+                    backref = gitdir / backref
+                if backref.resolve() != dot_git.resolve():
                     return _ASK_GIT
                 return common.parent
         except OSError:
@@ -99,13 +119,52 @@ def _read_main_checkout(path: Path) -> Path | None | object:
     return None
 
 
+def _is_registered_worktree(main_root: Path, toplevel: Path) -> bool:
+    """Whether `main_root`'s own git metadata registers `toplevel` as a worktree."""
+    env = {key: value for key, value in os.environ.items() if key not in _GIT_LOCATION_ENV}
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(main_root), "worktree", "list", "--porcelain"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2,
+            env=env,
+        )
+    except OSError, subprocess.TimeoutExpired:
+        return False
+    if result.returncode != 0:
+        return False
+    target = toplevel.resolve()
+    for line in result.stdout.splitlines():
+        if line.startswith("worktree "):
+            entry = Path(line.removeprefix("worktree ").strip()).resolve()
+            if entry == target:
+                return True
+    return False
+
+
 def main_checkout(path: Path) -> Path | None:
     """The repository's primary worktree, or None when `path` is not in a git repo."""
     result = _git(path, "worktree", "list", "--porcelain", check=False)
-    if result.returncode:
+    if result.returncode or not result.stdout.strip():
         return None
     first = result.stdout.splitlines()[0]
-    return Path(first.removeprefix("worktree ")).resolve()
+    if not first.startswith("worktree "):
+        return None
+    main_root = Path(first.removeprefix("worktree ")).resolve()
+    resolved_path = path.resolve()
+    top = _git(path, "rev-parse", "--show-toplevel", check=False)
+    if top.returncode != 0 or not top.stdout.strip():
+        # Bare repositories and `.git` directories have no work tree; only
+        # accept `main_root` when `path` actually lives at or inside it.
+        return main_root if resolved_path.is_relative_to(main_root) else None
+    toplevel = Path(top.stdout.strip()).resolve()
+    if not resolved_path.is_relative_to(toplevel):
+        return None
+    if toplevel == main_root:
+        return main_root
+    return main_root if _is_registered_worktree(main_root, toplevel) else None
 
 
 def project_checkout(path: Path) -> Path | None:

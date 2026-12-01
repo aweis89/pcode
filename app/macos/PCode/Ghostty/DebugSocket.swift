@@ -36,6 +36,49 @@ final class DebugSocket {
     /// The built-in commands that change nothing but a temporary snapshot file.
     static let viewCommands: Set<String> = ["ping", "dump", "text", "wait", "views", "layers", "hit", "snap", "record"]
 
+    /// Maximum bytes buffered for one newline-delimited JSON request line (1 MiB).
+    static let maxRequestLineBytes = 1_048_576
+    static let requestTooLargeReply = Data(#"{"ok": false, "error": "request too large"}"#.utf8)
+
+    enum LineBufferResult: Equatable {
+        case needMore
+        case line(Data)
+        case tooLarge
+    }
+
+    /// Extracts the next newline-delimited request line from `pending`, rejecting
+    /// frames whose length before `\n` (or unterminated buffered length) exceeds `limit`.
+    static func nextRequestLine(from pending: inout Data, limit: Int = maxRequestLineBytes) -> LineBufferResult {
+        if let newline = pending.firstIndex(of: 0x0A) {
+            let lineLength = pending.distance(from: pending.startIndex, to: newline)
+            if lineLength > limit {
+                pending.removeAll()
+                return .tooLarge
+            }
+            let line = Data(pending[pending.startIndex..<newline])
+            pending = Data(pending[pending.index(after: newline)...])
+            return .line(line)
+        }
+        if pending.count > limit {
+            pending.removeAll()
+            return .tooLarge
+        }
+        return .needMore
+    }
+
+    private static func writeAll(_ data: Data, to fd: Int32) -> Bool {
+        data.withUnsafeBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return true }
+            var offset = 0
+            while offset < raw.count {
+                let written = write(fd, base + offset, raw.count - offset)
+                if written <= 0 { return false }
+                offset += written
+            }
+            return true
+        }
+    }
+
     static private(set) var shared: DebugSocket?
 
     /// Whether synthetic input may go on: input that plays out over time
@@ -220,23 +263,22 @@ final class DebugSocket {
             let count = read(fd, &chunk, chunk.count)
             if count <= 0 { return }
             pending.append(chunk, count: count)
-            while let newline = pending.firstIndex(of: 0x0A) {
-                let line = pending[pending.startIndex..<newline]
-                pending = Data(pending[pending.index(after: newline)...])
-                guard !line.isEmpty else { continue }
-                let (body, open) = respond(to: Data(line), from: fd)
-                var reply = body
-                reply.append(0x0A)
-                let sent = reply.withUnsafeBytes { raw -> Bool in
-                    var offset = 0
-                    while offset < raw.count {
-                        let written = write(fd, raw.baseAddress! + offset, raw.count - offset)
-                        if written <= 0 { return false }
-                        offset += written
-                    }
-                    return true
+            drain: while true {
+                switch Self.nextRequestLine(from: &pending) {
+                case .needMore:
+                    break drain
+                case .tooLarge:
+                    var reply = Self.requestTooLargeReply
+                    reply.append(0x0A)
+                    _ = Self.writeAll(reply, to: fd)
+                    return
+                case .line(let line):
+                    guard !line.isEmpty else { continue drain }
+                    let (body, open) = respond(to: line, from: fd)
+                    var reply = body
+                    reply.append(0x0A)
+                    if !Self.writeAll(reply, to: fd) || !open { return }
                 }
-                if !sent || !open { return }
             }
         }
     }
@@ -670,26 +712,55 @@ enum DebugCommands {
         reply(["surface": shortID(view), "scope": scope, "text": try readText(view, scope: scope)])
     }
 
+    /// Maximum UTF-8 byte length accepted for a `wait` regex pattern.
+    static let maxWaitPatternBytes = 4096
+
+    /// Compiles a `wait` regex once after enforcing the pattern length cap.
+    static func compileWaitRegex(_ pattern: String) throws -> NSRegularExpression {
+        guard pattern.utf8.count <= maxWaitPatternBytes else {
+            throw Failure("wait pattern exceeds \(maxWaitPatternBytes) bytes")
+        }
+        return try NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+    }
+
+    /// Evaluates `regex` against `text` on a background queue so backtracking
+    /// patterns cannot block the main thread, then delivers the match result on main.
+    static func matchWaitRegex(
+        _ regex: NSRegularExpression,
+        in text: String,
+        queue: DispatchQueue = DispatchQueue.global(qos: .userInitiated),
+        completion: @escaping (Bool) -> Void
+    ) {
+        queue.async {
+            let found = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+            DispatchQueue.main.async {
+                completion(found)
+            }
+        }
+    }
+
     /// Polls a surface's text until `pattern` (a regex) matches, or stops
     /// matching with `absent`, or `timeout` seconds pass.
     static func waitForText(_ args: [String: Any], _ reply: @escaping Reply) throws {
         let view = try surface(args["surface"] as? String)
         guard let pattern = args["pattern"] as? String else { throw Failure("wait needs a pattern") }
-        let regex = try NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+        let regex = try compileWaitRegex(pattern)
         let scope = args["scope"] as? String ?? "viewport"
-        // Bounded: it polls on the main thread, and nothing cancels it.
-        let timeout = min((args["timeout"] as? NSNumber)?.doubleValue ?? 10, 120)
+        let timeout = min(max((args["timeout"] as? NSNumber)?.doubleValue ?? 10, 0), 120)
         let absent = args["absent"] as? Bool ?? false
         let deadline = Date().addingTimeInterval(timeout)
+        let surfaceID = shortID(view)
+        let matchQueue = DispatchQueue.global(qos: .userInitiated)
         func poll() {
             let text = (try? readText(view, scope: scope)) ?? ""
-            let found = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
-            if found != absent {
-                reply(["surface": shortID(view), "text": text])
-            } else if Date() >= deadline {
-                reply(["ok": false, "error": "timed out", "text": text])
-            } else {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: poll)
+            matchWaitRegex(regex, in: text, queue: matchQueue) { found in
+                if found != absent {
+                    reply(["surface": surfaceID, "text": text])
+                } else if Date() >= deadline {
+                    reply(["ok": false, "error": "timed out", "text": text])
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: poll)
+                }
             }
         }
         poll()

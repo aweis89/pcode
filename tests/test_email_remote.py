@@ -285,6 +285,30 @@ ALIAS = object()  # Stands in for the live alias in the cases below.
         (ALIAS, {"extra": {"Auto-Submitted": "auto-replied"}}, SENT, "auto-submitted"),
         (ALIAS, {"extra": {"List-Id": "<l.example>"}}, SENT, "list-mail"),
         (ALIAS, {"extra": {"Precedence": "bulk"}}, SENT, "list-mail"),
+        (
+            ALIAS,
+            {"extra": {"Authentication-Results": "mx.google.com; dkim=fail header.i=@gmail.com"}},
+            SENT,
+            "auth-failed",
+        ),
+        (
+            ALIAS,
+            {"extra": {"Authentication-Results": "mx.google.com; spf=fail (google.com: denied)"}},
+            SENT,
+            "auth-failed",
+        ),
+        (
+            ALIAS,
+            {
+                "extra": {
+                    "Authentication-Results": (
+                        "mx.google.com; dkim=pass; spf=softfail (transitioning)"
+                    )
+                }
+            },
+            SENT,
+            "auth-failed",
+        ),
     ],
 )
 def test_each_failed_check_alone_rejects_silently(rig, to, options, labels, reason):
@@ -328,6 +352,64 @@ def test_the_owners_own_mail_is_accepted_and_a_sibling_sent_label_does_not_help(
     run(poll_and_settle(listener))
     assert listener.state.handled == {"gm1": "not-to-alias", "gm2": "not-sent", "gm3": "accepted"}
     assert [text for _, text in sessions.sent] == ["Task\n\ngenuine"]
+
+
+def test_authentication_results_accepts_headerless_and_passing_sent_and_rejects_failures(rig):
+    listener, mailbox, sessions, clock = rig
+    # Gmail Web/Mobile \\Sent copy with no Authentication-Results header must be accepted.
+    headerless = mail(listener.alias, "from gmail web")
+    assert parse(headerless).auth_failed is False
+    mailbox.add(headerless, SENT)
+
+    # Passing/neutral Authentication-Results headers must be accepted.
+    passing = mail(
+        listener.alias,
+        "passing auth",
+        extra={
+            "Authentication-Results": (
+                "mx.google.com; dkim=pass header.i=@gmail.com; "
+                "spf=pass smtp.mailfrom=owner@gmail.com"
+            )
+        },
+    )
+    assert parse(passing).auth_failed is False
+    mailbox.add(passing, SENT)
+
+    neutral = mail(
+        listener.alias,
+        "neutral auth",
+        extra={"Authentication-Results": "mx.google.com; dkim=none; spf=neutral"},
+    )
+    assert parse(neutral).auth_failed is False
+
+    # Multiple Authentication-Results headers: any explicit fail/softfail rejects.
+    multi_fail = (
+        b"Authentication-Results: mx.google.com; dkim=pass; spf=pass\r\n"
+        b"Authentication-Results: mx.google.com; DKIM=FAIL header.i=@gmail.com\r\n"
+        + mail(listener.alias, "spoofed multi")
+    )
+    assert parse(multi_fail).auth_failed is True
+    mailbox.add(multi_fail, SENT)
+
+    # Default concurrent_sessions=2: settle the first two before polling the third.
+    async def go():
+        await poll_and_settle(listener)
+        mailbox.add(neutral, SENT)
+        await poll_and_settle(listener)
+
+    run(go())
+    assert listener.state.handled == {
+        "gm1": "accepted",
+        "gm2": "accepted",
+        "gm3": "auth-failed",
+        "gm4": "accepted",
+    }
+    assert [text for _, text in sessions.sent] == [
+        "Task\n\nfrom gmail web",
+        "Task\n\npassing auth",
+        "Task\n\nneutral auth",
+    ]
+    assert "3" not in mailbox.fetched
 
 
 def test_a_handled_message_is_never_run_twice(rig):

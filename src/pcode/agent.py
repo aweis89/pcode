@@ -324,6 +324,59 @@ def turn_limits() -> list[TurnLimits]:
     return [TurnLimits()] if remote_profile.active() is not None else []
 
 
+class SandboxFileGuard(AbstractCapability):
+    """Defense-in-depth sandbox file guard shared by all delegated sub-agents.
+
+    The bundled `sandbox` extension hooks the main agent and built-in worker,
+    but extension-contributed sub-agents (such as `@browser` or custom user
+    sub-agents) do not inherit extension capabilities. Attaching this to
+    `WorkspaceSubAgents.shared_capabilities` ensures every delegate enforces
+    the active write/read policy when `sandbox.is_enabled()` is True.
+    """
+
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = Path(workspace)
+
+    async def _active_workspace(self, ctx) -> Path:
+        ws = getattr(ctx, "workspace", None)
+        working_dir = getattr(ws, "working_dir", None)
+        if callable(working_dir):
+            return Path(await working_dir())
+        return self.workspace
+
+    async def before_tool_execute(self, ctx, *, call, tool_def, args):
+        from pcode import sandbox
+
+        if not sandbox.is_enabled():
+            return args
+        name = tool_def.name
+        if name not in sandbox.WRITE_TOOLS and name not in sandbox.READ_TOOLS:
+            return args
+        paths = args.get("paths")
+        raws = [str(p) for p in paths] if isinstance(paths, list) else [args.get("path") or "."]
+        active_workspace = await self._active_workspace(ctx)
+        try:
+            current = sandbox.current_policy(active_workspace)
+        except ValueError as error:
+            raise ModelRetry(
+                f"The sandbox policy is invalid ({error}); ask the user to fix it."
+            ) from error
+        for raw in raws:
+            target = sandbox.tool_target(str(raw), active_workspace)
+            if name in sandbox.WRITE_TOOLS and not current.can_write(target):
+                if current.guards(target):
+                    reason = f"{raw} is in a protected location."
+                else:
+                    reason = f"{raw} is outside the writable paths. {current.explain()}"
+                raise ModelRetry(
+                    f"{reason} If this write is intended, ask the user to run "
+                    "`/allow-writes <path>`."
+                )
+            if not current.can_read(target):
+                raise ModelRetry(f"{raw} holds credentials and is not readable.")
+        return args
+
+
 def _worker_capabilities(capabilities: Sequence) -> list:
     """The parent's capabilities, copied for the built-in worker.
 
@@ -426,6 +479,8 @@ def _delegation(
             replace(output_limits),
             # A remote host's turn budget counts its sub-agents' work too.
             *turn_limits(),
+            # Enforce active sandbox file guards on extension-contributed sub-agents too.
+            SandboxFileGuard(workspace),
             # ask_parent, parent messages and the report format, for every delegate.
             ChildChannel(),
         ],

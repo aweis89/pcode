@@ -5,7 +5,16 @@
 #
 # Usage: app/scripts/brand.sh <app> [version]
 #
-# Env: APP_NAME (default Pcode), BUNDLE_ID (default com.pcode.terminal).
+# Env:
+#   APP_NAME                 (default Pcode)
+#   BUNDLE_ID                (default com.pcode.terminal)
+#   CODESIGN_IDENTITY        (default "-" for local ad-hoc signing)
+#   PCODE_HARDENED_RUNTIME   ("1" enables Hardened Runtime + entitlements +
+#                             inside-out signing; automatically "1" when
+#                             CODESIGN_IDENTITY != "-", else "0")
+#   PCODE_ENTITLEMENTS       optional path to entitlements plist when
+#                             Hardened Runtime is enabled
+#   CODESIGN_TIMESTAMP       ("0" disables --timestamp for non-ad-hoc signing)
 set -eu
 
 app=$1
@@ -75,8 +84,97 @@ if [ -d "$resources_dir" ]; then
     done
 fi
 
-# Plain ad-hoc: this drops the hardened runtime and entitlements, which only
-# matter for notarization. Adding `-o runtime` would need --entitlements
-# macos/GhosttyReleaseLocal.entitlements too, or TCC prompts break.
-codesign --force --deep --sign - "$app" >/dev/null 2>&1
+identity="${CODESIGN_IDENTITY:--}"
+if [ -n "${PCODE_HARDENED_RUNTIME:-}" ]; then
+    hardened_runtime="$PCODE_HARDENED_RUNTIME"
+elif [ "$identity" != "-" ]; then
+    hardened_runtime=1
+else
+    hardened_runtime=0
+fi
+
+if [ "$hardened_runtime" = "1" ]; then
+    tmp_entitlements=""
+    cleanup_entitlements() {
+        [ -n "$tmp_entitlements" ] && rm -f "$tmp_entitlements"
+    }
+    trap cleanup_entitlements EXIT
+
+    if [ -n "${PCODE_ENTITLEMENTS:-}" ]; then
+        entitlements="$PCODE_ENTITLEMENTS"
+    else
+        entitlements="$here/macos/PCodeRelease.entitlements"
+        if [ "$identity" = "-" ]; then
+            # Ad-hoc binaries carry no Team ID, so Hardened Runtime requires
+            # disable-library-validation to load bundled frameworks (Sparkle).
+            # Real certificate builds use PCodeRelease.entitlements directly
+            # with library validation enabled.
+            tmp_entitlements=$(mktemp "${TMPDIR:-/tmp}/pcode-entitlements.XXXXXX")
+            cp "$entitlements" "$tmp_entitlements"
+            /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$tmp_entitlements" >/dev/null
+            entitlements="$tmp_entitlements"
+        fi
+    fi
+
+    if [ ! -f "$entitlements" ]; then
+        echo "error: entitlements file not found: $entitlements" >&2
+        exit 1
+    fi
+
+    timestamp_flag=""
+    if [ "$identity" != "-" ] && [ "${CODESIGN_TIMESTAMP:-1}" != "0" ]; then
+        timestamp_flag="--timestamp"
+    fi
+
+    sign_nested() {
+        if [ -n "$timestamp_flag" ]; then
+            codesign --force --options runtime "$timestamp_flag" --sign "$identity" "$1" >/dev/null
+        else
+            codesign --force --options runtime --sign "$identity" "$1" >/dev/null
+        fi
+    }
+
+    sort_deepest_first() {
+        awk '{ print length, $0 }' | sort -rn | cut -d' ' -f2-
+    }
+
+    # Sign nested binaries and bundles inside out rather than relying on --deep.
+    find "$app/Contents" -type f \( -name '*.dylib' -o -name '*.so' \) | sort_deepest_first | while IFS= read -r item; do
+        [ -n "$item" ] && sign_nested "$item"
+    done
+    find "$app/Contents" -type d -name '*.xpc' | sort_deepest_first | while IFS= read -r item; do
+        [ -n "$item" ] && sign_nested "$item"
+    done
+    find "$app/Contents" -type d \( -name '*.appex' -o -name '*.plugin' \) | sort_deepest_first | while IFS= read -r item; do
+        [ -n "$item" ] && sign_nested "$item"
+    done
+    find "$app/Contents" -type d -name '*.app' | sort_deepest_first | while IFS= read -r item; do
+        [ -n "$item" ] && sign_nested "$item"
+    done
+    for helper_dir in "$app/Contents/Frameworks" "$app/Contents/Helpers" "$app/Contents/Library"; do
+        [ -d "$helper_dir" ] || continue
+        find "$helper_dir" -type f -perm +111 | sort_deepest_first | while IFS= read -r bin; do
+            [ -n "$bin" ] || continue
+            case "$bin" in
+                *.app/*|*.xpc/*|*.appex/*|*.plugin/*|*.dylib|*.so) continue ;;
+            esac
+            case "$(file -b "$bin")" in
+                *Mach-O*executable*) sign_nested "$bin" ;;
+            esac
+        done
+    done
+    find "$app/Contents" -type d -name '*.framework' | sort_deepest_first | while IFS= read -r item; do
+        [ -n "$item" ] && sign_nested "$item"
+    done
+
+    if [ -n "$timestamp_flag" ]; then
+        codesign --force --options runtime "$timestamp_flag" --entitlements "$entitlements" --sign "$identity" "$app" >/dev/null
+    else
+        codesign --force --options runtime --entitlements "$entitlements" --sign "$identity" "$app" >/dev/null
+    fi
+else
+    # Default local build: plain ad-hoc signing without Hardened Runtime so
+    # local `make app` requires zero certificates and keeps lldb debugging open.
+    codesign --force --deep --sign - "$app" >/dev/null 2>&1
+fi
 codesign --verify --deep --strict "$app"

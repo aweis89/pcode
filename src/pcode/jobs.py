@@ -20,6 +20,7 @@ hunting for it with `ps`.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -214,7 +215,9 @@ class JobRegistry:
             directory = Path(tempfile.mkdtemp(prefix="pcode-job-"))
         else:
             directory = home / f"j{self._counter}"
-            directory.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with contextlib.suppress(OSError):
+                os.chmod(directory, 0o700)
         try:
             sandbox = COMMAND_SANDBOX.get()
             prefix = [] if sandbox is None else sandbox(directory)
@@ -251,10 +254,20 @@ class JobRegistry:
         """This process's own directory under the state root, or None when ephemeral."""
         if self._state is None:
             return None
+        root = self._state()
         if self._home is None:
             name = str(os.getpid())
-            self._home = self._state() / (f"{name}-{self._released}" if self._released else name)
-        self._home.mkdir(parents=True, exist_ok=True)
+            self._home = root / (f"{name}-{self._released}" if self._released else name)
+        if root.parent.name == "pcode":
+            root.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with contextlib.suppress(OSError):
+                os.chmod(root.parent, 0o700)
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(root, 0o700)
+        self._home.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(self._home, 0o700)
         return self._home
 
     def home(self) -> Path | None:
@@ -656,7 +669,16 @@ def _publish(home: Path, owner: int | None, jobs: dict[str, Job]) -> None:
     """Write `registry.json`; with no `owner` any other pcode may adopt the jobs."""
     record = {"owner_pid": owner, "jobs": {job.id: job.record() for job in jobs.values()}}
     pending = home / "registry.tmp"
-    pending.write_text(json.dumps(record), encoding="utf-8")
+    flags = os.O_CREAT | os.O_TRUNC | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(pending, flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(json.dumps(record))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            pending.unlink()
+        raise
     pending.replace(home / "registry.json")
 
 

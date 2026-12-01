@@ -133,3 +133,37 @@ def test_fastmcp_logs_to_the_file_not_its_own_stderr_handlers(tmp_path):
     )
     assert done.stderr == ""
     assert "fastmcp.client: server went away" in (tmp_path / "pcode" / "library.log").read_text()
+
+
+def test_library_log_tightens_modes_and_redacts_secrets(monkeypatch):
+    path = library_log.library_log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o755)
+    path.write_text("existing\n")
+    os.chmod(path, 0o644)
+    monkeypatch.setenv("CUSTOM_API_KEY", "supersecretvalue1234")
+
+    with bare_root():
+        library_log.install()
+        assert (path.parent.stat().st_mode & 0o777) == 0o700
+        logging.getLogger("httpx").warning(
+            "Authorization: Bearer tok_secret_abc key=%s api_key=rawsecret env=%s",
+            "sk-1234567890abcdef",
+            "supersecretvalue1234",
+        )
+        try:
+            raise RuntimeError("boom with ghp_1234567890abcdef")
+        except RuntimeError:
+            logging.getLogger("httpx").exception("failed")
+
+    assert (path.stat().st_mode & 0o777) == 0o600
+    text = path.read_text()
+    for leaked in (
+        "tok_secret_abc",
+        "sk-1234567890abcdef",
+        "rawsecret",
+        "supersecretvalue1234",
+        "ghp_1234567890abcdef",
+    ):
+        assert leaked not in text, leaked
+    assert "[redacted]" in text

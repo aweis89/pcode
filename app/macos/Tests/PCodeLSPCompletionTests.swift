@@ -429,7 +429,8 @@ struct PCodeLSPCompletionTests {
         let manager = PCodeLSPManager(
             sessionDirectory: "/tmp",
             registry: goOnly,
-            environment: PCodeLSPEnvironment(capture: { _ in [:] })
+            environment: PCodeLSPEnvironment(capture: { _ in [:] }),
+            folderTrust: .alwaysTrustedForTesting()
         )
         #expect(manager.completionProvider(forPath: "/tmp/notes.txt") == nil)
         let p1 = manager.completionProvider(forPath: "/tmp/main.go")
@@ -468,7 +469,8 @@ struct PCodeLSPCompletionTests {
         let manager = PCodeLSPManager(
             sessionDirectory: dir.path,
             registry: goOnly,
-            environment: PCodeLSPEnvironment(capture: { _ in env })
+            environment: PCodeLSPEnvironment(capture: { _ in env }),
+            folderTrust: .alwaysTrustedForTesting()
         )
         let store = PCodeInspectorFilesStore(sessionDirectory: dir.path, lsp: manager)
         let mainPath = try #require(store.openFile(path: "main.go")?.path)

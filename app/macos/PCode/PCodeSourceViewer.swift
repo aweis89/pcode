@@ -44,6 +44,11 @@ struct PCodeSourceViewer: View {
                 Divider().opacity(0.5)
             }
 
+            if let scopePath = store.untrustedLSPScopePath {
+                untrustedLSPBanner(scopePath: scopePath)
+                Divider().opacity(0.5)
+            }
+
             PCodeLSPHintStrip(lsp: store.lsp, path: store.activeFilePath)
 
             editorArea
@@ -162,6 +167,35 @@ struct PCodeSourceViewer: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Color.orange.opacity(isDark ? 0.14 : 0.10))
+    }
+
+    // MARK: - Untrusted Folder LSP Banner
+
+    private func untrustedLSPBanner(scopePath: String) -> some View {
+        let displayScope = (scopePath as NSString).abbreviatingWithTildeInPath
+        return HStack(spacing: 8) {
+            Image(systemName: "lock.shield")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text("Code intelligence paused in untrusted folder")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help("Language servers are paused until \(displayScope) is trusted.")
+            Spacer(minLength: 4)
+            Button("Trust Folder") {
+                _ = store.trustLSPFolder(scopePath: scopePath)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Trust \(displayScope) and enable language servers")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(isDark ? 0.05 : 0.035))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Code intelligence paused in untrusted folder")
     }
 
     // MARK: - Editor Area

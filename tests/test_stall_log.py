@@ -628,3 +628,16 @@ def test_a_short_block_under_the_threshold_is_ignored(tmp_path):
 
     asyncio.run(watched(StallWatch(path, threshold=0.3), body))
     assert records(path) == []
+
+
+def test_stall_log_tightens_state_dir_and_file_permissions(tmp_path):
+    from collections import Counter
+
+    state_pcode = tmp_path / "pcode"
+    state_pcode.mkdir(parents=True)
+    os.chmod(state_pcode, 0o755)
+    path = state_pcode / "stalls.jsonl"
+    watch = StallWatch(path)
+    watch._write(0.2, Counter({("a.py:1 f",): 1}), {}, (0.0, 0.0, 0.0))
+    assert (state_pcode.stat().st_mode & 0o777) == 0o700
+    assert (path.stat().st_mode & 0o777) == 0o600

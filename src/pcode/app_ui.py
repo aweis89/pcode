@@ -34,7 +34,8 @@ OFF_MESSAGE = (
 )
 SANDBOX_MESSAGE = (
     "A sandbox refused the connection to Pcode.app's socket. Run this command "
-    "outside your sandbox, or ask the user to allow it."
+    'outside your sandbox, or set "allow_app_ui": true in sandbox.json to allow '
+    "it in local sandboxed sessions."
 )
 
 GUIDE = """\
@@ -104,17 +105,34 @@ Examples:
 DEFAULT_STATE = Path.home() / ".local" / "state"
 
 
+def _state_dir() -> Path:
+    state = Path(os.environ.get("XDG_STATE_HOME") or DEFAULT_STATE).expanduser()
+    return state if state.is_absolute() else DEFAULT_STATE
+
+
 def socket_path() -> Path:
     """Where the app listens, by the same rule as its Swift side: an absolute
     `$XDG_STATE_HOME` (`~` expanded), else `~/.local/state`."""
-    state = Path(os.environ.get("XDG_STATE_HOME") or DEFAULT_STATE).expanduser()
-    return (state if state.is_absolute() else DEFAULT_STATE) / "pcode" / "app-debug.sock"
+    return _state_dir() / "pcode" / "app-debug.sock"
 
 
 def socket_paths() -> set[Path]:
     """Every path the app might listen on: a launchd-started app usually has no
     `XDG_STATE_HOME`, whatever this shell has, so a guard denies both."""
     return {socket_path(), DEFAULT_STATE / "pcode" / "app-debug.sock"}
+
+
+def ghostty_socket_paths() -> set[Path]:
+    """Every path Ghostty's debug socket might live at."""
+    paths = {
+        _state_dir() / "pcode" / "ghostty-debug.sock",
+        DEFAULT_STATE / "pcode" / "ghostty-debug.sock",
+    }
+    if raw := os.environ.get("GHOSTTY_DEBUG_SOCKET", "").strip():
+        candidate = Path(raw).expanduser()
+        if candidate.is_absolute():
+            paths.add(candidate)
+    return paths
 
 
 def request(cmd: str, args: dict[str, Any] | None = None, timeout: float = TIMEOUT_SECONDS) -> dict:

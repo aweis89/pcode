@@ -335,6 +335,8 @@ enum PCodeLSPUnavailable: Error, Equatable, Sendable {
 enum PCodeLSPServerStatus: Equatable, Sendable {
     case starting
     case running(serverName: String)
+    /// Paused because the workspace folder has not been trusted yet.
+    case pausedUntrusted(scopePath: String)
     /// Not installed or disabled; the feature is off for the language.
     case unavailable(PCodeLSPUnavailable)
     /// The server exited unexpectedly; it restarts on the next use.
@@ -345,8 +347,13 @@ enum PCodeLSPServerStatus: Equatable, Sendable {
     var isUsable: Bool {
         switch self {
         case .starting, .running, .crashed: return true
-        case .unavailable, .failed: return false
+        case .pausedUntrusted, .unavailable, .failed: return false
         }
+    }
+
+    var untrustedScopePath: String? {
+        if case .pausedUntrusted(let scopePath) = self { return scopePath }
+        return nil
     }
 }
 

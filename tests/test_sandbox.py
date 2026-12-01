@@ -138,11 +138,17 @@ def test_glob_regex_keeps_wildcards_inside_one_component():
 
 
 def test_config_adds_write_roots_and_replaces_deny_list(repo, tmp_path):
+    from pcode.host_protocol import host_dir
+
     extra = tmp_path / "chezmoi"
     extra.mkdir()
     rules = sandbox.Policy.build([repo], {"write": [str(extra)], "deny_read": ["~/.kube"]})
     assert rules.can_write(sandbox.real(extra) / "AGENTS.md")
-    assert rules.deny_read == [str(sandbox.real(Path.home() / ".kube"))]
+    assert rules.deny_read == [
+        str(sandbox.real(Path.home() / ".kube")),
+        str(sandbox.real(host_dir())),
+        str(sandbox.real(Path.home() / ".local" / "state" / "pcode" / "hosts")),
+    ]
     assert rules.protected == [sandbox.real(sandbox.config_dir())]
 
 
@@ -420,6 +426,8 @@ def test_malformed_sandbox_field_types_raise_value_error(tmp_path):
         {"write": [123]},
         {"deny_read": "~/.ssh"},
         {"shell_sandbox": "false"},
+        {"allow_app_ui": "true"},
+        {"deny_keychain": 1},
         {"projects": ["/tmp/repo"]},
         {"projects": {"/tmp/repo": "/tmp/extra"}},
     ):
@@ -546,3 +554,249 @@ def test_policy_denies_reads_to_accounts_directory(tmp_path, monkeypatch):
     assert not policy.can_read(sandbox.real(accounts_root))
     assert not policy.can_read(sandbox.real(secret))
     assert sandbox.glob_regex(str(sandbox.real(accounts_root))) in policy.seatbelt_profile()
+
+
+def test_local_vs_remote_policy_blocks_sockets_and_gates_app_ui_and_keychain(
+    repo, tmp_path, monkeypatch
+):
+    from pcode import app_ui, remote_profile
+    from pcode.host_protocol import host_dir
+
+    hosts = tmp_path / "hosts"
+    hosts.mkdir()
+    monkeypatch.setenv("PCODE_HOST_DIR", str(hosts))
+    ghostty_sock = tmp_path / "custom-ghostty.sock"
+    ghostty_sock.write_text("")
+    monkeypatch.setenv("GHOSTTY_DEBUG_SOCKET", str(ghostty_sock))
+    app_sock = app_ui.socket_path()
+    app_sock.parent.mkdir(parents=True, exist_ok=True)
+    app_sock.write_text("")
+
+    # Local defaults: host_dir, ghostty-debug.sock, app-debug.sock blocked; Keychain open.
+    local = sandbox.Policy.build([repo], config={})
+    real_hosts = sandbox.real(hosts)
+    real_ghostty = sandbox.real(ghostty_sock)
+    real_app = sandbox.real(app_sock)
+    keychain_dir = sandbox.real(Path.home() / "Library" / "Keychains")
+
+    assert not local.can_read(real_hosts / "abc.json")
+    assert real_hosts in local.deny_connect
+    assert real_ghostty in local.deny_connect
+    assert real_app in local.deny_connect
+    assert local.deny_services == []
+    assert local.can_read(keychain_dir / "login.keychain-db")
+
+    sb = local.seatbelt_profile()
+    assert f'(remote unix-socket (subpath "{real_hosts}"))' in sb
+    assert f'(remote unix-socket (subpath "{real_ghostty}"))' in sb
+    assert f'(remote unix-socket (subpath "{real_app}"))' in sb
+    assert "deny mach-lookup" not in sb
+
+    bwrap = local.bwrap_args()
+    assert ["--tmpfs", str(real_hosts)] == bwrap[
+        bwrap.index("--tmpfs") : bwrap.index("--tmpfs") + 2
+    ]
+    assert str(real_ghostty) in bwrap
+    assert str(real_app) in bwrap
+
+    # Local opt-ins: allow_app_ui opens app-debug.sock; deny_keychain closes Keychain.
+    local_custom = sandbox.Policy.build(
+        [repo], config={"allow_app_ui": True, "deny_keychain": True}
+    )
+    assert real_app not in local_custom.deny_connect
+    assert real_hosts in local_custom.deny_connect
+    assert real_ghostty in local_custom.deny_connect
+    assert not local_custom.can_read(keychain_dir / "login.keychain-db")
+    assert set(local_custom.deny_services) == set(remote_profile.KEYCHAIN_SERVICES)
+    assert "(deny mach-lookup" in local_custom.seatbelt_profile()
+
+    # Remote profile ignores allow_app_ui and always blocks Keychain.
+    remote_profile.activate(remote_profile.RemoteProfile(deny_read=()))
+    try:
+        remote = sandbox.Policy.build([repo], config={"allow_app_ui": True, "deny_keychain": False})
+        assert real_hosts in remote.deny_connect
+        assert real_ghostty in remote.deny_connect
+        assert real_app in remote.deny_connect
+        assert not remote.can_read(real_hosts / "abc.json")
+        assert not remote.can_read(keychain_dir / "login.keychain-db")
+        assert set(remote.deny_services) == set(remote_profile.KEYCHAIN_SERVICES)
+    finally:
+        remote_profile.activate(None)
+    assert host_dir() == hosts
+
+
+def test_default_deny_read_targeted_entries_and_safe_exclusions(repo):
+    from pcode.library_log import library_log_path
+
+    required = {
+        "~/.local/state/pcode/sessions",
+        "~/.local/state/pcode/tool-results",
+        "~/.local/state/pcode/library.log*",
+        "~/Library/WebKit",
+        "~/Library/Cookies",
+        "~/.git-credentials",
+        "~/.kube/config",
+    }
+    assert required <= set(sandbox.DEFAULT_DENY_READ)
+    for excluded in ("~/.local/state/pcode/jobs", "~/.npmrc", "~/.pypirc"):
+        assert excluded not in sandbox.DEFAULT_DENY_READ
+
+    rules = sandbox.Policy.build([repo], config={})
+    home = Path.home()
+    active_log = library_log_path()
+    for blocked in (
+        home / ".local" / "state" / "pcode" / "sessions" / "s1" / "transcript.jsonl",
+        home / ".local" / "state" / "pcode" / "tool-results" / "out.txt",
+        home / ".local" / "state" / "pcode" / "library.log",
+        home / ".local" / "state" / "pcode" / "library.log.1",
+        active_log,
+        active_log.with_name("library.log.1"),
+        home / "Library" / "WebKit" / "cookies.db",
+        home / "Library" / "Cookies" / "Cookies.binarycookies",
+        home / ".git-credentials",
+        home / ".kube" / "config",
+    ):
+        assert not rules.can_read(sandbox.real(blocked)), blocked
+    for allowed in (
+        home / ".local" / "state" / "pcode" / "jobs" / "123" / "j1" / "output.log",
+        home / ".npmrc",
+        home / ".pypirc",
+    ):
+        assert rules.can_read(sandbox.real(allowed)), allowed
+
+
+def test_overridden_host_dir_still_blocks_default_hosts_dir(repo, tmp_path, monkeypatch):
+    from pcode.host_protocol import host_dir
+
+    custom_hosts = tmp_path / "custom-hosts"
+    custom_hosts.mkdir()
+    monkeypatch.setenv("PCODE_HOST_DIR", str(custom_hosts))
+    assert host_dir() == custom_hosts
+
+    default_hosts = sandbox.real(Path.home() / ".local" / "state" / "pcode" / "hosts")
+    real_custom = sandbox.real(custom_hosts)
+
+    rules = sandbox.Policy.build([repo], config={})
+    assert not rules.can_read(real_custom / "a.json")
+    assert not rules.can_read(default_hosts / "b.json")
+    assert real_custom in rules.deny_connect
+    assert default_hosts in rules.deny_connect
+
+    sb = rules.seatbelt_profile()
+    assert f'(remote unix-socket (subpath "{real_custom}"))' in sb
+    assert f'(remote unix-socket (subpath "{default_hosts}"))' in sb
+
+
+def test_sandbox_file_guard_resolves_isolated_workspace_working_dir(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pydantic_ai.exceptions import ModelRetry
+    from pydantic_ai.workspaces import AuthorityWorkspace, LocalWorkspaceBackend, Workspace
+
+    from pcode.agent import SandboxFileGuard
+
+    parent_ws = tmp_path / "parent"
+    isolated_ws = tmp_path / "isolated"
+    parent_ws.mkdir()
+    isolated_ws.mkdir()
+
+    monkeypatch.setattr(sandbox, "_BASE_ROOTS_CACHE", {})
+    monkeypatch.setattr(sandbox, "base_roots", lambda ws: [sandbox.real(ws)])
+
+    guard = SandboxFileGuard(parent_ws)
+    ws = AuthorityWorkspace(Workspace(LocalWorkspaceBackend(isolated_ws)), authority="none")
+    ctx = SimpleNamespace(workspace=ws)
+    call = SimpleNamespace(tool_name="write_file")
+    tool_def = SimpleNamespace(name="write_file")
+
+    resolved = asyncio.run(guard._active_workspace(ctx))
+    assert sandbox.real(resolved) == sandbox.real(isolated_ws)
+
+    # Relative writes resolve inside the isolated workspace and succeed.
+    args = {"path": "child.txt", "content": "ok"}
+    result = asyncio.run(guard.before_tool_execute(ctx, call=call, tool_def=tool_def, args=args))
+    assert result == args
+
+    # Writes targeting the parent workspace are blocked because the policy uses `isolated_ws`.
+    with pytest.raises(ModelRetry, match="outside the writable paths"):
+        asyncio.run(
+            guard.before_tool_execute(
+                ctx,
+                call=call,
+                tool_def=tool_def,
+                args={"path": str(parent_ws / "escape.txt"), "content": "no"},
+            )
+        )
+
+    # Without `ctx.workspace`, the guard falls back to its configured workspace.
+    fallback_ctx = SimpleNamespace(workspace=None)
+    assert asyncio.run(guard._active_workspace(fallback_ctx)) == parent_ws
+
+
+def test_status_dict_and_sandbox_command_surface_unsandboxed_mcp_servers(repo, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from pcode import mcp
+    from pcode.controller import SessionController
+    from pcode.ui import Activity
+
+    monkeypatch.setattr(sandbox, "_BASE_ROOTS_CACHE", {})
+    cfg_path = mcp.config_path()
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "notes": {"command": sys.executable, "args": ["--version"], "enabled": True},
+                    "remote": {"url": "https://example.com/mcp", "enabled": True},
+                    "confined": {
+                        "command": sys.executable,
+                        "args": ["--version"],
+                        "enabled": True,
+                        "sandbox": True,
+                    },
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(sandbox, "backend", lambda: "seatbelt")
+    info = sandbox.status_dict(repo)
+    assert info["unsandboxed_mcp_servers"] == ["notes"]
+
+    state = mcp.MCPState()
+    asyncio.run(state.enable("notes", workspace=repo))
+    asyncio.run(state.enable("remote", workspace=repo))
+    asyncio.run(state.enable("confined", workspace=repo))
+    assert sandbox.status_dict(repo, mcp_state=state)["unsandboxed_mcp_servers"] == ["notes"]
+
+    notes_seen: list[str] = []
+    view = SimpleNamespace(
+        note=notes_seen.append,
+        warning=notes_seen.append,
+        session_changed=lambda: None,
+    )
+    runtime = SimpleNamespace(mcp=state, workspace=repo)
+    controller = SessionController(view, Activity(), runtime)
+    controller.workspace = repo
+
+    sandbox.set_session_enabled(True)
+    controller.manage_sandbox("")
+    assert "1 stdio MCP server runs outside the sandbox (notes)" in notes_seen[-1]
+    assert '"sandbox": true' in notes_seen[-1]
+
+    # When sandbox is off, `/sandbox` omits the unsandboxed MCP warning.
+    sandbox.set_session_enabled(False)
+    controller.manage_sandbox("")
+    assert "outside the sandbox" not in notes_seen[-1]
+
+    # Turning `/sandbox on` surfaces the note immediately too.
+    controller.manage_sandbox("on")
+    assert "1 stdio MCP server runs outside the sandbox (notes)" in notes_seen[-1]
+
+    # Disabling the unsandboxed server leaves only the sandboxed & HTTP servers -> no warning.
+    state.disable("notes")
+    assert sandbox.status_dict(repo, mcp_state=state)["unsandboxed_mcp_servers"] == []
+    controller.manage_sandbox("")
+    assert "outside the sandbox" not in notes_seen[-1]

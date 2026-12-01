@@ -33,6 +33,158 @@ struct PCodeCredentialProviderTests {
     }
 
     @Test
+    func matcherRejectsRegistryPublicSuffixes() {
+        for suffix in ["co.uk", "org.uk", "com.au", "co.nz", "co.jp", "com.br", "com.sg", "com.cn", "co.kr", "co.in"] {
+            #expect(!PCodeCredentialMatcher.matches(itemURL: suffix, pageURL: url("https://example.\(suffix)/login")))
+            #expect(!PCodeCredentialMatcher.matches(itemURL: "https://\(suffix)/", pageURL: url("https://example.\(suffix)/login")))
+            #expect(!PCodeCredentialMatcher.matches(itemURL: "https://\(suffix)/", pageURL: url("https://\(suffix)/login")))
+        }
+        // Full registrable domains under multi-label ccTLDs still match normally.
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://example.co.uk", pageURL: url("https://example.co.uk/login")))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://example.co.uk", pageURL: url("https://www.example.co.uk/login")))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://www.example.co.uk", pageURL: url("https://example.co.uk/login")))
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://example.com.au", pageURL: url("https://auth.example.com.au/")))
+        // Leading `www.` is never stripped into a bare registry public suffix.
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://www.co.uk", pageURL: url("https://other.co.uk/login")))
+    }
+
+    @Test
+    func bareSharedHostingSuffixDowngradesSingleMatchToPicker() {
+        typealias Store = PCodeInspectorBrowserStore
+        func login(_ id: String, _ urls: [String]) -> PCodeCredentialItem {
+            PCodeCredentialItem(provider: .onePassword, itemID: id, title: id, username: "u", urls: urls)
+        }
+
+        let myapp = url("https://myapp.vercel.app/login")
+        let otherApp = url("https://other.vercel.app/login")
+        let ghPages = url("https://alice.github.io/login")
+
+        // Bare shared-hosting entry matches for picker display, never for silent autofill.
+        #expect(PCodeCredentialMatcher.matches(itemURL: "https://vercel.app", pageURL: myapp))
+        #expect(!PCodeCredentialMatcher.matchesForSilentAutofill(itemURL: "https://vercel.app", pageURL: myapp))
+        #expect(!PCodeCredentialMatcher.matchesForSilentAutofill(itemURL: "https://github.io", pageURL: ghPages))
+        // Leading `www.` is never stripped into a bare shared-hosting suffix.
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://www.vercel.app", pageURL: otherApp))
+
+        // Tenant-scoped shared-hosting entry allows silent autofill on its own host/subdomains only.
+        #expect(PCodeCredentialMatcher.matchesForSilentAutofill(itemURL: "https://myapp.vercel.app", pageURL: myapp))
+        #expect(PCodeCredentialMatcher.matchesForSilentAutofill(itemURL: "https://myapp.vercel.app", pageURL: url("https://preview.myapp.vercel.app/")))
+        #expect(!PCodeCredentialMatcher.matches(itemURL: "https://myapp.vercel.app", pageURL: otherApp))
+
+        let bareVercel = login("bare-vercel", ["https://vercel.app"])
+        let bareGitHub = login("bare-gh", ["https://github.io"])
+        let tenantVercel = login("tenant-vercel", ["https://myapp.vercel.app"])
+        let mixed = login("mixed", ["https://vercel.app", "https://myapp.vercel.app"])
+
+        let barePlan = Store.planFill(
+            items: [bareVercel],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: myapp
+        )
+        #expect(barePlan.action == .choose)
+        #expect(barePlan.choices == [bareVercel])
+        #expect(barePlan.confirmation != nil)
+        #expect(barePlan.notes[bareVercel.id] == "Shared host match: saved for vercel.app")
+
+        let ghPlan = Store.planFill(
+            items: [bareGitHub],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: ghPages
+        )
+        #expect(ghPlan.action == .choose)
+        #expect(ghPlan.choices == [bareGitHub])
+
+        let tenantPlan = Store.planFill(
+            items: [tenantVercel],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: myapp
+        )
+        #expect(tenantPlan.action == .fill(tenantVercel))
+
+        // An item with both bare and tenant URLs fills silently on its tenant, chooses on another tenant.
+        let mixedOwn = Store.planFill(
+            items: [mixed],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: myapp
+        )
+        #expect(mixedOwn.action == .fill(mixed))
+        let mixedOther = Store.planFill(
+            items: [mixed],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: otherApp
+        )
+        #expect(mixedOther.action == .choose)
+
+        // Even an exact-host same-site embedded frame on a bare shared-hosting suffix never fills silently.
+        let framePlan = Store.planFill(
+            items: [bareVercel],
+            frameURL: url("https://vercel.app/"),
+            isCrossSite: false,
+            confirmationPrompt: "Fill login for vercel.app?"
+        )
+        #expect(framePlan.action == .choose)
+        #expect(framePlan.choices == [bareVercel])
+    }
+
+    @Test
+    func emptyOrUnparseableItemURLsNotMislabeledAsSharedHostWhenPageURLNil() {
+        typealias Store = PCodeInspectorBrowserStore
+        let empty = PCodeCredentialItem(
+            provider: .onePassword, itemID: "empty", title: "Empty", username: "u", urls: []
+        )
+        let unparseable = PCodeCredentialItem(
+            provider: .onePassword, itemID: "bad", title: "Bad", username: "u",
+            urls: ["", "   ", "://invalid", "https://", "about:blank"]
+        )
+        let bareShared = PCodeCredentialItem(
+            provider: .onePassword, itemID: "shared", title: "Shared", username: "u",
+            urls: ["https://vercel.app"]
+        )
+
+        let emptyPlan = Store.planFill(
+            items: [empty],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: nil
+        )
+        #expect(emptyPlan.action == .fill(empty))
+        #expect(emptyPlan.notes.isEmpty)
+
+        let badPlan = Store.planFill(
+            items: [unparseable],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: nil
+        )
+        #expect(badPlan.action == .fill(unparseable))
+        #expect(badPlan.notes.isEmpty)
+
+        let multiPlan = Store.planFill(
+            items: [empty, unparseable, bareShared],
+            frameURL: nil,
+            isCrossSite: false,
+            confirmationPrompt: "Fill login?",
+            pageURL: nil
+        )
+        #expect(multiPlan.action == .choose)
+        #expect(multiPlan.notes[empty.id] == nil)
+        #expect(multiPlan.notes[unparseable.id] == nil)
+        #expect(multiPlan.notes[bareShared.id] == "Shared host match: saved for vercel.app")
+    }
+
+    @Test
     func bitwardenVersionParsingAndBiometricThreshold() {
         let old = PCodeBitwardenVersion(parsing: "2026.8.0\n")
         #expect(old?.major == 2026)
@@ -360,5 +512,83 @@ struct PCodeCredentialProviderTests {
         #expect(!PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "type", params: ["submit": false], result: ok))
         #expect(!PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "snapshot", params: [:], result: ok))
         #expect(!PCodeInspectorBrowserStore.triggersAuthWallCheck(action: "navigate", params: [:], result: failed))
+    }
+
+    @Test @MainActor
+    func bridgeDetectsMasksAndFillsOpenShadowDOMLoginFields() async throws {
+        let store = try await loadPage("""
+        <div id="host"></div>
+        <script>
+          const root = document.getElementById('host').attachShadow({ mode: 'open' });
+          root.innerHTML = `
+            <form>
+              <input id="shadow-user" type="email" autocomplete="username">
+              <input id="shadow-pass" type="password" autocomplete="current-password">
+            </form>
+            <div id="nested"></div>
+          `;
+          const nested = root.getElementById('nested').attachShadow({ mode: 'open' });
+          nested.innerHTML = `<input id="shadow-otp" type="text" autocomplete="one-time-code">`;
+        </script>
+        """)
+
+        let shape = try await bridge(store, "window.__pcodeBrowser.describeLoginForm()")
+        #expect(shape["username"] as? Bool == true)
+        #expect(shape["password"] as? Bool == true)
+        #expect(shape["otp"] as? Bool == true)
+
+        let hasPw = try await bridge(store, "window.__pcodeBrowser.hasPasswordField()")
+        #expect(hasPw["has_password_field"] as? Bool == true)
+
+        // Masking blurs sensitive fields inside open shadow roots and restores them afterward.
+        _ = try await bridge(store, "window.__pcodeBrowser.setSensitiveMask(true)")
+        let maskedFilters = try await store.webView.callAsyncJavaScript(
+            """
+            const root = document.getElementById('host').shadowRoot;
+            const nested = root.getElementById('nested').shadowRoot;
+            return [
+              root.getElementById('shadow-pass').style.filter,
+              nested.getElementById('shadow-otp').style.filter
+            ];
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? [String]
+        #expect(maskedFilters == ["blur(12px)", "blur(12px)"])
+
+        _ = try await bridge(store, "window.__pcodeBrowser.setSensitiveMask(false)")
+        let restoredFilter = try await store.webView.callAsyncJavaScript(
+            "return document.getElementById('host').shadowRoot.getElementById('shadow-pass').style.filter;",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? String
+        #expect(restoredFilter == "")
+
+        // Credential fill writes into open shadow DOM inputs.
+        let filled = try await bridge(
+            store,
+            "window.__pcodeBrowser.fillCredentials(origin, 'shadow-user@example.com', 's3cr3t', '654321')",
+            ["origin": "https://example.com"]
+        )
+        #expect(filled["ok"] as? Bool == true)
+        #expect(filled["filled"] as? [String] == ["username", "password", "one-time code"])
+
+        let shadowValues = try await store.webView.callAsyncJavaScript(
+            """
+            const root = document.getElementById('host').shadowRoot;
+            const nested = root.getElementById('nested').shadowRoot;
+            return [
+              root.getElementById('shadow-user').value,
+              root.getElementById('shadow-pass').value,
+              nested.getElementById('shadow-otp').value
+            ];
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? [String]
+        #expect(shadowValues == ["shadow-user@example.com", "s3cr3t", "654321"])
     }
 }

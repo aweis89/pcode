@@ -24,6 +24,10 @@
 #   APP_NAME, BUNDLE_ID  the bundle's name and ID (brand.sh): a test build
 #                    needs its own ID to stay apart from the real app
 #   APP_VERSION      the bundle's version, with --out
+#   CODESIGN_IDENTITY        signing identity forwarded to brand.sh (default "-")
+#   PCODE_HARDENED_RUNTIME   "1" to enable Hardened Runtime + entitlements in
+#                    brand.sh (automatic when CODESIGN_IDENTITY != "-")
+#   PCODE_ENTITLEMENTS       optional entitlements plist forwarded to brand.sh
 #   GHOSTTY_SRC      build in this Ghostty checkout as it is, patches already
 #                    applied (no fetch, reset or patching; pcode's Swift is
 #                    still copied in): for working on the patches themselves

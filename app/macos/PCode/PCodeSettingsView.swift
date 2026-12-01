@@ -834,9 +834,11 @@ private struct PCodeBrowserSettingsPane: View {
 
             hostList(
                 "Trusted", entries: store.trust.trusted, text: $newTrusted,
+                showSharedHostNote: true,
                 add: { store.addTrusted($0) }, remove: { store.removeTrusted($0) })
             hostList(
                 "Blocked", entries: store.trust.blocked, text: $newBlocked,
+                showSharedHostNote: false,
                 add: { store.addBlocked($0) }, remove: { store.removeBlocked($0) })
 
             Text("An entry covers its subdomains. localhost, 127.0.0.1 and [::1] are always allowed.")
@@ -850,6 +852,7 @@ private struct PCodeBrowserSettingsPane: View {
         _ title: String,
         entries: [String],
         text: Binding<String>,
+        showSharedHostNote: Bool,
         add: @escaping (String) -> Bool,
         remove: @escaping (String) -> Void
     ) -> some View {
@@ -872,10 +875,18 @@ private struct PCodeBrowserSettingsPane: View {
                     }
                     ForEach(entries, id: \.self) { entry in
                         HStack {
-                            Text(entry)
-                                .font(.callout.monospaced())
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(entry)
+                                    .font(.callout.monospaced())
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if showSharedHostNote && PCodeDomainSuffix.isWildcardSharedHostingEntry(entry) {
+                                    Text("Allows all subdomains on this shared host")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             Spacer(minLength: 4)
                             Button {
                                 remove(entry)

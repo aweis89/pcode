@@ -70,13 +70,86 @@ struct PCodeBrowserSettingsTests {
     @Test func urlDecisionsAllowNonHTTP() {
         let trust = PCodeBrowserTrust()
         #expect(trust.decision(for: URL(string: "about:blank")!) == .allowed)
-        #expect(trust.decision(for: URL(string: "data:text/html,hi")!) == .allowed)
+        // Main-frame `data:` navigations prompt; subframe/subresource `data:` loads are allowed.
+        #expect(trust.decision(for: URL(string: "data:text/html,hi")!) == .prompt)
+        #expect(trust.decision(for: URL(string: "data:text/html,hi")!, isMainFrame: true) == .prompt)
+        #expect(trust.decision(for: URL(string: "data:text/html,hi")!, isMainFrame: false) == .allowed)
+        #expect(PCodeBrowserTrust(mode: .defaultTrusted).decision(for: URL(string: "data:text/html,hi")!) == .prompt)
         #expect(trust.decision(for: URL(string: "file:///etc/hosts")!) == .prompt)
         #expect(trust.decision(for: URL(string: "vscode://file/x")!) == .prompt)
         #expect(PCodeBrowserTrust(mode: .defaultTrusted).decision(for: URL(string: "file:///x")!) == .prompt)
         #expect(trust.decision(for: URL(string: "http://example.com@evil.com/")!) == .prompt)
         #expect(trust.decision(for: URL(string: "https://example.com/x")!) == .prompt)
         #expect(trust.decision(for: URL(string: "http://localhost:3000/")!) == .allowed)
+    }
+
+    @Test func domainSuffixValidationForTrustedDomains() {
+        // Registry public suffixes are rejected unconditionally, even with wildcards.
+        for suffix in ["co.uk", "org.uk", "com.au", "co.nz", "co.jp", "com.br", "com.sg"] {
+            #expect(PCodeDomainSuffix.isRegistryPublicSuffix(suffix))
+            #expect(!PCodeDomainSuffix.isSharedHostingSuffix(suffix))
+            #expect(PCodeBrowserTrust.normalizedEntry(suffix) == nil)
+            #expect(PCodeBrowserTrust.normalizedEntry("*.\(suffix)") == nil)
+            #expect(PCodeBrowserTrust.normalizedEntry("https://\(suffix)/path") == nil)
+            #expect(PCodeBrowserTrust.exactEntry(forHost: suffix) == nil)
+        }
+        // Registrable domains under multi-label ccTLDs work normally.
+        #expect(PCodeBrowserTrust.normalizedEntry("example.co.uk") == "example.co.uk")
+        #expect(PCodeBrowserTrust.normalizedEntry("https://www.example.co.uk/login") == "example.co.uk")
+        #expect(PCodeBrowserTrust.normalizedEntry("www.co.uk") == "www.co.uk")
+
+        // Bare shared-hosting suffixes are rejected unless opted in with an explicit `*.` wildcard.
+        for host in ["vercel.app", "github.io", "pages.dev", "netlify.app", "ts.net", "ngrok-free.app", "amazonaws.com"] {
+            #expect(PCodeDomainSuffix.isSharedHostingSuffix(host))
+            #expect(!PCodeDomainSuffix.isRegistryPublicSuffix(host))
+            #expect(PCodeBrowserTrust.normalizedEntry(host) == nil)
+            #expect(PCodeBrowserTrust.normalizedEntry("https://\(host)/") == nil)
+            #expect(PCodeBrowserTrust.exactEntry(forHost: host) == nil)
+            #expect(PCodeBrowserTrust.exactEntry(forHost: "*.\(host)") == nil)
+            #expect(PCodeBrowserTrust.normalizedEntry("*.\(host)") == "*.\(host)")
+            #expect(PCodeDomainSuffix.isWildcardSharedHostingEntry("*.\(host)"))
+            #expect(!PCodeDomainSuffix.isWildcardSharedHostingEntry(host))
+        }
+        // Specific tenant entries on shared hosts work without wildcard opt-in.
+        #expect(PCodeBrowserTrust.normalizedEntry("myapp.vercel.app") == "myapp.vercel.app")
+        #expect(PCodeBrowserTrust.normalizedEntry("my-tailnet.ts.net") == "my-tailnet.ts.net")
+        #expect(PCodeBrowserTrust.normalizedEntry("www.vercel.app") == "www.vercel.app")
+        #expect(PCodeBrowserTrust.exactEntry(forHost: "myapp.vercel.app") == "myapp.vercel.app")
+        #expect(!PCodeDomainSuffix.isWildcardSharedHostingEntry("myapp.vercel.app"))
+        #expect(!PCodeDomainSuffix.isWildcardSharedHostingEntry("*.example.com"))
+
+        // Legacy persisted bare registry/shared-hosting entries never match tenants.
+        let legacy = PCodeBrowserTrust(mode: .defaultUntrusted, trusted: ["co.uk", "vercel.app", "github.io"])
+        #expect(legacy.decision(forHost: "bank.co.uk") == .prompt)
+        #expect(legacy.decision(forHost: "myapp.vercel.app") == .prompt)
+        #expect(legacy.decision(forHost: "alice.github.io") == .prompt)
+
+        // Explicit wildcard opt-in covers subdomains on that shared host, never lookalikes.
+        let wildcard = PCodeBrowserTrust(mode: .defaultUntrusted, trusted: ["*.vercel.app"])
+        #expect(wildcard.decision(forHost: "myapp.vercel.app") == .allowed)
+        #expect(wildcard.decision(forHost: "pr-123.myapp.vercel.app") == .allowed)
+        #expect(wildcard.decision(forHost: "evil-vercel.app") == .prompt)
+        #expect(wildcard.decision(forHost: "vercel.app.evil.com") == .prompt)
+
+        // Specific tenant entry matches only that tenant and its subdomains.
+        let tenant = PCodeBrowserTrust(mode: .defaultUntrusted, trusted: ["myapp.vercel.app"])
+        #expect(tenant.decision(forHost: "myapp.vercel.app") == .allowed)
+        #expect(tenant.decision(forHost: "api.myapp.vercel.app") == .allowed)
+        #expect(tenant.decision(forHost: "other.vercel.app") == .prompt)
+    }
+
+    @Test @MainActor func storeRejectsBarePublicAndSharedHostSuffixes() {
+        let (store, _) = makeStore()
+        #expect(!store.addTrusted("co.uk"))
+        #expect(!store.addTrusted("*.co.uk"))
+        #expect(!store.addTrusted("vercel.app"))
+        #expect(store.trust.trusted.isEmpty)
+
+        #expect(store.addTrusted("*.vercel.app"))
+        #expect(store.trust.trusted == ["*.vercel.app"])
+        #expect(store.addBlocked("*.vercel.app"))
+        #expect(store.trust.trusted.isEmpty)
+        #expect(store.trust.blocked == ["*.vercel.app"])
     }
 
     @Test func entriesNormalize() {

@@ -19,6 +19,7 @@ from pcode.preferences import (
     SETTINGS,
     USER_ONLY,
     Setting,
+    blocked_project_keys,
     canonical,
     preferences_path,
     project_preferences_path,
@@ -85,13 +86,9 @@ def _effective_data() -> dict:
     data = valid_preferences(read_preferences())
     project = project_preferences_path()
     if project is not None:
-        data.update(
-            {
-                k: v
-                for k, v in valid_preferences(read_preferences(project)).items()
-                if k not in USER_ONLY
-            }
-        )
+        valid_project = valid_preferences(read_preferences(project))
+        blocked = blocked_project_keys(valid_project)
+        data.update({k: v for k, v in valid_project.items() if k not in blocked})
     return data
 
 
@@ -117,13 +114,14 @@ def _diff() -> str:
     user = read_preferences()
     project_path = project_preferences_path()
     project = valid_preferences(read_preferences(project_path)) if project_path is not None else {}
+    blocked = blocked_project_keys(project)
     data = _effective_data()
     lines = []
     for key, setting in SETTINGS.items():
         value = _effective(data, key)
         if value == setting.default:
             continue
-        source = "project" if key in project and key not in USER_ONLY else "user"
+        source = "project" if key in project and key not in blocked else "user"
         default = "unset" if setting.default is None else setting.default
         lines.append(f"{key} = {value} (default {default}, from {source})")
     efforts = user.get(MODEL_EFFORTS_KEY)

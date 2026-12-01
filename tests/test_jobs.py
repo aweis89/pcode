@@ -791,3 +791,25 @@ def test_cancel_policy_defaults_back_to_detach(policy):
     jobs.cancel_policy = policy
     jobs.reset()
     assert jobs.cancel_policy == "detach"
+
+
+def test_state_directories_and_registry_have_private_permissions(tmp_path):
+    state_pcode = tmp_path / "pcode"
+    jobs_dir = state_pcode / "jobs"
+    jobs_dir.mkdir(parents=True)
+    os.chmod(state_pcode, 0o755)
+    os.chmod(jobs_dir, 0o755)
+
+    jobs = JobRegistry(state=lambda: jobs_dir)
+    job = jobs.launch(command("pass"), cwd=tmp_path)
+    try:
+        until_finished(jobs, job)
+        home = jobs.home()
+        assert home is not None
+        assert (state_pcode.stat().st_mode & 0o777) == 0o700
+        assert (jobs_dir.stat().st_mode & 0o777) == 0o700
+        assert (home.stat().st_mode & 0o777) == 0o700
+        assert (job.directory.stat().st_mode & 0o777) == 0o700
+        assert ((home / "registry.json").stat().st_mode & 0o777) == 0o600
+    finally:
+        jobs.reset()

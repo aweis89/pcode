@@ -384,8 +384,9 @@ def set_trust(workspace: Path, trusted: bool) -> TrustStatus:
 
     Decisions for `$HOME` and `/` are session-only and never written to disk.
     """
-    global _store_cache
+    global _pref_cache, _store_cache
     _scope_cache.clear()
+    _pref_cache = None
     scope = resolve_scope(workspace)
     if not scope.persistable:
         _session_decisions[scope.path] = bool(trusted)

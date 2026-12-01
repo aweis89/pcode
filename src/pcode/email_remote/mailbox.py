@@ -17,6 +17,7 @@ import imaplib
 import re
 import shutil
 import smtplib
+import ssl
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -244,7 +245,8 @@ class GmailMailbox:
 
     def _connection(self) -> imaplib.IMAP4:
         if self._imap is None:
-            imap = imaplib.IMAP4_SSL(IMAP_HOST, timeout=TIMEOUT)
+            ctx = ssl.create_default_context()
+            imap = imaplib.IMAP4_SSL(IMAP_HOST, timeout=TIMEOUT, ssl_context=ctx)
             try:
                 try:
                     imap.login(self.owner, self._password)
@@ -321,7 +323,8 @@ class GmailMailbox:
         return self._literal(handle, "BODY.PEEK[]")
 
     def send(self, message: EmailMessage) -> None:
-        with smtplib.SMTP_SSL(SMTP_HOST, 465, timeout=TIMEOUT) as smtp:
+        ctx = ssl.create_default_context()
+        with smtplib.SMTP_SSL(SMTP_HOST, 465, timeout=TIMEOUT, context=ctx) as smtp:
             smtp.login(self.owner, self._password)
             # Only ever to the owner: never a recipient read from mail or a model.
             smtp.send_message(message, from_addr=self.owner, to_addrs=[self.owner])

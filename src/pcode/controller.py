@@ -19,7 +19,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from pcode import claude_notices
-from pcode.advisor import AdvisorChoice
+from pcode.advisor import AdvisorChoice, saved_advisor
 from pcode.advisor import adopt as adopt_advisor
 from pcode.advisor import record as record_advisor
 from pcode.aside import (
@@ -1080,7 +1080,7 @@ class SessionController:
     def _sandbox_state(self) -> dict:
         from pcode import sandbox
 
-        return sandbox.status_dict(self.workspace)
+        return sandbox.status_dict(self.workspace, mcp_state=getattr(self.runtime, "mcp", None))
 
     def _trust_state(self) -> dict:
         from pcode.trust import trust_status
@@ -1135,6 +1135,9 @@ class SessionController:
             raise ValueError("Usage: /trust [yes | no]")
         trusted = parts == ["yes"]
         status = set_trust(self.workspace, trusted)
+        if not (self.activity.busy or self.activity.queued_prompts) and not self.advisor.chosen:
+            self.advisor.name = saved_advisor()
+            self.advisor._native.clear()
         self.register_skills()
         self.view.commands_changed()
         self.view.session_changed()
@@ -1162,6 +1165,9 @@ class SessionController:
         """Rebuild the live agent synchronously for non-interactive callers (e.g. tests)."""
         from pcode.agent import create_agent
 
+        if not self.advisor.chosen:
+            self.advisor.name = saved_advisor()
+            self.advisor._native.clear()
         loaded = self._load_extensions()
         agent = create_agent(
             self.model,
@@ -1185,11 +1191,17 @@ class SessionController:
         except PermissionError as error:
             self.view.warning(str(error))
             return
-        self.view.note(
+        note = (
             "Sandbox on for this session."
             if active
             else "Sandbox off for this session (full access)."
         )
+        if active:
+            if mcp_note := sandbox.unsandboxed_mcp_note(
+                self._sandbox_state()["unsandboxed_mcp_servers"]
+            ):
+                note += "\n" + mcp_note
+        self.view.note(note)
         self.view.session_changed()
 
     def set_sandbox_default(self, enabled: bool) -> None:
@@ -1338,7 +1350,7 @@ class SessionController:
 
         parts = argument.split()
         if not parts:
-            info = sandbox.status_dict(self.workspace)
+            info = self._sandbox_state()
             state = (
                 "on (locked by remote profile)"
                 if info["locked"]
@@ -1352,6 +1364,10 @@ class SessionController:
                 f"Sandbox: {state} (default for new sessions: {default_label})",
                 f"Shell backend: {shell}",
             ]
+            if info["enabled"] and (
+                mcp_note := sandbox.unsandboxed_mcp_note(info["unsandboxed_mcp_servers"])
+            ):
+                lines.append(mcp_note)
             if info["config_error"]:
                 lines.append(f"Config error: {info['config_error']}")
             elif info["writable"]:
@@ -2958,7 +2974,7 @@ class SessionController:
 
     async def enable_mcp(self, name: str, *, save: bool = False) -> None:
         """Authorize outside the model loop; publish only a successfully enabled server."""
-        await self.runtime.mcp.enable(name)
+        await self.runtime.mcp.enable(name, workspace=self.workspace)
         self.view.note(
             f"MCP '{name}' enabled for this conversation{self.mid_turn()}. "
             "Its tools can perform actions with the server's permissions. "
@@ -2990,7 +3006,7 @@ class SessionController:
         """Enable servers in order; one that fails stays off, the rest proceed."""
         for name in names:
             try:
-                await self.runtime.mcp.enable(name)
+                await self.runtime.mcp.enable(name, workspace=self.workspace)
             except Exception as error:
                 self.report_mcp_error(name, error)
             else:
@@ -3002,7 +3018,7 @@ class SessionController:
 
         for name in names:
             try:
-                await self.runtime.mcp.enable(name, interactive=False)
+                await self.runtime.mcp.enable(name, interactive=False, workspace=self.workspace)
             except SignInRequired:
                 self.view.warning(f"MCP '{name}' needs a browser sign-in; run /mcp enable {name}.")
             except Exception as error:
@@ -3454,6 +3470,9 @@ class SessionController:
 
         self.reload_requested = False
         self.reload_pending = False
+        if not self.advisor.chosen:
+            self.advisor.name = saved_advisor()
+            self.advisor._native.clear()
         loaded = await asyncio.to_thread(self._load_extensions)
         # Construct first, so a failure leaves the previous agent in place.
         agent = await asyncio.to_thread(
