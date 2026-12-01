@@ -499,14 +499,21 @@ struct PCodeLSPCompletionTests {
         let completionResult = try #require(result)
         #expect(completionResult.items.contains(where: { $0.label == "Println" }))
 
-        // Synchronous cursor-move filtering after typing "Prl".
+        // After typing "Prl", complete lists filter synchronously; incomplete lists (like
+        // gopls's capped member list) return nil so the editor re-queries the server.
         let typedText = mainText.replacingOccurrences(of: "fmt.", with: "fmt.Prl")
         let typedEnd = (typedText as NSString).range(of: "fmt.Prl").upperBound
-        let filtered = try #require(provider.filterOnCursorMove(
-            text: typedText,
-            cursorPosition: CursorPosition(range: NSRange(location: typedEnd, length: 0))
-        ))
-        let printlnEntry = try #require(filtered.first(where: { $0.label == "Println" }) as? PCodeLSPCompletionEntry)
+        let typedCursor = CursorPosition(range: NSRange(location: typedEnd, length: 0))
+        let narrowedItems: [CodeSuggestionEntry]
+        if provider.cachedSession?.isIncomplete == true {
+            #expect(provider.filterOnCursorMove(text: typedText, cursorPosition: typedCursor) == nil)
+            narrowedItems = try #require(
+                await provider.requestCompletions(text: typedText, cursorPosition: typedCursor)?.items
+            )
+        } else {
+            narrowedItems = try #require(provider.filterOnCursorMove(text: typedText, cursorPosition: typedCursor))
+        }
+        let printlnEntry = try #require(narrowedItems.first(where: { $0.label == "Println" }) as? PCodeLSPCompletionEntry)
 
         let plan = provider.planApplication(
             for: printlnEntry,

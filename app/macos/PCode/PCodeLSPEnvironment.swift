@@ -15,7 +15,7 @@ actor PCodeLSPEnvironment {
     static let timeout: TimeInterval = 10
 
     private var cache: [String: [String: String]] = [:]
-    private var inFlight: [String: (generation: Int, task: Task<[String: String], Never>)] = [:]
+    private var inFlight: [String: (generation: Int, task: Task<[String: String]?, Never>)] = [:]
     private var generation = 0
     private let captureEnvironment: @Sendable (String) -> [String: String]?
 
@@ -25,22 +25,27 @@ actor PCodeLSPEnvironment {
     }
 
     /// The login-shell environment in `directory`, or the app's own environment if the
-    /// shell fails or times out.
+    /// shell fails or times out. A fallback is never cached so transient capture failures
+    /// do not poison subsequent lookups.
     func environment(for directory: String) async -> [String: String] {
         if let cached = cache[directory] { return cached }
-        if let existing = inFlight[directory] { return await existing.task.value }
+        if let existing = inFlight[directory] {
+            return await existing.task.value ?? ProcessInfo.processInfo.environment
+        }
         let gen = generation
         let capture = captureEnvironment
         let task = Task.detached(priority: .utility) {
-            capture(directory) ?? ProcessInfo.processInfo.environment
+            capture(directory)
         }
         inFlight[directory] = (gen, task)
-        let env = await task.value
+        let captured = await task.value
         if inFlight[directory]?.generation == gen {
             inFlight[directory] = nil
-            cache[directory] = env
+            if let captured {
+                cache[directory] = captured
+            }
         }
-        return env
+        return captured ?? ProcessInfo.processInfo.environment
     }
 
     func invalidate() {

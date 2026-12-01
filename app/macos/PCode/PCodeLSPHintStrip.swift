@@ -195,7 +195,7 @@ struct PCodeLSPStatusBadge: View {
             }
             .padding(.horizontal, 8)
             .fixedSize()
-            .help("\(serverName) is running: ⌘-click a symbol to jump to its definition")
+            .help("\(serverName) is running: completions and ⌘-click jump to definition")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Language server \(serverName) running")
         }

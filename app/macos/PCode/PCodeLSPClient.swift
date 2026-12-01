@@ -361,9 +361,9 @@ actor PCodeLSPClient {
             commitCharactersSupport: false,
             documentationFormat: [.markdown, .plaintext],
             deprecatedSupport: true,
-            preselectSupport: false,
-            insertReplaceSupport: false,
-            resolveSupport: .init(properties: ["documentation", "detail"]),
+            preselectSupport: true,
+            insertReplaceSupport: true,
+            resolveSupport: nil,
             labelDetailsSupport: true
         )
         let textDocument = TextDocumentClientCapabilities(

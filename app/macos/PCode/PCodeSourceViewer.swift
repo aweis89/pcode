@@ -61,11 +61,19 @@ struct PCodeSourceViewer: View {
         .onAppear {
             syncJumpIfNeeded()
         }
+        .onDisappear {
+            PCodeLSPCompletionPopup.dismiss()
+        }
         .onChange(of: store.activeFilePath) { newPath in
+            PCodeLSPCompletionPopup.dismiss()
             jumpCoordinator.clearPendingIfNotMatching(path: newPath)
             syncJumpIfNeeded()
         }
+        .onChange(of: store.reloadGeneration) { _ in
+            PCodeLSPCompletionPopup.dismiss()
+        }
         .onChange(of: store.markdownReaderMode) { isReader in
+            PCodeLSPCompletionPopup.dismiss()
             if !isReader {
                 syncJumpIfNeeded()
             }

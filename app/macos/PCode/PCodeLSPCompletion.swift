@@ -523,10 +523,19 @@ struct PCodeLSPCompletionEditPlan: Equatable, Sendable {
         var hasAdditional = false
 
         if let additional = item.additionalTextEdits, !additional.isEmpty {
+            let baseText = requestText ?? currentText
+            let delta = requestOffset.map { clampedCursor - $0 } ?? 0
+            let currentLen = (currentText as NSString).length
             for edit in additional {
-                let editRange = PCodeLSPText.range(of: edit.range, in: currentText)
-                // Skip anything overlapping the main edit to avoid corrupting the buffer.
-                if rangesOverlap(editRange, mainRange) { continue }
+                var editRange = PCodeLSPText.range(of: edit.range, in: baseText)
+                if let requestOffset, editRange.location >= requestOffset, delta != 0 {
+                    editRange.location = max(0, editRange.location + delta)
+                }
+                let clampedLoc = min(max(0, editRange.location), currentLen)
+                let clampedEnd = min(max(clampedLoc, editRange.location + editRange.length), currentLen)
+                editRange = NSRange(location: clampedLoc, length: clampedEnd - clampedLoc)
+                // Skip anything overlapping the main edit or an earlier additional edit.
+                if allReplacements.contains(where: { rangesOverlap(editRange, $0.range) }) { continue }
                 let replacement = PCodeLSPCompletionReplacement(range: editRange, newText: edit.newText)
                 allReplacements.append(replacement)
                 hasAdditional = true
@@ -604,6 +613,7 @@ final class PCodeLSPCompletionProvider: CodeSuggestionDelegate {
         let anchorLine: Int
         let requestText: String
         let requestOffset: Int
+        let requestPrefix: String
         let startedWithEmptyPrefix: Bool
         let isIncomplete: Bool
     }
@@ -713,7 +723,10 @@ final class PCodeLSPCompletionProvider: CodeSuggestionDelegate {
         }
 
         for replacement in plan.replacements {
-            textView.textView.replaceCharacters(in: replacement.range, with: replacement.newText)
+            let maxLen = (textView.text as NSString).length
+            let loc = min(max(0, replacement.range.location), maxLen)
+            let len = min(max(0, replacement.range.length), maxLen - loc)
+            textView.textView.replaceCharacters(in: NSRange(location: loc, length: len), with: replacement.newText)
         }
         if plan.needsExplicitCursor {
             let clamped = min(plan.finalCursorUTF16Offset, (textView.text as NSString).length)
@@ -778,17 +791,26 @@ final class PCodeLSPCompletionProvider: CodeSuggestionDelegate {
             liveOffset = offset
         }
 
+        let requestPrefix: String
+        if offset > anchorOffset {
+            requestPrefix = (text as NSString).substring(with: NSRange(location: anchorOffset, length: offset - anchorOffset))
+        } else {
+            requestPrefix = ""
+        }
+
         let session = CachedSession(
             entries: entries,
             anchorOffset: anchorOffset,
             anchorLine: anchorLine,
             requestText: text,
             requestOffset: offset,
+            requestPrefix: requestPrefix,
             startedWithEmptyPrefix: startedWithEmptyPrefix,
             isIncomplete: response.isIncomplete
         )
 
-        guard let prefix = Self.activePrefix(in: liveText, cursorOffset: liveOffset, session: session) else {
+        guard let prefix = Self.activePrefix(in: liveText, cursorOffset: liveOffset, session: session),
+              prefix.lowercased().hasPrefix(session.requestPrefix.lowercased()) else {
             cachedSession = nil
             lastDisplayedEntries = []
             return nil
@@ -816,7 +838,13 @@ final class PCodeLSPCompletionProvider: CodeSuggestionDelegate {
         }
         guard let session = cachedSession else { return nil }
         let offset = Self.utf16Offset(for: cursorPosition, in: text)
-        guard let prefix = Self.activePrefix(in: text, cursorOffset: offset, session: session) else {
+        if session.isIncomplete && offset != session.requestOffset {
+            cachedSession = nil
+            lastDisplayedEntries = []
+            return nil
+        }
+        guard let prefix = Self.activePrefix(in: text, cursorOffset: offset, session: session),
+              prefix.lowercased().hasPrefix(session.requestPrefix.lowercased()) else {
             cachedSession = nil
             lastDisplayedEntries = []
             return nil
@@ -943,5 +971,23 @@ final class PCodeLSPCompletionProvider: CodeSuggestionDelegate {
             }
         }
         return text.startIndex
+    }
+}
+
+/// Closes any visible CodeEditSourceEditor completion popup window (for tab switches,
+/// file reloads, reader mode toggles, or editor dismissal).
+@MainActor
+enum PCodeLSPCompletionPopup {
+    static func dismiss() {
+        for window in NSApp.windows {
+            if let controller = window.windowController as? SuggestionController {
+                controller.close()
+            }
+            for child in window.childWindows ?? [] {
+                if let controller = child.windowController as? SuggestionController {
+                    controller.close()
+                }
+            }
+        }
     }
 }

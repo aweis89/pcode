@@ -24,6 +24,8 @@ final class PCodeLSPManager: ObservableObject {
     /// Per-language status, keyed by `PCodeLSPServerConfig.id`; absent until a file of
     /// that language opens.
     @Published private(set) var statuses: [String: PCodeLSPServerStatus] = [:]
+    /// Per-(server, project root) status so multi-root workspaces don't clobber each other.
+    @Published private(set) var statusesByKey: [PCodeLSPServerKey: PCodeLSPServerStatus] = [:]
     private(set) var registry: PCodeLSPRegistry
 
     /// Opens a file at a 1-based line (set by the store to its `openFile`).
@@ -70,6 +72,8 @@ final class PCodeLSPManager: ObservableObject {
     private var lastBuffers: [PCodeOpenFileBuffer] = []
     /// Manager-wide, so a start in flight across `reloadRegistry()` never matches a new slot.
     private var nextGeneration = 0
+    /// Incremented on each `reloadRegistry()` so an older reload task doesn't re-sync stale buffers.
+    private var reloadGeneration = 0
     /// A server that stays up this long has its crash count forgiven.
     static let stableUptime: TimeInterval = 60
 
@@ -132,18 +136,26 @@ final class PCodeLSPManager: ObservableObject {
 
     // MARK: - Status
 
-    /// The status of the server for `path`'s language: nil when no server is configured
-    /// for it or none has been needed yet.
+    /// The status of the server for `path`: nil when no server is configured for it or
+    /// `path` is not an open editable document.
     func status(forPath path: String) -> PCodeLSPServerStatus? {
         guard let config = registry.server(forPath: path) else { return nil }
         if !config.isEnabled { return .unavailable(.disabled) }
-        return statuses[config.id]
+        guard let doc = documents[path] else { return nil }
+        return statusesByKey[doc.key]
+    }
+
+    private func setStatus(_ status: PCodeLSPServerStatus, for key: PCodeLSPServerKey) {
+        statusesByKey[key] = status
+        statuses[key.serverID] = status
     }
 
     /// Re-reads overrides (after a settings change): stops every server and reopens the
     /// open documents under the new registry.
     func reloadRegistry(_ registry: PCodeLSPRegistry? = nil) {
         self.registry = registry ?? loadRegistry()
+        reloadGeneration += 1
+        let gen = reloadGeneration
         for (_, slot) in slots {
             if let client = slot.client {
                 lifetime.remove(client)
@@ -158,9 +170,17 @@ final class PCodeLSPManager: ObservableObject {
         completionProviders.removeAll()
         rootCache.removeAll()
         statuses.removeAll()
-        Task { await environment.invalidate() }
-        // Includes buffers in a language that was just enabled.
-        syncOpenBuffers(lastBuffers)
+        statusesByKey.removeAll()
+        PCodeLSPCompletionPopup.dismiss()
+        let environment = self.environment
+        Task { @MainActor [weak self] in
+            await environment.invalidate()
+            guard let self, self.reloadGeneration == gen else { return }
+            // Includes buffers in a language that was just enabled.
+            if !self.lastBuffers.isEmpty {
+                self.syncOpenBuffers(self.lastBuffers)
+            }
+        }
     }
 
     /// Whether a server found missing at `since` should be looked for again.
@@ -175,6 +195,9 @@ final class PCodeLSPManager: ObservableObject {
     func recheckMissingServers(force: Bool = false) {
         let wanted = Set(documents.values.map(\.key))
         for (key, slot) in slots where slot.notInstalledSince != nil && wanted.contains(key) {
+            if !force && PCodeLSPHintDismissals.shared.isDismissed(key.serverID) {
+                continue
+            }
             ensureClient(key, forceRecheck: force)
         }
     }
@@ -362,7 +385,7 @@ final class PCodeLSPManager: ObservableObject {
     /// no usable server. Cached per path because the editor holds it weakly.
     func definitionProvider(forPath path: String) -> PCodeLSPDefinitionProvider? {
         guard let config = registry.server(forPath: path), config.isEnabled,
-              statuses[config.id]?.isUsable ?? true
+              status(forPath: path)?.isUsable ?? true
         else { return nil }
         if let existing = definitionProviders[path] { return existing }
         let provider = PCodeLSPDefinitionProvider(manager: self, path: path)
@@ -376,7 +399,7 @@ final class PCodeLSPManager: ObservableObject {
     /// usable server. Cached per path because the editor holds it weakly.
     func completionProvider(forPath path: String) -> PCodeLSPCompletionProvider? {
         guard let config = registry.server(forPath: path), config.isEnabled,
-              statuses[config.id]?.isUsable ?? true
+              status(forPath: path)?.isUsable ?? true
         else { return nil }
         if let existing = completionProviders[path] { return existing }
         let provider = PCodeLSPCompletionProvider(manager: self, path: path)
@@ -477,8 +500,8 @@ final class PCodeLSPManager: ObservableObject {
         slot.generation = nextGeneration
         let generation = slot.generation
         slots[key] = slot
-        if statuses[key.serverID] == nil || statuses[key.serverID]?.isUsable == true {
-            statuses[key.serverID] = .starting
+        if forceRecheck || statusesByKey[key] == nil || statusesByKey[key]?.isUsable == true {
+            setStatus(.starting, for: key)
         }
 
         let environment = self.environment
@@ -523,7 +546,7 @@ final class PCodeLSPManager: ObservableObject {
         slot.isDisabled = true
         if case .notInstalled = reason { slot.notInstalledSince = Date() }
         slots[key] = slot
-        statuses[key.serverID] = .unavailable(reason)
+        setStatus(.unavailable(reason), for: key)
         PCodeLSPLog.logger.notice("\(key.serverID, privacy: .public): \(reason.message, privacy: .public)")
     }
 
@@ -549,7 +572,7 @@ final class PCodeLSPManager: ObservableObject {
         slot.saveIncludesText = includesText
         slot.startedAt = Date()
         slots[key] = slot
-        statuses[key.serverID] = .running(serverName: serverName)
+        setStatus(.running(serverName: serverName), for: key)
         for (path, doc) in documents where doc.key == key {
             openOnServer(path: path)
         }
@@ -588,10 +611,10 @@ final class PCodeLSPManager: ObservableObject {
         slot.crashCount += 1
         if slot.crashCount >= Self.maxCrashes {
             slot.isDisabled = true
-            statuses[key.serverID] = .failed(message)
+            setStatus(.failed(message), for: key)
         } else {
             slot.nextRetry = Date().addingTimeInterval(pow(2, Double(slot.crashCount)))
-            statuses[key.serverID] = .crashed(message)
+            setStatus(.crashed(message), for: key)
         }
         slots[key] = slot
     }

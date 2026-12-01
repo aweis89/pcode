@@ -260,7 +260,11 @@ struct PCodeLSPSettingsTests {
         _ = try Self.writeExecutable("pcode-fake-language-server", in: dir, script: "exit 0")
 
         retryManager.retryServer(forPath: path)
-        try await Self.waitUntil { retryManager.status(forPath: path) != missing }
+        #expect(retryManager.status(forPath: path) == .starting)
+        try await Self.waitUntil {
+            let status = retryManager.status(forPath: path)
+            return status != missing && status != .starting
+        }
         #expect(retryCaptures.value == 2)
 
         let settings = PCodeLSPSettingsModel(
@@ -270,7 +274,10 @@ struct PCodeLSPSettingsTests {
             notificationCenter: center
         )
         settings.checkAgain()
-        try await Self.waitUntil { checkManager.status(forPath: path) != missing }
+        try await Self.waitUntil {
+            let status = checkManager.status(forPath: path)
+            return status != missing && status != .starting
+        }
         #expect(checkCaptures.value == 2)
     }
 
