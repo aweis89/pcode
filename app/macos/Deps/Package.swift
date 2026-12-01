@@ -17,6 +17,8 @@ let package = Package(
         .package(url: "https://github.com/gonzalezreal/textual", exact: "0.5.0"),
         .package(url: "https://github.com/swiftlang/swift-markdown", exact: "0.9.0"),
         .package(url: "https://github.com/CodeEditApp/CodeEditSourceEditor", exact: "0.15.2"),
+        .package(url: "https://github.com/ChimeHQ/LanguageServerProtocol", exact: "0.14.2"),
+        .package(url: "https://github.com/ChimeHQ/JSONRPC", exact: "0.9.2"),
     ],
     targets: [
         .target(
@@ -25,6 +27,8 @@ let package = Package(
                 .product(name: "Textual", package: "textual"),
                 .product(name: "Markdown", package: "swift-markdown"),
                 .product(name: "CodeEditSourceEditor", package: "CodeEditSourceEditor"),
+                .product(name: "LanguageServerProtocol", package: "LanguageServerProtocol"),
+                .product(name: "JSONRPC", package: "JSONRPC"),
             ]
         ),
     ]

@@ -275,6 +275,7 @@ custom [keybindings](keybindings.md), and per-repository settings. See
 - Reference: [providers and models](providers.md),
   [configuration](configuration.md), [commands and keys](commands.md),
   [keybindings](keybindings.md), [terminal setup](terminal.md),
+  [language servers in Pcode.app](language-servers.md),
   [tools and sandbox](tools.md), [MCP servers](mcp.md),
   [working in a repository](workspace.md),
   [sessions, hosts and recall](sessions.md),

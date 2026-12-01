@@ -32,7 +32,10 @@ struct PCodeSourceViewer: View {
     var body: some View {
         VStack(spacing: 0) {
             if !store.openBuffers.isEmpty {
-                openTabsStrip
+                HStack(spacing: 0) {
+                    openTabsStrip
+                    PCodeLSPStatusBadge(lsp: store.lsp, path: store.activeFilePath)
+                }
                 Divider().opacity(0.5)
             }
 
@@ -40,6 +43,8 @@ struct PCodeSourceViewer: View {
                 conflictBanner(for: buffer)
                 Divider().opacity(0.5)
             }
+
+            PCodeLSPHintStrip(lsp: store.lsp, path: store.activeFilePath)
 
             editorArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -56,11 +61,19 @@ struct PCodeSourceViewer: View {
         .onAppear {
             syncJumpIfNeeded()
         }
+        .onDisappear {
+            PCodeLSPCompletionPopup.dismiss()
+        }
         .onChange(of: store.activeFilePath) { newPath in
+            PCodeLSPCompletionPopup.dismiss()
             jumpCoordinator.clearPendingIfNotMatching(path: newPath)
             syncJumpIfNeeded()
         }
+        .onChange(of: store.reloadGeneration) { _ in
+            PCodeLSPCompletionPopup.dismiss()
+        }
         .onChange(of: store.markdownReaderMode) { isReader in
+            PCodeLSPCompletionPopup.dismiss()
             if !isReader {
                 syncJumpIfNeeded()
             }
@@ -207,14 +220,17 @@ struct PCodeSourceViewer: View {
                     }
                 )
                 let language = CodeLanguage.detectLanguageFrom(url: URL(fileURLWithPath: buffer.path))
-                let config = makeEditorConfiguration()
+                let config = makeEditorConfiguration(forPath: buffer.path)
 
                 SourceEditor(
                     textBinding,
                     language: language,
                     configuration: config,
                     state: stateBinding,
-                    coordinators: [jumpCoordinator]
+                    coordinators: [jumpCoordinator],
+                    // Owned by the store's LSP manager; the editor holds them weakly.
+                    completionDelegate: store.lsp.completionProvider(forPath: buffer.path),
+                    jumpToDefinitionDelegate: store.lsp.definitionProvider(forPath: buffer.path)
                 )
                 .id("\(buffer.path)#\(store.reloadGeneration)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -282,7 +298,7 @@ struct PCodeSourceViewer: View {
 
     // MARK: - Editor Configuration & Theme
 
-    private func makeEditorConfiguration() -> SourceEditorConfiguration {
+    private func makeEditorConfiguration(forPath path: String) -> SourceEditorConfiguration {
         let bgNSColor = NSColor(surfaceBackground)
         let palette = PCodeSyntaxPalette.make(background: bgNSColor, foreground: foregroundColor)
         let lineHighlight = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.05 : 0.04)
@@ -322,7 +338,8 @@ struct PCodeSourceViewer: View {
             showGutter: true,
             showMinimap: state.isExpanded,
             showReformattingGuide: false,
-            showFoldingRibbon: true
+            showFoldingRibbon: true,
+            codeSuggestionTriggerCharacters: store.lsp.completionTriggerCharacters(forPath: path)
         )
 
         return SourceEditorConfiguration(

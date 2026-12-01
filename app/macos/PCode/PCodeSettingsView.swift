@@ -99,6 +99,9 @@ struct PCodeSettingsView: View {
             PCodeBrowserSettingsPane(onManageProfiles: { selectedTab = "profiles" })
                 .tabItem { Label("Browser", systemImage: "globe") }
                 .tag("browser")
+            PCodeLSPSettingsPane()
+                .tabItem { Label("Language Servers", systemImage: "curlybraces") }
+                .tag(PCodeLSPSettingsPane.tab)
         }
         .padding(.top, 8)
     }

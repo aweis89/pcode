@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Darwin
 import Foundation
 
@@ -216,7 +217,12 @@ final class PCodeInspectorFilesStore: ObservableObject {
     ]
 
     @Published private(set) var sessionDirectory: String
-    @Published private(set) var openBuffers: [PCodeOpenFileBuffer] = []
+    @Published private(set) var openBuffers: [PCodeOpenFileBuffer] = [] {
+        didSet {
+            // Every open, edit, reload from disk and close passes through here.
+            lsp.syncOpenBuffers(openBuffers)
+        }
+    }
     @Published var activeFilePath: String? {
         didSet {
             if oldValue != activeFilePath {
@@ -259,9 +265,23 @@ final class PCodeInspectorFilesStore: ObservableObject {
     private var indexGeneration: Int = 0
     private var statusClearWork: DispatchWorkItem?
     private var hasLoadedInitialTree = false
+    private var lspStatusSubscription: AnyCancellable?
 
-    init(sessionDirectory: String) {
-        self.sessionDirectory = Self.standardizeDirectory(sessionDirectory)
+    /// Language servers for the open buffers (jump to definition, completion).
+    let lsp: PCodeLSPManager
+
+    init(sessionDirectory: String, lsp: PCodeLSPManager? = nil) {
+        let standardized = Self.standardizeDirectory(sessionDirectory)
+        self.sessionDirectory = standardized
+        self.lsp = lsp ?? PCodeLSPManager(sessionDirectory: standardized)
+        self.lsp.openLocation = { [weak self] path, line in
+            _ = self?.openFile(path: path, line: line)
+        }
+        // Views observing the store re-render when a server comes up or goes away
+        // (the editor's jump-to-definition delegate depends on it).
+        lspStatusSubscription = self.lsp.$statuses
+            .dropFirst()
+            .sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     deinit {
@@ -285,6 +305,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
         let standardized = Self.standardizeDirectory(directory)
         guard !standardized.isEmpty, standardized != sessionDirectory else { return }
         sessionDirectory = standardized
+        lsp.updateSessionDirectory(standardized)
         expandedDirectories.removeAll()
         hasLoadedInitialTree = false
         indexTask?.cancel()
@@ -436,6 +457,7 @@ final class PCodeInspectorFilesStore: ObservableObject {
             openBuffers[idx].isMissingOnDisk = false
             openBuffers[idx].lastLoadedAt = Date()
             openBuffers[idx].fileSize = Int64(textToWrite.utf8.count)
+            lsp.didSave(path: path)
             // Atomic writes replace the inode; re-arm the watcher on the new descriptor.
             if activeFilePath == path {
                 armWatcherForActiveFile()
