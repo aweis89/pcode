@@ -3096,6 +3096,67 @@ def test_dynamic_tool_change_resumes_session_while_compact_reuses(fake_agy, tmp_
     assert "Advisor is on." in listed["mcp_initialize"]["instructions"]
 
 
+def test_enabled_mcp_server_tools_are_bridged_and_follow_mcp_enable(fake_agy, tmp_path):
+    from pydantic_ai.toolsets import FunctionToolset
+
+    from pcode.mcp_notice import enabled_servers
+
+    def lookup(query: str) -> str:
+        """Look up a document."""
+        return f"doc:{query}"
+
+    def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    # As `MCPState` builds them: deferred behind tool search, then prefixed.
+    docs = FunctionToolset([lookup]).defer_loading().prefixed("mcp_docs")
+    # `mcp_doc` is a prefix of `mcp_docs`'s names only without the separator.
+    other = FunctionToolset([ping]).prefixed("mcp_doc")
+    enabled = {"docs": "Team docs"}
+
+    async def go():
+        agent = Agent(
+            AntigravityModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            toolsets=[docs, other],
+        )
+        async with enabled_servers(lambda: dict(enabled)):
+            # Never revealed by tool search, yet agy can call it.
+            first = await streamed(agent, mcp_prompt("mcp_docs_lookup", {"query": "x"}))
+            enabled.clear()  # /mcp disable docs
+            second = await streamed(
+                agent, mcp_prompt("mcp_docs_lookup", {"query": "y"}), first.all_messages()
+            )
+        return first.output, second.output
+
+    first, second = run(go())
+    assert first == "tool said: doc:x"
+    assert "no tool named 'mcp_docs_lookup'" in second
+    # The bridged tool list changed, so the next turn resumed the session to re-list.
+    assert len(fake_agy("session/new")) == 1
+    assert len(fake_agy("session/resume")) == 1
+    listings = [[t["name"] for t in e["mcp_tools"]] for e in fake_agy() if "mcp_tools" in e]
+    assert listings[0] == ["mcp_docs_lookup"]
+    assert all("mcp_docs_lookup" not in names for names in listings[1:])
+
+
+def test_mcp_tool_names_match_enabled_servers_only():
+    from types import SimpleNamespace
+
+    from pcode.mcp_notice import enabled_server_names
+
+    manager = SimpleNamespace(
+        tools=dict.fromkeys(["mcp_docs_lookup", "mcp_doc_ping", "mcp_gh_issue", "shell"])
+    )
+    ctx = SimpleNamespace(tool_manager=manager)
+    names = antigravity_tools._mcp_tool_names
+    assert names(ctx, ["docs"]) == ["mcp_docs_lookup"]
+    assert names(ctx, ["docs", "gh"]) == ["mcp_docs_lookup", "mcp_gh_issue"]
+    assert names(ctx, []) == []
+    assert enabled_server_names() == []  # Outside a turn: none published.
+
+
 def test_dynamic_toggle_off_and_non_core_dynamic_combined_and_prefixed_capabilities(
     fake_agy, tmp_path
 ):

@@ -491,6 +491,7 @@ class PreviewApp:
             self.controller.registry.find("/effort"),
             self.controller.registry.find("/advisor"),
             self.controller.registry.find("/mcp"),
+            self.controller.registry.find("/env"),
             self.controller.registry.find("/login"),
             self.controller.registry.find("/logout"),
             self.controller.registry.find("/accounts"),

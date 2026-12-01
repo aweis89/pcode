@@ -12,7 +12,7 @@ restores the list after compaction drops it.
 
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 
 from pydantic_ai.capabilities import AbstractCapability
 
@@ -51,6 +51,12 @@ async def enabled_servers(
     finally:
         _unavailable.reset(down)
         _servers.reset(token)
+
+
+def enabled_server_names(context: Context | None = None) -> list[str]:
+    """Names of the servers enabled for the current turn (or for `context`'s turn)."""
+    servers = context.get(_servers, dict) if context is not None else _servers.get()
+    return list(servers())
 
 
 def render(servers, unavailable: Mapping[str, str] | None = None) -> str:

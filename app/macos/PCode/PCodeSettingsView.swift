@@ -400,18 +400,18 @@ private struct PCodeProfilesSettingsPane: View {
             profileDetail
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(width: 560, height: 430)
+        .frame(width: 620, height: 500)
         .onAppear {
             store.reload()
             syncSelection(to: selectedProfile)
-            store.refreshAuthStatus(for: selectedProfile.id)
+            refreshStatus(for: selectedProfile.id)
         }
         .onChange(of: selectedID) { newID in
             if let profile = store.profile(id: newID) {
                 nameDraft = profile.name
                 antigravityCodeDraft = ""
                 store.clearSignInError()
-                store.refreshAuthStatus(for: profile.id)
+                refreshStatus(for: profile.id)
             }
         }
         .confirmationDialog(
@@ -425,7 +425,7 @@ private struct PCodeProfilesSettingsPane: View {
                 syncSelection(to: selectedProfile)
             }
         } message: { _ in
-            Text("Its stored AI logins, browser cookies, site data and browsing history are deleted.")
+            Text("Its stored AI logins, MCP sign-ins, browser cookies, site data and browsing history are deleted.")
         }
         .confirmationDialog(
             "Clear browsing history for “\(pendingClearHistory?.name ?? "")”?",
@@ -487,7 +487,7 @@ private struct PCodeProfilesSettingsPane: View {
                     let created = store.addProfile(name: "")
                     selectedID = created.id
                     nameDraft = created.name
-                    store.refreshAuthStatus(for: created.id)
+                    refreshStatus(for: created.id)
                 } label: {
                     Image(systemName: "plus")
                         .frame(width: 22, height: 20)
@@ -651,6 +651,14 @@ private struct PCodeProfilesSettingsPane: View {
 
                 Divider()
 
+                PCodeProfileMCPSection(store: store, profile: selectedProfile)
+
+                Divider()
+
+                PCodeProfileEnvSection(store: store, profile: selectedProfile)
+
+                Divider()
+
                 // Browser
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Browser")
@@ -726,6 +734,12 @@ private struct PCodeProfilesSettingsPane: View {
         .padding(.vertical, 6)
     }
 
+    private func refreshStatus(for profileID: UUID) {
+        store.refreshAuthStatus(for: profileID)
+        store.refreshMCPStatus(for: profileID)
+        store.refreshEnvVars(for: profileID)
+    }
+
     private func syncSelection(to profile: PCodeProfile) {
         selectedID = profile.id
         nameDraft = profile.name
@@ -758,6 +772,17 @@ private struct PCodeProfilesSettingsPane: View {
     }
 
     private var listBackground: some View {
+        PCodeSettingsListBackground()
+    }
+
+    private func isPresent<T>(_ binding: Binding<T?>) -> Binding<Bool> {
+        optionalPresence(binding)
+    }
+}
+
+/// The rounded box settings lists sit in.
+private struct PCodeSettingsListBackground: View {
+    var body: some View {
         RoundedRectangle(cornerRadius: 6, style: .continuous)
             .fill(Color.primary.opacity(0.035))
             .overlay(
@@ -765,12 +790,598 @@ private struct PCodeProfilesSettingsPane: View {
                     .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
             )
     }
+}
 
-    private func isPresent<T>(_ binding: Binding<T?>) -> Binding<Bool> {
-        Binding(
-            get: { binding.wrappedValue != nil },
-            set: { if !$0 { binding.wrappedValue = nil } }
-        )
+/// `true` while `binding` holds a value; setting `false` clears it (for dialogs and sheets).
+private func optionalPresence<T>(_ binding: Binding<T?>) -> Binding<Bool> {
+    Binding(
+        get: { binding.wrappedValue != nil },
+        set: { if !$0 { binding.wrappedValue = nil } }
+    )
+}
+
+/// A section title with a refresh button that becomes a spinner while loading.
+private struct PCodeSectionHeader: View {
+    let title: String
+    let isLoading: Bool
+    let refreshHelp: String
+    let refresh: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.callout.weight(.semibold))
+            Spacer()
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Button(action: refresh) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .help(refreshHelp)
+            }
+        }
+    }
+}
+
+private struct PCodeSectionFootnote: View {
+    let text: String
+    var color: Color = .secondary
+
+    init(_ text: String, color: Color = .secondary) {
+        self.text = text
+        self.color = color
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: Profiles > MCP Servers
+
+/// MCP servers for one profile: shared definitions from mcp.json, per-profile
+/// sign-ins and default-on state (`pcode --profile-auth mcp-*`).
+private struct PCodeProfileMCPSection: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profile: PCodeProfile
+
+    @State private var showingAdd = false
+    @State private var pendingRemove: PCodeMCPServer?
+
+    private var status: PCodeMCPStatus? { store.mcpStatusByProfile[profile.id] }
+    private var isLoading: Bool { store.loadingMCPProfiles.contains(profile.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PCodeSectionHeader(
+                title: "MCP Servers",
+                isLoading: isLoading,
+                refreshHelp: "Refresh MCP servers",
+                refresh: { store.refreshMCPStatus(for: profile.id) }
+            )
+
+            if let configError = status?.error {
+                PCodeSectionFootnote(configError, color: .red)
+            }
+
+            if let servers = status?.servers, !servers.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(servers.enumerated()), id: \.element.id) { idx, server in
+                        if idx > 0 { Divider() }
+                        serverRow(server)
+                    }
+                }
+                .background(PCodeSettingsListBackground())
+            } else if status != nil {
+                PCodeSectionFootnote("No MCP servers configured.")
+            } else if isLoading {
+                PCodeSectionFootnote("Checking…")
+            }
+
+            HStack(spacing: 8) {
+                Button("Add Remote Server…") { showingAdd = true }
+                    .controlSize(.small)
+                Button("Open mcp.json") { openConfig() }
+                    .controlSize(.small)
+                    .disabled(status == nil)
+                    .help("Edit local (stdio) servers and advanced options")
+                Spacer()
+            }
+
+            if let msg = store.mcpSignInMessage, store.activeMCPSignIn?.profileID == profile.id {
+                Text(msg)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            } else if let err = store.mcpErrorByProfile[profile.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+
+            PCodeSectionFootnote(
+                profile.isDefault
+                    ? "Server definitions are shared by all profiles. On Default, \"Default on\" edits mcp.json, which every profile without its own choice follows. Sign-ins are per profile."
+                    : "Server definitions are shared by all profiles. Sign-ins and which servers start on by default are per profile."
+            )
+        }
+        .sheet(isPresented: $showingAdd) {
+            PCodeAddMCPServerSheet(
+                store: store,
+                profileID: profile.id,
+                envVarNames: (store.envVarsByProfile[profile.id] ?? []).map(\.name)
+            )
+        }
+        .confirmationDialog(
+            "Remove “\(pendingRemove?.name ?? "")”?",
+            isPresented: optionalPresence($pendingRemove),
+            presenting: pendingRemove
+        ) { server in
+            Button("Remove Server", role: .destructive) {
+                store.removeMCPServer(server.name, profileID: profile.id)
+            }
+        } message: { _ in
+            Text("It is removed from mcp.json for every profile.")
+        }
+    }
+
+    private func serverRow(_ server: PCodeMCPServer) -> some View {
+        let isSigningInThis = store.activeMCPSignIn?.profileID == profile.id
+            && store.activeMCPSignIn?.server == server.name
+        let isAnySigningIn = store.activeMCPSignIn != nil
+
+        return HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(server.name)
+                    .font(.callout)
+                if let description = server.description, !description.isEmpty {
+                    Text(description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Text(server.transport == "stdio" ? "stdio (local command)" : (server.url ?? server.transport))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if server.oauth {
+                    Text(server.signedIn == true ? "OAuth · Signed in" : "OAuth · Not signed in")
+                        .font(.caption)
+                        .foregroundStyle(server.signedIn == true ? .secondary : .tertiary)
+                }
+                if !profile.isDefault {
+                    HStack(spacing: 4) {
+                        Text(server.defaultIsProfileOverride
+                             ? "Default set for this profile"
+                             : "Default inherited from mcp.json")
+                        if server.defaultIsProfileOverride {
+                            Button("Reset") {
+                                store.setMCPDefault(nil, server: server.name, profileID: profile.id)
+                            }
+                            .buttonStyle(.link)
+                            .foregroundStyle(Color.accentColor)
+                            .help("Inherit the default from mcp.json")
+                        }
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 8)
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 6) {
+                    Toggle(
+                        "Default on",
+                        isOn: Binding(
+                            get: { server.defaultOn },
+                            set: { store.setMCPDefault($0, server: server.name, profileID: profile.id) }
+                        )
+                    )
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .font(.caption)
+                    .help("Start this server enabled in new sessions using this profile")
+
+                    Menu {
+                        if server.defaultIsProfileOverride, !profile.isDefault {
+                            Button("Reset Default to Inherited") {
+                                store.setMCPDefault(nil, server: server.name, profileID: profile.id)
+                            }
+                        }
+                        Button("Remove…", role: .destructive) { pendingRemove = server }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("More")
+                }
+                if server.oauth {
+                    HStack(spacing: 6) {
+                        if isSigningInThis {
+                            ProgressView()
+                                .controlSize(.small)
+                            Button("Cancel") { store.cancelMCPSignIn() }
+                                .controlSize(.small)
+                        } else if server.signedIn == true {
+                            Button("Sign Out") {
+                                store.mcpSignOut(server: server.name, profileID: profile.id)
+                            }
+                            .controlSize(.small)
+                            .disabled(isAnySigningIn)
+                        } else {
+                            Button("Sign In") {
+                                store.mcpSignIn(server: server.name, profileID: profile.id)
+                            }
+                            .controlSize(.small)
+                            .disabled(isAnySigningIn)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+
+    private func openConfig() {
+        guard let path = status?.configPath, !path.isEmpty else { return }
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            // Not created yet: show where it goes.
+            NSWorkspace.shared.open(url.deletingLastPathComponent())
+        }
+    }
+}
+
+/// Adds a remote (HTTP) MCP server to the shared mcp.json.
+private struct PCodeAddMCPServerSheet: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profileID: UUID
+    let envVarNames: [String]
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var url = ""
+    @State private var oauth = false
+    @State private var clientID = ""
+    @State private var clientSecretVar = ""
+    @State private var description = ""
+    @State private var error: String?
+    @State private var saving = false
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedURL: String { url.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedSecretVar: String { clientSecretVar.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var validationMessage: String? {
+        if !trimmedName.isEmpty, !PCodeProfileStore.isValidMCPServerName(trimmedName) {
+            return "Names start with a letter and use letters, digits, _ or - (up to 32)."
+        }
+        if !trimmedURL.isEmpty, !(trimmedURL.hasPrefix("https://") || trimmedURL.hasPrefix("http://")) {
+            return "The URL must start with https:// or http://."
+        }
+        if oauth, !trimmedSecretVar.isEmpty, !PCodeProfileStore.isValidEnvVarName(trimmedSecretVar) {
+            return "Variable names use letters, digits and _, and don't start with a digit."
+        }
+        return nil
+    }
+
+    private var canSubmit: Bool {
+        !saving && !trimmedName.isEmpty && !trimmedURL.isEmpty && validationMessage == nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add Remote MCP Server")
+                .font(.headline)
+
+            Form {
+                TextField("Name", text: $name, prompt: Text("e.g. linear"))
+                TextField("URL", text: $url, prompt: Text("https://example.com/mcp"))
+                TextField("Description", text: $description, prompt: Text("Optional"))
+                Toggle("Uses OAuth sign-in", isOn: $oauth)
+                if oauth {
+                    TextField("Client ID", text: $clientID, prompt: Text("Optional"))
+                    HStack(spacing: 4) {
+                        TextField("Client secret variable", text: $clientSecretVar, prompt: Text("Optional"))
+                        if !envVarNames.isEmpty {
+                            Menu {
+                                ForEach(envVarNames, id: \.self) { varName in
+                                    Button(varName) { clientSecretVar = varName }
+                                }
+                            } label: {
+                                Image(systemName: "chevron.down")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("Pick one of this profile's variables")
+                        }
+                    }
+                }
+            }
+
+            if oauth {
+                PCodeSectionFootnote(
+                    "The client secret is read from the named variable in Environment & Secrets (written as $\u{2060}{VAR} in mcp.json)."
+                )
+            }
+
+            if let message = validationMessage ?? error {
+                PCodeSectionFootnote(message, color: .red)
+            }
+
+            HStack {
+                Spacer()
+                if saving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Add") { submit() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSubmit)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        saving = true
+        error = nil
+        Task { @MainActor in
+            let failure = await store.addMCPServer(
+                name: trimmedName,
+                url: trimmedURL,
+                oauth: oauth,
+                clientID: oauth ? clientID : nil,
+                clientSecretVar: oauth ? trimmedSecretVar : nil,
+                description: description,
+                profileID: profileID
+            )
+            saving = false
+            if let failure {
+                error = failure
+            } else {
+                dismiss()
+            }
+        }
+    }
+}
+
+// MARK: Profiles > Environment & Secrets
+
+/// Per-profile environment variables. Only names are shown; values go to the
+/// CLI over stdin and are never read back.
+private struct PCodeProfileEnvSection: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profile: PCodeProfile
+
+    @State private var editor: PCodeEnvVarSheet.Mode?
+    @State private var pendingDelete: PCodeProfileEnvVar?
+
+    private var vars: [PCodeProfileEnvVar]? { store.envVarsByProfile[profile.id] }
+    private var isLoading: Bool { store.loadingEnvProfiles.contains(profile.id) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PCodeSectionHeader(
+                title: "Environment & Secrets",
+                isLoading: isLoading,
+                refreshHelp: "Refresh variables",
+                refresh: { store.refreshEnvVars(for: profile.id) }
+            )
+
+            if let vars, !vars.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(vars.enumerated()), id: \.element.id) { idx, envVar in
+                        if idx > 0 { Divider() }
+                        varRow(envVar)
+                    }
+                }
+                .background(PCodeSettingsListBackground())
+            } else if vars != nil {
+                PCodeSectionFootnote("No variables. Add API keys or tokens this profile's sessions need.")
+            } else if isLoading {
+                PCodeSectionFootnote("Checking…")
+            }
+
+            HStack {
+                Button("Add Variable…") { editor = .add }
+                    .controlSize(.small)
+                Spacer()
+            }
+
+            if let err = store.envErrorByProfile[profile.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+
+            PCodeSectionFootnote(
+                "Hidden variables are still available to pcode itself (for example provider API keys and $\u{2060}{VAR} in mcp.json), but not to commands the agent runs. Values are never shown. Changes apply to new sessions."
+            )
+        }
+        .sheet(item: $editor) { mode in
+            PCodeEnvVarSheet(
+                store: store,
+                profileID: profile.id,
+                mode: mode,
+                existingNames: Set((vars ?? []).map(\.name))
+            )
+        }
+        .confirmationDialog(
+            "Delete “\(pendingDelete?.name ?? "")”?",
+            isPresented: optionalPresence($pendingDelete),
+            presenting: pendingDelete
+        ) { envVar in
+            Button("Delete Variable", role: .destructive) {
+                store.unsetEnvVar(envVar.name, profileID: profile.id)
+            }
+        } message: { _ in
+            Text("New sessions using “\(profile.name)” will no longer get it.")
+        }
+    }
+
+    private func varRow(_ envVar: PCodeProfileEnvVar) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(envVar.name)
+                    .font(.callout.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Toggle(
+                    "Visible to shell commands",
+                    isOn: Binding(
+                        get: { envVar.shell },
+                        set: { store.setEnvVarShellVisible($0, name: envVar.name, profileID: profile.id) }
+                    )
+                )
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .font(.caption)
+            }
+            Spacer(minLength: 8)
+            Button("Edit…") { editor = .edit(envVar) }
+                .controlSize(.small)
+                .help("Replace the value")
+            Button {
+                pendingDelete = envVar
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.borderless)
+            .help("Delete variable")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+}
+
+/// Adds a variable or replaces one's value. The value lives only in this sheet's
+/// state until submit, is passed to the CLI over stdin, and is then cleared.
+private struct PCodeEnvVarSheet: View {
+    enum Mode: Identifiable {
+        case add
+        case edit(PCodeProfileEnvVar)
+
+        var id: String {
+            switch self {
+            case .add: return "\u{0}add"
+            case .edit(let envVar): return envVar.name
+            }
+        }
+    }
+
+    @ObservedObject var store: PCodeProfileStore
+    let profileID: UUID
+    let mode: Mode
+    let existingNames: Set<String>
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var value = ""
+    @State private var shell = false
+    @State private var error: String?
+    @State private var saving = false
+
+    private var editing: PCodeProfileEnvVar? {
+        if case .edit(let envVar) = mode { return envVar }
+        return nil
+    }
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var validationMessage: String? {
+        if !trimmedName.isEmpty, !PCodeProfileStore.isValidEnvVarName(trimmedName) {
+            return "Names use letters, digits and _, and don't start with a digit."
+        }
+        return nil
+    }
+
+    private var canSubmit: Bool {
+        !saving && !trimmedName.isEmpty && !value.isEmpty && validationMessage == nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(editing == nil ? "Add Variable" : "Replace Value of \(editing?.name ?? "")")
+                .font(.headline)
+
+            Form {
+                if editing == nil {
+                    TextField("Name", text: $name, prompt: Text("e.g. GITHUB_TOKEN"))
+                }
+                SecureField("Value", text: $value, prompt: Text(editing == nil ? "" : "New value"))
+                if editing == nil {
+                    Toggle("Visible to shell commands", isOn: $shell)
+                }
+            }
+
+            if editing == nil, existingNames.contains(trimmedName) {
+                PCodeSectionFootnote("This replaces the existing value of \(trimmedName).")
+            }
+            if let message = validationMessage ?? error {
+                PCodeSectionFootnote(message, color: .red)
+            }
+
+            HStack {
+                Spacer()
+                if saving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button(editing == nil ? "Add" : "Save") { submit() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSubmit)
+            }
+        }
+        .padding(20)
+        .frame(width: 380)
+        .onAppear {
+            if let editing {
+                name = editing.name
+                shell = editing.shell
+            }
+        }
+        .onDisappear { value = "" }
+    }
+
+    private func submit() {
+        guard canSubmit else { return }
+        let secret = value
+        value = ""
+        saving = true
+        error = nil
+        let varName = trimmedName
+        let visible = shell
+        Task { @MainActor in
+            let failure = await store.setEnvVar(name: varName, value: secret, shell: visible, profileID: profileID)
+            saving = false
+            if let failure {
+                error = failure
+            } else {
+                dismiss()
+            }
+        }
     }
 }
 

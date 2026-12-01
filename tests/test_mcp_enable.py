@@ -54,7 +54,7 @@ def test_enable_login_is_immediate_cancellable_and_gates_prompts(outcome):
             def __init__(self):
                 self.enabled = {}
 
-            async def enable(self, name):
+            async def enable(self, name, *, workspace=None):
                 assert name == "remote"
                 started.set()
                 try:
@@ -231,7 +231,7 @@ def test_default_servers_enable_at_startup_and_new_without_a_browser():
             def __init__(self):
                 self.enabled = {}
 
-            async def enable(self, name, *, interactive=True):
+            async def enable(self, name, *, interactive=True, workspace=None):
                 calls.append((name, interactive))
                 if name == "remote" and not interactive and not saved["remote"]:
                     raise SignInRequired("needs browser")

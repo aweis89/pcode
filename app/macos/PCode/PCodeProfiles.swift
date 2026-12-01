@@ -215,6 +215,57 @@ struct PCodeProviderAuthStatus: Equatable, Sendable {
     let canSignOut: Bool
 }
 
+/// One MCP server as seen from a profile (`pcode --profile-auth mcp-status`).
+struct PCodeMCPServer: Decodable, Equatable, Identifiable, Sendable {
+    let name: String
+    let transport: String
+    let url: String?
+    let oauth: Bool
+    /// `nil` for servers without OAuth.
+    let signedIn: Bool?
+    var defaultOn: Bool
+    /// "global" (mcp.json's own `enabled`) or "profile" (this profile overrides it).
+    var defaultSource: String
+    let description: String?
+
+    var id: String { name }
+    var defaultIsProfileOverride: Bool { defaultSource == "profile" }
+}
+
+/// MCP servers and their per-profile state for one profile.
+struct PCodeMCPStatus: Decodable, Equatable, Sendable {
+    let configPath: String
+    /// Problem reading mcp.json, if any (the server list may then be empty).
+    let error: String?
+    var servers: [PCodeMCPServer]
+}
+
+/// One profile environment variable; values never leave the CLI.
+struct PCodeProfileEnvVar: Decodable, Equatable, Identifiable, Sendable {
+    let name: String
+    /// Whether shell commands run by the agent may see it.
+    var shell: Bool
+
+    var id: String { name }
+}
+
+/// Output of one `pcode` CLI run.
+struct PCodeCLIOutput: Equatable, Sendable {
+    let stdout: String
+    let stderr: String
+    let status: Int32
+
+    /// Last non-empty stderr line, the CLI's error message on failure.
+    var errorMessage: String? {
+        stderr.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .last { !$0.isEmpty }
+    }
+}
+
+/// Runs `pcode <args>` with optional stdin bytes, blocking; called off the main thread.
+typealias PCodeCLIRunner = @Sendable (_ args: [String], _ stdin: Data?) -> PCodeCLIOutput
+
 /// App-wide observable unified profile store, backed by `<config_dir>/profiles.json`.
 @MainActor
 final class PCodeProfileStore: ObservableObject {
@@ -229,11 +280,12 @@ final class PCodeProfileStore: ObservableObject {
         ("antigravity", "Antigravity"),
     ]
 
-    static let credentialEnvKeys: [String] = [
+    nonisolated static let credentialEnvKeys: [String] = [
         "CLAUDE_CONFIG_DIR",
         "PCODE_CODEX_CREDENTIALS_FILE",
         "CODEX_HOME",
         "PCODE_ANTIGRAVITY_APP_DATA_DIR",
+        "PCODE_MCP_CREDENTIALS_FILE",
     ]
 
     @Published private(set) var config: PCodeProfilesConfig
@@ -245,6 +297,18 @@ final class PCodeProfileStore: ObservableObject {
     @Published private(set) var signInErrorProfileID: UUID?
     @Published var pendingAntigravityCode = false
 
+    @Published private(set) var mcpStatusByProfile: [UUID: PCodeMCPStatus] = [:]
+    @Published private(set) var loadingMCPProfiles: Set<UUID> = []
+    /// Last failed MCP command per profile (stderr of the CLI).
+    @Published private(set) var mcpErrorByProfile: [UUID: String] = [:]
+    @Published private(set) var activeMCPSignIn: (profileID: UUID, server: String)?
+    @Published private(set) var mcpSignInMessage: String?
+
+    @Published private(set) var envVarsByProfile: [UUID: [PCodeProfileEnvVar]] = [:]
+    @Published private(set) var loadingEnvProfiles: Set<UUID> = []
+    /// Last failed env command per profile (stderr of the CLI).
+    @Published private(set) var envErrorByProfile: [UUID: String] = [:]
+
     var profiles: [PCodeProfile] { config.profiles }
 
     private let fileURL: URL?
@@ -253,14 +317,21 @@ final class PCodeProfileStore: ObservableObject {
     private var signInGeneration = 0
     private var signInProcess: Process?
     private var signInStdinPipe: Pipe?
+    private let cliRunner: PCodeCLIRunner
+    private var mcpRefreshGeneration: [UUID: Int] = [:]
+    private var envRefreshGeneration: [UUID: Int] = [:]
+    private var mcpSignInGeneration = 0
+    private var mcpSignInProcess: Process?
 
     init(
         fileURL: URL? = PCodeProfileStore.defaultFileURL(),
         configDirURL: URL = PCodeProfileStore.defaultConfigDirURL(),
+        cliRunner: @escaping PCodeCLIRunner = { PCodeProfileStore.runPcodeCLI($0, stdin: $1) },
         onDelete: (@MainActor (UUID) -> Void)? = nil
     ) {
         self.fileURL = fileURL
         self.configDirURL = configDirURL
+        self.cliRunner = cliRunner
         self.onDelete = onDelete ?? { id in
             PCodeProfileStore.removeProfileCredentials(id, configDirURL: configDirURL)
             PCodeBrowserSettingsStore.removeProfileData(id)
@@ -373,6 +444,9 @@ final class PCodeProfileStore: ObservableObject {
         if signInErrorProfileID == id {
             clearSignInError()
         }
+        if activeMCPSignIn?.profileID == id {
+            cancelMCPSignIn()
+        }
         NotificationCenter.default.post(
             name: Self.profileWillBeDeletedNotification, object: self, userInfo: ["profileID": id])
         update { cfg in
@@ -380,6 +454,10 @@ final class PCodeProfileStore: ObservableObject {
             cfg.projectOverrides = cfg.projectOverrides.filter { $0.value != id }
         }
         authStatusByProfile.removeValue(forKey: id)
+        mcpStatusByProfile.removeValue(forKey: id)
+        mcpErrorByProfile.removeValue(forKey: id)
+        envVarsByProfile.removeValue(forKey: id)
+        envErrorByProfile.removeValue(forKey: id)
         onDelete(id)
     }
 
@@ -458,6 +536,7 @@ final class PCodeProfileStore: ObservableObject {
             env["PCODE_CODEX_CREDENTIALS_FILE"] = base.appendingPathComponent("codex-credentials.json").path
             env["CODEX_HOME"] = base.appendingPathComponent("codex").path
             env["PCODE_ANTIGRAVITY_APP_DATA_DIR"] = base.appendingPathComponent("antigravity").path
+            env["PCODE_MCP_CREDENTIALS_FILE"] = base.appendingPathComponent("mcp-credentials.json").path
         }
         return env
     }
@@ -522,21 +601,73 @@ final class PCodeProfileStore: ObservableObject {
         clearSignInError()
         pendingAntigravityCode = false
 
-        let idString = profileID.uuidString
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        Self.runStreamingCLI(
+            ["--profile-auth", "login", provider, "--profile", profileID.uuidString],
+            register: { [weak self] process, stdinPipe in
+                guard let self, self.signInGeneration == generation else { return false }
+                self.signInProcess = process
+                self.signInStdinPipe = stdinPipe
+                return true
+            },
+            onLines: { [weak self] lines in
+                guard let self, self.signInGeneration == generation else { return }
+                for line in lines {
+                    if line == "PCODE_NEEDS_CODE" {
+                        self.pendingAntigravityCode = true
+                        self.signInMessage = "Paste the authorization code from your browser."
+                    } else {
+                        self.signInMessage = line
+                    }
+                }
+            },
+            onExit: { [weak self] status, errText in
+                guard let self else { return }
+                if self.signInGeneration == generation {
+                    self.activeSignIn = nil
+                    self.signInProcess = nil
+                    self.signInStdinPipe = nil
+                    self.pendingAntigravityCode = false
+                    if status == Self.launchFailedStatus {
+                        self.signInError = "Could not start sign-in."
+                        self.signInErrorProfileID = profileID
+                        return
+                    }
+                    if status != 0 {
+                        self.signInError = errText.isEmpty ? "Sign-in did not complete." : errText
+                        self.signInErrorProfileID = profileID
+                    } else {
+                        self.signInMessage = nil
+                    }
+                }
+                if self.profile(id: profileID) != nil {
+                    self.refreshAuthStatus(for: profileID)
+                }
+            }
+        )
+    }
+
+    /// Exit status `runStreamingCLI` reports when the process could not be started.
+    nonisolated static let launchFailedStatus: Int32 = -1
+
+    /// Run `pcode <args>` off the main thread, streaming its stdout lines.
+    ///
+    /// All callbacks run on the main thread. `register` runs just before launch
+    /// with the process and its stdin pipe; returning false skips the run (a
+    /// newer attempt superseded it). `onExit` gets the exit status (or
+    /// `launchFailedStatus`) and the trimmed stderr.
+    nonisolated private static func runStreamingCLI(
+        _ args: [String],
+        register: @escaping @MainActor (Process, Pipe) -> Bool,
+        onLines: @escaping @MainActor ([String]) -> Void,
+        onExit: @escaping @MainActor (Int32, String) -> Void
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
-            let launch = PCodeWorkspaceMode.launchConfig(
-                ["--profile-auth", "login", provider, "--profile", idString],
-                directory: NSHomeDirectory()
-            )
+            let launch = PCodeWorkspaceMode.launchConfig(args, directory: NSHomeDirectory())
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/sh")
             process.arguments = ["-c", "exec \(launch.command)"]
-            var env = ProcessInfo.processInfo.environment.filter { key, _ in
-                !Self.credentialEnvKeys.contains(key)
-            }
-            env.merge(launch.env) { _, new in new }
-            process.environment = env
+            process.environment = Self.subprocessEnvironment(launch.env)
 
             let stdoutPipe = Pipe()
             let stderrPipe = Pipe()
@@ -546,10 +677,7 @@ final class PCodeProfileStore: ObservableObject {
             process.standardInput = stdinPipe
 
             let shouldLaunch: Bool = DispatchQueue.main.sync {
-                guard let self, self.signInGeneration == generation else { return false }
-                self.signInProcess = process
-                self.signInStdinPipe = stdinPipe
-                return true
+                MainActor.assumeIsolated { register(process, stdinPipe) }
             }
             guard shouldLaunch else { return }
 
@@ -557,7 +685,7 @@ final class PCodeProfileStore: ObservableObject {
             var stdoutBuffer = Data()
             var errData = Data()
 
-            stdoutPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
                 let data = handle.availableData
                 if data.isEmpty {
                     handle.readabilityHandler = nil
@@ -580,15 +708,7 @@ final class PCodeProfileStore: ObservableObject {
 
                 if !completedLines.isEmpty {
                     DispatchQueue.main.async {
-                        guard let self, self.signInGeneration == generation else { return }
-                        for line in completedLines {
-                            if line == "PCODE_NEEDS_CODE" {
-                                self.pendingAntigravityCode = true
-                                self.signInMessage = "Paste the authorization code from your browser."
-                            } else {
-                                self.signInMessage = line
-                            }
-                        }
+                        MainActor.assumeIsolated { onLines(completedLines) }
                     }
                 }
             }
@@ -611,13 +731,7 @@ final class PCodeProfileStore: ObservableObject {
                 stdoutPipe.fileHandleForReading.readabilityHandler = nil
                 stderrPipe.fileHandleForReading.readabilityHandler = nil
                 DispatchQueue.main.async {
-                    guard let self, self.signInGeneration == generation else { return }
-                    self.activeSignIn = nil
-                    self.signInProcess = nil
-                    self.signInStdinPipe = nil
-                    self.pendingAntigravityCode = false
-                    self.signInError = "Could not start sign-in."
-                    self.signInErrorProfileID = profileID
+                    MainActor.assumeIsolated { onExit(Self.launchFailedStatus, "") }
                 }
                 return
             }
@@ -633,22 +747,7 @@ final class PCodeProfileStore: ObservableObject {
             let status = process.terminationStatus
 
             DispatchQueue.main.async {
-                guard let self else { return }
-                if self.signInGeneration == generation {
-                    self.activeSignIn = nil
-                    self.signInProcess = nil
-                    self.signInStdinPipe = nil
-                    self.pendingAntigravityCode = false
-                    if status != 0 {
-                        self.signInError = errText.isEmpty ? "Sign-in did not complete." : errText
-                        self.signInErrorProfileID = profileID
-                    } else {
-                        self.signInMessage = nil
-                    }
-                }
-                if self.profile(id: profileID) != nil {
-                    self.refreshAuthStatus(for: profileID)
-                }
+                MainActor.assumeIsolated { onExit(status, errText) }
             }
         }
     }
@@ -695,28 +794,276 @@ final class PCodeProfileStore: ObservableObject {
         }
     }
 
-    private static func runSubprocess(
+    // MARK: - MCP servers
+
+    func clearMCPError(for profileID: UUID) {
+        mcpErrorByProfile.removeValue(forKey: profileID)
+    }
+
+    /// Reload `mcp-status` for `profileID`. Only the newest refresh's result is kept.
+    @discardableResult
+    func refreshMCPStatus(for profileID: UUID) -> Task<Void, Never> {
+        let generation = (mcpRefreshGeneration[profileID] ?? 0) + 1
+        mcpRefreshGeneration[profileID] = generation
+        loadingMCPProfiles.insert(profileID)
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let output = await self.runProfileCLI(["mcp-status"], profileID: profileID)
+            guard self.mcpRefreshGeneration[profileID] == generation else { return }
+            self.loadingMCPProfiles.remove(profileID)
+            guard self.profile(id: profileID) != nil else { return }
+            if output.status == 0, let parsed = Self.parseMCPStatusJSON(output.stdout) {
+                self.mcpStatusByProfile[profileID] = parsed
+            } else {
+                self.mcpErrorByProfile[profileID] = output.errorMessage ?? "Could not read MCP servers."
+            }
+        }
+    }
+
+    /// Set whether `server` starts enabled in this profile's sessions; `nil` = inherit mcp.json.
+    @discardableResult
+    func setMCPDefault(_ on: Bool?, server: String, profileID: UUID) -> Task<String?, Never> {
+        // Optimistic, so the toggle doesn't bounce back while the CLI runs.
+        if let on, var status = mcpStatusByProfile[profileID],
+           let index = status.servers.firstIndex(where: { $0.name == server })
+        {
+            status.servers[index].defaultOn = on
+            if !(profile(id: profileID)?.isDefault ?? true) {
+                status.servers[index].defaultSource = "profile"
+            }
+            mcpStatusByProfile[profileID] = status
+        }
+        // A refresh already in flight read the file before this change; drop it
+        // so it can't flip the toggle back. The command's own refresh follows.
+        mcpRefreshGeneration[profileID, default: 0] += 1
+        let value = on.map { $0 ? "on" : "off" } ?? "inherit"
+        return runMCPCommand(["mcp-default", server, value], profileID: profileID)
+    }
+
+    @discardableResult
+    func mcpSignOut(server: String, profileID: UUID) -> Task<String?, Never> {
+        runMCPCommand(["mcp-logout", server], profileID: profileID)
+    }
+
+    /// Add a remote server to the shared mcp.json. Returns the CLI error, if any.
+    func addMCPServer(
+        name: String,
+        url: String,
+        oauth: Bool,
+        clientID: String?,
+        clientSecretVar: String?,
+        description: String?,
+        profileID: UUID
+    ) async -> String? {
+        var args = ["mcp-add", name, url]
+        if oauth { args.append("--oauth") }
+        // Joined `--flag=value`: free text such as `--profile` or `--oauth` must
+        // stay a value, never be read as a flag of its own.
+        if let clientID = Self.nonEmpty(clientID) { args.append("--client-id=\(clientID)") }
+        if let secretVar = Self.nonEmpty(clientSecretVar) { args.append("--client-secret-var=\(secretVar)") }
+        if let description = Self.nonEmpty(description) { args.append("--description=\(description)") }
+        return await runMCPCommand(args, profileID: profileID).value
+    }
+
+    @discardableResult
+    func removeMCPServer(_ server: String, profileID: UUID) -> Task<String?, Never> {
+        runMCPCommand(["mcp-remove", server], profileID: profileID)
+    }
+
+    /// Run one MCP mutation, record its error, then refresh the list.
+    @discardableResult
+    private func runMCPCommand(_ action: [String], profileID: UUID) -> Task<String?, Never> {
+        clearMCPError(for: profileID)
+        return Task { @MainActor [weak self] in
+            guard let self else { return nil }
+            let output = await self.runProfileCLI(action, profileID: profileID, serial: true)
+            let error = output.status == 0 ? nil : (output.errorMessage ?? "\(action[0]) failed.")
+            guard self.profile(id: profileID) != nil else { return error }
+            if let error { self.mcpErrorByProfile[profileID] = error }
+            if self.profile(id: profileID) != nil {
+                await self.refreshMCPStatus(for: profileID).value
+                // A refresh success must not hide the command's own failure.
+                if let error { self.mcpErrorByProfile[profileID] = error }
+            }
+            return error
+        }
+    }
+
+    /// Start the browser OAuth sign-in for `server`; cancel with `cancelMCPSignIn`.
+    func mcpSignIn(server: String, profileID: UUID) {
+        cancelMCPSignIn()
+        mcpSignInGeneration += 1
+        let generation = mcpSignInGeneration
+        activeMCPSignIn = (profileID, server)
+        mcpSignInMessage = "Opening browser sign-in…"
+        clearMCPError(for: profileID)
+
+        Self.runStreamingCLI(
+            ["--profile-auth", "mcp-login", server, "--profile", profileID.uuidString],
+            register: { [weak self] process, stdinPipe in
+                guard let self, self.mcpSignInGeneration == generation else { return false }
+                self.mcpSignInProcess = process
+                try? stdinPipe.fileHandleForWriting.close()
+                return true
+            },
+            onLines: { [weak self] lines in
+                guard let self, self.mcpSignInGeneration == generation, let last = lines.last else { return }
+                self.mcpSignInMessage = last
+            },
+            onExit: { [weak self] status, errText in
+                guard let self else { return }
+                if self.mcpSignInGeneration == generation {
+                    self.activeMCPSignIn = nil
+                    self.mcpSignInProcess = nil
+                    self.mcpSignInMessage = nil
+                    if status == Self.launchFailedStatus {
+                        self.mcpErrorByProfile[profileID] = "Could not start sign-in."
+                    } else if status != 0 {
+                        let message = PCodeCLIOutput(stdout: "", stderr: errText, status: status).errorMessage
+                        self.mcpErrorByProfile[profileID] = message ?? "Sign-in did not complete."
+                    }
+                }
+                if self.profile(id: profileID) != nil {
+                    self.refreshMCPStatus(for: profileID)
+                }
+            }
+        )
+    }
+
+    func cancelMCPSignIn() {
+        mcpSignInGeneration += 1
+        if let process = mcpSignInProcess, process.isRunning {
+            process.terminate()
+        }
+        mcpSignInProcess = nil
+        activeMCPSignIn = nil
+        mcpSignInMessage = nil
+    }
+
+    // MARK: - Profile environment variables
+
+    func clearEnvError(for profileID: UUID) {
+        envErrorByProfile.removeValue(forKey: profileID)
+    }
+
+    /// Reload `env-list` (names only) for `profileID`. Only the newest refresh's result is kept.
+    @discardableResult
+    func refreshEnvVars(for profileID: UUID) -> Task<Void, Never> {
+        let generation = (envRefreshGeneration[profileID] ?? 0) + 1
+        envRefreshGeneration[profileID] = generation
+        loadingEnvProfiles.insert(profileID)
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let output = await self.runProfileCLI(["env-list"], profileID: profileID)
+            guard self.envRefreshGeneration[profileID] == generation else { return }
+            self.loadingEnvProfiles.remove(profileID)
+            guard self.profile(id: profileID) != nil else { return }
+            if output.status == 0, let vars = Self.parseEnvListJSON(output.stdout) {
+                self.envVarsByProfile[profileID] = vars
+            } else {
+                self.envErrorByProfile[profileID] = output.errorMessage ?? "Could not read environment variables."
+            }
+        }
+    }
+
+    /// Store `value` for `name`. The value reaches the CLI only through its stdin.
+    /// Returns the CLI error, if any.
+    func setEnvVar(name: String, value: String, shell: Bool, profileID: UUID) async -> String? {
+        // Always explicit: replacing an existing variable must not keep its old
+        // visibility when the sheet says otherwise.
+        let args = ["env-set", name, shell ? "--shell" : "--no-shell"]
+        return await runEnvCommand(args, stdin: Data(value.utf8), profileID: profileID).value
+    }
+
+    @discardableResult
+    func unsetEnvVar(_ name: String, profileID: UUID) -> Task<String?, Never> {
+        runEnvCommand(["env-unset", name], profileID: profileID)
+    }
+
+    @discardableResult
+    func setEnvVarShellVisible(_ visible: Bool, name: String, profileID: UUID) -> Task<String?, Never> {
+        if var vars = envVarsByProfile[profileID], let index = vars.firstIndex(where: { $0.name == name }) {
+            vars[index].shell = visible
+            envVarsByProfile[profileID] = vars
+        }
+        envRefreshGeneration[profileID, default: 0] += 1  // As in `setMCPDefault`.
+        return runEnvCommand(["env-shell", name, visible ? "on" : "off"], profileID: profileID)
+    }
+
+    private func runEnvCommand(_ action: [String], stdin: Data? = nil, profileID: UUID) -> Task<String?, Never> {
+        clearEnvError(for: profileID)
+        return Task { @MainActor [weak self] in
+            guard let self else { return nil }
+            let output = await self.runProfileCLI(action, profileID: profileID, stdin: stdin, serial: true)
+            let error = output.status == 0 ? nil : (output.errorMessage ?? "\(action[0]) failed.")
+            guard self.profile(id: profileID) != nil else { return error }
+            if let error { self.envErrorByProfile[profileID] = error }
+            if self.profile(id: profileID) != nil {
+                await self.refreshEnvVars(for: profileID).value
+                if let error { self.envErrorByProfile[profileID] = error }
+            }
+            return error
+        }
+    }
+
+    // MARK: - CLI plumbing
+
+    /// Run `pcode --profile-auth <action> --profile <ID>` off the main thread.
+    /// Mutations (`serial`) run one at a time in the order they were made, so two
+    /// quick clicks on one toggle can't land in the file in the wrong order.
+    private static let mutationQueue = DispatchQueue(label: "pcode.profile-settings.mutations", qos: .userInitiated)
+
+    private func runProfileCLI(
+        _ action: [String], profileID: UUID, stdin: Data? = nil, serial: Bool = false
+    ) async -> PCodeCLIOutput {
+        let args = ["--profile-auth"] + action + ["--profile", profileID.uuidString]
+        let runner = cliRunner
+        let queue = serial ? Self.mutationQueue : DispatchQueue.global(qos: .userInitiated)
+        return await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: runner(args, stdin))
+            }
+        }
+    }
+
+    /// The real `PCodeCLIRunner`: `pcode` via the login-shell launch config.
+    nonisolated static func runPcodeCLI(_ args: [String], stdin: Data?) -> PCodeCLIOutput {
+        PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
+        let launch = PCodeWorkspaceMode.launchConfig(args, directory: NSHomeDirectory())
+        return runSubprocess(command: launch.command, env: launch.env, stdin: stdin, timeout: 30)
+    }
+
+    /// The app's environment minus other profiles' credential paths, plus `env`.
+    nonisolated private static func subprocessEnvironment(_ env: [String: String]) -> [String: String] {
+        var merged = ProcessInfo.processInfo.environment.filter { key, _ in
+            !credentialEnvKeys.contains(key)
+        }
+        merged.merge(env) { _, new in new }
+        return merged
+    }
+
+    /// Run `/bin/sh -c "exec <command>"`. `stdin` bytes are written to its stdin
+    /// pipe, which is then closed; without them stdin is /dev/null.
+    nonisolated static func runSubprocess(
         command: String,
         env: [String: String],
+        stdin: Data? = nil,
         timeout: TimeInterval = 20
-    ) -> (stdout: String, stderr: String, status: Int32) {
+    ) -> PCodeCLIOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "exec \(command)"]
-        var merged = ProcessInfo.processInfo.environment.filter { key, _ in
-            !Self.credentialEnvKeys.contains(key)
-        }
-        merged.merge(env) { _, new in new }
-        process.environment = merged
+        process.environment = subprocessEnvironment(env)
         let outPipe = Pipe()
         let errPipe = Pipe()
+        let inPipe = stdin.map { _ in Pipe() }
         process.standardOutput = outPipe
         process.standardError = errPipe
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = inPipe ?? FileHandle.nullDevice
         do {
             try process.run()
         } catch {
-            return ("", "", -1)
+            return PCodeCLIOutput(stdout: "", stderr: "", status: launchFailedStatus)
         }
 
         let killer = DispatchWorkItem {
@@ -730,6 +1077,18 @@ final class PCodeProfileStore: ObservableObject {
         let group = DispatchGroup()
         var outData = Data()
         var errData = Data()
+        if let stdin, let inPipe {
+            // Written on its own queue so a child that doesn't read can't block us past the timeout.
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                let writer = inPipe.fileHandleForWriting
+                // A child that exits without reading must not SIGPIPE the app.
+                _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
+                try? writer.write(contentsOf: stdin)
+                try? writer.close()
+                group.leave()
+            }
+        }
         group.enter()
         DispatchQueue.global(qos: .utility).async {
             outData = outPipe.fileHandleForReading.readDataToEndOfFile()
@@ -742,14 +1101,54 @@ final class PCodeProfileStore: ObservableObject {
         }
         process.waitUntilExit()
         group.wait()
-        return (
-            String(data: outData, encoding: .utf8) ?? "",
-            String(data: errData, encoding: .utf8) ?? "",
-            process.terminationStatus
+        return PCodeCLIOutput(
+            stdout: String(data: outData, encoding: .utf8) ?? "",
+            stderr: String(data: errData, encoding: .utf8) ?? "",
+            status: process.terminationStatus
         )
     }
 
-    static func parseAuthStatusJSON(_ stdout: String) -> [String: PCodeProviderAuthStatus]? {
+    // MARK: - Parsing and validation
+
+    /// Decode the last JSON object line of `stdout` (earlier lines may be progress output).
+    nonisolated private static func decodeLastJSONLine<T: Decodable>(_ type: T.Type, from stdout: String) -> T? {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        for line in stdout.components(separatedBy: .newlines).reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) else { continue }
+            if let value = try? decoder.decode(T.self, from: data) { return value }
+        }
+        return nil
+    }
+
+    nonisolated static func parseMCPStatusJSON(_ stdout: String) -> PCodeMCPStatus? {
+        decodeLastJSONLine(PCodeMCPStatus.self, from: stdout)
+    }
+
+    nonisolated static func parseEnvListJSON(_ stdout: String) -> [PCodeProfileEnvVar]? {
+        struct EnvList: Decodable { let vars: [PCodeProfileEnvVar] }
+        return decodeLastJSONLine(EnvList.self, from: stdout)?.vars
+    }
+
+    /// MCP server names: a letter, then letters, digits, `_` or `-`; at most 32 characters.
+    nonisolated static func isValidMCPServerName(_ name: String) -> Bool {
+        name.range(of: #"^[A-Za-z][A-Za-z0-9_-]{0,31}\z"#, options: .regularExpression) != nil
+    }
+
+    /// Environment variable names: `[A-Za-z_][A-Za-z0-9_]*`.
+    nonisolated static func isValidEnvVarName(_ name: String) -> Bool {
+        name.range(of: #"^[A-Za-z_][A-Za-z0-9_]*\z"#, options: .regularExpression) != nil
+    }
+
+    nonisolated private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    nonisolated static func parseAuthStatusJSON(_ stdout: String) -> [String: PCodeProviderAuthStatus]? {
         for line in stdout.components(separatedBy: .newlines).reversed() {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             guard trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8) else { continue }

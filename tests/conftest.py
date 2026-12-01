@@ -190,6 +190,15 @@ def isolated_preferences(monkeypatch, tmp_path, request):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.delenv("PCODE_MCP_CONFIG", raising=False)
+    # A suite started from inside a profiled pcode session inherits its profile.
+    for name in (
+        "PCODE_MCP_CREDENTIALS_FILE",
+        "PCODE_PROFILE_ID",
+        "PCODE_PROFILE_NAME",
+        "PCODE_PROFILE_ENV_APPLIED",
+        "PCODE_PROFILE_ENV_HIDDEN",
+    ):
+        monkeypatch.delenv(name, raising=False)
     # An always-on profile default plus a real PCODE_PROFILE_DIR would otherwise
     # have the suite writing captures into the developer's own directory.
     monkeypatch.delenv("PCODE_PROFILE_DIR", raising=False)

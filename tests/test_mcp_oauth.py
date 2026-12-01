@@ -158,7 +158,7 @@ def test_sign_in_persists_across_enable_cycles_and_processes(monkeypatch):
     providers = []
     interactive_flags = []
 
-    def configured_toolset(name, raw, *, interactive=True):
+    def configured_toolset(name, raw, *, interactive=True, workspace=None):
         toolset = build_toolset(name, raw, interactive=interactive)
         interactive_flags.append(interactive)
         # One fake authorization server, so tokens minted by one "process" are

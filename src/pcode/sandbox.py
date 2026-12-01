@@ -499,6 +499,7 @@ class Policy:
         from pcode.app_ui import socket_paths as app_sockets
         from pcode.host_protocol import host_dir
         from pcode.library_log import library_log_path
+        from pcode.mcp import credentials_path as mcp_credentials_path
         from pcode.sessions import session_root
         from pcode.tool_output_limits import tool_results_path
 
@@ -510,6 +511,9 @@ class Policy:
                 *DEFAULT_DENY_READ,
                 str(home / "credentials.json"),
                 str(home / "mcp-credentials.json"),
+                # A profile's own file normally lives under `profiles`, but
+                # the variable can point anywhere.
+                str(mcp_credentials_path()),
                 str(home / "profiles"),
                 str(home / "accounts"),
                 str(codex_login.credentials_path()),

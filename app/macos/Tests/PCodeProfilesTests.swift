@@ -88,10 +88,15 @@ struct PCodeProfilesTests {
         #expect(env["PCODE_CODEX_CREDENTIALS_FILE"]?.hasSuffix("\(work.id.uuidString.lowercased())/codex-credentials.json") == true)
         #expect(env["CODEX_HOME"]?.hasSuffix("\(work.id.uuidString.lowercased())/codex") == true)
         #expect(env["PCODE_ANTIGRAVITY_APP_DATA_DIR"]?.hasSuffix("\(work.id.uuidString.lowercased())/antigravity") == true)
+        #expect(env["PCODE_MCP_CREDENTIALS_FILE"]?.hasSuffix("\(work.id.uuidString.lowercased())/mcp-credentials.json") == true)
+        // Every per-profile credential var is also scrubbed from inherited environments.
+        let credentialKeys = Set(env.keys).subtracting(["PCODE_PROFILE_ID", "PCODE_PROFILE_NAME"])
+        #expect(credentialKeys == Set(PCodeProfileStore.credentialEnvKeys))
 
         let defaultEnv = store.environment(for: .defaultProfile)
         #expect(defaultEnv["CLAUDE_CONFIG_DIR"] == nil)
         #expect(defaultEnv["PCODE_CODEX_CREDENTIALS_FILE"] == nil)
+        #expect(defaultEnv["PCODE_MCP_CREDENTIALS_FILE"] == nil)
 
         // Reload from disk and verify JSON round-trip.
         let reloaded = PCodeProfileStore(fileURL: fileURL, configDirURL: dir, onDelete: { _ in })
@@ -103,6 +108,120 @@ struct PCodeProfilesTests {
         store.deleteProfile(work.id)
         #expect(store.profile(id: work.id) == nil)
         #expect(deleted == [work.id])
+    }
+
+    @Test func parsesMCPStatusAfterProgressLines() throws {
+        let stdout = """
+        warming up
+        {"profile_id":"x","profile_name":"Work","is_default":false,"config_path":"/c/mcp.json","error":null,"servers":[{"name":"linear","transport":"http","url":"https://mcp.linear.app/mcp","oauth":true,"signed_in":false,"default_on":true,"default_source":"profile","description":"Issues"},{"name":"fs","transport":"stdio","url":null,"oauth":false,"signed_in":null,"default_on":false,"default_source":"global","description":null}]}
+        """
+        let status = try #require(PCodeProfileStore.parseMCPStatusJSON(stdout))
+        #expect(status.configPath == "/c/mcp.json")
+        #expect(status.error == nil)
+        #expect(status.servers.map(\.name) == ["linear", "fs"])
+        let linear = status.servers[0]
+        #expect(linear.oauth && linear.signedIn == false && linear.defaultOn)
+        #expect(linear.defaultIsProfileOverride)
+        #expect(linear.description == "Issues")
+        let fs = status.servers[1]
+        #expect(fs.signedIn == nil && fs.url == nil && !fs.defaultIsProfileOverride)
+        #expect(PCodeProfileStore.parseMCPStatusJSON("not json") == nil)
+    }
+
+    @Test func parsesEnvListNamesOnly() throws {
+        let vars = try #require(PCodeProfileStore.parseEnvListJSON(
+            #"{"profile_id":"x","profile_name":"W","vars":[{"name":"GITHUB_TOKEN","shell":true},{"name":"OPENAI_API_KEY","shell":false}]}"#
+        ))
+        #expect(vars == [
+            PCodeProfileEnvVar(name: "GITHUB_TOKEN", shell: true),
+            PCodeProfileEnvVar(name: "OPENAI_API_KEY", shell: false),
+        ])
+    }
+
+    @Test func validatesNames() {
+        #expect(PCodeProfileStore.isValidMCPServerName("linear-2_x"))
+        #expect(!PCodeProfileStore.isValidMCPServerName("2linear"))
+        #expect(!PCodeProfileStore.isValidMCPServerName("has space"))
+        #expect(!PCodeProfileStore.isValidMCPServerName("a" + String(repeating: "b", count: 32)))
+        #expect(!PCodeProfileStore.isValidMCPServerName("ok\n"))
+        #expect(PCodeProfileStore.isValidEnvVarName("_TOKEN1"))
+        #expect(!PCodeProfileStore.isValidEnvVarName("1TOKEN"))
+        #expect(!PCodeProfileStore.isValidEnvVarName("A-B"))
+        #expect(!PCodeProfileStore.isValidEnvVarName("A\n"))
+    }
+
+    @Test func mcpCommandsFollowCLIContract() async throws {
+        let cli = FakeProfileCLI()
+        let store = PCodeProfileStore(fileURL: nil, configDirURL: FileManager.default.temporaryDirectory,
+                                      cliRunner: cli.run, onDelete: { _ in })
+        let work = store.addProfile(name: "Work")
+        let id = work.id.uuidString
+        cli.respond(to: "mcp-status", stdout: #"{"config_path":"/c/mcp.json","error":null,"servers":[{"name":"linear","transport":"http","url":"https://x","oauth":true,"signed_in":true,"default_on":false,"default_source":"global","description":null}]}"#)
+
+        await store.refreshMCPStatus(for: work.id).value
+        #expect(store.mcpStatusByProfile[work.id]?.servers.first?.signedIn == true)
+        #expect(!store.loadingMCPProfiles.contains(work.id))
+        #expect(cli.calls.last?.args == ["--profile-auth", "mcp-status", "--profile", id])
+
+        _ = await store.setMCPDefault(nil, server: "linear", profileID: work.id).value
+        #expect(cli.calls.contains { $0.args == ["--profile-auth", "mcp-default", "linear", "inherit", "--profile", id] })
+        _ = await store.setMCPDefault(true, server: "linear", profileID: work.id).value
+        #expect(cli.calls.contains { $0.args == ["--profile-auth", "mcp-default", "linear", "on", "--profile", id] })
+
+        let addError = await store.addMCPServer(
+            name: "linear", url: "https://x", oauth: true, clientID: " cid ",
+            clientSecretVar: "LINEAR_SECRET", description: "", profileID: work.id)
+        #expect(addError == nil)
+        #expect(cli.calls.contains {
+            $0.args == ["--profile-auth", "mcp-add", "linear", "https://x", "--oauth", "--client-id=cid",
+                        "--client-secret-var=LINEAR_SECRET", "--profile", id]
+        })
+        // Free text that looks like a flag stays one argument with its own flag.
+        _ = await store.addMCPServer(
+            name: "docs", url: "https://y", oauth: false, clientID: nil,
+            clientSecretVar: nil, description: "--profile=X", profileID: work.id)
+        #expect(cli.calls.contains {
+            $0.args == ["--profile-auth", "mcp-add", "docs", "https://y", "--description=--profile=X", "--profile", id]
+        })
+
+        cli.respond(to: "mcp-remove", stdout: "", stderr: "Traceback\nerror: no server named 'nope'\n", status: 2)
+        let removeError = await store.removeMCPServer("nope", profileID: work.id).value
+        #expect(removeError == "error: no server named 'nope'")
+        // The follow-up refresh succeeds but must not clear the command's error.
+        #expect(store.mcpErrorByProfile[work.id] == "error: no server named 'nope'")
+    }
+
+    @Test func envSecretsGoOnlyThroughStdin() async throws {
+        let cli = FakeProfileCLI()
+        let store = PCodeProfileStore(fileURL: nil, configDirURL: FileManager.default.temporaryDirectory,
+                                      cliRunner: cli.run, onDelete: { _ in })
+        let work = store.addProfile(name: "Work")
+        let id = work.id.uuidString
+        cli.respond(to: "env-list", stdout: #"{"vars":[{"name":"GITHUB_TOKEN","shell":false}]}"#)
+
+        let error = await store.setEnvVar(name: "GITHUB_TOKEN", value: "s3cr3t-value", shell: true, profileID: work.id)
+        #expect(error == nil)
+        let set = try #require(cli.calls.first { $0.args.contains("env-set") })
+        #expect(set.args == ["--profile-auth", "env-set", "GITHUB_TOKEN", "--shell", "--profile", id])
+        _ = await store.setEnvVar(name: "GITHUB_TOKEN", value: "v2", shell: false, profileID: work.id)
+        #expect(cli.calls.contains { $0.args == ["--profile-auth", "env-set", "GITHUB_TOKEN", "--no-shell", "--profile", id] })
+        #expect(set.stdin == Data("s3cr3t-value".utf8))
+        #expect(!cli.calls.contains { $0.args.contains { $0.contains("s3cr3t") } })
+        #expect(store.envVarsByProfile[work.id] == [PCodeProfileEnvVar(name: "GITHUB_TOKEN", shell: false)])
+
+        _ = await store.setEnvVarShellVisible(true, name: "GITHUB_TOKEN", profileID: work.id).value
+        #expect(cli.calls.contains { $0.args == ["--profile-auth", "env-shell", "GITHUB_TOKEN", "on", "--profile", id] })
+        _ = await store.unsetEnvVar("GITHUB_TOKEN", profileID: work.id).value
+        #expect(cli.calls.contains { $0.args == ["--profile-auth", "env-unset", "GITHUB_TOKEN", "--profile", id] })
+        #expect(cli.calls.filter { $0.stdin != nil }.count == 2)  // The two env-set calls.
+    }
+
+    @Test func runSubprocessPipesStdinAndClosesIt() {
+        let output = PCodeProfileStore.runSubprocess(command: "/bin/cat", env: [:], stdin: Data("abc\n".utf8), timeout: 10)
+        #expect(output.status == 0)
+        #expect(output.stdout == "abc\n")
+        let noInput = PCodeProfileStore.runSubprocess(command: "/bin/cat", env: [:], timeout: 10)
+        #expect(noInput.stdout.isEmpty)
     }
 
     @Test func browserSettingsUsesUnifiedProfileStoreForDirectoryDefaults() throws {
@@ -144,5 +263,39 @@ struct PCodeProfilesTests {
         #expect(notifiedID == work.id)
         #expect(browserDeleted == [work.id])
         #expect(browserStore.defaultProfile(forProject: repo.path).isDefault)
+    }
+}
+
+/// Records `pcode` CLI calls and answers them by action name (args[1]).
+private final class FakeProfileCLI: @unchecked Sendable {
+    struct Call {
+        let args: [String]
+        let stdin: Data?
+    }
+
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+    private var responses: [String: PCodeCLIOutput] = [:]
+
+    var calls: [Call] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    func respond(to action: String, stdout: String, stderr: String = "", status: Int32 = 0) {
+        lock.lock()
+        responses[action] = PCodeCLIOutput(stdout: stdout, stderr: stderr, status: status)
+        lock.unlock()
+    }
+
+    var run: PCodeCLIRunner {
+        { [self] args, stdin in
+            lock.lock()
+            defer { lock.unlock() }
+            recorded.append(Call(args: args, stdin: stdin))
+            let action = args.count > 1 ? args[1] : ""
+            return responses[action] ?? PCodeCLIOutput(stdout: "", stderr: "", status: 0)
+        }
     }
 }
