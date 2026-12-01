@@ -1876,12 +1876,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return text.count > 200 ? String(text.prefix(200)) + "…" : text
     }
 
-    /// The settled row's mark: a check, a subtle red cross for a hard failure, or an amber
-    /// exclamation for a command that ran and exited non-zero (matching the Activity panel).
-    static func settledMark(for call: PCodePeekToolCall) -> (symbol: String, label: String, pointSize: CGFloat) {
-        if call.failed { return ("xmark.circle.fill", "Failed", 10) }
-        if call.exitedNonZero { return ("exclamationmark.circle.fill", "Exited \(call.exitCode ?? 0)", 10) }
-        return ("checkmark.circle.fill", "Succeeded", 10)
+    /// The settled row's mark: a calm neutral check, a delicate outline cross for a tool
+    /// failure, or an outline exclamation for a command that ran and exited non-zero.
+    static func settledMark(for call: PCodePeekToolCall) -> (symbol: String, label: String, pointSize: CGFloat, weight: NSFont.Weight) {
+        if call.failed { return ("xmark.circle", "Failed", 10, .regular) }
+        if call.exitedNonZero { return ("exclamationmark.circle", "Exited \(call.exitCode ?? 0)", 10, .regular) }
+        return ("checkmark.circle.fill", "Succeeded", 10, .medium)
     }
 
     /// Single source of truth for rendered tool card text (shared by drawing and copy).
@@ -1959,12 +1959,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         if isExpanded, !call.isRunning {
             if let code = exitTagCode {
                 let exitColor = call.failed
-                    ? NSColor.systemRed.withAlphaComponent(0.82)
-                    : NSColor.systemOrange.withAlphaComponent(0.85)
+                    ? theme.toolFailureForeground
+                    : theme.secondaryForeground.withAlphaComponent(0.72)
                 out.append(NSAttributedString(
                     string: "  · exit \(code)",
                     attributes: [
-                        .font: typography.codeNSFont(scale: 0.78, weight: .medium),
+                        .font: typography.codeNSFont(scale: 0.78),
                         .foregroundColor: exitColor,
                         .paragraphStyle: style,
                     ]))
@@ -2017,12 +2017,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             } else {
                 if let code = exitTagCode {
                     let exitColor = call.failed
-                        ? NSColor.systemRed.withAlphaComponent(0.82)
-                        : NSColor.systemOrange.withAlphaComponent(0.85)
+                        ? theme.toolFailureForeground
+                        : theme.secondaryForeground.withAlphaComponent(0.72)
                     out.append(NSAttributedString(
                         string: "  · exit \(code)",
                         attributes: [
-                            .font: typography.codeNSFont(scale: 0.78, weight: .medium),
+                            .font: typography.codeNSFont(scale: 0.78),
                             .foregroundColor: exitColor,
                             .paragraphStyle: style,
                         ]))
@@ -2100,13 +2100,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             spinnerView.isHidden = true
             iconView.isHidden = false
             let mark = Self.settledMark(for: call)
-            let cfg = NSImage.SymbolConfiguration(pointSize: mark.pointSize, weight: .medium)
+            let cfg = NSImage.SymbolConfiguration(pointSize: mark.pointSize, weight: mark.weight)
             iconView.image = NSImage(systemSymbolName: mark.symbol, accessibilityDescription: mark.label)?
                 .withSymbolConfiguration(cfg)
             if call.failed {
-                iconView.contentTintColor = NSColor.systemRed.withAlphaComponent(0.82)
+                iconView.contentTintColor = theme.toolFailureForeground
             } else if call.exitedNonZero {
-                iconView.contentTintColor = NSColor.systemOrange.withAlphaComponent(0.85)
+                iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.72)
             } else {
                 iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.8)
             }
@@ -2463,7 +2463,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         ]
 
         let categories = payload.categoryCounts
-        if categories.count == 1 && payload.failedCount == 0 && payload.runningCount == 0 {
+        if categories.count == 1 {
             let cat = categories[0]
             out.append(NSAttributedString(
                 string: "\(cat.count) \(cat.label)",
@@ -2472,35 +2472,25 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                     .foregroundColor: theme.foreground.withAlphaComponent(0.74),
                     .paragraphStyle: style,
                 ]))
-        } else {
-            if payload.failedCount == 0 {
-                let head = payload.totalCount == 1 ? "1 tool" : "\(payload.totalCount) tools"
+            if payload.runningCount > 0 {
+                out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
                 out.append(NSAttributedString(
-                    string: head,
+                    string: "\(payload.runningCount) running",
                     attributes: [
                         .font: headFont,
-                        .foregroundColor: theme.foreground.withAlphaComponent(0.74),
-                        .paragraphStyle: style,
-                    ]))
-            } else {
-                if payload.succeededCount > 0 {
-                    out.append(NSAttributedString(
-                        string: "\(payload.succeededCount) ok",
-                        attributes: [
-                            .font: headFont,
-                            .foregroundColor: theme.foreground.withAlphaComponent(0.84),
-                            .paragraphStyle: style,
-                        ]))
-                    out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
-                }
-                out.append(NSAttributedString(
-                    string: "\(payload.failedCount) failed",
-                    attributes: [
-                        .font: headFont,
-                        .foregroundColor: NSColor.systemRed,
+                        .foregroundColor: theme.accent,
                         .paragraphStyle: style,
                     ]))
             }
+        } else {
+            let head = payload.totalCount == 1 ? "1 tool" : "\(payload.totalCount) tools"
+            out.append(NSAttributedString(
+                string: head,
+                attributes: [
+                    .font: headFont,
+                    .foregroundColor: theme.foreground.withAlphaComponent(0.74),
+                    .paragraphStyle: style,
+                ]))
             if payload.runningCount > 0 {
                 out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
                 out.append(NSAttributedString(
@@ -2525,17 +2515,18 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                             .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
                             .paragraphStyle: style,
                         ]))
-                    if cat.failedCount > 0 {
-                        out.append(NSAttributedString(
-                            string: " (\(cat.failedCount) failed)",
-                            attributes: [
-                                .font: bodyFont,
-                                .foregroundColor: NSColor.systemRed.withAlphaComponent(0.9),
-                                .paragraphStyle: style,
-                            ]))
-                    }
                 }
             }
+        }
+        if payload.failedCount > 0 {
+            out.append(NSAttributedString(string: " · ", attributes: sepAttrs))
+            out.append(NSAttributedString(
+                string: "\(payload.failedCount) failed",
+                attributes: [
+                    .font: bodyFont,
+                    .foregroundColor: theme.toolFailureForeground,
+                    .paragraphStyle: style,
+                ]))
         }
         for entry in payload.windowEntries {
             out.append(NSAttributedString(string: "\n", attributes: sepAttrs))
@@ -2544,12 +2535,40 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         return out
     }
 
+    /// Leading status icon for a tool group card: running, all-failed (subtle outline),
+    /// mixed with retried/partial failures (calm neutral check), or all succeeded.
+    static func iconSpec(
+        for payload: PCodeToolGroupPayload,
+        theme: PCodeTranscriptTheme
+    ) -> (symbol: String, label: String, weight: NSFont.Weight, tint: NSColor) {
+        if payload.runningCount > 0 {
+            return ("circle.dotted", "Tools running", .medium, theme.accent)
+        }
+        if payload.failedCount > 0 {
+            if payload.succeededCount == 0 {
+                return ("xmark.circle", "Tools failed", .regular, theme.toolFailureForeground)
+            }
+            return (
+                "checkmark.circle.fill",
+                "Tools completed with failures",
+                .medium,
+                theme.secondaryForeground.withAlphaComponent(0.72)
+            )
+        }
+        return (
+            "checkmark.circle.fill",
+            "Tools completed",
+            .medium,
+            NSColor.systemGreen.withAlphaComponent(theme.isDark ? 0.80 : 0.75)
+        )
+    }
+
     /// A window row's status glyph: running, failed, ran but exited non-zero, or ok.
-    /// Hard failures get a subtle red cross; non-zero exits get an amber dot.
+    /// Tool failures and non-zero exits stay muted so nested calls read calmly.
     static func windowGlyph(for entry: PCodeToolGroupEntry, theme: PCodeTranscriptTheme) -> (String, NSColor) {
         if entry.isRunning { return ("◌", theme.accent) }
-        if entry.failed { return ("✗", NSColor.systemRed.withAlphaComponent(0.82)) }
-        if entry.exitedNonZero { return ("•", NSColor.systemOrange.withAlphaComponent(0.85)) }
+        if entry.failed { return ("✗", theme.toolFailureForeground) }
+        if entry.exitedNonZero { return ("•", theme.secondaryForeground.withAlphaComponent(0.68)) }
         return ("✓", NSColor.systemGreen.withAlphaComponent(theme.isDark ? 0.80 : 0.75))
     }
 
@@ -2645,20 +2664,11 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.lastAbsorbPulse = payload.absorbPulse
         self.hasConfigured = true
 
-        let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
-        if payload.runningCount > 0 {
-            iconView.image = NSImage(systemSymbolName: "circle.dotted", accessibilityDescription: "Tools running")?
-                .withSymbolConfiguration(cfg)
-            iconView.contentTintColor = theme.accent
-        } else if payload.failedCount > 0 {
-            iconView.image = NSImage(systemSymbolName: "exclamationmark.circle.fill", accessibilityDescription: "Some tools failed")?
-                .withSymbolConfiguration(cfg)
-            iconView.contentTintColor = .systemRed
-        } else {
-            iconView.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Tools completed")?
-                .withSymbolConfiguration(cfg)
-            iconView.contentTintColor = NSColor.systemGreen.withAlphaComponent(theme.isDark ? 0.80 : 0.75)
-        }
+        let icon = Self.iconSpec(for: payload, theme: theme)
+        let cfg = NSImage.SymbolConfiguration(pointSize: 10.5, weight: icon.weight)
+        iconView.image = NSImage(systemSymbolName: icon.symbol, accessibilityDescription: icon.label)?
+            .withSymbolConfiguration(cfg)
+        iconView.contentTintColor = icon.tint
 
         let elapsedText = payload.formattedTotalElapsed
         let elapsedWidth: CGFloat = elapsedText != nil ? 48 : 0
@@ -3239,12 +3249,12 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             spinnerView.stopAnimating()
             spinnerView.isHidden = true
             iconView.isHidden = false
-            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
-            let symbolName = payload.failed ? "xmark.circle.fill" : "checkmark.circle.fill"
+            let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: payload.failed ? .regular : .medium)
+            let symbolName = payload.failed ? "xmark.circle" : "checkmark.circle.fill"
             iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: payload.failed ? "Failed" : "Succeeded")?
                 .withSymbolConfiguration(symCfg)
             iconView.contentTintColor = payload.failed
-                ? NSColor.systemRed.withAlphaComponent(0.82)
+                ? theme.toolFailureForeground
                 : theme.secondaryForeground.withAlphaComponent(0.8)
         }
 
@@ -3573,7 +3583,8 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             promptBackground: theme.promptBackground,
             codeBackground: theme.codeBackground,
             inlineCodeFill: theme.inlineCodeFill,
-            toolBackground: theme.toolBackground)
+            toolBackground: theme.toolBackground,
+            toolFailureForeground: theme.toolFailureForeground)
     }
 
     func configure(

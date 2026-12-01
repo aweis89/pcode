@@ -325,29 +325,26 @@ struct PCodeToolGroupPayload: Equatable {
     /// Plain-text summary used for accessibility, Find, copy, and height estimates.
     var plainSummaryText: String {
         let categories = categoryCounts
-        if categories.count == 1 && failedCount == 0 && runningCount == 0 {
+        var parts: [String] = []
+        if categories.count == 1 {
             let cat = categories[0]
-            return "\(cat.count) \(cat.label)"
-        }
-        let head: String
-        if failedCount == 0 {
-            head = totalCount == 1 ? "1 tool" : "\(totalCount) tools"
-        } else if succeededCount == 0 {
-            head = failedCount == 1 ? "1 failed" : "\(failedCount) failed"
-        } else {
-            head = "\(succeededCount) ok · \(failedCount) failed"
-        }
-        var lead = [head]
-        if runningCount > 0 {
-            lead.append("\(runningCount) running")
-        }
-        let parts = categories.map { cat -> String in
-            if cat.failedCount > 0 {
-                return "\(cat.count) \(cat.label) (\(cat.failedCount) failed)"
+            parts.append("\(cat.count) \(cat.label)")
+            if runningCount > 0 {
+                parts.append("\(runningCount) running")
             }
-            return "\(cat.count) \(cat.label)"
+        } else {
+            parts.append(totalCount == 1 ? "1 tool" : "\(totalCount) tools")
+            if runningCount > 0 {
+                parts.append("\(runningCount) running")
+            }
+            for cat in categories {
+                parts.append("\(cat.count) \(cat.label)")
+            }
         }
-        return (lead + parts).joined(separator: " · ")
+        if failedCount > 0 {
+            parts.append("\(failedCount) failed")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
