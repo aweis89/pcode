@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Aaron Weisberg <aaronweisberg@gmail.com>
 Date: Mon, 30 Nov 2026 15:04:29 -0700
-Subject: [PATCH 3/5] pcode: build Swift packages with one shared SYMROOT
+Subject: [PATCH 3/6] pcode: build Swift packages with one shared SYMROOT
 
 Pcode.app's Swift depends on Swift packages. Under -target each package
 builds into its own checkout's build/ dir, so a package can't find the

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaron Weisberg <aaronweisberg@gmail.com>
+Date: Mon, 30 Nov 2026 21:02:10 -0700
+Subject: [PATCH 6/6] pcode: keep the XCTest host app in the background
+
+---
+ macos/Sources/App/AppDelegate.swift | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/macos/Sources/App/AppDelegate.swift b/macos/Sources/App/AppDelegate.swift
+index 3c66a7f3a..634712103 100644
+--- a/macos/Sources/App/AppDelegate.swift
++++ b/macos/Sources/App/AppDelegate.swift
+@@ -360,6 +360,14 @@ class AppDelegate: NSObject,
+         // Setup signal handlers
+         setupSignals()
+ 
++        // As the unit tests' host app, xcodebuild starts us outside launch
++        // services, which reads as a CLI launch below. Stay in the background
++        // instead: no forced activation and no first window to steal focus.
++        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
++            applicationHasBecomeActive = true
++            return
++        }
++
+         switch Ghostty.launchSource {
+         case .app:
+             // Don't have to do anything.
