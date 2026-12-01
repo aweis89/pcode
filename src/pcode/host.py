@@ -387,6 +387,11 @@ class _Client:
         self.host.controller.set_sandbox_default(bool(enabled))
         self.host.push_state()
 
+    async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
+        result = await self.host.controller.set_browser_pane(bool(enabled))
+        self.host.push_state()
+        return result
+
     def adjust_effort(self, direction: int) -> None:
         self.host.controller.adjust_effort(direction)
         self.host.controller.view.session_changed()

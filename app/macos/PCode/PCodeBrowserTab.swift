@@ -4,10 +4,10 @@ import WebKit
 
 /// One browser tab in the Inspector's Browser pane: a `WKWebView` plus everything tied to the
 /// page it shows (navigation state, console buffer, JS bridge calls, screenshot masking,
-/// login-form detection, credential injection, popups).
+/// login-form detection, credential injection, popups, and per-tab pause/handoff state).
 ///
-/// Pane-wide concerns (the pause / human-handoff gate, the credential picker, which tab is
-/// active) live on `PCodeInspectorBrowserStore`.
+/// Pane-wide concerns (the credential picker, which tab is active) live on
+/// `PCodeInspectorBrowserStore`.
 @MainActor
 final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private static let consoleHandlerName = "pcodeConsole"
@@ -32,13 +32,24 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var isLoading: Bool = false
     @Published var canGoBack: Bool = false
     @Published var canGoForward: Bool = false
-    /// True while an agent action runs on this tab (drives the sidebar dot).
+    /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published private(set) var isAgentDriving: Bool = false
+    /// Whether this tab is pinned across all sessions at the front of the tab strip.
+    @Published var isPinned: Bool = false
+    /// Per-tab human-handoff and user-pause state, isolating auth walls to this tab.
+    @Published var isWaitingForHuman: Bool = false
+    @Published var isPausedByUser: Bool = false
+    @Published var humanHandoffReason: String?
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
     @Published var pageHasLoginForm = false
 
+    var isPausedOrWaiting: Bool { isWaitingForHuman || isPausedByUser }
+
     /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
     private(set) var isClosed = false
+
+    private var humanContinuation: CheckedContinuation<String, Never>?
+    private var pauseWaiters: [CheckedContinuation<Bool, Never>] = []
 
     /// Called on every committed main-frame document (any picker or fill status is stale),
     /// with the URL it committed at.
@@ -211,9 +222,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         return view
     }
 
-    /// Cancel a pending navigation, close popups, and drop WebKit handlers.
+    /// Cancel a pending navigation, resolve any handoff/pause waiters, close popups, and drop WebKit handlers.
     func teardown() {
         resolveNavigation(.failure(BrowserError.cancelled))
+        if let cont = humanContinuation {
+            humanContinuation = nil
+            cont.resume(returning: "cancelled")
+        }
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: false)
+        }
+        isWaitingForHuman = false
+        isPausedByUser = false
+        humanHandoffReason = nil
         for (_, observer) in popupCloseObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -331,6 +354,72 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
 
     func clearConsole() {
         consoleEntries.removeAll()
+    }
+
+    // MARK: - Per-Tab Pause & Human Handoff
+
+    func takeControl(reason: String? = nil) {
+        guard !isClosed else { return }
+        isPausedByUser = true
+        if let reason {
+            humanHandoffReason = reason
+        } else if humanHandoffReason == nil {
+            humanHandoffReason = "Paused by you. Interact with the page, then click Resume Agent."
+        }
+    }
+
+    func resumeAgent() {
+        isWaitingForHuman = false
+        isPausedByUser = false
+        humanHandoffReason = nil
+        if let cont = humanContinuation {
+            humanContinuation = nil
+            cont.resume(returning: "resumed")
+        }
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: true)
+        }
+    }
+
+    func cancelHumanHandoff() {
+        isWaitingForHuman = false
+        isPausedByUser = false
+        humanHandoffReason = nil
+        if let cont = humanContinuation {
+            humanContinuation = nil
+            cont.resume(returning: "cancelled")
+        }
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: false)
+        }
+    }
+
+    /// Suspends until this tab is resumed (`true`) or cancelled/closed (`false`).
+    func waitForResume() async -> Bool {
+        guard !isClosed else { return false }
+        return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            pauseWaiters.append(cont)
+        }
+    }
+
+    /// Suspends until the user resumes (`"resumed"`), cancels (`"cancelled"`), or another
+    /// handoff supersedes this one (`"superseded"`).
+    func requestHumanHandoff(reason: String) async -> String {
+        guard !isClosed else { return "cancelled" }
+        _ = webView
+        if let existing = humanContinuation {
+            humanContinuation = nil
+            existing.resume(returning: "superseded")
+        }
+        isWaitingForHuman = true
+        humanHandoffReason = reason
+        return await withCheckedContinuation { (cont: CheckedContinuation<String, Never>) in
+            self.humanContinuation = cont
+        }
     }
 
     // MARK: - Agent Actions

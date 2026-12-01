@@ -37,6 +37,21 @@ enum PCodeHostControlRPC {
         }
     }
 
+    static func setBrowserPane(_ enabled: Bool, sessionID: String?, hostID: String?) {
+        queue.async {
+            guard let socketPath = PCodeSessionInfo.hostSocketPath(
+                forSessionID: sessionID,
+                hostID: hostID
+            ), !socketPath.isEmpty else { return }
+            _ = sendRequest(
+                socketPath: socketPath,
+                method: "set_browser_pane",
+                args: [enabled],
+                timeoutSeconds: 5.0
+            )
+        }
+    }
+
     /// Ask the session's host to stop once its pane's terminal has gone and it
     /// is idle, keeping the worktree (`SessionHost.release`). False when the
     /// host is unreachable or too old to know `release`: then the pane must
@@ -347,49 +362,27 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject private var typography = PCodeTypography.shared
-    let workspace: PCodeWorkspace?
-    let pinnedGlobalBrowser: PCodeGlobalBrowser?
-    let pinnedSplitTab: PCodeInspectorTab
-    let pinnedSplitFraction: CGFloat
     let mainContent: () -> MainContent
 
     @State private var dragStartFraction: CGFloat?
     @State private var dividerHovered = false
-    @State private var lastObservedPaneID: UUID?
     @State private var pollingChangesStore: PCodeSessionChangesStore?
 
     init(
         pane: PCodeSessionPane,
-        workspace: PCodeWorkspace? = nil,
-        pinnedGlobalBrowser: PCodeGlobalBrowser? = nil,
-        pinnedSplitTab: PCodeInspectorTab = .browser,
-        pinnedSplitFraction: CGFloat = PCodeInspectorState.defaultSplitFraction,
         @ViewBuilder mainContent: @escaping () -> MainContent
     ) {
         self.pane = pane
-        self.workspace = workspace
-        let pinned = pinnedGlobalBrowser ?? workspace?.pinnedGlobalBrowser
-        self.pinnedGlobalBrowser = pinned
-        self.pinnedSplitTab = pinned != nil ? pinnedSplitTab : .browser
-        self.pinnedSplitFraction = pinnedSplitFraction
         self.inspectorState = pane.inspectorState
         self.changesStore = pane.changesStore
         self.filesStore = pane.filesStore
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
-        self.browserStore = pinned?.store ?? pane.browserStore
+        self.browserStore = pane.browserStore
         self.mainContent = mainContent
     }
 
-    private var isPinnedBrowserActive: Bool { pinnedGlobalBrowser != nil }
-    private var effectiveIsOpen: Bool { inspectorState.isOpen || isPinnedBrowserActive }
-    private var effectiveActiveTab: PCodeInspectorTab { isPinnedBrowserActive ? pinnedSplitTab : inspectorState.activeTab }
-    private var effectiveSplitFraction: CGFloat { isPinnedBrowserActive ? pinnedSplitFraction : inspectorState.splitFraction }
-
     private func closePanel() {
-        if isPinnedBrowserActive {
-            workspace?.unpinGlobalBrowser()
-        }
         inspectorState.close()
     }
 
@@ -498,22 +491,22 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         GeometryReader { geometry in
             let totalWidth = max(1, geometry.size.width)
             let useOverlay = PCodeInspectorState.shouldUseOverlay(containerWidth: totalWidth)
-            let isSplit = effectiveIsOpen && !inspectorState.isExpanded && !useOverlay
-            let isOverlay = effectiveIsOpen && !inspectorState.isExpanded && useOverlay
-            let isExpanded = effectiveIsOpen && inspectorState.isExpanded
+            let isSplit = inspectorState.isOpen && !inspectorState.isExpanded && !useOverlay
+            let isOverlay = inspectorState.isOpen && !inspectorState.isExpanded && useOverlay
+            let isExpanded = inspectorState.isOpen && inspectorState.isExpanded
             let inspectorWidth = isSplit
-                ? PCodeInspectorState.clampedWidth(in: totalWidth, fraction: effectiveSplitFraction)
+                ? PCodeInspectorState.clampedWidth(in: totalWidth, fraction: inspectorState.splitFraction)
                 : 0
-            let drawerWidth = Self.overlayDrawerWidth(in: totalWidth, fraction: effectiveSplitFraction)
+            let drawerWidth = Self.overlayDrawerWidth(in: totalWidth, fraction: inspectorState.splitFraction)
 
             // Keep `mainContent()` at a single invariant structural position across all states
             // so opening/closing/expanding or crossing the overlay width threshold never tears
             // down the live transcript controller or Ghostty terminal surfaces.
-            let isQuickOpenActive = effectiveIsOpen
-                && effectiveActiveTab == .files
+            let isQuickOpenActive = inspectorState.isOpen
+                && inspectorState.activeTab == .files
                 && inspectorState.isQuickOpenPresented
-            let isFileListDropdownActive = effectiveIsOpen
-                && effectiveActiveTab == .files
+            let isFileListDropdownActive = inspectorState.isOpen
+                && inspectorState.activeTab == .files
                 && inspectorState.isFileListDropdownPresented
             // The panel itself also keeps one structural position for split, overlay, and
             // expanded, changing only its width. Rebuilding it elsewhere pulls hosted AppKit views
@@ -551,7 +544,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         }
                 }
 
-                if effectiveIsOpen {
+                if inspectorState.isOpen {
                     inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
                         .frame(width: panelWidth)
                         .frame(maxHeight: .infinity)
@@ -588,44 +581,18 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             )
         }
         .onAppear {
-            lastObservedPaneID = pane.id
             syncChangesStoreGitPolling()
         }
         .onChange(of: inspectorState.diffScope) { _ in
             syncChangesStoreGitPolling()
         }
-        .onChange(of: effectiveIsOpen) { _ in
+        .onChange(of: inspectorState.isOpen) { _ in
             syncChangesStoreGitPolling()
         }
-        .onChange(of: effectiveActiveTab) { _ in
+        .onChange(of: inspectorState.activeTab) { _ in
             syncChangesStoreGitPolling()
         }
-        .onChange(of: inspectorState.activeTab) { nextTab in
-            guard lastObservedPaneID == pane.id else { return }
-            if isPinnedBrowserActive, inspectorState.isOpen {
-                workspace?.pinnedSplitTab = nextTab
-            }
-        }
-        .onChange(of: inspectorState.isQuickOpenPresented) { presented in
-            guard lastObservedPaneID == pane.id else { return }
-            if presented, isPinnedBrowserActive {
-                workspace?.pinnedSplitTab = .files
-            }
-        }
-        .onChange(of: inspectorState.fileScrollToken) { _ in
-            guard lastObservedPaneID == pane.id else { return }
-            if isPinnedBrowserActive {
-                workspace?.pinnedSplitTab = .files
-            }
-        }
-        .onChange(of: inspectorState.activityRevealToken) { _ in
-            guard lastObservedPaneID == pane.id else { return }
-            if isPinnedBrowserActive {
-                workspace?.pinnedSplitTab = .activity
-            }
-        }
-        .onChange(of: pane.id) { newID in
-            lastObservedPaneID = newID
+        .onChange(of: pane.id) { _ in
             dragStartFraction = nil
             syncChangesStoreGitPolling()
         }
@@ -637,8 +604,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             previous.cancelPendingGitRefresh()
             pollingChangesStore = nil
         }
-        let shouldPollGit = effectiveIsOpen
-            && effectiveActiveTab == .files
+        let shouldPollGit = inspectorState.isOpen
+            && inspectorState.activeTab == .files
             && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
         if shouldPollGit {
             pollingChangesStore = changesStore
@@ -663,11 +630,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 let nextFraction = base - (delta / max(1, totalWidth))
                 let maxFrac: CGFloat = isOverlay ? 0.85 : PCodeInspectorState.maxSplitFraction
                 let clamped = min(maxFrac, max(PCodeInspectorState.minSplitFraction, nextFraction))
-                if isPinnedBrowserActive {
-                    workspace?.pinnedSplitFraction = clamped
-                } else {
-                    inspectorState.splitFraction = clamped
-                }
+                inspectorState.splitFraction = clamped
             },
             onDragEnded: {
                 dragStartFraction = nil
@@ -704,7 +667,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 tabButton(
                     .browser,
                     count: 0,
-                    running: browserStore.isAgentDriving || browserStore.isWaitingForHuman
+                    running: browserStore.hasAnyTabAgentDriving || browserStore.hasAnyTabWaitingForHuman
                 )
             }
 
@@ -722,8 +685,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
             PCodeInspectorIconButton(
                 systemImage: "xmark",
-                label: isPinnedBrowserActive ? "Unpin and close" : "Close inspector",
-                help: isPinnedBrowserActive ? "Unpin browser and close split (⌘I)" : (isOverlay ? "Close inspector (Esc / ⌘I)" : "Close inspector (⌘I)")
+                label: "Close inspector",
+                help: isOverlay ? "Close inspector (Esc / ⌘I)" : "Close inspector (⌘I)"
             ) {
                 closePanel()
             }
@@ -778,23 +741,14 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         waitingCount: Int = 0,
         hasFailure: Bool = false
     ) -> some View {
-        let selected = effectiveActiveTab == tab
+        let selected = inspectorState.activeTab == tab
         let isDark = colorScheme == .dark
         return Button {
             withAnimation(.easeOut(duration: 0.12)) {
-                if isPinnedBrowserActive {
-                    workspace?.pinnedSplitTab = tab
-                } else {
-                    inspectorState.activeTab = tab
-                }
+                inspectorState.activeTab = tab
             }
         } label: {
             HStack(spacing: 5) {
-                if tab == .browser, isPinnedBrowserActive {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
                 Text(tab.title)
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
@@ -857,7 +811,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ViewBuilder
     private func inspectorBody(isOverlay: Bool) -> some View {
         let resolvedActions = actions(isOverlay: isOverlay)
-        switch effectiveActiveTab {
+        switch inspectorState.activeTab {
         case .files:
             PCodeInspectorFilesTabView(
                 state: inspectorState,
@@ -884,26 +838,49 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             )
             .id(pane.id)
         case .browser:
-            if let pinned = pinnedGlobalBrowser, let workspace {
-                PCodeInspectorBrowserView(store: pinned.store) {
-                    PCodeGlobalBrowserControls(
-                        workspace: workspace,
-                        browser: pinned,
-                        isFullWidth: false
-                    )
-                }
-                .id(ObjectIdentifier(pinned.store))
-            } else {
-                PCodeInspectorBrowserView(store: browserStore)
+            if let composer = pane.composer {
+                PCodePaneBrowserWithComposer(composer: composer, store: browserStore)
                     .id(ObjectIdentifier(browserStore))
+            } else {
+                PCodeInspectorBrowserView(
+                    store: browserStore,
+                    agentEnabled: false,
+                    canToggleAgent: pane.sessionID != nil || pane.controlHostID != nil,
+                    onSetAgentEnabled: { enabled in
+                        PCodeHostControlRPC.setBrowserPane(
+                            enabled,
+                            sessionID: pane.sessionID,
+                            hostID: pane.controlHostID
+                        )
+                    }
+                )
+                .id(ObjectIdentifier(browserStore))
             }
         }
     }
 }
 
+/// Observes `PCodeComposerSession` so the Browser toolbar's Agent status pill updates
+/// live whenever `/browser pane` or `/browser off` changes `session_state["browser_pane"]`.
+private struct PCodePaneBrowserWithComposer: View {
+    @ObservedObject var composer: PCodeComposerSession
+    @ObservedObject var store: PCodeInspectorBrowserStore
+
+    var body: some View {
+        PCodeInspectorBrowserView(
+            store: store,
+            agentEnabled: composer.state.browserPaneEnabled,
+            canToggleAgent: composer.connection == .attached,
+            onSetAgentEnabled: { enabled in
+                composer.setBrowserPaneEnabled(enabled)
+            }
+        )
+    }
+}
+
 /// Window-scoped local key monitor that dismisses narrow-overlay or expanded Inspector on `Esc`
 /// even when focus stays in the Ghostty composer or an AppKit transcript/text view.
-private struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
+struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     let enabled: Bool
     var allowInTextView: Bool = false
     let onEscape: () -> Void

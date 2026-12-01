@@ -168,6 +168,7 @@ INTENTS = frozenset(
         "set_thinking",
         "set_sandbox",
         "set_sandbox_default",
+        "set_browser_pane",
         "adjust_effort",
         "stop_jobs",
         "watch_job",
@@ -1062,6 +1063,8 @@ class SessionController:
             "thinking_mode": self.activity.thinking_mode,
             # Per-session filesystem/credential sandbox state for Pcode.app's toolbar pill.
             "sandbox": self._sandbox_state(),
+            # Whether Pcode.app's embedded side-pane browser is enabled for agent control.
+            "browser_pane": self._browser_pane_enabled(),
             # Folder trust state for the footer indicator and hosted terminals.
             "trust": self._trust_state(),
             # For `/btw $MODEL` completion, which cannot wait on a query per key.
@@ -1203,6 +1206,72 @@ class SessionController:
             return
         self.view.note(f"Default sandbox for new sessions set to {'on' if enabled else 'off'}.")
         self.view.session_changed()
+
+    def _browser_pane_enabled(self) -> bool:
+        from pcode.browser import STATE
+
+        return bool(STATE.enabled and STATE.pane)
+
+    async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
+        """Enable or disable `/browser pane` agent control from Pcode.app's toolbar."""
+        from pcode.browser import STATE
+
+        want = bool(enabled)
+        if want:
+            if STATE.enabled and STATE.pane:
+                self.view.session_changed()
+                return {"ok": True, "enabled": True}
+            if STATE.enabled or STATE.session is not None:
+                msg = "Another browser is already open; run /browser off first."
+                self.view.warning(msg)
+                self.view.session_changed()
+                return {"ok": False, "enabled": False, "error": msg}
+            try:
+                self.request_extension_reload()
+            except ValueError as exc:
+                self.view.warning(str(exc))
+                self.view.session_changed()
+                return {"ok": False, "enabled": False, "error": str(exc)}
+            STATE.pane = True
+            STATE.enabled = True
+            self.view.note(
+                "Browser tools on for this conversation. Pages the model reads can act on "
+                "whatever you log in to there."
+            )
+            if self.reload_requested:
+                try:
+                    await self.reload_extensions()
+                except Exception as exc:  # noqa: BLE001 - roll back state if reload fails.
+                    STATE.pane = False
+                    STATE.enabled = False
+                    self.view.error(error_message(exc), title="Reload failed")
+                    self.view.session_changed()
+                    return {"ok": False, "enabled": False, "error": error_message(exc)}
+            self.view.session_changed()
+            return {"ok": True, "enabled": True}
+
+        if not (STATE.enabled and STATE.pane):
+            self.view.session_changed()
+            return {"ok": True, "enabled": False}
+        try:
+            self.request_extension_reload()
+        except ValueError as exc:
+            self.view.warning(str(exc))
+            self.view.session_changed()
+            return {"ok": False, "enabled": True, "error": str(exc)}
+        STATE.enabled = False
+        STATE.pane = False
+        browser_action = getattr(self.view, "browser_action", None)
+        if browser_action is not None:
+            try:
+                await browser_action("cancel_handoff", {})
+            except Exception:  # noqa: BLE001 - best-effort UI cleanup on disable.
+                pass
+        self.view.note("Browser off; it closes as its tools leave.")
+        if self.reload_requested:
+            await self.reload_extensions()
+        self.view.session_changed()
+        return {"ok": True, "enabled": False}
 
     def manage_sandbox(self, argument: str) -> None:
         """`/sandbox` shows status; `on`/`off` toggles this session; `default on|off` saves."""
@@ -3342,6 +3411,7 @@ class SessionController:
         self.runtime.replace_agent(agent)
         await self.runtime.refresh_context()
         self.register_extension_commands()
+        self.view.session_changed()
         count = len(loaded.extensions) - len(loaded.failed) - len(loaded.disabled)
         summary = f"Reloaded {count} extension{'s' if count != 1 else ''}"
         if loaded.disabled:

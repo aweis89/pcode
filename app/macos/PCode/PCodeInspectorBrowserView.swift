@@ -2,49 +2,69 @@ import AppKit
 import SwiftUI
 import WebKit
 
-/// Side-pane embedded browser for the Session Inspector: a vertical tab sidebar plus the
-/// active tab's toolbar, banner, and page.
+/// Unified embedded browser surface: toolbar with an interactive Agent status pill,
+/// an auto-hiding 28pt horizontal tab strip (hidden when only 1 tab is open), per-tab
+/// human-handoff banner, WebView, and console drawer.
 struct PCodeInspectorBrowserView<TrailingControls: View>: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
-    @AppStorage("PCodeBrowserTabSidebarCollapsed") private var sidebarCollapsed = false
+    var agentEnabled: Bool
+    var canToggleAgent: Bool
+    var onSetAgentEnabled: ((Bool) -> Void)?
     let trailingControls: () -> TrailingControls
 
     init(
         store: PCodeInspectorBrowserStore,
+        agentEnabled: Bool = false,
+        canToggleAgent: Bool = false,
+        onSetAgentEnabled: ((Bool) -> Void)? = nil,
         @ViewBuilder trailingControls: @escaping () -> TrailingControls
     ) {
         self.store = store
+        self.agentEnabled = agentEnabled
+        self.canToggleAgent = canToggleAgent
+        self.onSetAgentEnabled = onSetAgentEnabled
         self.trailingControls = trailingControls
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if !sidebarCollapsed {
-                PCodeBrowserTabSidebar(store: store, settings: store.settings)
-                Divider()
-            }
-            PCodeBrowserPageView(
-                store: store,
-                tab: store.activeTab,
-                sidebarCollapsed: $sidebarCollapsed,
-                trailingControls: trailingControls
-            )
-        }
+        PCodeBrowserPageView(
+            store: store,
+            tab: store.activeTab,
+            settings: store.settings,
+            agentEnabled: agentEnabled,
+            canToggleAgent: canToggleAgent,
+            onSetAgentEnabled: onSetAgentEnabled,
+            trailingControls: trailingControls
+        )
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
 extension PCodeInspectorBrowserView where TrailingControls == EmptyView {
-    init(store: PCodeInspectorBrowserStore) {
-        self.init(store: store, trailingControls: { EmptyView() })
+    init(
+        store: PCodeInspectorBrowserStore,
+        agentEnabled: Bool = false,
+        canToggleAgent: Bool = false,
+        onSetAgentEnabled: ((Bool) -> Void)? = nil
+    ) {
+        self.init(
+            store: store,
+            agentEnabled: agentEnabled,
+            canToggleAgent: canToggleAgent,
+            onSetAgentEnabled: onSetAgentEnabled,
+            trailingControls: { EmptyView() }
+        )
     }
 }
 
-/// Toolbar, handoff banner, page, and console footer for the active tab.
+/// Toolbar, auto-hiding horizontal tab strip, per-tab handoff banner, page, and console footer.
 private struct PCodeBrowserPageView<TrailingControls: View>: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     @ObservedObject var tab: PCodeBrowserTab
-    @Binding var sidebarCollapsed: Bool
+    @ObservedObject var settings: PCodeBrowserSettingsStore
+    var agentEnabled: Bool
+    var canToggleAgent: Bool
+    var onSetAgentEnabled: ((Bool) -> Void)?
     let trailingControls: () -> TrailingControls
     @AppStorage("PCodeBrowserConsoleOpen") private var consoleOpen = false
     @State private var consoleErrorsOnly = false
@@ -55,7 +75,12 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
 
             Divider()
 
-            if store.isWaitingForHuman || store.isPausedByUser {
+            if store.tabs.count > 1 {
+                PCodeBrowserTabStrip(store: store, settings: settings)
+                Divider()
+            }
+
+            if tab.isWaitingForHuman || tab.isPausedByUser {
                 humanHandoffBanner
                 Divider()
             }
@@ -90,31 +115,21 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
     }
 
     private var borderColor: Color {
-        if store.isWaitingForHuman || store.isPausedByUser {
+        if tab.isWaitingForHuman || tab.isPausedByUser {
             return .orange.opacity(0.85)
         }
-        if store.isAgentDriving {
+        if tab.isAgentDriving {
             return .accentColor.opacity(0.8)
         }
         return .clear
     }
 
     private var borderWidth: CGFloat {
-        (store.isWaitingForHuman || store.isPausedByUser || store.isAgentDriving) ? 2 : 0
+        (tab.isWaitingForHuman || tab.isPausedByUser || tab.isAgentDriving) ? 2 : 0
     }
 
     private var toolbar: some View {
         HStack(spacing: 6) {
-            Button {
-                sidebarCollapsed.toggle()
-            } label: {
-                Image(systemName: "sidebar.left")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
-            .help(sidebarCollapsed ? "Show tabs" : "Hide tabs")
-
             Button(action: tab.goBack) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 11, weight: .medium))
@@ -151,7 +166,28 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(Color.primary.opacity(0.06))
                 )
-                .layoutPriority(1)
+
+            // When only one tab is open the horizontal tab bar is hidden, so keep New Tab
+            // (and profile selection) one click away in the toolbar.
+            if store.tabs.count == 1 {
+                PCodeBrowserNewTabControl(store: store, settings: settings, compact: true)
+            }
+
+            Button {
+                store.togglePinTab(tab.id)
+            } label: {
+                Image(systemName: tab.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(tab.isPinned ? Color.accentColor : Color.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(tab.isPinned ? Color.accentColor.opacity(0.14) : Color.clear)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(tab.isPinned ? "Unpin tab (move to this session)" : "Pin tab across all sessions")
+            .accessibilityLabel(tab.isPinned ? "Unpin tab" : "Pin tab")
 
             Button {
                 // The toolbar opens the full console; the error footer opens it filtered.
@@ -171,49 +207,20 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             .help(consoleOpen ? "Hide console" : "Show console")
             .accessibilityLabel(consoleOpen ? "Hide console" : "Show console")
 
-            trailingControls()
-
             if !store.credentialProviders.isEmpty {
                 fillButton
             }
 
-            if store.isWaitingForHuman || store.isPausedByUser {
-                Button("Resume Agent") {
-                    store.resumeAgent()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .tint(.orange)
-            } else {
-                Button {
-                    store.takeControl()
-                } label: {
-                    HStack(spacing: 4) {
-                        if store.isAgentDriving {
-                            Circle()
-                                .fill(Color.accentColor)
-                                .frame(width: 6, height: 6)
-                        }
-                        // Narrow panes (tab sidebar showing) fall back to an icon.
-                        ViewThatFits(in: .horizontal) {
-                            Text(store.isAgentDriving ? "Pause" : "Take Control")
-                                .font(.system(size: 11, weight: .medium))
-                                .lineLimit(1)
-                                .fixedSize()
-                            Image(systemName: store.isAgentDriving ? "pause.fill" : "hand.raised")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(0.08))
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Pause agent browser actions while you interact with the page")
-            }
+            PCodeBrowserAgentPill(
+                store: store,
+                tab: tab,
+                agentEnabled: agentEnabled,
+                canToggleAgent: canToggleAgent,
+                onSetAgentEnabled: onSetAgentEnabled
+            )
+            .layoutPriority(1)
+
+            trailingControls()
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -226,7 +233,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 .foregroundStyle(.orange)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.humanHandoffReason ?? "Agent paused. Interact with the page, then click Resume Agent.")
+                Text(tab.humanHandoffReason ?? "Agent paused. Interact with the page, then click Resume Agent.")
                     .font(.system(size: 11.5))
                     .lineLimit(2)
                 if let status = store.fillStatus {
@@ -250,14 +257,14 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
 
             Button("Resume Agent") {
-                store.resumeAgent()
+                store.resumeAgent(tabID: tab.id)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
             .tint(.orange)
 
             Button("Cancel") {
-                store.cancelHumanHandoff()
+                store.cancelHumanHandoff(tabID: tab.id)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -290,7 +297,7 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
         .buttonStyle(.plain)
         .disabled(!store.canFill)
-        .help(fillLabel + " (pauses the agent; it never sees the filled values)")
+        .help(fillLabel + " (pauses the agent on this tab; it never sees the filled values)")
         .popover(
             isPresented: Binding(
                 get: { !store.credentialChoices.isEmpty },
@@ -358,11 +365,15 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 .foregroundStyle(.secondary)
             Text("Embedded Browser")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Enter a URL above or run `/browser pane` so the agent can drive this pane.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 260)
+            Text(
+                agentEnabled
+                    ? "Enter a URL above or ask the agent to open a page."
+                    : "Enter a URL above or turn Agent on to let the session drive this browser."
+            )
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 260)
         }
         .padding(20)
         .allowsHitTesting(false)
@@ -397,6 +408,342 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
+    }
+}
+
+/// Interactive Agent status pill in the browser toolbar:
+/// `Off` -> `Ready` -> `Driving` -> `Paused`.
+private struct PCodeBrowserAgentPill: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var tab: PCodeBrowserTab
+    var agentEnabled: Bool
+    var canToggleAgent: Bool
+    var onSetAgentEnabled: ((Bool) -> Void)?
+
+    private enum Status {
+        case paused
+        case driving
+        case ready
+        case off
+    }
+
+    private var status: Status {
+        if tab.isWaitingForHuman || tab.isPausedByUser { return .paused }
+        if tab.isAgentDriving { return .driving }
+        if agentEnabled { return .ready }
+        return .off
+    }
+
+    var body: some View {
+        switch status {
+        case .paused:
+            Button {
+                store.resumeAgent(tabID: tab.id)
+            } label: {
+                pillLabel(
+                    dotColor: .orange,
+                    fullText: "Paused",
+                    compactIcon: "play.fill",
+                    foreground: .orange,
+                    background: Color.orange.opacity(0.16)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Agent paused on this tab. Click to resume.")
+
+        case .driving:
+            Button {
+                store.takeControl(tabID: tab.id)
+            } label: {
+                pillLabel(
+                    dotColor: .accentColor,
+                    fullText: "Driving",
+                    compactIcon: "pause.fill",
+                    foreground: .accentColor,
+                    background: Color.accentColor.opacity(0.16)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("Agent is driving this tab. Click to pause.")
+
+        case .ready:
+            Menu {
+                Button {
+                    store.takeControl(tabID: tab.id)
+                } label: {
+                    Label("Pause on This Tab", systemImage: "hand.raised")
+                }
+
+                if canToggleAgent, let onSetAgentEnabled {
+                    Divider()
+                    Button {
+                        onSetAgentEnabled(false)
+                    } label: {
+                        Label("Turn Off Agent Control", systemImage: "power")
+                    }
+                }
+            } label: {
+                pillLabel(
+                    dotColor: .green,
+                    fullText: "Ready",
+                    compactIcon: "sparkles",
+                    foreground: .primary,
+                    background: Color.accentColor.opacity(0.12)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Agent browser control is on (/browser pane). Click to pause or turn off.")
+
+        case .off:
+            Button {
+                onSetAgentEnabled?(true)
+            } label: {
+                pillLabel(
+                    dotColor: .secondary.opacity(0.5),
+                    fullText: "Agent Off",
+                    compactIcon: "sparkles",
+                    foreground: .secondary,
+                    background: Color.primary.opacity(0.06)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canToggleAgent || onSetAgentEnabled == nil)
+            .help(
+                canToggleAgent
+                    ? "Enable agent browser control (/browser pane)"
+                    : "Open a session to enable agent browser control"
+            )
+        }
+    }
+
+    private func pillLabel(
+        dotColor: Color,
+        fullText: String,
+        compactIcon: String,
+        foreground: Color,
+        background: Color
+    ) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6, height: 6)
+            ViewThatFits(in: .horizontal) {
+                Text(fullText)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize()
+                Image(systemName: compactIcon)
+                    .font(.system(size: 10, weight: .medium))
+            }
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(background)
+        )
+    }
+}
+
+/// Compact 28pt horizontal tab strip shown above the web view whenever `tabs.count > 1`.
+/// Pinned tabs appear first, followed by a subtle divider and session-scoped tabs.
+private struct PCodeBrowserTabStrip: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var settings: PCodeBrowserSettingsStore
+
+    var body: some View {
+        let pinned = store.pinnedTabs
+        let session = store.sessionTabs
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 3) {
+                    ForEach(pinned) { tab in
+                        PCodeBrowserTabPill(
+                            tab: tab,
+                            profile: store.profile(for: tab),
+                            isActive: tab.id == store.activeTabID,
+                            select: { store.selectTab(tab.id) },
+                            togglePin: { store.togglePinTab(tab.id) },
+                            close: { store.closeTab(tab.id) }
+                        )
+                    }
+
+                    if !pinned.isEmpty && !session.isEmpty {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.14))
+                            .frame(width: 1, height: 14)
+                            .padding(.horizontal, 2)
+                    }
+
+                    ForEach(session) { tab in
+                        PCodeBrowserTabPill(
+                            tab: tab,
+                            profile: store.profile(for: tab),
+                            isActive: tab.id == store.activeTabID,
+                            select: { store.selectTab(tab.id) },
+                            togglePin: { store.togglePinTab(tab.id) },
+                            close: { store.closeTab(tab.id) }
+                        )
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+
+            Divider()
+                .frame(height: 16)
+
+            PCodeBrowserNewTabControl(store: store, settings: settings, compact: false)
+                .padding(.horizontal, 4)
+        }
+        .frame(height: 28)
+        .background(Color.primary.opacity(0.025))
+    }
+}
+
+/// `+` button (plus optional profile chooser when multiple profiles exist) shared between
+/// the toolbar (when 1 tab is open) and the 28pt horizontal tab strip (when >1 tab is open).
+private struct PCodeBrowserNewTabControl: View {
+    @ObservedObject var store: PCodeInspectorBrowserStore
+    @ObservedObject var settings: PCodeBrowserSettingsStore
+    var compact: Bool
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button {
+                store.newTab()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("New tab in \(store.profileForNewTab().name)")
+
+            if settings.profiles.count > 1 {
+                profileMenu
+            }
+        }
+    }
+
+    private var profileMenu: some View {
+        let current = store.profileForNewTab()
+        return Menu {
+            Section("New Tab In") {
+                ForEach(settings.profiles) { profile in
+                    Button(profile.name) {
+                        store.newTab(profileID: profile.id)
+                    }
+                }
+            }
+            if let project = store.projectPath {
+                Section("Default for This Project") {
+                    ForEach(settings.profiles) { profile in
+                        Toggle(
+                            "Use \(profile.name) by default for this project",
+                            isOn: Binding(
+                                get: { profile.id == current.id },
+                                set: { on in if on { settings.setDefaultProfile(profile.id, forProject: project) } }
+                            )
+                        )
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: compact ? 12 : 14, height: 22)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("New tab in another profile, or this project's default profile")
+    }
+}
+
+/// One compact horizontal tab pill inside `PCodeBrowserTabStrip`.
+private struct PCodeBrowserTabPill: View {
+    @ObservedObject var tab: PCodeBrowserTab
+    let profile: PCodeBrowserProfile
+    let isActive: Bool
+    let select: () -> Void
+    let togglePin: () -> Void
+    let close: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if tab.isPinned {
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            if !profile.isDefault {
+                PCodeBrowserProfileBadge(profile: profile)
+            }
+
+            Text(tab.displayTitle)
+                .font(.system(size: 11, weight: isActive ? .semibold : .regular))
+                .foregroundStyle(isActive ? Color.primary : Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            if isHovered {
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("Close tab")
+            } else if tab.isWaitingForHuman || tab.isPausedByUser {
+                Circle()
+                    .fill(Color.orange)
+                    .frame(width: 6, height: 6)
+                    .frame(width: 14, height: 14)
+                    .help("Paused / waiting for you")
+            } else if tab.isAgentDriving {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 6, height: 6)
+                    .frame(width: 14, height: 14)
+                    .help("The agent is using this tab")
+            } else if tab.isLoading {
+                ProgressView()
+                    .controlSize(.mini)
+                    .frame(width: 14, height: 14)
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 22)
+        .frame(minWidth: 56, maxWidth: 160, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(isActive ? Color.primary.opacity(0.11) : (isHovered ? Color.primary.opacity(0.05) : .clear))
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button(action: togglePin) {
+                Label(
+                    tab.isPinned ? "Unpin Tab" : "Pin Tab Across Sessions",
+                    systemImage: tab.isPinned ? "pin.slash" : "pin"
+                )
+            }
+            Divider()
+            Button(role: .destructive, action: close) {
+                Label("Close Tab", systemImage: "xmark")
+            }
+        }
+        .help(tab.currentURLString.isEmpty ? tab.displayTitle : tab.currentURLString)
     }
 }
 
@@ -553,98 +900,7 @@ private struct PCodeBrowserConsoleDrawer: View {
     }
 }
 
-/// Vertical tab list: title + host per row, close on hover, "+" for a new tab, and a dot on
-/// the tab the agent is driving. Tabs are mouse-driven; no ⌘T / ⌘W (those are the terminal's).
-private struct PCodeBrowserTabSidebar: View {
-    @ObservedObject var store: PCodeInspectorBrowserStore
-    /// Observed so renamed profiles and a changed project default redraw at once.
-    @ObservedObject var settings: PCodeBrowserSettingsStore
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 2) {
-                    ForEach(store.tabs) { tab in
-                        PCodeBrowserTabRow(
-                            tab: tab,
-                            profile: store.profile(for: tab),
-                            isActive: tab.id == store.activeTabID,
-                            select: { store.selectTab(tab.id) },
-                            close: { store.closeTab(tab.id) }
-                        )
-                    }
-                }
-                .padding(6)
-            }
-
-            Divider()
-
-            HStack(spacing: 0) {
-                Button {
-                    store.newTab()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("New Tab")
-                            .font(.system(size: 11))
-                        Spacer(minLength: 0)
-                    }
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Open a new tab in \(store.profileForNewTab().name)")
-
-                if settings.profiles.count > 1 {
-                    profileMenu
-                }
-            }
-        }
-        .frame(width: 124)
-        .background(Color.primary.opacity(0.025))
-    }
-
-    /// New Tab in a chosen profile, and the project's default profile for new tabs.
-    private var profileMenu: some View {
-        let current = store.profileForNewTab()
-        return Menu {
-            Section("New Tab In") {
-                ForEach(settings.profiles) { profile in
-                    Button(profile.name) {
-                        store.newTab(profileID: profile.id)
-                    }
-                }
-            }
-            if let project = store.projectPath {
-                Section("Default for This Project") {
-                    ForEach(settings.profiles) { profile in
-                        Toggle(
-                            "Use \(profile.name) by default for this project",
-                            isOn: Binding(
-                                get: { profile.id == current.id },
-                                set: { on in if on { settings.setDefaultProfile(profile.id, forProject: project) } }
-                            )
-                        )
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(.secondary)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .padding(.horizontal, 8)
-        .help("New tab in another profile, or this project's default profile")
-    }
-}
-
-/// A non-Default profile's mark on a tab row: its initial on a color fixed by the profile id.
+/// A non-Default profile's mark on a tab pill: its initial on a color fixed by the profile id.
 struct PCodeBrowserProfileBadge: View {
     let profile: PCodeBrowserProfile
 
@@ -663,69 +919,6 @@ struct PCodeBrowserProfileBadge: View {
             .frame(width: 14, height: 14)
             .background(Circle().fill(Self.palette[Self.colorIndex(for: profile.id)]))
             .help(profile.allowAgent ? "\(profile.name) profile" : "\(profile.name) profile (agent control off)")
-    }
-}
-
-private struct PCodeBrowserTabRow: View {
-    @ObservedObject var tab: PCodeBrowserTab
-    let profile: PCodeBrowserProfile
-    let isActive: Bool
-    let select: () -> Void
-    let close: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        HStack(spacing: 5) {
-            if !profile.isDefault {
-                PCodeBrowserProfileBadge(profile: profile)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(tab.displayTitle)
-                    .font(.system(size: 11, weight: isActive ? .semibold : .regular))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if !tab.displayHost.isEmpty {
-                    Text(tab.displayHost)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            if isHovered {
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .frame(width: 14, height: 14)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("Close tab")
-            } else if tab.isAgentDriving {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 6, height: 6)
-                    .frame(width: 14, height: 14)
-                    .help("The agent is using this tab")
-            } else if tab.isLoading {
-                ProgressView()
-                    .controlSize(.mini)
-                    .frame(width: 14, height: 14)
-            }
-        }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(isActive ? Color.primary.opacity(0.10) : (isHovered ? Color.primary.opacity(0.05) : .clear))
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .onHover { isHovered = $0 }
-        .help(tab.currentURLString.isEmpty ? tab.displayTitle : tab.currentURLString)
     }
 }
 

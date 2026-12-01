@@ -531,3 +531,70 @@ def test_extension_ui_browser_action_fallback_and_worker_inheritance(tmp_path, f
 
     asyncio.run(run_worker())
     assert calls == ["navigate"]
+
+
+def test_controller_set_browser_pane_syncs_state_and_reloads(tmp_path, fresh_state):
+    from pcode.controller import SessionController
+
+    view_events: list[str] = []
+    browser_actions: list[tuple[str, dict]] = []
+
+    class FakeView:
+        def note(self, text: str) -> None:
+            view_events.append(f"note:{text}")
+
+        def warning(self, text: str) -> None:
+            view_events.append(f"warning:{text}")
+
+        def error(self, text: str, title: str = "") -> None:
+            view_events.append(f"error:{title}:{text}")
+
+        def session_changed(self) -> None:
+            view_events.append("session_changed")
+
+        async def browser_action(self, action: str, params: dict | None = None) -> dict:
+            browser_actions.append((action, params or {}))
+            return {"ok": True}
+
+    controller = object.__new__(SessionController)
+    controller.view = FakeView()
+    controller.model = "anthropic:claude-sonnet-4-5"
+    controller.runtime = type("FakeRuntime", (), {"replace_agent": lambda self, a: None})()
+    controller.activity = type("FakeActivity", (), {"busy": False, "queued_prompts": []})()
+    controller.reload_requested = False
+    controller.reload_pending = False
+    reloads = 0
+
+    async def fake_reload():
+        nonlocal reloads
+        reloads += 1
+        controller.reload_requested = False
+
+    controller.reload_extensions = fake_reload
+
+    assert controller._browser_pane_enabled() is False
+
+    enabled = asyncio.run(controller.set_browser_pane(True))
+    assert enabled == {"ok": True, "enabled": True}
+    assert fresh_state.enabled is True
+    assert fresh_state.pane is True
+    assert controller._browser_pane_enabled() is True
+    assert reloads == 1
+    assert "session_changed" in view_events
+
+    # Turning off clears STATE, cancels any handoff, and reloads extensions.
+    disabled = asyncio.run(controller.set_browser_pane(False))
+    assert disabled == {"ok": True, "enabled": False}
+    assert fresh_state.enabled is False
+    assert fresh_state.pane is False
+    assert controller._browser_pane_enabled() is False
+    assert reloads == 2
+    assert browser_actions == [("cancel_handoff", {})]
+
+    # Refuses when another browser mode (Chrome) is already active.
+    fresh_state.enabled = True
+    fresh_state.pane = False
+    refused = asyncio.run(controller.set_browser_pane(True))
+    assert refused["ok"] is False
+    assert refused["enabled"] is False
+    assert fresh_state.pane is False
