@@ -643,7 +643,7 @@ struct PCodeConversationTreeView: View {
                         }
                         if let forkFromTurn = actions.forkFromTurn {
                             rowActionButton("Fork session", icon: "rectangle.on.rectangle") {
-                                forkFromTurn(row.id, row.turnNumber, row.node.promptExcerpt)
+                                forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
                             }
                         }
                     }
@@ -710,7 +710,7 @@ struct PCodeConversationTreeView: View {
             }
             if let forkFromTurn = actions.forkFromTurn, !row.node.isSyntheticLive {
                 Button("Fork into new session from here…") {
-                    forkFromTurn(row.id, row.turnNumber, row.node.promptExcerpt)
+                    forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
                 }
             }
             Divider()
@@ -805,8 +805,11 @@ struct PCodeConversationTreeView: View {
                 }
 
                 if let forkFromTurn = actions.forkFromTurn, !node.isSyntheticLive {
+                    let previewTurnNumber = node.kind == .turn
+                        ? rows.first(where: { $0.id == node.id })?.turnNumber
+                        : nil
                     Button {
-                        forkFromTurn(node.id, nil, node.promptExcerpt)
+                        forkFromTurn(node.id, previewTurnNumber, node.promptExcerpt)
                     } label: {
                         Label("Fork session…", systemImage: "rectangle.on.rectangle")
                             .font(.system(size: 11, weight: .medium))

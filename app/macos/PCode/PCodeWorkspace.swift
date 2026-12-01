@@ -2030,10 +2030,11 @@ final class PCodeWorkspace: ObservableObject {
     func sessionReported(_ pane: PCodeSessionPane, sessionID: String?, hostID: String?) {
         let old = pane.sessionID
         pane.sessionID = sessionID
-        // `/new` or `/resume` swapped sessions: the previous one's response time and label no longer apply.
+        // `/new` or `/resume` swapped sessions: the previous one's response time, label and lineage no longer apply.
         if let old, old != sessionID {
             pane.clearLastResponseDate()
             pane.openedLabel = nil
+            pane.forkedFrom = nil
             if sessionID == nil { pane.resetSessionStartedAt() }
         }
         pane.hostID = hostID
@@ -3497,10 +3498,14 @@ final class PCodeWorkspace: ObservableObject {
     func forkTarget(for info: PCodeSessionInfo) -> PCodeForkTarget {
         let host = hostStatus(forSession: info.id)
         let title = Self.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label)
+        let directory = PCodeForkWorkspaceProbe.resolveExistingDirectory(
+            info.workspace,
+            fallback: info.normalizedProjectPath
+        )
         return PCodeForkTarget(
             sourceSessionID: info.id,
             sourceTitle: title,
-            directory: info.workspace,
+            directory: directory,
             projectPath: info.normalizedProjectPath
         )
     }
@@ -3513,11 +3518,17 @@ final class PCodeWorkspace: ObservableObject {
         turnPromptExcerpt: String? = nil
     ) -> PCodeForkTarget? {
         guard let sessionID = pane.sessionID, !sessionID.isEmpty else { return nil }
+        let project = projectPath(for: pane)
+        let liveWorkspace = info(for: pane)?.workspace ?? pane.directory
+        let directory = PCodeForkWorkspaceProbe.resolveExistingDirectory(
+            liveWorkspace,
+            fallback: PCodeForkWorkspaceProbe.resolveExistingDirectory(pane.directory, fallback: project)
+        )
         return PCodeForkTarget(
             sourceSessionID: sessionID,
             sourceTitle: displayTitle(for: pane),
-            directory: pane.directory,
-            projectPath: projectPath(for: pane),
+            directory: directory,
+            projectPath: project,
             turnID: turnID,
             turnNumber: turnNumber,
             turnPromptExcerpt: turnPromptExcerpt
@@ -3569,9 +3580,13 @@ final class PCodeWorkspace: ObservableObject {
             turnID: target.turnID,
             worktree: true
         )
+        let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         var args = ["--host", "-c", target.sourceSessionID, "--fork", "--worktree"]
         if let turnID = target.turnID, !turnID.isEmpty {
             args += ["--fork-turn", turnID]
+        }
+        if !PCodeNativeComposer.enabled, !prompt.isEmpty {
+            args += ["--", prompt]
         }
         guard let pane = makePane(
             args: args,
@@ -3586,7 +3601,6 @@ final class PCodeWorkspace: ObservableObject {
         schedulePresize()
         saveOpen()
 
-        let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !prompt.isEmpty {
             _ = pane.composer?.submit(prompt)
         }
@@ -4419,7 +4433,12 @@ final class PCodeWorkspace: ObservableObject {
         let now = Date()
         previous?.lastShownAt = now
         pane.lastShownAt = now
-        revealFork(sessionID: pane.sessionID ?? pane.forkedFrom)
+        if let sessionID = pane.sessionID {
+            revealFork(sessionID: sessionID)
+        } else if let parent = pane.forkedFrom {
+            collapsedForkParents.remove(parent)
+            revealFork(sessionID: parent)
+        }
         selected = pane.id
         saveSelected()
         // A new session left untouched goes away rather than lingering in the sidebar.

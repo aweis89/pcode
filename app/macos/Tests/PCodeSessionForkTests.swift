@@ -249,6 +249,11 @@ struct PCodeSessionForkTests {
         try Data("changed\n".utf8).write(to: file)
         try Data("new\n".utf8).write(to: temp.appendingPathComponent("other.txt"))
         #expect(PCodeForkWorkspaceProbe.inspectSync(directory: temp.path) == .dirtyGit(changedFiles: 2))
+
+        // Deleted worktree falls back to its existing project directory.
+        let missingWorktree = temp.appendingPathComponent("gone-worktree").path
+        #expect(PCodeForkWorkspaceProbe.resolveExistingDirectory(missingWorktree, fallback: temp.path) == temp.path)
+        #expect(PCodeForkWorkspaceProbe.resolveExistingDirectory(temp.path, fallback: missingWorktree) == temp.path)
     }
 
     private func runGit(_ args: [String], in directory: String) throws {

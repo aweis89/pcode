@@ -112,12 +112,26 @@ enum PCodeForkWorkspaceProbe {
 
     static func inspect(
         directory: String,
+        fallbackDirectory: String? = nil,
         completion: @escaping @MainActor (PCodeForkWorkspaceStatus) -> Void
     ) {
         queue.async {
-            let status = inspectSync(directory: directory)
+            let resolved = resolveExistingDirectory(directory, fallback: fallbackDirectory)
+            let status = inspectSync(directory: resolved)
             Task { @MainActor in completion(status) }
         }
+    }
+
+    static func resolveExistingDirectory(_ directory: String, fallback: String? = nil) -> String {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        if !directory.isEmpty, fm.fileExists(atPath: directory, isDirectory: &isDir), isDir.boolValue {
+            return directory
+        }
+        if let fallback, !fallback.isEmpty, fm.fileExists(atPath: fallback, isDirectory: &isDir), isDir.boolValue {
+            return fallback
+        }
+        return directory
     }
 
     static func inspectSync(directory: String) -> PCodeForkWorkspaceStatus {
@@ -417,7 +431,10 @@ struct PCodeForkSheetView: View {
         .frame(width: 470)
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
-            PCodeForkWorkspaceProbe.inspect(directory: target.directory) { status in
+            PCodeForkWorkspaceProbe.inspect(
+                directory: target.directory,
+                fallbackDirectory: target.projectPath
+            ) { status in
                 workspaceStatus = status
             }
         }
@@ -673,18 +690,39 @@ private struct PCodeForkPromptTextView: NSViewRepresentable {
         var onCommandReturn: (() -> Void)?
         var onEscape: (() -> Void)?
 
+        private static let relevantModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .shift]
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard event.type == .keyDown,
+                  window?.firstResponder === self,
+                  !hasMarkedText()
+            else {
+                return super.performKeyEquivalent(with: event)
+            }
+            let mods = event.modifierFlags.intersection(Self.relevantModifiers)
+            if (event.keyCode == 36 || event.keyCode == 76), mods == .command {
+                onCommandReturn?()
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override func keyDown(with event: NSEvent) {
-            let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if event.keyCode == 53 { // Escape
+            if hasMarkedText() {
+                super.keyDown(with: event)
+                return
+            }
+            let mods = event.modifierFlags.intersection(Self.relevantModifiers)
+            if event.keyCode == 53, mods.isEmpty { // Escape
                 onEscape?()
                 return
             }
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Keypad Enter
-                if mods.contains(.command) {
+                if mods == .command {
                     onCommandReturn?()
                     return
                 }
-                if mods.contains(.shift) || mods.contains(.option) {
+                if mods == .shift || mods == .option {
                     insertNewline(nil)
                     return
                 }
@@ -732,6 +770,7 @@ enum PCodeForkSheetPresenter {
             )
         }
 
+        var finished = false
         let dismiss: () -> Void = { [weak window, weak sheet] in
             guard let sheet else { return }
             if let window, window.attachedSheet === sheet {
@@ -744,10 +783,16 @@ enum PCodeForkSheetPresenter {
         let root = PCodeForkSheetView(
             target: target,
             onSubmit: { request in
+                guard !finished else { return }
+                finished = true
                 dismiss()
                 onSubmit(request)
             },
-            onCancel: dismiss
+            onCancel: {
+                guard !finished else { return }
+                finished = true
+                dismiss()
+            }
         )
         let host = NSHostingController(rootView: root)
         sheet.contentViewController = host
