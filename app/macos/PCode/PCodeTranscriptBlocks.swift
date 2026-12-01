@@ -372,7 +372,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         guard lastStyle == .band, lastBandSize.width > 0, lastBandSize.height > 0 else { return }
         let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
         let hairline = 1.0 / scale
-        let bottomY = max(0, ((lastBandSize.height - hairline) * scale).rounded() / scale)
+        let bottomY = max(0, ((lastBandSize.height - hairline) * scale).rounded(.down) / scale)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         topDivider.frame = CGRect(x: 0, y: 0, width: lastBandSize.width, height: hairline)
@@ -451,7 +451,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: totalHeight)
             let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let hairline = 1.0 / scale
-            let bottomY = max(0, ((totalHeight - hairline) * scale).rounded() / scale)
+            let bottomY = max(0, ((totalHeight - hairline) * scale).rounded(.down) / scale)
             topRuleRect = CGRect(x: 0, y: 0, width: width, height: hairline)
             bottomRuleRect = CGRect(x: 0, y: bottomY, width: width, height: hairline)
 
@@ -2409,7 +2409,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.lastTheme = theme
         self.lastIsRunning = payload.runningCount > 0
         self.lastIsExpanded = payload.isExpanded
-        self.lastAllFailed = payload.failedCount > 0 && payload.succeededCount == 0
+        self.lastAllFailed = payload.failedCount > 0 && payload.succeededCount == 0 && payload.runningCount == 0
         self.lastStackPosition = stackPosition
         self.hasConfigured = true
 

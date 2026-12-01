@@ -31,12 +31,15 @@ struct PCodeTranscriptTheme: Equatable {
             linkColor = .controlAccentColor
         } else {
             var resolvedAccent: NSColor = .controlAccentColor
+            var mixTarget: NSColor = .white
             NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
                 if let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
                     resolvedAccent = rgb
                 }
+                if let fgRGB = foreground.usingColorSpace(.sRGB) {
+                    mixTarget = fgRGB
+                }
             }
-            let mixTarget = foreground.usingColorSpace(.sRGB) ?? .white
             linkColor = resolvedAccent.blended(withFraction: 0.28, of: mixTarget) ?? resolvedAccent
         }
 
@@ -753,7 +756,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         didSet {
             guard promptStyle != oldValue else { return }
             appearanceGeneration &+= 1
-            attributedCache.removeAll()
+            clearAttributedCache()
             settlingAtTrueBottom {
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
@@ -2241,7 +2244,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     spacingAfter: 22)
                 upsertItem(item, reveal: reveal)
             } else if let lastIdx = items.indices.last {
-                if let lastRawIdx = rawItems.indices.last {
+                if let lastRawIdx = rawItemIndexByID[items[lastIdx].id] ?? rawItems.indices.last {
                     rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(22)
                 }
                 items[lastIdx] = items[lastIdx].withSpacingAfter(22)

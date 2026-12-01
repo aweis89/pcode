@@ -634,6 +634,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
     private var italicDepth = 0
     private var strikethroughDepth = 0
     private var blockquoteDepth = 0
+    private var linkDepth = 0
     private var activeLinkURL: URL?
     private var listStack: [ListState] = []
     private var pendingListPrefix: String?
@@ -1050,7 +1051,8 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitText(_ text: Text) {
         let string = text.string
-        guard activeLinkURL == nil,
+        guard linkDepth == 0,
+              activeLinkURL == nil,
               string.contains("http://") || string.contains("https://")
         else {
             appendInlineText(string)
@@ -1075,9 +1077,9 @@ private struct ProseAttributedRenderer: MarkupWalker {
             guard matchRange.location >= cursor else { continue }
             // Require a non-alphanumeric boundary before `http(s)://` so identifiers like
             // `foohttp://bar` aren't split into links.
-            if matchRange.location > 0 {
-                let prev = ns.character(at: matchRange.location - 1)
-                if let scalar = UnicodeScalar(prev), CharacterSet.alphanumerics.contains(scalar) {
+            if let swiftRange = Range(matchRange, in: string), swiftRange.lowerBound > string.startIndex {
+                let prevChar = string[string.index(before: swiftRange.lowerBound)]
+                if prevChar.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) {
                     continue
                 }
             }
@@ -1221,6 +1223,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     mutating func visitLink(_ link: Link) {
         let previous = activeLinkURL
+        linkDepth += 1
         if let dest = link.destination,
            let url = URL(string: dest),
            PCodeTranscriptMarkdown.isAllowedLinkURL(url)
@@ -1230,6 +1233,7 @@ private struct ProseAttributedRenderer: MarkupWalker {
             activeLinkURL = nil
         }
         descendInto(link)
+        linkDepth -= 1
         activeLinkURL = previous
     }
 

@@ -200,7 +200,7 @@ struct PCodeSettingsView: View {
                     .fixedSize()
                 }
 
-                settingRow("Group Tool Calls") {
+                settingRow("Tool Groups") {
                     Toggle("Fold consecutive tool calls into one row", isOn: $transcriptPrefs.groupTools)
                         .toggleStyle(.switch)
                         .controlSize(.small)
