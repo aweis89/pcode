@@ -111,6 +111,42 @@ def test_untouched_worktree_with_turns_keeps_session_and_repoints(repo, tmp_path
     reopened.close()
 
 
+def hibernate(created, session):
+    notes = []
+    worktree.leave_worktree(created.path, session, ask=None, notify=notes.append, hibernate=True)
+    return " ".join(notes)
+
+
+@pytest.mark.parametrize("turns", [0, 2])
+def test_hibernating_removes_an_untouched_worktree_and_waking_recreates_it(repo, tmp_path, turns):
+    """Pcode.app still lists a hibernated pane: its session stays, pointing at the worktree."""
+    from pcode.app import _resume_workspace
+
+    created, session, _ = make(repo, tmp_path, turns=turns)
+    assert "removed untouched" in hibernate(created, session)
+    assert not created.path.exists()
+    assert git(repo, "branch", "--list", "pcode-abc") == ""
+    assert session.directory.exists(), "a turnless session is not deleted"
+    assert session.info.workspace == str(created.path), "nor repointed at the main checkout"
+    commit(repo, "later.txt")
+    assert _resume_workspace(session.info, None) == created.path
+    assert (created.path / "later.txt").exists(), "recreated fresh from the mainline"
+    session.close()
+
+
+def test_hibernating_keeps_work_and_never_merges(repo, tmp_path):
+    save_preferences(worktree_exit="merge")
+    created, session, _ = make(repo, tmp_path, turns=1)
+    commit(created.path, "f.txt")
+    assert "kept" in hibernate(created, session)
+    assert created.path.exists() and not (repo / "f.txt").exists()
+    git(repo, "merge", "-q", "pcode-abc")
+    (created.path / "README").write_text("edit\n")
+    assert "kept" in hibernate(created, session)
+    assert created.path.exists()
+    session.close()
+
+
 def test_ignored_files_do_not_count_as_touched(repo, tmp_path):
     (repo / ".gitignore").write_text(".venv/\n")
     git(repo, "add", ".gitignore")

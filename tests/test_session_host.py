@@ -928,7 +928,7 @@ def test_a_host_stops_as_if_idle_with_a_terminal_attached_unless_busy(tmp_path, 
     asyncio.run(run())
 
 
-def test_a_released_host_stops_once_its_terminal_and_work_are_gone_keeping_the_worktree(
+def test_a_released_host_stops_once_its_terminal_and_work_are_gone_as_a_hibernation(
     tmp_path, host_dir
 ):
     """Pcode.app hibernating a pane: the session must stay as it was, to wake again."""
@@ -939,13 +939,13 @@ def test_a_released_host_stops_once_its_terminal_and_work_are_gone_keeping_the_w
             terminal, _, _ = await attach(host)
             host.controller.command_idle.clear()
             assert await request_host(host.entry, "release") is True
-            assert host.keep_worktree
+            assert host.hibernating
             terminal.close()
             await asyncio.sleep(0.4)
             assert not host.stopped.is_set(), "a running command is waited out"
             host.controller.command_idle.set()
             await asyncio.wait_for(host.stopped.wait(), 5)
-            assert host.idle_stopped and host.keep_worktree
+            assert host.idle_stopped and host.hibernating
         finally:
             await stop_host(host)
 
@@ -967,7 +967,7 @@ def test_a_terminal_attaching_calls_a_release_off(tmp_path, host_dir):
             host.controller.command_idle.set()
             await asyncio.sleep(0.4)
             assert not host.stopped.is_set()
-            assert not host.keep_worktree, "a later close tidies as it would have"
+            assert not host.hibernating, "a later close tidies as it would have"
             second.close()
         finally:
             await stop_host(host)
@@ -983,9 +983,9 @@ def test_pcode_app_can_take_a_release_back(tmp_path, host_dir):
         try:
             terminal, _, _ = await attach(host)
             await request_host(host.entry, "release")
-            assert host.keep_worktree
+            assert host.hibernating
             assert await request_host(host.entry, "release", True) is True
-            assert host._release.done() and not host.keep_worktree
+            assert host._release.done() and not host.hibernating
             terminal.close()
             await asyncio.sleep(0.4)
             assert not host.stopped.is_set(), "nothing stops it now but the idle clock"

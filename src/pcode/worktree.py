@@ -831,6 +831,7 @@ def leave_worktree(
     merge: bool = True,
     owner: str | None = None,
     session_dir: Path | None = None,
+    hibernate: bool = False,
 ) -> bool:
     """Tidy a session worktree on the way out of it, never losing work.
 
@@ -851,6 +852,11 @@ def leave_worktree(
     or open elsewhere). A worktree made before owners were recorded keeps the
     older rules. `session_dir` is where to look for other sessions in the
     worktree when no `session` is given (the default root otherwise).
+
+    `hibernate` is Pcode.app putting a pane to sleep that it still lists as
+    open: an untouched worktree is removed but the session is neither deleted
+    nor repointed, so waking it recreates the worktree at the same path, fresh
+    from the mainline (`restore`). Anything else is kept, never merged.
     """
     import shutil
 
@@ -919,6 +925,15 @@ def leave_worktree(
             forget_refs(session.info)
 
     try:
+        if hibernate:
+            if untouched:
+                remove(linked)
+                delete_branch(linked, force=abandoned_fork)
+                forget()
+                notify(f"worktree: removed untouched {linked.path}; waking recreates it")
+            else:
+                notify(f"worktree: kept {linked.path} for the hibernated session")
+            return False
         if untouched:
             remove(linked)
             delete_branch(linked, force=abandoned_fork)

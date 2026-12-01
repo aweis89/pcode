@@ -810,10 +810,11 @@ class SessionHost:
         # shortly after, so a streaming answer is not rendered per token.
         self._observed: dict[str, object] = {}
         self._observe_flush: asyncio.TimerHandle | None = None
-        # Waiting to stop for Pcode.app's hibernated pane (`release`), and the
-        # `keep_worktree` it overrode, restored if a terminal attaches first.
+        # Waiting to stop for Pcode.app's hibernated pane (`release`), and
+        # whether stopping then tidies the worktree as a hibernation (unset
+        # again if a terminal attaches first).
         self._release: asyncio.Task | None = None
-        self._keep_worktree_before_release = False
+        self.hibernating = False
         # The conversation's plan as last sent (`plan_changed`), and the read
         # of the store that will update it, if one is pending.
         self.plan: list[dict] = []
@@ -1644,16 +1645,16 @@ class SessionHost:
         """Stop once nobody is attached and nothing runs, leaving the session as it is.
 
         Pcode.app hibernates a pane it is not showing to save memory, and still
-        lists the session as open: so unlike an idle stop, this keeps the
-        worktree (an untouched one would be removed, a turnless session
-        deleted) and waits out the pane's own terminal letting go and any
-        work, whatever `session_host_idle_minutes` says. A terminal attaching
+        lists the session as open: so unlike an idle stop, the session is
+        neither deleted nor repointed, and only an untouched worktree is
+        removed (waking recreates it; see `leave_worktree(hibernate=True)`).
+        It waits out the pane's own terminal letting go and any work,
+        whatever `session_host_idle_minutes` says. A terminal attaching
         meanwhile (the pane reopened) calls it off.
         """
         if self._release is not None and not self._release.done():
             return
-        self._keep_worktree_before_release = self.keep_worktree
-        self.keep_worktree = True
+        self.hibernating = True
         self._release = asyncio.create_task(self._stop_when_released(set(self.clients)))
 
     def cancel_release(self) -> None:
@@ -1661,14 +1662,14 @@ class SessionHost:
         if self._release is None or self._release.done():
             return
         self._release.cancel()
-        self.keep_worktree = self._keep_worktree_before_release
+        self.hibernating = False
         print("release called off by Pcode.app", file=sys.stderr, flush=True)
 
     async def _stop_when_released(self, attached: set[int], every: float = 0.25) -> None:
         # The pane's terminal is on its way out as this arrives; anyone else is new.
         while not self.stopped.is_set():
             if set(self.clients) - attached:
-                self.keep_worktree = self._keep_worktree_before_release
+                self.hibernating = False
                 print("release called off: a terminal attached", file=sys.stderr, flush=True)
                 return
             if self.idle():
@@ -2002,6 +2003,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 merge=not host.idle_stopped,
                 owner=session_id or entry.session_id or None,
                 session_dir=controller.session_dir,
+                hibernate=host.hibernating,
             )
     if host.successor is None:
         return None

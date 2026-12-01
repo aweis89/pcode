@@ -319,6 +319,11 @@ hand-made ones are only reported):
 | Committed but unmerged | `worktree_exit`: `ask` (default) prompts `Merge and remove the worktree? [Y/n]`; `merge` does it silently; `keep` leaves it. A merge that conflicts or cannot fast-forward keeps everything and prints how to resume. |
 | Uncommitted changes | Kept, with the resume command. pcode does not commit for you at exit. |
 
+When Pcode.app puts a pane it isn't showing to sleep, an untouched worktree is
+removed too, but the session keeps pointing at it: waking the pane recreates the
+worktree at the same path, fresh from the main branch. Anything else is kept
+and never merged.
+
 `--print` has nobody to ask, so it only does the untouched cleanup. Merging
 never pushes; push from the main checkout when you are ready. None of this
 happens while another session is still open in the same worktree (a
