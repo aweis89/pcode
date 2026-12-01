@@ -336,6 +336,8 @@ def test_run_turn_mirrors_run_status_and_responding_to_activity():
             yield RunStatus("Waiting for model…")
             yield TextDelta("hi")
             yield TextDelta(" there")
+            yield RunStatus("Running shell · ls…")
+            yield TextDelta("done")
 
     activity = MirroredActivity(
         lambda changes: pushed.append(changes["status"]) if "status" in changes else None
@@ -352,13 +354,18 @@ def test_run_turn_mirrors_run_status_and_responding_to_activity():
         "Waiting for model…",
         "Responding…",
         "Responding…",
+        "Running shell · ls…",
+        "Responding…",
     ]
-    # Repeated TextDeltas must not push duplicate "Responding…" deltas.
+    # Repeated TextDeltas must not push duplicate "Responding…" deltas,
+    # and re-entering Responding… after a mid-turn tool call pushes again.
     assert pushed == [
         "",
         "Waiting for model…",
         "Running wait_for_job · j8…",
         "Waiting for model…",
+        "Responding…",
+        "Running shell · ls…",
         "Responding…",
         "",
     ]

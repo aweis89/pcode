@@ -450,7 +450,7 @@ struct PCodeTranscriptItem: Identifiable {
                 }
             }
 
-            if let errorText = turn.error, !errorText.isEmpty {
+            if turn.status == .failed, let errorText = turn.error, !errorText.isEmpty {
                 result.append(PCodeTranscriptItem(
                     id: "turn-\(turn.id)-error",
                     payload: .note(text: errorText, tone: .error),

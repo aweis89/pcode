@@ -311,7 +311,7 @@ final class PCodeTranscriptLoader {
         }
     }
 
-    private static func parseTranscript(_ data: Data) -> [PCodePeekTurn] {
+    static func parseTranscript(_ data: Data) -> [PCodePeekTurn] {
         var turns: [PCodePeekTurn] = []
         var byRun: [String: Int] = [:]
         var currentIndex: Int?
@@ -344,6 +344,7 @@ final class PCodeTranscriptLoader {
                 if isContinuation, let idx = currentIndex,
                    prompt.isEmpty || turns[idx].prompt == prompt {
                     turns[idx].status = .running
+                    turns[idx].error = nil
                     if let runID { byRun[runID] = idx }
                     continue
                 }
@@ -392,11 +393,14 @@ final class PCodeTranscriptLoader {
                 nextBlockID += 1
             case "turn_completed":
                 turns[idx].status = .complete
+                turns[idx].error = nil
             case "turn_cancelled":
                 turns[idx].status = .cancelled
+                turns[idx].error = nil
             case "turn_failed":
                 turns[idx].status = .failed
-                turns[idx].error = PCodeHostEventDecoder.journalErrorText(from: record["error"])
+                turns[idx].error = PCodeHostEventDecoder.journalErrorText(
+                    from: record["error"] ?? record["side_error"])
             default:
                 break
             }

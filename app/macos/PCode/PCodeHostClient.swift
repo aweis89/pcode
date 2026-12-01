@@ -319,7 +319,9 @@ enum PCodeHostEventDecoder {
         case "turn_cancelled":
             return .turnEnded(status: .cancelled)
         case "turn_failed":
-            return .turnEnded(status: .failed, error: journalErrorText(from: record["error"]))
+            return .turnEnded(
+                status: .failed,
+                error: journalErrorText(from: record["error"] ?? record["side_error"]))
         default:
             return decodeRuntimeEvent(kind: kind, fields: record)
         }
@@ -333,8 +335,11 @@ enum PCodeHostEventDecoder {
             return trimmed.isEmpty ? nil : trimmed
         }
         guard let dict = value as? [String: Any] else { return nil }
-        let message = ((dict["provider_message"] as? String) ?? (dict["message"] as? String) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerMessage = (dict["provider_message"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawMessage = (dict["message"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let message = providerMessage.isEmpty ? rawMessage : providerMessage
         let type = (dict["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let status: Int? = {
             guard let num = dict["status"] as? NSNumber,
@@ -891,6 +896,7 @@ final class PCodeTranscriptEventReducer {
 
         case .turnEnded(let status, let errorText):
             settleActiveThinking(in: doc, reveal: reveal)
+            finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             activeShellModeCallID = nil
             streamedTextInCurrentMessage = false
             // Flush any unresolved orphan children BEFORE settling running items so flushed
