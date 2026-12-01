@@ -479,7 +479,7 @@ class PreviewApp:
             self.controller.registry.find("/btw"),
             Command(
                 "/agents",
-                "Follow delegated agents' own output, live and read-only",
+                "Follow delegated sub-agents' own output, live and read-only",
                 self.agents,
                 group="Inspect",
             ),

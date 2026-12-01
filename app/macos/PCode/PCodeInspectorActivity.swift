@@ -493,12 +493,12 @@ struct PCodeInspectorActivityView: View {
         return HStack(spacing: 8) {
             PCodeInspectorSegments(
                 segments: [
-                    .init(value: PCodeActivityFilter.all, title: "All"),
+                    .init(value: PCodeActivityFilter.all, title: PCodeActivityFilter.all.title),
                     .init(
                         value: PCodeActivityFilter.agents, title: PCodeActivityFilter.agents.title,
                         badge: agentsStore.rootAgents.isEmpty ? nil : "\(agentsStore.rootAgents.count)"),
                     .init(
-                        value: PCodeActivityFilter.commands, title: "Commands",
+                        value: PCodeActivityFilter.commands, title: PCodeActivityFilter.commands.title,
                         badge: commandsBadgeCount == 0 ? nil : "\(commandsBadgeCount)"),
                 ],
                 selection: $state.activityFilter,

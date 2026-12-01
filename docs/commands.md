@@ -203,7 +203,7 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   other models instead, one side question each ([choosing the model](side-questions.md#choosing-the-model)).
   A `+EFFORT` suffix (`$openai:gpt-5+high`), or a bare `+EFFORT` word for the
   conversation's model, sets that question's reasoning effort from the `/effort` levels.
-- `/agents`: follow delegated agents live in a popup: each agent's worker id, plan
+- `/agents`: follow delegated sub-agents live in a popup: each agent's worker id, plan
   step, state, tokens, assignment, plan, prose, and tool calls, which the transcript
   only summarizes. Works while the turn runs. **Ctrl+T** shows or hides reasoning;
   `a` answers a worker's question, `m` messages a worker, and `r` shows its report

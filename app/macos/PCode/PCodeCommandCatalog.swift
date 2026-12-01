@@ -295,7 +295,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         PCodeCommand("/status", "Show model, workspace, session, and context usage", group: "Inspect", handling: .native),
         PCodeCommand("/tools", "Open the Inspector's Activity tab on shell commands and jobs", group: "Inspect", handling: .native),
         PCodeCommand("/diffs", "Open the Inspector's Files tab on changed files, as diffs", group: "Inspect", handling: .native),
-        PCodeCommand("/agents", "Open the Inspector's Activity tab on delegated agents", group: "Inspect", handling: .native),
+        PCodeCommand("/agents", "Open the Inspector's Activity tab on delegated sub-agents", group: "Inspect", handling: .native),
         PCodeCommand("/links", "Pick a URL from this conversation and open it", group: "Inspect", handling: .native),
         PCodeCommand("/copy", "Choose a response to copy, or a quote or code block from it", group: "Inspect", handling: .native),
         PCodeCommand("/tree", "Browse the conversation tree and fork from any point", group: "Inspect", handling: .native),
