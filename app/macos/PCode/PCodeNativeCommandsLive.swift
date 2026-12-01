@@ -16,7 +16,7 @@ extension PCodeNativeCommands.Context {
                     previous?()
                     guard let session, session.modelPopover === picker else { return }
                     session.modelPopover = nil
-                    if session.modelPopoverRefocuses { DispatchQueue.main.async { session.focus() } }
+                    if session.popoverRefocuses { DispatchQueue.main.async { session.focus() } }
                 }
                 session.modelPopover = picker
                 return
