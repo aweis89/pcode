@@ -148,46 +148,39 @@ extension PCodeNativeCommands {
 
     // MARK: Copy
 
-    /// Fenced code blocks in Markdown, in order.
-    static func codeBlocks(_ markdown: String) -> [String] {
-        var blocks: [String] = []
-        var current: [String]?
-        var fence = ""
-        for line in markdown.components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if var lines = current {
-                if trimmed.hasPrefix(fence), trimmed.allSatisfy({ $0 == fence.first }) {
-                    blocks.append(lines.joined(separator: "\n"))
-                    current = nil
-                } else {
-                    lines.append(line)
-                    current = lines
-                }
-            } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                let mark = trimmed.first!
-                fence = String(trimmed.prefix { $0 == mark })
-                current = []
-            }
-        }
-        return blocks
-    }
-
-    /// The `/copy` picker: responses newest first, each with its code blocks
-    /// nested under it. Returns the list and the text each row id copies.
+    /// The `/copy` picker: responses newest first, each with its quotes (unquoted and
+    /// unwrapped) and fenced code blocks nested under it in order, matching `pcode.copy_ui`.
+    /// Returns the list and the text each row id copies.
     static func copyList(_ responses: [String]) -> (list: [String: Any], texts: [String: String]) {
         var items: [[String: Any]] = []
         var texts: [String: String] = [:]
         for (index, response) in responses.enumerated().reversed() {
+            let extracted = PCodeTranscriptMarkdown.copyableSnippets(from: response)
+            let unwrapped = extracted.response.isEmpty ? response : extracted.response
             let id = "r\(index)"
-            texts[id] = response
-            let firstLine = response.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            texts[id] = unwrapped
+            let firstLine = unwrapped.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             items.append(pickItem(
-                id: id, label: String(firstLine.prefix(100)), detail: "response \(index + 1)", search: [response]))
-            for (number, code) in codeBlocks(response).enumerated() {
-                let codeID = "\(id)c\(number)"
-                texts[codeID] = code
-                let line = code.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-                items.append(pickItem(id: codeID, label: String(line.prefix(100)), detail: "code", depth: 1, search: [code]))
+                id: id, label: String(firstLine.prefix(100)), detail: "response \(index + 1)", search: [unwrapped]))
+            var quoteIndex = 0
+            var codeIndex = 0
+            for snippet in extracted.snippets {
+                let line = snippet.text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+                switch snippet.kind {
+                case .quote:
+                    let quoteID = "\(id)q\(quoteIndex)"
+                    quoteIndex += 1
+                    texts[quoteID] = snippet.text
+                    items.append(pickItem(
+                        id: quoteID, label: String(line.prefix(100)), detail: "quote", depth: 1, search: [snippet.text]))
+                case .code(let language):
+                    let codeID = "\(id)c\(codeIndex)"
+                    codeIndex += 1
+                    texts[codeID] = snippet.text
+                    let detail = (language?.isEmpty == false) ? "code (\(language!))" : "code"
+                    items.append(pickItem(
+                        id: codeID, label: String(line.prefix(100)), detail: detail, depth: 1, search: [snippet.text]))
+                }
             }
         }
         return (pickList(title: "Copy", empty: "No matching responses.", items: items, enterLabel: "Copy"), texts)

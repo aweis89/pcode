@@ -150,7 +150,8 @@ struct PCodeTranscriptItem: Identifiable {
             referenceDefinitions: String,
             copyMarkdown: String?,
             showCopyButton: Bool = false,
-            indent: PCodeMarkdownIndent = .none)
+            indent: PCodeMarkdownIndent = .none,
+            quoteCopyText: String? = nil)
         case codeBlock(
             language: String?,
             code: String,
@@ -235,7 +236,7 @@ struct PCodeTranscriptItem: Identifiable {
         switch payload {
         case .prompt(let label, let text, _):
             return label.isEmpty ? text : "\(label)\n\(text)"
-        case .prose(let markdown, _, _, _, _):
+        case .prose(let markdown, _, _, _, _, _):
             return markdown
         case .codeBlock(_, let code, _, _, _, _):
             return code
@@ -390,7 +391,7 @@ struct PCodeTranscriptItem: Identifiable {
                             result[result.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
                         }
                         switch mdBlock {
-                        case .prose(let proseMD, let refDefs, let indent):
+                        case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
                             activeCodeGroupID = nil
                             result.append(PCodeTranscriptItem(
                                 id: "turn-\(turn.id)-md-\(blockID)-\(subIdx)",
@@ -398,7 +399,8 @@ struct PCodeTranscriptItem: Identifiable {
                                     markdown: proseMD,
                                     referenceDefinitions: refDefs,
                                     copyMarkdown: text,
-                                    indent: indent),
+                                    indent: indent,
+                                    quoteCopyText: quoteCopyText),
                                 spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(mdBlock)))
                         case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
                             if chunkIdx == 0 {
@@ -432,7 +434,7 @@ struct PCodeTranscriptItem: Identifiable {
                        turn.status != .running,
                        let last = result.last
                     {
-                        if case .prose(let md, let refDefs, let copyMD, _, let indent) = last.payload {
+                        if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = last.payload {
                             result[result.count - 1] = PCodeTranscriptItem(
                                 id: last.id,
                                 payload: .prose(
@@ -440,7 +442,8 @@ struct PCodeTranscriptItem: Identifiable {
                                     referenceDefinitions: refDefs,
                                     copyMarkdown: copyMD,
                                     showCopyButton: true,
-                                    indent: indent),
+                                    indent: indent,
+                                    quoteCopyText: nil),
                                 spacingAfter: last.spacingAfter,
                                 revision: last.revision,
                                 depth: last.depth,
@@ -672,7 +675,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         func isQuoted(_ i: Int) -> Bool {
             guard items.indices.contains(i), entries.indices.contains(i) else { return false }
             switch items[i].payload {
-            case .prose(_, _, _, _, let indent): return indent.quoteDepth > 0
+            case .prose(_, _, _, _, let indent, _): return indent.quoteDepth > 0
             case .codeBlock(_, _, _, _, _, let indent): return indent.quoteDepth > 0
             default: return false
             }
@@ -2216,10 +2219,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // before tool calls stays uncluttered.
         let fullMarkdown = finalStream.settler.fullMarkdown
         if !fullMarkdown.isEmpty, finalStream.emittedBlockCount > 0 {
+            let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(fullMarkdown)
             for blockIndex in 0..<finalStream.emittedBlockCount {
                 let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
+                let finalQuoteCopy: String?
+                if finalBlocks.indices.contains(blockIndex),
+                   case .prose(_, _, _, let q) = finalBlocks[blockIndex]
+                {
+                    finalQuoteCopy = q
+                } else {
+                    finalQuoteCopy = nil
+                }
                 if let rawIdx = rawItemIndexByID[itemID],
-                   case .prose(let md, let refDefs, _, let showCopy, let indent) = rawItems[rawIdx].payload
+                   case .prose(let md, let refDefs, _, let showCopy, let indent, let existingQuote) = rawItems[rawIdx].payload
                 {
                     rawItems[rawIdx] = PCodeTranscriptItem(
                         id: itemID,
@@ -2228,13 +2240,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                             referenceDefinitions: refDefs,
                             copyMarkdown: fullMarkdown,
                             showCopyButton: showCopy,
-                            indent: indent),
+                            indent: indent,
+                            quoteCopyText: finalQuoteCopy ?? existingQuote),
                         spacingAfter: rawItems[rawIdx].spacingAfter,
                         revision: rawItems[rawIdx].revision &+ 1,
                         depth: rawItems[rawIdx].depth)
                 }
                 guard let idx = itemIndexByID[itemID],
-                      case .prose(let md, let refDefs, _, let showCopy, let indent) = items[idx].payload
+                      case .prose(let md, let refDefs, _, let showCopy, let indent, let existingQuote) = items[idx].payload
                 else { continue }
                 items[idx] = PCodeTranscriptItem(
                     id: itemID,
@@ -2243,7 +2256,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                         referenceDefinitions: refDefs,
                         copyMarkdown: fullMarkdown,
                         showCopyButton: showCopy,
-                        indent: indent),
+                        indent: indent,
+                        quoteCopyText: finalQuoteCopy ?? existingQuote),
                     spacingAfter: items[idx].spacingAfter,
                     revision: items[idx].revision &+ 1,
                     depth: items[idx].depth)
@@ -2295,7 +2309,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             }
 
             switch block {
-            case .prose(let proseMD, let refDefs, let indent):
+            case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
                 activeCodeGroupID = nil
                 appended.append(PCodeTranscriptItem(
                     id: itemID,
@@ -2303,7 +2317,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                         markdown: proseMD,
                         referenceDefinitions: refDefs,
                         copyMarkdown: nil,
-                        indent: indent),
+                        indent: indent,
+                        quoteCopyText: quoteCopyText),
                     spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(block)))
             case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
                 if chunkIdx == 0 {
@@ -2417,7 +2432,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                let lastIdx = items.indices.last,
                items[lastIdx].id == answer.lastItemID
             {
-                if case .prose(let md, let refDefs, let copyMD, _, let indent) = items[lastIdx].payload {
+                if case .prose(let md, let refDefs, let copyMD, _, let indent, nil) = items[lastIdx].payload {
                     if let lastRawIdx = rawItemIndexByID[answer.lastItemID] {
                         rawItems[lastRawIdx] = PCodeTranscriptItem(
                             id: answer.lastItemID,
@@ -2426,7 +2441,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                                 referenceDefinitions: refDefs,
                                 copyMarkdown: copyMD ?? answer.fullMarkdown,
                                 showCopyButton: true,
-                                indent: indent),
+                                indent: indent,
+                                quoteCopyText: nil),
                             spacingAfter: 28,
                             revision: rawItems[lastRawIdx].revision &+ 1,
                             depth: rawItems[lastRawIdx].depth,
@@ -2439,7 +2455,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                             referenceDefinitions: refDefs,
                             copyMarkdown: copyMD ?? answer.fullMarkdown,
                             showCopyButton: true,
-                            indent: indent),
+                            indent: indent,
+                            quoteCopyText: nil),
                         spacingAfter: 28,
                         revision: items[lastIdx].revision &+ 1,
                         depth: items[lastIdx].depth,
@@ -3407,7 +3424,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 selectedRange: localSel,
                 bandColumn: bandColumn)
 
-        case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent)):
+        case (let view as PCodeProseRowView, .prose(let markdown, let refDefs, let copyMarkdown, let showCopyButton, let indent, let quoteCopyText)):
             view.pasteboard = pasteboard
             let attr = cachedProseAttributedString(
                 for: item.id,
@@ -3419,6 +3436,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 attributedText: attr,
                 copyMarkdown: copyMarkdown,
                 showCopyButton: showCopyButton,
+                quoteCopyText: quoteCopyText,
                 width: width,
                 theme: theme,
                 selectedRange: localSel)
@@ -4419,7 +4437,17 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
-        if let markdown = answerMarkdown(at: convert(event.locationInWindow, from: nil)) {
+        let docPoint = convert(event.locationInWindow, from: nil)
+        if let quote = quoteCopyText(at: docPoint) {
+            let quoteItem = NSMenuItem(
+                title: "Copy Quote",
+                action: #selector(copyAnswerMarkdown(_:)),
+                keyEquivalent: "")
+            quoteItem.target = self
+            quoteItem.representedObject = quote
+            menu.addItem(quoteItem)
+        }
+        if let markdown = answerMarkdown(at: docPoint) {
             let answerItem = NSMenuItem(
                 title: "Copy Answer as Markdown",
                 action: #selector(copyAnswerMarkdown(_:)),
@@ -4480,6 +4508,22 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         groupView.triggerInspect()
     }
 
+    /// The stripped, soft-unwrapped text of the quotable blockquote at `docPoint`, if any.
+    func quoteCopyText(at docPoint: CGPoint) -> String? {
+        guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
+              items.indices.contains(idx),
+              layoutEngine.entries.indices.contains(idx),
+              docPoint.y >= layoutEngine.entries[idx].yOffset,
+              docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
+        else { return nil }
+        if case .prose(_, _, _, _, _, let quoteCopyText) = items[idx].payload,
+           let quoteCopyText, !quoteCopyText.isEmpty
+        {
+            return quoteCopyText
+        }
+        return nil
+    }
+
     /// The Markdown source of the answer whose prose or footer is at `docPoint`, if any.
     func answerMarkdown(at docPoint: CGPoint) -> String? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
@@ -4490,7 +4534,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
               docPoint.y <= layoutEngine.entries[idx].yOffset + layoutEngine.entries[idx].height
         else { return nil }
         switch items[idx].payload {
-        case .prose(_, _, let copyMarkdown, _, _):
+        case .prose(_, _, let copyMarkdown, _, _, _):
             guard let copyMarkdown, !copyMarkdown.isEmpty else { return nil }
             return copyMarkdown
         case .answerActions(let copyMarkdown):
@@ -4518,7 +4562,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     func plainTextForCopy(at index: Int) -> String {
         let item = items[index]
         switch item.payload {
-        case .prose(let markdown, let refDefs, _, _, let indent):
+        case .prose(let markdown, let refDefs, _, _, let indent, _):
             return cachedProseAttributedString(
                 for: item.id,
                 markdown: markdown,
@@ -4644,7 +4688,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         case .prompt(let label, let text, _):
             let lines = max(1, min(12, text.count / 68 + 1))
             return (label.isEmpty ? 20 : 28) + CGFloat(lines) * typography.lineHeight()
-        case .prose(let markdown, _, _, _, _):
+        case .prose(let markdown, _, _, _, _, _):
             let lines = max(1, min(40, markdown.count / 72 + 1))
             return CGFloat(lines) * typography.lineHeight()
         case .codeBlock(_, let code, _, let showHeader, _, _):

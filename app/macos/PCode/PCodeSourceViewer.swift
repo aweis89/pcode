@@ -719,7 +719,7 @@ private struct PCodeMarkdownReaderView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { _, block in
                         switch block {
-                        case .prose(let slice, let refDefs, let indent):
+                        case .prose(let slice, let refDefs, let indent, _):
                             if Self.isThematicBreak(slice) {
                                 Divider()
                                     .opacity(0.45)

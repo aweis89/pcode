@@ -91,12 +91,30 @@ struct PCodeMarkdownIndent: Equatable {
     }
 }
 
+/// One copyable sub-section extracted from an assistant Markdown message, in document order
+/// (mirrors `pcode.copy_ui.Snippet`).
+struct PCodeCopySnippet: Equatable {
+    enum Kind: Equatable {
+        case quote
+        case code(language: String?)
+    }
+
+    let kind: Kind
+    let text: String
+}
+
 /// Top-level block split from a single Markdown message for virtualized rendering.
 enum PCodeMarkdownBlock: Equatable {
     /// One or more contiguous prose elements (paragraphs, headings, lists, blockquotes, rules)
     /// rendered together in a single TextKit 2 block view so selection flows naturally across them.
     /// `indent` is non-zero for a slice of a list/quote that was split around fenced code.
-    case prose(markdown: String, referenceDefinitions: String = "", indent: PCodeMarkdownIndent = .none)
+    /// `quoteCopyText` is non-nil for the entry row of a copyable top-level blockquote (including
+    /// one nested inside a list item), holding the unquoted, soft-unwrapped text matching `/copy`.
+    case prose(
+        markdown: String,
+        referenceDefinitions: String = "",
+        indent: PCodeMarkdownIndent = .none,
+        quoteCopyText: String? = nil)
     /// Fenced or indented code block (chunked to <= `maxCodeLinesPerItem` lines). `indent` is
     /// non-zero for fenced code that sat inside a list item or blockquote.
     case codeBlock(
@@ -144,7 +162,7 @@ enum PCodeTranscriptMarkdown {
         }
 
         let document = Document(parsing: markdown, options: [])
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = splitMarkdownLines(markdown)
         let refDefs = extractLinkReferenceDefinitions(from: lines, document: document)
 
         var blocks: [PCodeMarkdownBlock] = []
@@ -155,8 +173,23 @@ enum PCodeTranscriptMarkdown {
                 appendCodeBlock(codeBlock, indent: .none, to: &blocks)
             } else if let table = child as? Table {
                 blocks.append(.table(extractTable(table)))
-            } else if child is ListItemContainer || child is BlockQuote,
-                      NestedCodeSplitter.containsFencedCode(child, lines: lines)
+            } else if let blockQuote = child as? BlockQuote {
+                if NestedCodeSplitter.containsFencedCode(blockQuote, lines: lines) {
+                    var splitter = NestedCodeSplitter(lines: lines, referenceDefinitions: refDefs)
+                    splitter.split(blockQuote)
+                    blocks.append(contentsOf: splitter.blocks)
+                } else {
+                    let quoteCopy = quoteCopyText(for: blockQuote, in: lines)
+                    let slice = sourceSlice(for: blockQuote, in: lines) ?? blockQuote.format()
+                    if !slice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        blocks.append(.prose(
+                            markdown: slice,
+                            referenceDefinitions: refDefs,
+                            quoteCopyText: quoteCopy))
+                    }
+                }
+            } else if child is ListItemContainer,
+                      NestedCodeSplitter.needsSplit(child, lines: lines, inQuote: false)
             {
                 var splitter = NestedCodeSplitter(lines: lines, referenceDefinitions: refDefs)
                 splitter.split(child)
@@ -177,7 +210,7 @@ enum PCodeTranscriptMarkdown {
     /// none of its chunks may settle.
     static func endsInOpenNestedFence(_ markdown: String) -> Bool {
         let document = Document(parsing: markdown, options: [])
-        let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = splitMarkdownLines(markdown)
         var node: any Markup = document
         while let last = Array(node.children).last,
               last is ListItemContainer || last is ListItem || last is BlockQuote || last is CodeBlock
@@ -313,6 +346,246 @@ enum PCodeTranscriptMarkdown {
         return lines[startLine...endLine].joined(separator: "\n")
     }
 
+    /// Split `text` strictly on CommonMark line endings (`\r\n`, `\r`, `\n`), preserving
+    /// U+2028/form feeds so line indices stay aligned with `swift-markdown` AST ranges.
+    static func splitMarkdownLines(_ text: String) -> [Substring] {
+        var result: [Substring] = []
+        let scalars = text.unicodeScalars
+        var lineStart = scalars.startIndex
+        var idx = scalars.startIndex
+        while idx < scalars.endIndex {
+            let scalar = scalars[idx]
+            if scalar == "\n" {
+                result.append(text[lineStart..<idx])
+                idx = scalars.index(after: idx)
+                lineStart = idx
+            } else if scalar == "\r" {
+                result.append(text[lineStart..<idx])
+                let next = scalars.index(after: idx)
+                if next < scalars.endIndex, scalars[next] == "\n" {
+                    idx = scalars.index(after: next)
+                } else {
+                    idx = next
+                }
+                lineStart = idx
+            } else {
+                idx = scalars.index(after: idx)
+            }
+        }
+        result.append(text[lineStart..<scalars.endIndex])
+        return result
+    }
+
+    /// Strip one outer `>` quote marker (`^[ \t]*> ?`) from each line, or leading whitespace
+    /// on lazy continuation lines, matching `pcode.copy_ui._unquote`.
+    static func unquoteLines(_ lines: [Substring], stripLeadingPrefixBeforeQuote: Bool = false) -> String {
+        guard !lines.isEmpty else { return "" }
+        var normalized = lines
+        if stripLeadingPrefixBeforeQuote,
+           let quoteIdx = normalized[0].firstIndex(of: ">"),
+           quoteIdx > normalized[0].startIndex
+        {
+            normalized[0] = normalized[0][quoteIdx...]
+        }
+        let stripped = normalized.map { line -> String in
+            if let afterMarker = stripSingleQuoteMarker(from: line) {
+                return String(afterMarker)
+            }
+            return String(dropLeadingSpacesAndTabs(from: line))
+        }
+        let joined = stripped.joined(separator: "\n")
+        return trimSurroundingNewlines(joined)
+    }
+
+    /// Return `markdown` with each paragraph's soft line breaks joined by spaces, keeping
+    /// hard breaks (`  ` or unescaped `\`), blank lines, tables, and code blocks intact
+    /// (mirrors `pcode.copy_ui._unwrap`).
+    static func unwrapMarkdown(_ markdown: String) -> String {
+        var trimmed = markdown[...]
+        while let last = trimmed.last, last == "\n" || last == "\r" {
+            trimmed = trimmed.dropLast()
+        }
+        let trimmedString = String(trimmed)
+        let lines = splitMarkdownLines(trimmedString)
+        guard !lines.isEmpty else { return "" }
+
+        let document = Document(parsing: markdown, options: [])
+        var walker = ParagraphRangeWalker()
+        walker.visit(document)
+
+        var out: [String] = []
+        out.reserveCapacity(lines.count)
+        var index = 0
+        while index < lines.count {
+            let span = walker.paragraphs[index] ?? (end: index + 1, quoteDepth: 0)
+            let end = min(max(index + 1, span.end), lines.count)
+            var line = String(lines[index])
+            if index + 1 < end {
+                for following in lines[(index + 1)..<end] {
+                    if let strippedHardBreak = stripHardBreak(from: line) {
+                        out.append(strippedHardBreak)
+                        line = String(following)
+                    } else {
+                        let continuation = stripQuoteMarkers(from: following, maxCount: span.quoteDepth)
+                        let cleanContinuation = dropLeadingSpacesAndTabs(from: continuation)
+                        line = "\(trimTrailingSpacesAndTabs(line)) \(cleanContinuation)"
+                    }
+                }
+            }
+            out.append(line)
+            index = end
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// Extract the stripped, soft-unwrapped text for a top-level blockquote (or `nil` if empty).
+    fileprivate static func quoteCopyText(for blockQuote: BlockQuote, in lines: [Substring]) -> String? {
+        guard let range = blockQuote.range else { return nil }
+        let startLine = range.lowerBound.line - 1
+        let endLine = range.upperBound.line - 1
+        guard startLine >= 0, endLine >= startLine, endLine < lines.count else { return nil }
+        let unquoted = unquoteLines(Array(lines[startLine...endLine]), stripLeadingPrefixBeforeQuote: true)
+        guard !unquoted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let unwrapped = unwrapMarkdown(unquoted)
+        return unwrapped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : unwrapped
+    }
+
+    /// Extract the soft-unwrapped whole response plus every top-level quote and fenced code
+    /// block in document order (mirrors `pcode.copy_ui.snippets`).
+    static func copyableSnippets(from markdown: String) -> (response: String, snippets: [PCodeCopySnippet]) {
+        guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ("", [])
+        }
+        let lines = splitMarkdownLines(markdown)
+        let document = Document(parsing: markdown, options: [])
+        var walker = CopySnippetWalker(lines: lines)
+        walker.visit(document)
+        return (unwrapMarkdown(markdown), walker.snippets)
+    }
+
+    private static func stripSingleQuoteMarker(from line: Substring) -> Substring? {
+        var rest = dropLeadingSpacesAndTabs(from: line)
+        guard rest.first == ">" else { return nil }
+        rest = rest.dropFirst()
+        if rest.first == " " {
+            rest = rest.dropFirst()
+        }
+        return rest
+    }
+
+    private static func stripQuoteMarkers(from line: Substring, maxCount: Int) -> Substring {
+        guard maxCount > 0 else { return line }
+        var rest = line
+        for _ in 0..<maxCount {
+            guard let next = stripSingleQuoteMarker(from: rest) else { break }
+            rest = next
+        }
+        return rest
+    }
+
+    private static func dropLeadingSpacesAndTabs(from s: Substring) -> Substring {
+        var rest = s
+        while let ch = rest.first, ch == " " || ch == "\t" {
+            rest = rest.dropFirst()
+        }
+        return rest
+    }
+
+    private static func trimTrailingSpacesAndTabs(_ s: String) -> String {
+        var end = s.endIndex
+        while end > s.startIndex {
+            let prev = s.index(before: end)
+            let ch = s[prev]
+            if ch == " " || ch == "\t" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(s[..<end])
+    }
+
+    private static func trimSurroundingNewlines(_ s: String) -> String {
+        var slice = s[...]
+        while slice.first == "\n" { slice = slice.dropFirst() }
+        while slice.last == "\n" { slice = slice.dropLast() }
+        return String(slice)
+    }
+
+    /// If `line` ends with a CommonMark hard break (two trailing spaces or an unescaped `\`),
+    /// return `line` without the break marker and trailing spaces; otherwise `nil`.
+    private static func stripHardBreak(from line: String) -> String? {
+        if line.hasSuffix("  ") {
+            return trimTrailingSpacesAndTabs(String(line.dropLast(2)))
+        }
+        if line.hasSuffix("\\") {
+            var backslashCount = 0
+            var idx = line.endIndex
+            while idx > line.startIndex {
+                let prev = line.index(before: idx)
+                if line[prev] == "\\" {
+                    backslashCount += 1
+                    idx = prev
+                } else {
+                    break
+                }
+            }
+            if backslashCount % 2 == 1 {
+                return trimTrailingSpacesAndTabs(String(line.dropLast()))
+            }
+        }
+        return nil
+    }
+
+    private struct ParagraphRangeWalker: MarkupWalker {
+        var blockquoteDepth = 0
+        var paragraphs: [Int: (end: Int, quoteDepth: Int)] = [:]
+
+        mutating func visitBlockQuote(_ blockQuote: BlockQuote) {
+            blockquoteDepth += 1
+            descendInto(blockQuote)
+            blockquoteDepth -= 1
+        }
+
+        mutating func visitParagraph(_ paragraph: Paragraph) {
+            if let range = paragraph.range {
+                let start = range.lowerBound.line - 1
+                let end = range.upperBound.line
+                if start >= 0, end > start {
+                    paragraphs[start] = (end: end, quoteDepth: blockquoteDepth)
+                }
+            }
+        }
+    }
+
+    private struct CopySnippetWalker: MarkupWalker {
+        let lines: [Substring]
+        var blockquoteDepth = 0
+        var snippets: [PCodeCopySnippet] = []
+
+        mutating func visitBlockQuote(_ blockQuote: BlockQuote) {
+            if blockquoteDepth == 0, let text = PCodeTranscriptMarkdown.quoteCopyText(for: blockQuote, in: lines) {
+                snippets.append(PCodeCopySnippet(kind: .quote, text: text))
+            }
+            blockquoteDepth += 1
+            descendInto(blockQuote)
+            blockquoteDepth -= 1
+        }
+
+        mutating func visitCodeBlock(_ codeBlock: CodeBlock) {
+            guard blockquoteDepth == 0,
+                  NestedCodeSplitter.isFenced(codeBlock, lines: lines)
+            else { return }
+            let trimmed = codeBlock.code.hasSuffix("\n")
+                ? String(codeBlock.code.dropLast())
+                : codeBlock.code
+            guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            let rawLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let lang = rawLang.split(whereSeparator: \.isWhitespace).first.map(String.init)
+            snippets.append(PCodeCopySnippet(kind: .code(language: lang), text: trimmed))
+        }
+    }
+
     private static func extractTable(_ table: Table) -> PCodeMarkdownTable {
         let alignments: [PCodeMarkdownTable.Alignment] = table.columnAlignments.map { align in
             switch align {
@@ -347,7 +620,7 @@ private struct NestedCodeSplitter {
     /// One enclosing container's line prefix.
     enum Strip {
         case quote
-        case indent(Int)
+        case listItem(markerLine: Int, width: Int)
     }
 
     /// Consecutive sibling blocks waiting to be emitted as one prose slice.
@@ -375,8 +648,21 @@ private struct NestedCodeSplitter {
         return markup.children.contains { containsFencedCode($0, lines: lines) }
     }
 
+    static func containsBlockQuote(_ markup: any Markup) -> Bool {
+        if markup is BlockQuote { return true }
+        return markup.children.contains { containsBlockQuote($0) }
+    }
+
+    /// Whether a container must be split: any fenced code, or (outside an existing quote)
+    /// a list containing a top-level blockquote so that quote gets its own copy button.
+    static func needsSplit(_ markup: any Markup, lines: [Substring], inQuote: Bool) -> Bool {
+        if containsFencedCode(markup, lines: lines) { return true }
+        if !inQuote, containsBlockQuote(markup) { return true }
+        return false
+    }
+
     /// Only fences become cards; indented code keeps the inline prose fallback.
-    private static func isFenced(_ code: CodeBlock, lines: [Substring]) -> Bool {
+    static func isFenced(_ code: CodeBlock, lines: [Substring]) -> Bool {
         guard let range = code.range else { return false }
         let lineIndex = range.lowerBound.line - 1
         guard lines.indices.contains(lineIndex) else { return false }
@@ -413,23 +699,53 @@ private struct NestedCodeSplitter {
         flushRun()
     }
 
-    private func isSplitPoint(_ markup: any Markup) -> Bool {
+    private mutating func attachQuoteCopyText(_ quoteCopyText: String, startingAt startIdx: Int) {
+        guard startIdx < blocks.count else { return }
+        for idx in startIdx..<blocks.count {
+            if case .prose(let markdown, let refDefs, let indent, nil) = blocks[idx] {
+                blocks[idx] = .prose(
+                    markdown: markdown,
+                    referenceDefinitions: refDefs,
+                    indent: indent,
+                    quoteCopyText: quoteCopyText)
+                return
+            }
+        }
+    }
+
+    private func isSplitPoint(_ markup: any Markup, inQuote: Bool) -> Bool {
         if let code = markup as? CodeBlock {
             return Self.isFenced(code, lines: lines)
         }
-        return (markup is ListItemContainer || markup is BlockQuote)
-            && Self.containsFencedCode(markup, lines: lines)
+        if markup is BlockQuote {
+            return !inQuote || Self.containsFencedCode(markup, lines: lines)
+        }
+        if markup is ListItemContainer {
+            return Self.needsSplit(markup, lines: lines, inQuote: inQuote)
+        }
+        return false
     }
 
     private mutating func splitContainer(_ node: any Markup, strips: [Strip], indent: PCodeMarkdownIndent) {
-        if node is BlockQuote {
+        if let blockQuote = node as? BlockQuote {
+            if indent.quoteDepth == 0, !Self.containsFencedCode(blockQuote, lines: lines) {
+                emitWholeBlockQuote(blockQuote, strips: strips, indent: indent)
+                return
+            }
+            let startIdx = blocks.count
             var inner = indent
             inner.quoteDepth += 1
             inner.slicedListMaxIndex = nil
-            walk(Array(node.children), strips: strips + [.quote], indent: inner)
+            walk(Array(blockQuote.children), strips: strips + [.quote], indent: inner)
+            if indent.quoteDepth == 0,
+               let quoteCopy = PCodeTranscriptMarkdown.quoteCopyText(for: blockQuote, in: lines)
+            {
+                attachQuoteCopyText(quoteCopy, startingAt: startIdx)
+            }
         } else {
-            // A list: items without code stay together (markers intact) as one slice. Every
+            // A list: items without split points stay together (markers intact) as one slice. Every
             // slice carries the whole list's largest number so marker columns match.
+            let inQuote = indent.quoteDepth > 0
             var listIndent = indent
             if let ordered = node as? OrderedList {
                 // Markers use tabular digits, so only the digit count sets the column width.
@@ -440,7 +756,7 @@ private struct NestedCodeSplitter {
                 listIndent.slicedListMaxIndex = Int(String(repeating: "9", count: String(maxIndex).count))
             }
             for child in node.children {
-                if let item = child as? ListItem, Self.containsFencedCode(item, lines: lines) {
+                if let item = child as? ListItem, Self.needsSplit(item, lines: lines, inQuote: inQuote) {
                     flushRun()
                     splitItem(item, strips: strips, indent: listIndent)
                 } else {
@@ -451,13 +767,34 @@ private struct NestedCodeSplitter {
         }
     }
 
+    private mutating func emitWholeBlockQuote(_ blockQuote: BlockQuote, strips: [Strip], indent: PCodeMarkdownIndent) {
+        guard let range = blockQuote.range else { return }
+        let start = range.lowerBound.line - 1
+        let end = min(range.upperBound.line - 1, lines.count - 1)
+        guard start >= 0, start <= end else { return }
+        var sliced = (start...end).map { lineIdx in
+            Self.apply(strips, to: lines[lineIdx], lineIndex: lineIdx)
+        }
+        while let last = sliced.last, last.allSatisfy(\.isWhitespace) {
+            sliced.removeLast()
+        }
+        guard !sliced.isEmpty else { return }
+        let quoteCopy = PCodeTranscriptMarkdown.quoteCopyText(for: blockQuote, in: lines)
+        blocks.append(.prose(
+            markdown: sliced.joined(separator: "\n"),
+            referenceDefinitions: referenceDefinitions,
+            indent: indent,
+            quoteCopyText: quoteCopy))
+    }
+
     /// Walk a container's block children, emitting fenced code as cards and grouping the rest.
     private mutating func walk(_ children: [any Markup], strips: [Strip], indent: PCodeMarkdownIndent) {
+        let inQuote = indent.quoteDepth > 0
         for child in children {
             if let code = child as? CodeBlock, Self.isFenced(code, lines: lines) {
                 flushRun()
                 PCodeTranscriptMarkdown.appendCodeBlock(code, indent: indent, to: &blocks)
-            } else if isSplitPoint(child) {
+            } else if isSplitPoint(child, inQuote: inQuote) {
                 flushRun()
                 splitContainer(child, strips: strips, indent: indent)
             } else {
@@ -471,29 +808,30 @@ private struct NestedCodeSplitter {
         guard let range = item.range else { return }
         let markerLineIndex = range.lowerBound.line - 1
         guard lines.indices.contains(markerLineIndex) else { return }
-        let markerLine = Self.apply(strips, to: lines[markerLineIndex])
+        let markerLine = Self.apply(strips, to: lines[markerLineIndex], lineIndex: markerLineIndex)
         let contentOffset = Self.listContentOffset(markerLine) ?? 2
+        let inQuote = indent.quoteDepth > 0
         // `indent` is the item's list's slice context; inside the item, that list encloses.
         var inner = indent
         inner.listMaxIndices.append(indent.slicedListMaxIndex)
         inner.slicedListMaxIndex = nil
 
         var children = Array(item.children)
-        if let first = children.first, !isSplitPoint(first) {
+        if let first = children.first, !isSplitPoint(first, inQuote: inQuote) {
             // The item's leading prose keeps its marker: slice from the marker line with only the
             // outer prefixes stripped, so it parses as a one-item list with its own number.
             run = Run(startLine: markerLineIndex, endLine: markerLineIndex, strips: strips, indent: indent)
-            while let next = children.first, !isSplitPoint(next) {
+            while let next = children.first, !isSplitPoint(next, inQuote: inQuote) {
                 extendRun(with: next, strips: strips, indent: indent)
                 children.removeFirst()
             }
             flushRun()
         } else {
-            // Code straight after the marker (`1. ```sh`): show the marker on its own line.
+            // Code or quote straight after the marker (`1. ```sh` or `1. > quote`): show the marker on its own line.
             let marker = markerLine.prefix(contentOffset).trimmingCharacters(in: .whitespaces)
             blocks.append(.prose(markdown: marker, referenceDefinitions: "", indent: indent))
         }
-        walk(children, strips: strips + [.indent(contentOffset)], indent: inner)
+        walk(children, strips: strips + [.listItem(markerLine: markerLineIndex, width: contentOffset)], indent: inner)
     }
 
     private mutating func extendRun(with markup: any Markup, strips: [Strip], indent: PCodeMarkdownIndent) {
@@ -513,7 +851,9 @@ private struct NestedCodeSplitter {
         run = nil
         let end = min(pending.endLine, lines.count - 1)
         guard pending.startLine >= 0, pending.startLine <= end else { return }
-        var sliced = lines[pending.startLine...end].map { Self.apply(pending.strips, to: $0) }
+        var sliced = (pending.startLine...end).map { lineIdx in
+            Self.apply(pending.strips, to: lines[lineIdx], lineIndex: lineIdx)
+        }
         while let last = sliced.last, last.allSatisfy(\.isWhitespace) {
             sliced.removeLast()
         }
@@ -526,7 +866,7 @@ private struct NestedCodeSplitter {
 
     /// Strip the enclosing containers' prefixes from one source line. Lazy continuation lines
     /// without a `>` or with less indentation are stripped as far as they go.
-    static func apply(_ strips: [Strip], to line: Substring) -> Substring {
+    static func apply(_ strips: [Strip], to line: Substring, lineIndex: Int) -> Substring {
         var rest = expandingPrefixTabs(line)
         for strip in strips {
             switch strip {
@@ -544,15 +884,35 @@ private struct NestedCodeSplitter {
                     }
                     rest = candidate
                 }
-            case .indent(let width):
-                var removed = 0
-                while removed < width, rest.first == " " {
-                    rest = rest.dropFirst()
-                    removed += 1
+            case .listItem(let markerLine, let width):
+                if lineIndex == markerLine {
+                    rest = dropColumns(width, from: rest)
+                } else {
+                    var removed = 0
+                    while removed < width, rest.first == " " {
+                        rest = rest.dropFirst()
+                        removed += 1
+                    }
                 }
             }
         }
         return rest
+    }
+
+    /// Drop `width` columns (counting tabs to 4-column stops) from a list marker line so a
+    /// child opening on the marker line (`2. > quote`) begins at its own syntax.
+    private static func dropColumns(_ width: Int, from line: Substring) -> Substring {
+        var column = 0
+        var idx = line.startIndex
+        while idx < line.endIndex, column < width {
+            if line[idx] == "\t" {
+                column += 4 - column % 4
+            } else {
+                column += 1
+            }
+            idx = line.index(after: idx)
+        }
+        return line[idx...]
     }
 
     /// Expand tabs in a line's leading container prefix (spaces, tabs, `>`) to 4-column tab
@@ -1292,7 +1652,7 @@ extension PCodeTranscriptMarkdown {
     /// Row `spacingAfter` for a prose block: a heading's `after`, else the paragraph gap
     /// (8pt for a list/quote slice split around nested code, which stays list-tight).
     static func rowSpacingAfter(_ block: PCodeMarkdownBlock) -> CGFloat {
-        if case .prose(_, _, let indent) = block, indent != .none { return 8 }
+        if case .prose(_, _, let indent, _) = block, indent != .none { return 8 }
         let size = CGFloat(PCodeTypography.defaultSize)
         if let level = topLevelHeadingLevel(block) {
             return headingSpacing(level: level, fontSize: size).after
@@ -1312,7 +1672,7 @@ extension PCodeTranscriptMarkdown {
     /// Parsed rather than pattern-matched, so a list item ending in a setext underline
     /// (or a `---` rule) isn't mistaken for a heading.
     static func topLevelHeadingLevel(_ block: PCodeMarkdownBlock) -> Int? {
-        guard case .prose(let markdown, _, let indent) = block, indent == .none else { return nil }
+        guard case .prose(let markdown, _, let indent, _) = block, indent == .none else { return nil }
         let children = Array(Document(parsing: markdown, options: []).children)
         guard children.count == 1, let heading = children.first as? Heading else { return nil }
         return heading.level
