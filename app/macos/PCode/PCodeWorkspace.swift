@@ -4753,6 +4753,16 @@ struct PCodeWorkspaceView: View {
                     workspace.selectedPane?.composer?.openModelPicker()
                 }
                     .keyboardShortcut("l", modifiers: .command)
+                Button("") {
+                    guard !workspace.showingDirectoryPicker, workspace.selectedGlobalBrowserID == nil else { return }
+                    workspace.selectedPane?.composer?.adjustEffort(1)
+                }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("") {
+                    guard !workspace.showingDirectoryPicker, workspace.selectedGlobalBrowserID == nil else { return }
+                    workspace.selectedPane?.composer?.adjustEffort(-1)
+                }
+                    .keyboardShortcut("p", modifiers: [.command, .option])
                 Button("") { workspace.toggleUsagePopover() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
             }
