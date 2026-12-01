@@ -85,12 +85,12 @@ struct PCodeInspectorFilesStoreTests {
         #expect(swiftBuf?.isMarkdown == false)
     }
 
-    @Test @MainActor func wrapLinesDefaultsOffAndPersists() throws {
+    @Test @MainActor func wrapSourceLinesDefaultsOffAndPersists() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        let key = PCodeInspectorFilesStore.wrapLinesKey
+        let key = PCodeInspectorFilesStore.wrapSourceLinesKey
         let savedDefault = UserDefaults.standard.object(forKey: key)
         defer {
             if let savedDefault {
@@ -102,10 +102,10 @@ struct PCodeInspectorFilesStoreTests {
         UserDefaults.standard.removeObject(forKey: key)
 
         let store = PCodeInspectorFilesStore(sessionDirectory: tempDir.path)
-        #expect(store.wrapLines == false)
-        store.wrapLines = true
+        #expect(store.wrapSourceLines == false)
+        store.wrapSourceLines = true
         #expect(UserDefaults.standard.bool(forKey: key) == true)
-        #expect(PCodeInspectorFilesStore(sessionDirectory: tempDir.path).wrapLines == true)
+        #expect(PCodeInspectorFilesStore(sessionDirectory: tempDir.path).wrapSourceLines == true)
     }
 
     @Test func inspectorFileLinkTargetPreservesLineRanges() {
