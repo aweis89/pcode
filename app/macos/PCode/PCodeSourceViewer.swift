@@ -212,7 +212,7 @@ struct PCodeSourceViewer: View {
                     }
                 )
                 let language = CodeLanguage.detectLanguageFrom(url: URL(fileURLWithPath: buffer.path))
-                let config = makeEditorConfiguration()
+                let config = makeEditorConfiguration(forPath: buffer.path)
 
                 SourceEditor(
                     textBinding,
@@ -220,7 +220,8 @@ struct PCodeSourceViewer: View {
                     configuration: config,
                     state: stateBinding,
                     coordinators: [jumpCoordinator],
-                    // Owned by the store's LSP manager; the editor holds it weakly.
+                    // Owned by the store's LSP manager; the editor holds them weakly.
+                    completionDelegate: store.lsp.completionProvider(forPath: buffer.path),
                     jumpToDefinitionDelegate: store.lsp.definitionProvider(forPath: buffer.path)
                 )
                 .id("\(buffer.path)#\(store.reloadGeneration)")
@@ -289,7 +290,7 @@ struct PCodeSourceViewer: View {
 
     // MARK: - Editor Configuration & Theme
 
-    private func makeEditorConfiguration() -> SourceEditorConfiguration {
+    private func makeEditorConfiguration(forPath path: String) -> SourceEditorConfiguration {
         let bgNSColor = NSColor(surfaceBackground)
         let palette = PCodeSyntaxPalette.make(background: bgNSColor, foreground: foregroundColor)
         let lineHighlight = (isDark ? NSColor.white : NSColor.black).withAlphaComponent(isDark ? 0.05 : 0.04)
@@ -329,7 +330,8 @@ struct PCodeSourceViewer: View {
             showGutter: true,
             showMinimap: state.isExpanded,
             showReformattingGuide: false,
-            showFoldingRibbon: true
+            showFoldingRibbon: true,
+            codeSuggestionTriggerCharacters: store.lsp.completionTriggerCharacters(forPath: path)
         )
 
         return SourceEditorConfiguration(

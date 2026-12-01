@@ -64,6 +64,7 @@ final class PCodeLSPManager: ObservableObject {
     private var documents: [String: Document] = [:]
     private var pendingChanges: [String: Task<Void, Never>] = [:]
     private var definitionProviders: [String: PCodeLSPDefinitionProvider] = [:]
+    private var completionProviders: [String: PCodeLSPCompletionProvider] = [:]
     private var rootCache: [String: String] = [:]
     private let lifetime = PCodeLSPLifetime()
     private var lastBuffers: [PCodeOpenFileBuffer] = []
@@ -154,6 +155,7 @@ final class PCodeLSPManager: ObservableObject {
         slots.removeAll()
         documents.removeAll()
         definitionProviders.removeAll()
+        completionProviders.removeAll()
         rootCache.removeAll()
         statuses.removeAll()
         Task { await environment.invalidate() }
@@ -247,6 +249,7 @@ final class PCodeLSPManager: ObservableObject {
     private func closeDocument(path: String) {
         pendingChanges.removeValue(forKey: path)?.cancel()
         definitionProviders.removeValue(forKey: path)
+        completionProviders.removeValue(forKey: path)
         guard let doc = documents.removeValue(forKey: path) else { return }
         if doc.state.isOpenOnServer, let client = slots[doc.key]?.client {
             client.send(.textDocumentDidClose(DidCloseTextDocumentParams(uri: doc.state.uri)))
@@ -368,6 +371,18 @@ final class PCodeLSPManager: ObservableObject {
     }
 
     // MARK: - Completion seam
+
+    /// The autocompletion delegate for `path`'s editor, or nil when its language has no
+    /// usable server. Cached per path because the editor holds it weakly.
+    func completionProvider(forPath path: String) -> PCodeLSPCompletionProvider? {
+        guard let config = registry.server(forPath: path), config.isEnabled,
+              statuses[config.id]?.isUsable ?? true
+        else { return nil }
+        if let existing = completionProviders[path] { return existing }
+        let provider = PCodeLSPCompletionProvider(manager: self, path: path)
+        completionProviders[path] = provider
+        return provider
+    }
 
     /// Characters that should open completion as soon as they are typed (from the
     /// server's `completionProvider.triggerCharacters`); empty until it has started.
