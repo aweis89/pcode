@@ -102,8 +102,11 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
         return Self.list(trusted, matches: host) ? .allowed : .prompt
     }
 
-    /// Schemes that load in-page content with no host and no local file access.
-    static let hostlessSchemes: Set<String> = ["about", "data", "blob"]
+    /// Schemes that load in-page content with no host and no local file access,
+    /// safe for top-frame navigation without prompting. `data:` is intentionally
+    /// excluded for top-frame loads (it can carry arbitrary HTML/JS) and is only
+    /// allowed unconditionally for subframes and subresources.
+    static let hostlessSchemes: Set<String> = ["about", "blob"]
 
     /// The URL whose host a document is judged by. A `blob:` URL carries the
     /// origin that made it (`blob:https://example.com/<uuid>`), and an
@@ -124,26 +127,33 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
         }
     }
 
-    /// `decision(forHost:)` for a URL. `about:`, `data:` and opaque `blob:`
-    /// documents are allowed; a `blob:` URL with an origin is judged by that
-    /// origin's host (see `trustURL`). `file:` and any other scheme (app links
-    /// like `vscode:`) prompt, since they read local files or leave the
-    /// browser. Check WebKit's canonical `navigationAction.request.url`, not
-    /// the agent's raw string, so parsing quirks (`\`, numeric IPs) can't
-    /// diverge.
-    func decision(for url: URL) -> Decision {
+    /// `decision(forHost:)` for a URL. `about:` and opaque `blob:` documents are
+    /// allowed; a `blob:` URL with an origin is judged by that origin's host (see
+    /// `trustURL`). `data:` loads are allowed for subframes/subresources
+    /// (`isMainFrame == false`), while main-frame `data:` navigations prompt.
+    /// `file:` and any other scheme (app links like `vscode:`) prompt, since they
+    /// read local files or leave the browser. Check WebKit's canonical
+    /// `navigationAction.request.url`, not the agent's raw string, so parsing
+    /// quirks (`\`, numeric IPs) can't diverge.
+    func decision(for url: URL, isMainFrame: Bool = true) -> Decision {
         let url = Self.trustURL(for: url)
         guard let scheme = url.scheme?.lowercased() else { return .prompt }
         if Self.hostlessSchemes.contains(scheme) { return .allowed }
+        if scheme == "data", !isMainFrame { return .allowed }
         guard scheme == "http" || scheme == "https" else { return .prompt }
         return decision(forHost: url.host)
     }
 
     /// True if `host` is `entry` or one of its subdomains. IP entries match
-    /// only exactly, so `0.1` can't cover `10.0.0.1`.
+    /// only exactly, so `0.1` can't cover `10.0.0.1`. Bare registry public
+    /// suffixes and non-wildcard shared hosting suffixes never match.
     static func host(_ host: String, matches entry: String) -> Bool {
         let host = normalizedHost(host)
         guard let entry = normalizedEntry(entry) else { return false }
+        if entry.hasPrefix("*.") {
+            let base = String(entry.dropFirst(2))
+            return host == base || host.hasSuffix("." + base)
+        }
         if host == entry { return true }
         if isIPLiteral(entry) { return false }
         return host.hasSuffix("." + entry)
@@ -171,21 +181,31 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
     /// a leading `*.` and a leading `www.` (an entry already covers its
     /// subdomains, so `www.` would only narrow it by accident). Returns nil
     /// for input with no usable host, for non-ASCII hosts (WebKit reports
-    /// IDNs as punycode, so enter the `xn--` form), and for a single label
-    /// other than `localhost` (`*.com` would trust a whole TLD).
+    /// IDNs as punycode, so enter the `xn--` form), for registry public
+    /// suffixes (`com`, `co.uk`, `*.co.uk`), and for bare shared-hosting
+    /// suffixes (`vercel.app`, `github.io`) unless opted in with an explicit
+    /// `*.` wildcard (`*.vercel.app`).
     static func normalizedEntry(_ raw: String) -> String? {
-        guard let host = normalizedEntryAllowingWWW(raw) else { return nil }
-        if host.hasPrefix("www."), host.dropFirst(4).contains(".") { return String(host.dropFirst(4)) }
+        guard let host = normalizedEntryAllowingWWW(raw, allowSharedHostWildcard: true) else { return nil }
+        if host.hasPrefix("www.") {
+            let stripped = String(host.dropFirst(4))
+            if stripped.contains("."),
+               !PCodeDomainSuffix.isRegistryPublicSuffix(stripped),
+               !PCodeDomainSuffix.isSharedHostingSuffix(stripped) {
+                return stripped
+            }
+        }
         return host
     }
 
     /// A prompt's host as Always Allow stores it: exactly what the user saw
-    /// (`www.foo.com` stays `www.foo.com`), plus its subdomains.
+    /// (`www.foo.com` stays `www.foo.com`), plus its subdomains. Rejects
+    /// registry public suffixes and bare shared-hosting suffixes.
     static func exactEntry(forHost host: String) -> String? {
-        normalizedEntryAllowingWWW(host)
+        normalizedEntryAllowingWWW(host, allowSharedHostWildcard: false)
     }
 
-    private static func normalizedEntryAllowingWWW(_ raw: String) -> String? {
+    private static func normalizedEntryAllowingWWW(_ raw: String, allowSharedHostWildcard: Bool) -> String? {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let range = text.range(of: "://") { text = String(text[range.upperBound...]) }
         if let end = text.firstIndex(where: { "/?#".contains($0) }) { text = String(text[..<end]) }
@@ -197,11 +217,20 @@ struct PCodeBrowserTrust: Codable, Equatable, Sendable {
         } else if text.filter({ $0 == ":" }).count == 1, let colon = text.firstIndex(of: ":") {
             text = String(text[..<colon])
         }
-        while text.hasPrefix("*.") { text.removeFirst(2) }
+        var hadWildcard = false
+        while text.hasPrefix("*.") {
+            hadWildcard = true
+            text.removeFirst(2)
+        }
         while text.hasSuffix(".") { text.removeLast() }
         guard !text.isEmpty, !text.hasPrefix("."), !text.contains(where: \.isWhitespace),
-              !text.contains(".."), text.allSatisfy(\.isASCII) else { return nil }
+              !text.contains(".."), !text.contains("*"), text.allSatisfy(\.isASCII) else { return nil }
         if !text.contains("."), !text.contains(":"), text != "localhost" { return nil }
+        if PCodeDomainSuffix.isRegistryPublicSuffix(text) { return nil }
+        if PCodeDomainSuffix.isSharedHostingSuffix(text) {
+            guard allowSharedHostWildcard && hadWildcard else { return nil }
+            return "*." + text
+        }
         return text
     }
 }

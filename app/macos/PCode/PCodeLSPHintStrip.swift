@@ -33,7 +33,7 @@ enum PCodeLSPHint {
             return "\(config.displayName) language server crashed (\(message)); it restarts on the next edit"
         case .failed(let message):
             return "\(config.displayName) language server stopped after repeated failures (\(message))"
-        case .unavailable(.disabled), .starting, .running, nil:
+        case .unavailable(.disabled), .pausedUntrusted, .starting, .running, nil:
             return nil
         }
     }
@@ -43,7 +43,7 @@ enum PCodeLSPHint {
         switch status {
         case .unavailable(.notInstalled): return "Re-check"
         case .crashed, .failed: return "Retry"
-        case .unavailable(.disabled), .starting, .running, nil: return nil
+        case .unavailable(.disabled), .pausedUntrusted, .starting, .running, nil: return nil
         }
     }
 

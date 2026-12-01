@@ -699,7 +699,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     func agentNavigationCheck(for url: URL, initiatorOrigin: URL? = nil, tabID: UUID) -> Task<Bool, Never>? {
         guard let scope = agentScopes[tabID], scope.depth > 0 else { return nil }
         let url = PCodeBrowserTrust.trustURL(for: url, origin: initiatorOrigin)
-        guard settings.trust.decision(for: url) == .prompt else { return nil }
+        guard settings.trust.decision(for: url, isMainFrame: true) == .prompt else { return nil }
         let key = Self.trustKey(for: url)
         if scope.allowedOnce.contains(key) || agentPageApproved[tabID] == key { return nil }
         if scope.blocked.contains(key) { return Task { false } }
@@ -736,13 +736,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             // Withdrawn while queued: every tab that asked has closed.
             if Task.isCancelled { return .block }
             // An earlier prompt may have trusted this host (Always Allow) while this one waited.
-            if self.settings.trust.decision(for: url) == .allowed { return .alwaysAllow }
+            if self.settings.trust.decision(for: url, isMainFrame: true) == .allowed { return .alwaysAllow }
             let choice = await self.trustPrompt(key, window)
             // Withdrawn while showing: the sheet ended as Block, and a closed tab's answer
             // never trusts a site.
             if Task.isCancelled { return .block }
             if choice == .alwaysAllow, !self.settings.alwaysTrust(host: key) {
-                // No storable host (a `file:` URL): it only counts for this action.
+                // No storable host (a `file:` or `data:` URL): it only counts for this action.
                 return .allowOnce
             }
             return choice
@@ -1020,7 +1020,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         }
         /// The picker's confirmation line for a fill that needs one.
         var confirmationPrompt: String {
-            "Fill login for \(host) inside \(topHost)?"
+            guard frame != nil else { return "Fill login for \(host)?" }
+            return "Fill login for \(host) inside \(topHost)?"
         }
     }
 
@@ -1037,16 +1038,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         var choices: [PCodeCredentialItem] = []
         /// Confirmation line above the picker, when choosing also confirms the fill.
         var confirmation: String?
-        /// Item id → note, for logins saved only for a parent domain of the frame's host.
+        /// Item id → note, for logins saved only for a parent domain of the frame's host
+        /// or a bare shared-hosting suffix.
         var notes: [String: String] = [:]
     }
 
-    /// Decides between filling at once and asking. The main frame keeps the simple rule (one
-    /// match fills, several ask). An embedded frame fills at once only when it is on the same
-    /// site as the top page and exactly one login is saved for the frame's exact host; a
-    /// cross-site frame, or a login that matches only as a parent domain, always goes through
-    /// the picker with a confirmation line. `remembered` is the login just filled on this host
-    /// (an OTP step), used instead of `items`.
+    /// Decides between filling at once and asking. The main frame fills a single match at once
+    /// unless the vault entry only matched via a bare shared-hosting suffix (such as `vercel.app`
+    /// or `github.io`), in which case it downgrades to `.choose` for one-click confirmation. An
+    /// embedded frame fills at once only when it is on the same site as the top page, exactly one
+    /// login is saved for the frame's exact host, and that match is not a bare shared-hosting
+    /// suffix; a cross-site frame or parent-domain match always goes through the picker with a
+    /// confirmation line. `remembered` is the login just filled on this host (an OTP step), used
+    /// instead of `items`.
     nonisolated static func planFill(
         items: [PCodeCredentialItem],
         target: FillTarget,
@@ -1057,18 +1061,20 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             frameURL: target.frame?.pageURL,
             isCrossSite: target.isCrossSite,
             confirmationPrompt: target.confirmationPrompt,
-            remembered: remembered
+            remembered: remembered,
+            pageURL: target.url
         )
     }
 
     /// `planFill` on plain values: `frameURL` is the embedded frame's origin URL, nil for the
-    /// main document.
+    /// main document. `pageURL` is the main document's URL when known.
     nonisolated static func planFill(
         items: [PCodeCredentialItem],
         frameURL: URL?,
         isCrossSite: Bool,
         confirmationPrompt: String,
-        remembered: PCodeCredentialItem? = nil
+        remembered: PCodeCredentialItem? = nil,
+        pageURL: URL? = nil
     ) -> FillPlan {
         var candidates: [PCodeCredentialItem]
         if let remembered {
@@ -1077,10 +1083,55 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             candidates = items
         }
         guard let frameURL else {
+            if let pageURL {
+                candidates = candidates.filter { PCodeCredentialMatcher.matchesAny($0.urls, pageURL: pageURL) }
+            }
+            func bareSharedHostLabel(for item: PCodeCredentialItem) -> String? {
+                if let pageURL {
+                    guard !PCodeCredentialMatcher.matchesAnyForSilentAutofill(item.urls, pageURL: pageURL) else {
+                        return nil
+                    }
+                    return item.urls
+                        .first { PCodeCredentialMatcher.matches(itemURL: $0, pageURL: pageURL) }
+                        .flatMap(PCodeCredentialMatcher.normalizedItemHost) ?? "a shared host"
+                }
+                let hasTenantMatch = item.urls.contains { raw in
+                    guard let host = PCodeCredentialMatcher.normalizedItemHost(raw) else { return false }
+                    return !PCodeDomainSuffix.isRegistryPublicSuffix(host)
+                        && !PCodeDomainSuffix.isSharedHostingSuffix(host)
+                }
+                guard !hasTenantMatch else { return nil }
+                return item.urls
+                    .compactMap(PCodeCredentialMatcher.normalizedItemHost)
+                    .first(where: PCodeDomainSuffix.isSharedHostingSuffix) ?? "a shared host"
+            }
             switch candidates.count {
             case 0: return FillPlan()
-            case 1: return FillPlan(action: .fill(candidates[0]))
-            default: return FillPlan(action: .choose, choices: candidates)
+            case 1:
+                let item = candidates[0]
+                if let sharedHost = bareSharedHostLabel(for: item) {
+                    let prompt: String
+                    if let pageHost = pageURL?.host?.lowercased(), !pageHost.isEmpty {
+                        prompt = "Fill login saved for \(sharedHost) into \(pageHost)?"
+                    } else {
+                        prompt = confirmationPrompt
+                    }
+                    return FillPlan(
+                        action: .choose,
+                        choices: candidates,
+                        confirmation: prompt,
+                        notes: [item.id: "Shared host match: saved for \(sharedHost)"]
+                    )
+                }
+                return FillPlan(action: .fill(item))
+            default:
+                var notes: [String: String] = [:]
+                for item in candidates {
+                    if let sharedHost = bareSharedHostLabel(for: item) {
+                        notes[item.id] = "Shared host match: saved for \(sharedHost)"
+                    }
+                }
+                return FillPlan(action: .choose, choices: candidates, notes: notes)
             }
         }
         // Only logins that match the frame at all (the providers already filter, but the
@@ -1089,18 +1140,27 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard !candidates.isEmpty else { return FillPlan() }
         let exact = candidates.filter { PCodeCredentialMatcher.matchesAnyExactHost($0.urls, pageURL: frameURL) }
         let parentOnly = candidates.filter { !PCodeCredentialMatcher.matchesAnyExactHost($0.urls, pageURL: frameURL) }
-        if !isCrossSite, parentOnly.isEmpty, exact.count == 1 {
+        if !isCrossSite, parentOnly.isEmpty, exact.count == 1,
+           PCodeCredentialMatcher.matchesAnyForSilentAutofill(exact[0].urls, pageURL: frameURL) {
             return FillPlan(action: .fill(exact[0]))
         }
         var notes: [String: String] = [:]
         for item in parentOnly {
             let saved = item.urls
                 .first { PCodeCredentialMatcher.matches(itemURL: $0, pageURL: frameURL) }
-                .flatMap(PCodeCredentialMatcher.savedHost)
-                .map(PCodeCredentialMatcher.strippingWWW) ?? "a parent domain"
+                .flatMap(PCodeCredentialMatcher.normalizedItemHost) ?? "a parent domain"
             notes[item.id] = "Subdomain match: saved for \(saved)"
         }
-        let needsConfirmation = isCrossSite || !parentOnly.isEmpty
+        for item in exact where !PCodeCredentialMatcher.matchesAnyForSilentAutofill(item.urls, pageURL: frameURL) {
+            let saved = item.urls
+                .first { PCodeCredentialMatcher.matches(itemURL: $0, pageURL: frameURL) }
+                .flatMap(PCodeCredentialMatcher.normalizedItemHost) ?? "a shared host"
+            notes[item.id] = "Shared host match: saved for \(saved)"
+        }
+        let hasBareSharedHost = exact.contains {
+            !PCodeCredentialMatcher.matchesAnyForSilentAutofill($0.urls, pageURL: frameURL)
+        }
+        let needsConfirmation = isCrossSite || !parentOnly.isEmpty || hasBareSharedHost
         return FillPlan(
             action: .choose,
             choices: exact + parentOnly,
@@ -1244,7 +1304,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 return
             }
             let exactHost = PCodeCredentialMatcher.matchesAnyExactHost(item.urls, pageURL: now.pageURL)
-            guard confirmed || (!target.isCrossSite && exactHost) else {
+            let allowSilent = PCodeCredentialMatcher.matchesAnyForSilentAutofill(item.urls, pageURL: now.pageURL)
+            guard confirmed || (!target.isCrossSite && exactHost && allowSilent) else {
                 fillStatus = "Filling \(target.label) needs your confirmation. Click Fill and choose a login."
                 return
             }
@@ -1260,6 +1321,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                   PCodeCredentialMatcher.matchesAny(item.urls, pageURL: url)
             else {
                 fillStatus = "The page changed before filling. Click Fill again."
+                return
+            }
+            let allowSilent = PCodeCredentialMatcher.matchesAnyForSilentAutofill(item.urls, pageURL: url)
+            guard confirmed || allowSilent else {
+                fillStatus = "Filling \(target.label) needs your confirmation. Click Fill and choose a login."
                 return
             }
             current = url
@@ -1330,7 +1396,7 @@ extension PCodeInspectorBrowserStore {
     (function() {
       if (window.__pcodeConsoleHooked) return;
       window.__pcodeConsoleHooked = true;
-      var secretTokenRe = /\b(Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*)/gi;
+      var secretTokenRe = /\b(?:Bearer\s+[A-Za-z0-9._\-~+/]+=*|Basic\s+[A-Za-z0-9+/]+=*|sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|xox[baprs]-[A-Za-z0-9-]+)/gi;
       function scrubText(s) {
         return String(s || '').replace(secretTokenRe, '[REDACTED_TOKEN]');
       }
@@ -1478,12 +1544,31 @@ extension PCodeInspectorBrowserStore {
       // Unconditionally taint any element the user types into directly (e.isTrusted),
       // surviving page navigations and "Show password" type toggles.
       function onTrustedEdit(e) {
-        if (e.isTrusted && e.target && e.target.nodeType === 1) {
-          tainted.add(e.target);
+        if (!e.isTrusted) return;
+        var target = (typeof e.composedPath === 'function' && e.composedPath()[0]) || e.target;
+        if (target && target.nodeType === 1) {
+          tainted.add(target);
         }
       }
       document.addEventListener('input', onTrustedEdit, true);
       document.addEventListener('change', onTrustedEdit, true);
+
+      function queryAllDeep(root, selector) {
+        var out = [];
+        if (!root || typeof root.querySelectorAll !== 'function') return out;
+        var matched = root.querySelectorAll(selector);
+        for (var i = 0; i < matched.length; i++) {
+          out.push(matched[i]);
+        }
+        var all = root.querySelectorAll('*');
+        for (var j = 0; j < all.length; j++) {
+          if (all[j].shadowRoot) {
+            var inner = queryAllDeep(all[j].shadowRoot, selector);
+            for (var k = 0; k < inner.length; k++) out.push(inner[k]);
+          }
+        }
+        return out;
+      }
 
       function isVisible(el) {
         if (!el || !el.getBoundingClientRect) return false;
@@ -1536,7 +1621,7 @@ extension PCodeInspectorBrowserStore {
 
       function collectMaskTargets(doc) {
         var targets = [];
-        var all = doc.querySelectorAll('input, textarea, [contenteditable="true"], iframe');
+        var all = queryAllDeep(doc, 'input, textarea, [contenteditable="true"], iframe');
         for (var i = 0; i < all.length; i++) {
           var el = all[i];
           if (!isVisible(el)) continue;
@@ -1656,13 +1741,42 @@ extension PCodeInspectorBrowserStore {
         return !!textLikeTypes[inputType(el)];
       }
       function isBefore(a, b) {
-        return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+        var pos = a.compareDocumentPosition(b);
+        if (!(pos & Node.DOCUMENT_POSITION_DISCONNECTED)) {
+          return !!(pos & Node.DOCUMENT_POSITION_FOLLOWING);
+        }
+        function rootChain(node) {
+          var chain = [node];
+          var cur = node;
+          while (cur && cur.getRootNode) {
+            var r = cur.getRootNode();
+            if (r && r.host) {
+              chain.push(r.host);
+              cur = r.host;
+            } else {
+              break;
+            }
+          }
+          return chain;
+        }
+        var ca = rootChain(a);
+        var cb = rootChain(b);
+        for (var i = 0; i < ca.length; i++) {
+          for (var j = 0; j < cb.length; j++) {
+            if (ca[i] === cb[j]) continue;
+            var p = ca[i].compareDocumentPosition(cb[j]);
+            if (!(p & Node.DOCUMENT_POSITION_DISCONNECTED)) {
+              return !!(p & Node.DOCUMENT_POSITION_FOLLOWING);
+            }
+          }
+        }
+        return false;
       }
 
       // Finds the username, current-password, and OTP fields a password manager should fill.
       // Signup/change-password forms (only `new-password` fields) yield no password field.
       function findLoginFields() {
-        var inputs = Array.prototype.filter.call(document.querySelectorAll('input'), function(el) {
+        var inputs = queryAllDeep(document, 'input').filter(function(el) {
           return !el.disabled && !el.readOnly && isVisible(el);
         });
         var hasNewPassword = inputs.some(function(el) {
@@ -1832,7 +1946,7 @@ extension PCodeInspectorBrowserStore {
           return { ok: true, filled: filled };
         },
         hasPasswordField: function() {
-          var inputs = document.querySelectorAll('input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"]');
+          var inputs = queryAllDeep(document, 'input[type="password"], input[autocomplete*="password"], input[autocomplete*="one-time-code"]');
           for (var i = 0; i < inputs.length; i++) {
             if (isVisible(inputs[i])) {
               tainted.add(inputs[i]);

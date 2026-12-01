@@ -91,6 +91,7 @@ struct PCodeLSPSettingsTests {
         #expect(PCodeLSPHint.editorMessage(for: go, status: .crashed("exit 2"))?.contains("crashed (exit 2)") == true)
         #expect(PCodeLSPHint.editorMessage(for: go, status: .failed("exit 2"))?.contains("repeated failures") == true)
         #expect(PCodeLSPHint.editorMessage(for: go, status: .unavailable(.disabled)) == nil)
+        #expect(PCodeLSPHint.editorMessage(for: go, status: .pausedUntrusted(scopePath: "/tmp/repo")) == nil)
         #expect(PCodeLSPHint.editorMessage(for: go, status: .starting) == nil)
         #expect(PCodeLSPHint.editorMessage(for: go, status: .running(serverName: "gopls")) == nil)
         #expect(PCodeLSPHint.editorMessage(for: go, status: nil) == nil)
@@ -104,6 +105,7 @@ struct PCodeLSPSettingsTests {
         #expect(PCodeLSPHint.retryTitle(for: .unavailable(.notInstalled(["gopls"]))) == "Re-check")
         #expect(PCodeLSPHint.retryTitle(for: .crashed("exit 2")) == "Retry")
         #expect(PCodeLSPHint.retryTitle(for: .failed("exit 2")) == "Retry")
+        #expect(PCodeLSPHint.retryTitle(for: .pausedUntrusted(scopePath: "/tmp/repo")) == nil)
         #expect(PCodeLSPHint.retryTitle(for: .running(serverName: "gopls")) == nil)
         #expect(PCodeLSPHint.retryTitle(for: .unavailable(.disabled)) == nil)
     }
@@ -187,7 +189,8 @@ struct PCodeLSPSettingsTests {
             environment: PCodeLSPEnvironment(capture: { _ in
                 captures.increment()
                 return ["PATH": dir.path]
-            })
+            }),
+            folderTrust: .alwaysTrustedForTesting()
         )
         defer { manager.reloadRegistry(PCodeLSPRegistry(servers: [])) }
         manager.recheckInterval = 3600
@@ -231,6 +234,7 @@ struct PCodeLSPSettingsTests {
                 retryCaptures.increment()
                 return ["PATH": dir.path]
             }),
+            folderTrust: .alwaysTrustedForTesting(),
             notificationCenter: NotificationCenter()
         )
         defer { retryManager.reloadRegistry(PCodeLSPRegistry(servers: [])) }
@@ -249,6 +253,7 @@ struct PCodeLSPSettingsTests {
                 checkCaptures.increment()
                 return ["PATH": dir.path]
             }),
+            folderTrust: .alwaysTrustedForTesting(),
             notificationCenter: center
         )
         defer { checkManager.reloadRegistry(PCodeLSPRegistry(servers: [])) }

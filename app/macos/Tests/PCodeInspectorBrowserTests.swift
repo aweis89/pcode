@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Ghostty
 
 struct PCodeInspectorBrowserTests {
@@ -79,5 +80,203 @@ struct PCodeInspectorBrowserTests {
         let result = await task.value
         #expect((result["ok"] as? Bool) == true)
         #expect(!store.isPausedByUser)
+    }
+
+    // MARK: - PCODE-11: Console Token Redaction & Main-Frame `data:` Guard
+
+    @Test @MainActor
+    func consoleHookRedactsAPIKeysAndTokens() async throws {
+        let store = PCodeBrowserTabTests.makeStore()
+        store.webView.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        store.webView.loadHTMLString("<html><body>ok</body></html>", baseURL: URL(string: "http://localhost/")!)
+        for _ in 0..<100 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if !store.webView.isLoading, store.webView.url != nil { break }
+        }
+
+        let secrets = [
+            "Bearer eyJhbGciOiJIUzI1NiJ9.payload.signature",
+            "Basic dXNlcjpwYXNz",
+            "sk-proj-1234567890abcdefghij1234",
+            "ghp_1234567890abcdefghij1234",
+            "github_pat_11ABCDEF0123456789_abcdef",
+            "AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+            "xoxb-123456789012-1234567890123-abcdefGHIJKL",
+        ]
+        let benign = "task-1234567890abcdefghij1234"
+        let js = (secrets + [benign])
+            .map { "console.log(\(String(reflecting: "msg=" + $0)));" }
+            .joined(separator: "\n")
+        _ = try await store.webView.callAsyncJavaScript(js, arguments: [:], in: nil, contentWorld: .page)
+
+        for _ in 0..<60 where store.activeTab.consoleEntries.count < secrets.count + 1 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        let messages = store.activeTab.consoleEntries.map(\.message)
+        #expect(messages.count >= secrets.count + 1)
+        for secret in secrets {
+            #expect(!messages.contains(where: { $0.contains(secret) }))
+        }
+        #expect(messages.filter { $0 == "msg=[REDACTED_TOKEN]" }.count == secrets.count)
+        #expect(messages.contains("msg=\(benign)"))
+    }
+
+    @Test @MainActor
+    func mainFrameDataNavigationPromptsUser() async throws {
+        let (store, _, prompt) = PCodeBrowserProfileTrustTests.makeStore()
+        try await PCodeBrowserProfileTrustTests.loadAsUser(
+            store.activeTab,
+            #"<a id="go" href="data:text/html,<h1>untrusted</h1>">Go</a>"#
+        )
+
+        let ref = await PCodeBrowserProfileTrustTests.firstRef(store)
+        let clickResult = await store.performRPCAction("click", params: ["ref": ref])
+        #expect(prompt.hosts == ["data:"])
+        #expect((clickResult["ok"] as? Bool) == false)
+        #expect((clickResult["blocked_host"] as? String) == "data:")
+    }
+
+    // MARK: - PCODE-09: DebugSocket & DebugSnapshot Hardening
+
+    @Test
+    func debugSocketRequestLineCapEnforced() throws {
+        #expect(DebugSocket.maxRequestLineBytes == 1_048_576)
+
+        // Error reply is valid JSON matching the protocol.
+        let replyObj = try #require(
+            try JSONSerialization.jsonObject(with: DebugSocket.requestTooLargeReply) as? [String: Any]
+        )
+        #expect(replyObj["ok"] as? Bool == false)
+        #expect(replyObj["error"] as? String == "request too large")
+
+        // Normal multi-line framing.
+        var buffer = Data("{\"cmd\":\"ping\"}\n{\"cmd\":\"dump\"}\n".utf8)
+        #expect(DebugSocket.nextRequestLine(from: &buffer, limit: 64) == .line(Data("{\"cmd\":\"ping\"}".utf8)))
+        #expect(DebugSocket.nextRequestLine(from: &buffer, limit: 64) == .line(Data("{\"cmd\":\"dump\"}".utf8)))
+        #expect(DebugSocket.nextRequestLine(from: &buffer, limit: 64) == .needMore)
+
+        // Exact limit succeeds.
+        var exact = Data(repeating: 0x61, count: 64)
+        exact.append(0x0A)
+        #expect(DebugSocket.nextRequestLine(from: &exact, limit: 64) == .line(Data(repeating: 0x61, count: 64)))
+
+        // Unterminated frame exceeding limit is rejected and clears buffer.
+        var unterminated = Data(repeating: 0x61, count: 65)
+        #expect(DebugSocket.nextRequestLine(from: &unterminated, limit: 64) == .tooLarge)
+        #expect(unterminated.isEmpty)
+
+        // Terminated frame exceeding limit before `\n` is also rejected.
+        var oversizedLine = Data(repeating: 0x61, count: 65)
+        oversizedLine.append(0x0A)
+        #expect(DebugSocket.nextRequestLine(from: &oversizedLine, limit: 64) == .tooLarge)
+        #expect(oversizedLine.isEmpty)
+    }
+
+    @Test
+    func debugCommandsWaitRegexCapAndBackgroundEvaluation() async throws {
+        #expect(DebugCommands.maxWaitPatternBytes == 4096)
+
+        _ = try DebugCommands.compileWaitRegex(String(repeating: "a", count: 4096))
+        #expect(throws: DebugCommands.Failure.self) {
+            _ = try DebugCommands.compileWaitRegex(String(repeating: "a", count: 4097))
+        }
+
+        let regex = try DebugCommands.compileWaitRegex("^ready:\\s+\\d+$")
+        let (matched, deliveredOnMain): (Bool, Bool) = await withCheckedContinuation { cont in
+            DebugCommands.matchWaitRegex(regex, in: "booting\nready: 42\ndone") { found in
+                cont.resume(returning: (found, Thread.isMainThread))
+            }
+        }
+        #expect(matched)
+        #expect(deliveredOnMain)
+
+        let notMatched: Bool = await withCheckedContinuation { cont in
+            DebugCommands.matchWaitRegex(regex, in: "still booting") { found in
+                cont.resume(returning: found)
+            }
+        }
+        #expect(!notMatched)
+    }
+
+    @Test
+    func debugSnapshotValidatesOutputPaths() throws {
+        let fm = FileManager.default
+        let sandbox = fm.temporaryDirectory.appendingPathComponent("pcode-snap-test-\(UUID().uuidString)")
+        let fakeHome = sandbox.appendingPathComponent("home")
+        let allowedTmp = sandbox.appendingPathComponent("tmp")
+        let allowedSnapshots = fakeHome.appendingPathComponent(".local/state/pcode/snapshots")
+        let protectedSSH = fakeHome.appendingPathComponent(".ssh")
+        let protectedConfig = fakeHome.appendingPathComponent(".config")
+        let protectedLibrary = fakeHome.appendingPathComponent("Library")
+        let outsideDir = sandbox.appendingPathComponent("outside")
+        try fm.createDirectory(at: allowedTmp, withIntermediateDirectories: true)
+        try fm.createDirectory(at: protectedSSH, withIntermediateDirectories: true)
+        try fm.createDirectory(at: protectedConfig, withIntermediateDirectories: true)
+        try fm.createDirectory(at: protectedLibrary, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: sandbox) }
+
+        let allowedRoots = ["/tmp", "/private/tmp", allowedTmp.path, allowedSnapshots.path]
+        func validate(_ path: String, kind: DebugSnapshot.OutputTargetKind) throws -> String {
+            try DebugSnapshot.validateOutputPath(
+                path,
+                kind: kind,
+                allowedRoots: allowedRoots,
+                homeDirectory: fakeHome.path
+            )
+        }
+
+        // Allowed destinations.
+        let tmpSnap = try validate("/tmp/pcode-test-shot.png", kind: .pngFile)
+        #expect(tmpSnap == "/private/tmp/pcode-test-shot.png")
+        let privateTmpSnap = try validate("/private/tmp/sub/shot.png", kind: .pngFile)
+        #expect(privateTmpSnap == "/private/tmp/sub/shot.png")
+        let customTmpSnap = try validate(allowedTmp.appendingPathComponent("shot.png").path, kind: .pngFile)
+        #expect(customTmpSnap.hasSuffix("/tmp/shot.png"))
+        let homeSnap = try validate("~/.local/state/pcode/snapshots/run1/frame.png", kind: .pngFile)
+        #expect(homeSnap.hasSuffix("/.local/state/pcode/snapshots/run1/frame.png"))
+        _ = try validate("/tmp/pcode-test-recording", kind: .directory)
+        _ = try validate("~/.local/state/pcode/snapshots", kind: .directory)
+
+        // Extension requirement for `snap`.
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/shot.jpg", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/shot", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/.png", kind: .pngFile) }
+
+        // Hidden dotfiles and hidden subdirectories refused.
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/.hidden.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/.secret/shot.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("~/.local/state/pcode/snapshots/.hidden.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/.hidden-rec", kind: .directory) }
+
+        // Protected directories, outside paths, relative paths, and traversal refused.
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("~/.ssh/shot.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("~/.config/pcode/shot.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("~/Library/shot.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate(outsideDir.appendingPathComponent("shot.png").path, kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/etc/shot.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("shot.png", kind: .pngFile) }
+        #expect(throws: DebugCommands.Failure.self) { _ = try validate("/tmp/../etc/shot.png", kind: .pngFile) }
+
+        // Symlinked parent escaping allowed root is refused.
+        let escapeParent = allowedTmp.appendingPathComponent("link-to-ssh")
+        try fm.createSymbolicLink(at: escapeParent, withDestinationURL: protectedSSH)
+        #expect(throws: DebugCommands.Failure.self) {
+            _ = try validate(escapeParent.appendingPathComponent("shot.png").path, kind: .pngFile)
+        }
+
+        // Symlink at the target path itself is refused.
+        let targetLink = allowedTmp.appendingPathComponent("target-link.png")
+        try fm.createSymbolicLink(at: targetLink, withDestinationURL: outsideDir.appendingPathComponent("real.png"))
+        #expect(throws: DebugCommands.Failure.self) {
+            _ = try validate(targetLink.path, kind: .pngFile)
+        }
+
+        // Dangling parent symlink is refused.
+        let danglingParent = allowedTmp.appendingPathComponent("dangling-parent")
+        try fm.createSymbolicLink(at: danglingParent, withDestinationURL: fakeHome.appendingPathComponent(".ssh/nonexistent"))
+        #expect(throws: DebugCommands.Failure.self) {
+            _ = try validate(danglingParent.appendingPathComponent("shot.png").path, kind: .pngFile)
+        }
     }
 }

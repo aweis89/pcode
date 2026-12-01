@@ -14,6 +14,35 @@ actor PCodeLSPEnvironment {
     static let marker = "__PCODE_LSP_ENV_BEGIN__"
     static let timeout: TimeInterval = 10
 
+    /// High-value LLM/cloud API keys that no language server needs; stripped before
+    /// launching LSP child processes so untrusted or buggy servers cannot read them.
+    nonisolated static let scrubbedExactKeys: Set<String> = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROK_API_KEY",
+        "XAI_API_KEY",
+    ]
+
+    /// Internal pcode variable prefixes stripped from LSP child environments.
+    nonisolated static let scrubbedPrefixes: [String] = [
+        "PCODE_",
+    ]
+
+    /// Removes LLM/cloud credentials and internal `PCODE_*` tokens while preserving
+    /// per-project toolchain variables (`PATH`, `GOPATH`, `CARGO_HOME`, `VIRTUAL_ENV`,
+    /// `mise`, `asdf`, etc.).
+    nonisolated static func scrubbingSecrets(_ environment: [String: String]) -> [String: String] {
+        environment.filter { key, _ in
+            if scrubbedExactKeys.contains(key) { return false }
+            if scrubbedPrefixes.contains(where: { key.hasPrefix($0) }) { return false }
+            return true
+        }
+    }
+
     private var cache: [String: [String: String]] = [:]
     private var inFlight: [String: (generation: Int, task: Task<[String: String]?, Never>)] = [:]
     private var generation = 0
@@ -24,18 +53,20 @@ actor PCodeLSPEnvironment {
         captureEnvironment = capture
     }
 
-    /// The login-shell environment in `directory`, or the app's own environment if the
-    /// shell fails or times out. A fallback is never cached so transient capture failures
-    /// do not poison subsequent lookups.
+    /// The login-shell environment in `directory` (with LLM/cloud keys and `PCODE_*`
+    /// tokens stripped), or the scrubbed app environment if the shell fails or times out.
+    /// A fallback is never cached so transient capture failures do not poison subsequent
+    /// lookups.
     func environment(for directory: String) async -> [String: String] {
         if let cached = cache[directory] { return cached }
         if let existing = inFlight[directory] {
-            return await existing.task.value ?? ProcessInfo.processInfo.environment
+            let value = await existing.task.value ?? ProcessInfo.processInfo.environment
+            return Self.scrubbingSecrets(value)
         }
         let gen = generation
         let capture = captureEnvironment
         let task = Task.detached(priority: .utility) {
-            capture(directory)
+            capture(directory).map { Self.scrubbingSecrets($0) }
         }
         inFlight[directory] = (gen, task)
         let captured = await task.value
@@ -45,7 +76,7 @@ actor PCodeLSPEnvironment {
                 cache[directory] = captured
             }
         }
-        return captured ?? ProcessInfo.processInfo.environment
+        return captured ?? Self.scrubbingSecrets(ProcessInfo.processInfo.environment)
     }
 
     func invalidate() {
@@ -68,7 +99,7 @@ actor PCodeLSPEnvironment {
         for flags in [["-l", "-i"], ["-l"]] {
             if let output = run(shell, arguments: flags + ["-c", script], directory: directory),
                let env = parse(output), env["PATH"] != nil {
-                return withDirenv(env, in: directory)
+                return scrubbingSecrets(withDirenv(env, in: directory))
             }
         }
         PCodeLSPLog.logger.error("could not read the login shell environment in \(directory, privacy: .public)")

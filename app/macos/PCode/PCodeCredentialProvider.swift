@@ -67,22 +67,25 @@ enum PCodeCredentialError: LocalizedError, Equatable {
 /// Decides whether a URL saved on a vault item may be filled into a page.
 ///
 /// The page host must equal the item host or be a subdomain of it (a leading `www.` on the item is
-/// ignored). An `https` item never fills an `http` page, a port saved on the item must match, and
-/// a bare item host such as `com` never matches anything.
+/// ignored when the remainder is a full domain). An `https` item never fills an `http` page, a
+/// port saved on the item must match, and a bare registry public suffix such as `com` or `co.uk`
+/// never matches anything.
 enum PCodeCredentialMatcher {
     static func matches(itemURL raw: String, pageURL: URL) -> Bool {
         guard let pageScheme = pageURL.scheme?.lowercased(),
               pageScheme == "http" || pageScheme == "https",
-              let pageHost = pageURL.host?.lowercased(),
-              !pageHost.isEmpty
+              let rawPageHost = pageURL.host,
+              !rawPageHost.isEmpty
         else { return false }
+        let pageHost = PCodeDomainSuffix.normalize(rawPageHost)
+        guard !pageHost.isEmpty else { return false }
 
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let hasScheme = trimmed.contains("://")
         guard let itemURL = URL(string: hasScheme ? trimmed : "https://" + trimmed),
-              var itemHost = itemURL.host?.lowercased(),
-              !itemHost.isEmpty
+              let rawItemHost = itemURL.host,
+              !rawItemHost.isEmpty
         else { return false }
 
         // A saved URL without a scheme counts as https: only an explicit `http://` item may
@@ -93,15 +96,29 @@ enum PCodeCredentialMatcher {
         if let itemPort = itemURL.port, itemPort != effectivePort(pageURL) {
             return false
         }
-        if itemHost.hasPrefix("www.") {
-            itemHost.removeFirst(4)
-        }
+        let itemHost = normalizedHostForMatching(rawItemHost)
         guard itemHost.contains(".") || itemHost == "localhost" else { return false }
+        guard !PCodeDomainSuffix.isRegistryPublicSuffix(itemHost) else { return false }
         return pageHost == itemHost || pageHost.hasSuffix("." + itemHost)
     }
 
     static func matchesAny(_ urls: [String], pageURL: URL) -> Bool {
         urls.contains { matches(itemURL: $0, pageURL: pageURL) }
+    }
+
+    /// True when `raw` matches `pageURL` via a host that has at least one tenant label
+    /// (i.e. `itemHost` is not itself a bare shared-hosting suffix such as `vercel.app` or
+    /// `github.io`). Bare shared-hosting entries still appear in the picker so the user can
+    /// confirm explicitly, but never silently auto-fill.
+    static func matchesForSilentAutofill(itemURL raw: String, pageURL: URL) -> Bool {
+        guard matches(itemURL: raw, pageURL: pageURL),
+              let host = normalizedItemHost(raw)
+        else { return false }
+        return !PCodeDomainSuffix.isSharedHostingSuffix(host)
+    }
+
+    static func matchesAnyForSilentAutofill(_ urls: [String], pageURL: URL) -> Bool {
+        urls.contains { matchesForSilentAutofill(itemURL: $0, pageURL: pageURL) }
     }
 
     /// The stricter rule for embedded frames: everything `matches` checks, and the saved URL
@@ -143,15 +160,33 @@ enum PCodeCredentialMatcher {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               let url = URL(string: trimmed.contains("://") ? trimmed : "https://" + trimmed),
-              let host = url.host?.lowercased(),
+              let host = url.host,
               !host.isEmpty
         else { return nil }
-        return host
+        let normalized = PCodeDomainSuffix.normalize(host)
+        return normalized.isEmpty ? nil : normalized
+    }
+
+    /// Saved item host as used by `matches(itemURL:pageURL:)`: normalized, with a leading `www.`
+    /// removed only when the remainder is neither a registry public suffix nor a shared host.
+    static func normalizedItemHost(_ raw: String) -> String? {
+        savedHost(raw).map(normalizedHostForMatching)
     }
 
     static func strippingWWW(_ host: String) -> String {
-        let lower = host.lowercased()
-        return lower.hasPrefix("www.") ? String(lower.dropFirst(4)) : lower
+        let lower = PCodeDomainSuffix.normalize(host)
+        guard lower.hasPrefix("www.") else { return lower }
+        let stripped = String(lower.dropFirst(4))
+        if stripped.contains("."),
+           !PCodeDomainSuffix.isRegistryPublicSuffix(stripped),
+           !PCodeDomainSuffix.isSharedHostingSuffix(stripped) {
+            return stripped
+        }
+        return lower
+    }
+
+    private static func normalizedHostForMatching(_ host: String) -> String {
+        strippingWWW(host)
     }
 
     private static func effectivePort(_ url: URL) -> Int {

@@ -1,4 +1,5 @@
 import CodeEditSourceEditor
+import Darwin
 import Foundation
 import LanguageServerProtocol
 import Testing
@@ -249,7 +250,8 @@ struct PCodeLSPTests {
         let manager = PCodeLSPManager(
             sessionDirectory: "/tmp",
             registry: PCodeLSPRegistry(servers: [config]),
-            environment: PCodeLSPEnvironment(capture: { _ in ["PATH": "/nonexistent"] })
+            environment: PCodeLSPEnvironment(capture: { _ in ["PATH": "/nonexistent"] }),
+            folderTrust: .alwaysTrustedForTesting()
         )
         #expect(manager.status(forPath: "/tmp/a.fakelang") == nil)
         #expect(manager.definitionProvider(forPath: "/tmp/a.txt") == nil)
@@ -287,7 +289,10 @@ struct PCodeLSPTests {
         let goOnly = PCodeLSPRegistry(servers: PCodeLSPRegistry.builtIn.servers.filter { $0.id == "go" })
         let env = try #require(Self.loginEnvironment)
         let manager = PCodeLSPManager(
-            sessionDirectory: dir.path, registry: goOnly, environment: PCodeLSPEnvironment(capture: { _ in env })
+            sessionDirectory: dir.path,
+            registry: goOnly,
+            environment: PCodeLSPEnvironment(capture: { _ in env }),
+            folderTrust: .alwaysTrustedForTesting()
         )
         let store = PCodeInspectorFilesStore(sessionDirectory: dir.path, lsp: manager)
         let mainPath = try #require(store.openFile(path: "main.go")?.path)
@@ -327,6 +332,343 @@ struct PCodeLSPTests {
 
         store.closeFile(path: mainPath)
         manager.reloadRegistry(PCodeLSPRegistry(servers: []))
+    }
+
+    // MARK: - Folder Trust & Secret Scrubbing (PCODE-05)
+
+    @Test func folderTrustConfigDirectoryResolution() {
+        let pcodeOverride = PCodeFolderTrust(
+            environment: { ["PCODE_CONFIG_DIR": "~/custom-pcode", "XDG_CONFIG_HOME": "/tmp/xdg"] },
+            homeDirectory: { "/Users/tester" }
+        )
+        #expect(pcodeOverride.configDirectoryURL.path == "/Users/tester/custom-pcode")
+
+        let xdgOverride = PCodeFolderTrust(
+            environment: { ["XDG_CONFIG_HOME": "/tmp/xdg"] },
+            homeDirectory: { "/Users/tester" }
+        )
+        #expect(xdgOverride.configDirectoryURL.path == "/tmp/xdg/pcode")
+
+        let defaultDir = PCodeFolderTrust(
+            environment: { [:] },
+            homeDirectory: { "/Users/tester" }
+        )
+        #expect(defaultDir.configDirectoryURL.path == "/Users/tester/.config/pcode")
+    }
+
+    @Test func folderTrustPreferencesOffAndExplicitDecisions() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-trust-pref-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+
+        // Default is folder_trust = "on" -> undecided folder is untrusted.
+        #expect(trust.isFolderTrustEnforced() == true)
+        #expect(trust.isTrusted(workspace.path) == false)
+
+        // Setting folder_trust = "off" in preferences.json treats undecided folders as trusted.
+        try #"{"folder_trust": "off"}"#.write(to: trust.preferencesURL, atomically: true, encoding: .utf8)
+        #expect(trust.isFolderTrustEnforced() == false)
+        #expect(trust.isTrusted(workspace.path) == true)
+
+        // Explicit `false` decision still overrides `folder_trust = "off"`.
+        let denied = trust.setTrust(for: workspace.path, trusted: false)
+        #expect(denied.decision == false)
+        #expect(denied.trusted == false)
+        #expect(trust.isTrusted(workspace.path) == false)
+
+        // Switching back to "on" enforces trust again.
+        try #"{"folder_trust": "on"}"#.write(to: trust.preferencesURL, atomically: true, encoding: .utf8)
+        #expect(trust.isFolderTrustEnforced() == true)
+    }
+
+    @Test func folderTrustGitRepoWorktreesAndSpoofedCommondir() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-trust-git-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let mainRepo = root.appendingPathComponent("main-repo", isDirectory: true)
+        let nestedDir = mainRepo.appendingPathComponent("src/pkg", isDirectory: true)
+        let nestedRepo = mainRepo.appendingPathComponent("sub-repo", isDirectory: true)
+        let worktree = root.appendingPathComponent("wt-valid", isDirectory: true)
+        let spoofedRepo = root.appendingPathComponent("spoofed", isDirectory: true)
+        let fakeGit = spoofedRepo.appendingPathComponent(".fakegit", isDirectory: true)
+
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: mainRepo.appendingPathComponent(".git/worktrees/wt-valid"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: nestedRepo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: worktree, withIntermediateDirectories: true)
+        try fm.createDirectory(at: fakeGit, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        let resolvedMain = trust.resolvePath(mainRepo.path)
+
+        // Wire bidirectional worktree metadata matching `git worktree add`.
+        let wtGitdir = mainRepo.appendingPathComponent(".git/worktrees/wt-valid")
+        let wtDotGit = worktree.appendingPathComponent(".git")
+        try "gitdir: \(wtGitdir.path)\n".write(to: wtDotGit, atomically: true, encoding: .utf8)
+        try "../..\n".write(to: wtGitdir.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
+        try "\(wtDotGit.path)\n".write(to: wtGitdir.appendingPathComponent("gitdir"), atomically: true, encoding: .utf8)
+
+        // Wire spoofed `.git` + `.fakegit/commondir` pointing at mainRepo's `.git` without
+        // bidirectional registration under `main-repo/.git/worktrees/`.
+        try "gitdir: .fakegit\n".write(to: spoofedRepo.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+        try "\(mainRepo.appendingPathComponent(".git").path)\n"
+            .write(to: fakeGit.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
+
+        // Main repo, subdirectory, and valid worktree all share mainRepo's scope.
+        #expect(trust.resolveScope(for: mainRepo.path) == PCodeFolderTrustScope(path: resolvedMain, isGitRepo: true, persistable: true))
+        #expect(trust.resolveScope(for: nestedDir.path).path == resolvedMain)
+        #expect(trust.resolveScope(for: worktree.path) == PCodeFolderTrustScope(path: resolvedMain, isGitRepo: true, persistable: true))
+
+        // Trust main repo -> subdir and valid worktree become trusted; nested repo and spoofed repo do NOT.
+        trust.setTrust(for: mainRepo.path, trusted: true)
+        #expect(trust.isTrusted(mainRepo.path) == true)
+        #expect(trust.isTrusted(nestedDir.path) == true)
+        #expect(trust.isTrusted(worktree.path) == true)
+        #expect(trust.isTrusted(nestedRepo.path) == false)
+        #expect(trust.isTrusted(spoofedRepo.path) == false)
+        #expect(trust.resolveScope(for: spoofedRepo.path).path != resolvedMain)
+    }
+
+    @Test func folderTrustNonGitParentsAndNonPersistableHome() throws {
+        let fm = FileManager.default
+        let fakeHome = fm.temporaryDirectory.appendingPathComponent("pcode-trust-home-\(UUID().uuidString)", isDirectory: true)
+        let configDir = fakeHome.appendingPathComponent(".config/pcode", isDirectory: true)
+        let projects = fakeHome.appendingPathComponent("projects", isDirectory: true)
+        let child = projects.appendingPathComponent("notes/sub", isDirectory: true)
+        let sibling = fakeHome.appendingPathComponent("downloads", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: child, withIntermediateDirectories: true)
+        try fm.createDirectory(at: sibling, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: fakeHome) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { fakeHome.path },
+            notificationCenter: NotificationCenter()
+        )
+
+        // $HOME and / are non-persistable: grants stay session-only and are never written or inherited.
+        let homeScope = trust.resolveScope(for: fakeHome.path)
+        #expect(homeScope.persistable == false)
+        let homeStatus = trust.setTrust(for: fakeHome.path, trusted: true)
+        #expect(homeStatus.trusted == true)
+        #expect(homeStatus.sessionOnly == true)
+        #expect(!fm.fileExists(atPath: trust.trustURL.path))
+        // Subdirectories of $HOME do NOT inherit $HOME's session grant.
+        #expect(trust.isTrusted(sibling.path) == false)
+
+        // Even if someone manually places $HOME or / in trust.json, loadTrustStore ignores them.
+        let resolvedHome = trust.resolvePath(fakeHome.path)
+        let rawJSON = #"{"\#(resolvedHome)": true, "/": true}"#
+        try rawJSON.write(to: trust.trustURL, atomically: true, encoding: .utf8)
+        #expect(trust.loadTrustStore().isEmpty)
+        #expect(trust.isTrusted(sibling.path) == false)
+
+        // Outside a git repo, trusting a persistable parent covers its child directories.
+        trust.setTrust(for: projects.path, trusted: true)
+        #expect(trust.isTrusted(projects.path) == true)
+        #expect(trust.isTrusted(child.path) == true)
+        #expect(trust.isTrusted(sibling.path) == false)
+    }
+
+    @Test func folderTrustWrites0600AtomicallyAndRejectsSymlink() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-trust-io-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let workspace = root.appendingPathComponent("repo", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: workspace.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        trust.setTrust(for: workspace.path, trusted: true)
+
+        var st = stat()
+        #expect(lstat(trust.trustURL.path, &st) == 0)
+        #expect((st.st_mode & 0o777) == 0o600)
+        #expect(trust.isTrusted(workspace.path) == true)
+
+        // Replace trust.json with a symlink pointing to an external file -> O_NOFOLLOW rejects it.
+        let decoy = root.appendingPathComponent("decoy.json")
+        try fm.moveItem(at: trust.trustURL, to: decoy)
+        try fm.createSymbolicLink(at: trust.trustURL, withDestinationURL: decoy)
+        #expect(trust.loadTrustStore().isEmpty)
+        #expect(trust.isTrusted(workspace.path) == false)
+    }
+
+    @Test @MainActor func managerPausesUntrustedWorkspaceAndUnpausesOnTrust() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-lsp-trust-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        let captures = PCodeLSPCounter()
+        let config = PCodeLSPServerConfig(
+            id: "fake", displayName: "Fake", languageIDsByExtension: ["fakelang": "fake"],
+            commands: [PCodeLSPCommand("pcode-no-such-language-server")], rootMarkers: [".git"]
+        )
+        let manager = PCodeLSPManager(
+            sessionDirectory: repo.path,
+            registry: PCodeLSPRegistry(servers: [config]),
+            environment: PCodeLSPEnvironment(capture: { _ in
+                captures.increment()
+                return ["PATH": "/nonexistent"]
+            }),
+            folderTrust: trust,
+            notificationCenter: NotificationCenter()
+        )
+        defer { manager.reloadRegistry(PCodeLSPRegistry(servers: [])) }
+
+        let filePath = repo.appendingPathComponent("main.fakelang").path
+        let expectedScope = trust.resolvePath(repo.path)
+        manager.syncOpenBuffers([Self.buffer(path: filePath, text: "x")])
+
+        #expect(manager.status(forPath: filePath) == .pausedUntrusted(scopePath: expectedScope))
+        #expect(manager.definitionProvider(forPath: filePath) == nil)
+        #expect(manager.completionProvider(forPath: filePath) == nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(captures.value == 0)
+
+        // Trusting the folder immediately unpauses LSP and starts environment capture.
+        manager.trustFolder(scopePath: expectedScope)
+        try await waitUntil {
+            manager.status(forPath: filePath) == .unavailable(.notInstalled(["pcode-no-such-language-server"]))
+        }
+        #expect(captures.value == 1)
+        #expect(trust.isTrusted(repo.path) == true)
+    }
+
+    @Test @MainActor func managerRecheckTrustStartsAndStopsOnExternalTrustJsonChange() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("pcode-lsp-recheck-\(UUID().uuidString)", isDirectory: true)
+        let configDir = root.appendingPathComponent("config", isDirectory: true)
+        let repo = root.appendingPathComponent("repo", isDirectory: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let trust = PCodeFolderTrust(
+            configDirectory: configDir,
+            environment: { [:] },
+            homeDirectory: { root.path },
+            notificationCenter: NotificationCenter()
+        )
+        let captures = PCodeLSPCounter()
+        let config = PCodeLSPServerConfig(
+            id: "fake", displayName: "Fake", languageIDsByExtension: ["fakelang": "fake"],
+            commands: [PCodeLSPCommand("pcode-no-such-language-server")], rootMarkers: [".git"]
+        )
+        let manager = PCodeLSPManager(
+            sessionDirectory: repo.path,
+            registry: PCodeLSPRegistry(servers: [config]),
+            environment: PCodeLSPEnvironment(capture: { _ in
+                captures.increment()
+                return ["PATH": "/nonexistent"]
+            }),
+            folderTrust: trust,
+            notificationCenter: NotificationCenter()
+        )
+        defer { manager.reloadRegistry(PCodeLSPRegistry(servers: [])) }
+
+        let filePath = repo.appendingPathComponent("main.fakelang").path
+        let expectedScope = trust.resolvePath(repo.path)
+        manager.syncOpenBuffers([Self.buffer(path: filePath, text: "x")])
+        #expect(manager.status(forPath: filePath) == .pausedUntrusted(scopePath: expectedScope))
+        #expect(captures.value == 0)
+
+        // Simulate `/trust` writing trust.json from the terminal.
+        let payload = #"{"\#(expectedScope)": true}"#
+        try payload.write(to: trust.trustURL, atomically: true, encoding: .utf8)
+        manager.recheckTrustAndSync()
+        try await waitUntil {
+            manager.status(forPath: filePath) == .unavailable(.notInstalled(["pcode-no-such-language-server"]))
+        }
+        #expect(captures.value == 1)
+
+        // Simulate `/untrust` revoking trust.
+        let revoked = #"{"\#(expectedScope)": false}"#
+        try revoked.write(to: trust.trustURL, atomically: true, encoding: .utf8)
+        manager.recheckTrustAndSync()
+        #expect(manager.status(forPath: filePath) == .pausedUntrusted(scopePath: expectedScope))
+    }
+
+    @Test func environmentScrubsLLMApiKeysAndPCodeTokensWhilePreservingToolchains() async {
+        let raw: [String: String] = [
+            "PATH": "/opt/mise/shims:/usr/bin",
+            "GOPATH": "/Users/dev/go",
+            "CARGO_HOME": "/Users/dev/.cargo",
+            "VIRTUAL_ENV": "/proj/.venv",
+            "MISE_DATA_DIR": "/Users/dev/.local/share/mise",
+            "ASDF_DIR": "/Users/dev/.asdf",
+            "ANTHROPIC_API_KEY": "sk-ant-secret",
+            "ANTHROPIC_AUTH_TOKEN": "tok-secret",
+            "OPENAI_API_KEY": "sk-openai-secret",
+            "GEMINI_API_KEY": "gemini-secret",
+            "GOOGLE_API_KEY": "google-secret",
+            "OPENROUTER_API_KEY": "or-secret",
+            "GROK_API_KEY": "grok-secret",
+            "XAI_API_KEY": "xai-secret",
+            "PCODE_HOST_TOKEN": "internal-token",
+            "PCODE_CONFIG_DIR": "/tmp/cfg",
+        ]
+
+        let scrubbed = PCodeLSPEnvironment.scrubbingSecrets(raw)
+        #expect(scrubbed["PATH"] == "/opt/mise/shims:/usr/bin")
+        #expect(scrubbed["GOPATH"] == "/Users/dev/go")
+        #expect(scrubbed["CARGO_HOME"] == "/Users/dev/.cargo")
+        #expect(scrubbed["VIRTUAL_ENV"] == "/proj/.venv")
+        #expect(scrubbed["MISE_DATA_DIR"] == "/Users/dev/.local/share/mise")
+        #expect(scrubbed["ASDF_DIR"] == "/Users/dev/.asdf")
+        #expect(scrubbed["ANTHROPIC_API_KEY"] == nil)
+        #expect(scrubbed["ANTHROPIC_AUTH_TOKEN"] == nil)
+        #expect(scrubbed["OPENAI_API_KEY"] == nil)
+        #expect(scrubbed["GEMINI_API_KEY"] == nil)
+        #expect(scrubbed["GOOGLE_API_KEY"] == nil)
+        #expect(scrubbed["OPENROUTER_API_KEY"] == nil)
+        #expect(scrubbed["GROK_API_KEY"] == nil)
+        #expect(scrubbed["XAI_API_KEY"] == nil)
+        #expect(scrubbed["PCODE_HOST_TOKEN"] == nil)
+        #expect(scrubbed["PCODE_CONFIG_DIR"] == nil)
+
+        let envActor = PCodeLSPEnvironment(capture: { _ in raw })
+        let returned = await envActor.environment(for: "/tmp/project")
+        #expect(returned["GOPATH"] == "/Users/dev/go")
+        #expect(returned["ANTHROPIC_API_KEY"] == nil)
+        #expect(returned["OPENAI_API_KEY"] == nil)
+        #expect(returned["PCODE_HOST_TOKEN"] == nil)
     }
 
     // MARK: - Helpers

@@ -225,7 +225,7 @@ actor PCodeLSPClient {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: launch.executablePath)
         proc.arguments = launch.arguments
-        proc.environment = launch.environment
+        proc.environment = PCodeLSPEnvironment.scrubbingSecrets(launch.environment)
         proc.currentDirectoryURL = URL(fileURLWithPath: launch.workingDirectory, isDirectory: true)
 
         let stdin = Pipe()
