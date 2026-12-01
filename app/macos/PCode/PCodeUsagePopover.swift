@@ -501,6 +501,7 @@ struct PCodeUsagePopoverView: View {
                 Text(spend)
                     .font(.system(size: 10, weight: .regular).monospacedDigit())
                     .foregroundStyle(.secondary.opacity(0.85))
+                    .padding(.top, 2)
             }
         }
         // On the whole row: the 4pt bar alone is too thin a hover target.

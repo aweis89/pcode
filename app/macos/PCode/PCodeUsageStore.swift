@@ -130,11 +130,14 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         let remaining = resetAt - now.timeIntervalSince1970
         guard remaining > 0 else { return nil }
         if isMonthlyWindow, remaining > 86_400 {
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = timeZone
-            formatter.dateFormat = "MMM d"
-            return "resets \(formatter.string(from: Date(timeIntervalSince1970: resetAt)))"
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let style = Date.FormatStyle(
+                locale: Locale(identifier: "en_US_POSIX"),
+                calendar: calendar,
+                timeZone: timeZone
+            ).month(.abbreviated).day(.defaultDigits)
+            return "resets \(Date(timeIntervalSince1970: resetAt).formatted(style))"
         }
         guard let formatted = Self.readableDuration(remaining) else { return nil }
         return "resets in \(formatted)"
@@ -176,10 +179,19 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         evenPacePercent(now: now).map { Int((Double(usedPercent) - $0).rounded()) }
     }
 
+    /// True when the limit has actually been reached (uses exact spend amounts when present
+    /// so near-100% rounding like `$797 / $800` does not falsely report "Limit reached").
+    private var isAtLimit: Bool {
+        if isSpendLimit, let usedAmount, let limitAmount {
+            return usedAmount >= limitAmount
+        }
+        return usedPercent >= 100
+    }
+
     /// Usage relative to even pace; nil when the pace is unknown.
     func pace(now: Date = Date()) -> PCodeUsagePace? {
         guard let ahead = pointsOverPace(now: now) else { return nil }
-        if usedPercent >= 100 { return .wellOver }
+        if isAtLimit { return .wellOver }
         guard usedPercent >= PCodeUsagePace.minimumUsed else { return .onTrack }
         if ahead >= PCodeUsagePace.wellOverMargin { return .wellOver }
         if ahead >= PCodeUsagePace.overMargin { return .over }
@@ -189,7 +201,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     /// Tooltip for a window's row (e.g. `12 points over even pace`).
     func paceDescription(now: Date = Date()) -> String? {
         guard let ahead = pointsOverPace(now: now) else { return nil }
-        if usedPercent >= 100 { return "Limit reached" }
+        if isAtLimit { return "Limit reached" }
         if ahead == 0 { return "On even pace" }
         let points = abs(ahead) == 1 ? "point" : "points"
         return "\(abs(ahead)) \(points) \(ahead > 0 ? "over" : "under") even pace"
@@ -253,15 +265,12 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     }
 
     private static func formatDecimal(_ amount: Double, fractionDigits: Int) -> String {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.numberStyle = .decimal
-        formatter.usesGroupingSeparator = true
-        formatter.minimumFractionDigits = fractionDigits
-        formatter.maximumFractionDigits = fractionDigits
-        let value = fractionDigits == 0 ? amount.rounded() : amount
-        return formatter.string(from: NSNumber(value: value))
-            ?? String(format: "%.\(fractionDigits)f", value)
+        let rounded = fractionDigits == 0 ? amount.rounded() : amount
+        let normalized = rounded == 0 ? 0.0 : rounded
+        let style = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US"))
+            .precision(.fractionLength(fractionDigits))
+            .grouping(.automatic)
+        return normalized.formatted(style)
     }
 
     static func formatMoney(_ amount: Double, currency rawCurrency: String?) -> String {

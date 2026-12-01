@@ -1025,5 +1025,128 @@ def test_claude_structured_limits_and_extra_usage_variants():
         "Monthly limit: ¥500 / ¥80,000 (1% used), resets in 16d 12h"
     ]
 
-    # Logged-out "Estimated cost:" report without usage_report yields empty windows.
+    # Logged-out "Estimated cost:" report without usage_report or with empty usage_report.
     assert usage.claude_summary("Estimated cost: $0.0000") == {"provider": "claude", "windows": []}
+    for empty_ur in ({}, {"rate_limits": None}, {"rate_limits": {"limits": []}}):
+        assert usage.claude_summary("Estimated cost: $0.0000", usage_report=empty_ur) == {
+            "provider": "claude",
+            "windows": [],
+        }
+        assert usage.claude_lines("Estimated cost: $0.0000", usage_report=empty_ur) == [
+            "No Claude subscription login; run /login claude."
+        ]
+
+    # Zero or negative monthly_limit is NOT misreported as unlimited.
+    for bad_limit in (0, -100, "80000"):
+        bad_report = {
+            "rate_limits": {
+                "limits": [],
+                "extra_usage": {
+                    "is_enabled": True,
+                    "monthly_limit": bad_limit,
+                    "used_credits": 0,
+                    "currency": "USD",
+                },
+            }
+        }
+        assert usage.claude_summary("", now=mar_now, usage_report=bad_report)["windows"] == []
+        assert usage.claude_lines("", usage_report=bad_report, now=mar_now) == [
+            "No limits reported for this login."
+        ]
+
+    # used_credits=None with a positive monthly_limit defaults to $0.00 used.
+    fresh_seat = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 80000,
+                "used_credits": None,
+                "utilization": None,
+                "currency": "USD",
+            },
+        }
+    }
+    fresh_win = usage.claude_summary("", now=mar_now, usage_report=fresh_seat)["windows"][0]
+    assert fresh_win["used_amount"] == 0.0
+    assert fresh_win["limit_amount"] == 800.0
+    assert fresh_win["used_percent"] == 0
+
+    # Near-100% spend ($797 / $800) caps at 99% while under cap; over-cap clamps to 100%.
+    near_cap = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 80000,
+                "used_credits": 79700,
+                "utilization": 99.625,
+                "currency": "USD",
+            },
+        }
+    }
+    assert (
+        usage.claude_summary("", now=mar_now, usage_report=near_cap)["windows"][0]["used_percent"]
+        == 99
+    )
+    over_cap = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 80000,
+                "used_credits": 85000,
+                "utilization": 106.25,
+                "currency": "USD",
+            },
+        }
+    }
+    assert (
+        usage.claude_summary("", now=mar_now, usage_report=over_cap)["windows"][0]["used_percent"]
+        == 100
+    )
+
+    # Explicit extra_usage.resets_at takes precedence over synthesized 1st-of-next-month UTC.
+    custom_reset_iso = "2026-03-25T00:00:00+00:00"
+    custom_reset_ts = datetime(2026, 3, 25, 0, 0, tzinfo=UTC).timestamp()
+    custom_reset_report = {
+        "rate_limits": {
+            "limits": [],
+            "extra_usage": {
+                "is_enabled": True,
+                "monthly_limit": 80000,
+                "used_credits": 500,
+                "currency": "USD",
+                "resets_at": custom_reset_iso,
+            },
+        }
+    }
+    assert (
+        usage.claude_summary("", now=mar_now, usage_report=custom_reset_report)["windows"][0][
+            "reset_at"
+        ]
+        == custom_reset_ts
+    )
+
+    # Numberless prose mentioning "extra usage" does not suppress the spend line,
+    # whereas a line with digits and "Spend limit" deduplicates cleanly.
+    prose = "Extra usage is enabled for your organization"
+    assert len(usage.claude_lines(prose, usage_report=fresh_seat, now=mar_now)) == 2
+    already_shown = "Spend limit: $0.00 / $800.00 spent"
+    assert usage.claude_lines(already_shown, usage_report=fresh_seat, now=mar_now) == [
+        already_shown
+    ]
+
+    # Non-ASCII 3-letter currency falls back to USD (matching Swift).
+    assert usage._currency_code("ÜSD") == "USD"
+
+    # NDJSON parsing does not split on Unicode U+2028 inside JSON strings.
+    unicode_stream = "\n".join(
+        [
+            json.dumps({"type": "assistant", "text": "a\u2028b", "usage_report": fresh_seat}),
+            json.dumps({"type": "result", "is_error": False, "result": "ok\u2028still ok"}),
+        ]
+    )
+    res, ur = usage._parse_claude_output(unicode_stream)
+    assert res is not None and res["result"] == "ok\u2028still ok"
+    assert ur == fresh_seat

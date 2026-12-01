@@ -817,6 +817,55 @@ struct PCodeHostStateTests {
         #expect(subWithExtra.windows(forModel: "claude:claude-opus").map(\.key) == ["5h", "weekly", "extra_usage"])
         #expect(subWithExtra.titleBarWindows(forModel: "claude:claude-opus").map(\.key) == ["5h", "weekly"])
         #expect(subWithExtra.windows.last?.popoverLabel == "Extra usage")
+
+        // February non-leap (2027) vs leap (2028) month length is exact (28d vs 29d).
+        // 2027-03-01T00:00:00Z = 1_803_859_200; 2028-03-01T00:00:00Z = 1_835_481_600.
+        let febNonLeap = PCodeUsageWindow(key: "monthly", label: "mo", usedPercent: 10, resetAt: 1_803_859_200)
+        let febLeap = PCodeUsageWindow(key: "monthly", label: "mo", usedPercent: 10, resetAt: 1_835_481_600)
+        #expect(abs((try #require(febNonLeap.length)) - 28.0 * 86_400.0) < 1.0)
+        #expect(abs((try #require(febLeap.length)) - 29.0 * 86_400.0) < 1.0)
+
+        // Near-100% spend ($797 / $800, rounded to 100%) on the last day of the month does not
+        // falsely trigger "Limit reached" or `.wellOver`; actually reaching/exceeding the cap does.
+        let nearCap = PCodeUsageWindow(
+            key: "monthly",
+            label: "mo",
+            usedPercent: 100,
+            resetAt: jan1UTC.timeIntervalSince1970,
+            usedAmount: 797,
+            limitAmount: 800,
+            currency: "USD"
+        )
+        #expect(nearCap.pace(now: dec31NoonUTC) == .onTrack)
+        #expect(nearCap.paceDescription(now: dec31NoonUTC) != "Limit reached")
+        let overCap = PCodeUsageWindow(
+            key: "monthly",
+            label: "mo",
+            usedPercent: 100,
+            resetAt: jan1UTC.timeIntervalSince1970,
+            usedAmount: 850,
+            limitAmount: 800,
+            currency: "USD"
+        )
+        #expect(overCap.fillRatio == 1.0)
+        #expect(overCap.pace(now: dec31NoonUTC) == .wellOver)
+        #expect(overCap.paceDescription(now: dec31NoonUTC) == "Limit reached")
+
+        // Negative or zero-limit amounts are rejected by `isSpendLimit`.
+        let invalidSpend = PCodeUsageWindow(
+            key: "monthly", label: "mo", usedPercent: 0, usedAmount: -1, limitAmount: 800, currency: "USD"
+        )
+        #expect(!invalidSpend.isSpendLimit)
+        #expect(invalidSpend.spendDescription == nil)
+
+        // Legacy payload without spend fields still decodes cleanly.
+        let legacyJSON = """
+        {"provider":"claude","windows":[{"key":"5h","label":"5h","used_percent":12}]}
+        """
+        let legacy = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.windows.count == 1)
+        #expect(legacy.windows[0].usedAmount == nil)
+        #expect(!legacy.windows[0].isSpendLimit)
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
