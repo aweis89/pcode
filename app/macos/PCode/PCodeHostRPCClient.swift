@@ -281,7 +281,7 @@ final class PCodeHostRPCClient {
 
 /// One step of the conversation's plan, as the welcome's `plan` and `plan_changed` carry it
 /// (`PlanItem.model_dump`), for the task strip (`PCodeTaskStrip.swift`).
-struct PCodePlanItem: Equatable {
+struct PCodePlanItem: Equatable, Sendable {
     let id: String
     let content: String
     let status: String

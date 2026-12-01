@@ -184,6 +184,14 @@ struct PCodeTaskStripSummary: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                if !complete, let activeText = PCodePlanProgress.current(items) {
+                    Text("· \(activeText)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 220, alignment: .leading)
+                }
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 1.5)
@@ -200,9 +208,9 @@ struct PCodeTaskStripSummary: View {
     static func tooltip(_ items: [PCodePlanItem]) -> String {
         let count = PCodePlanProgress.countLabel(items)
         if let headline = PCodePlanProgress.headline(items) {
-            return "\(count) · \(headline) — Show plan (⇧⌘K)"
+            return "\(count) · \(headline) · Show plan (⇧⌘K)"
         }
-        return "Plan \(count) — Show plan (⇧⌘K)"
+        return "Plan \(count) · Show plan (⇧⌘K)"
     }
 
     static func accessibilityLabel(_ items: [PCodePlanItem]) -> String {

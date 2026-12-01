@@ -262,6 +262,11 @@ struct PCodeToolGroupPayload: Equatable {
 
     /// Plain-text summary used for accessibility, Find, copy, and height estimates.
     var plainSummaryText: String {
+        let categories = categoryCounts
+        if categories.count == 1 && failedCount == 0 && runningCount == 0 {
+            let cat = categories[0]
+            return "\(cat.count) \(cat.label)"
+        }
         let head: String
         if failedCount == 0 {
             head = totalCount == 1 ? "1 tool" : "\(totalCount) tools"
@@ -274,7 +279,7 @@ struct PCodeToolGroupPayload: Equatable {
         if runningCount > 0 {
             lead.append("\(runningCount) running")
         }
-        let parts = categoryCounts.map { cat -> String in
+        let parts = categories.map { cat -> String in
             if cat.failedCount > 0 {
                 return "\(cat.count) \(cat.label) (\(cat.failedCount) failed)"
             }
@@ -458,9 +463,10 @@ enum PCodeToolGrouper {
                 continue
             }
 
-            // Lone settled tool/edit with nothing else running in this run: keep its own single line.
-            if settled.count == 1 && active.isEmpty {
+            // Lone settled tool/edit: keep its own single line (even while another tool runs below).
+            if settled.count == 1 {
                 out.append(settled[0])
+                out.append(contentsOf: active)
                 continue
             }
 

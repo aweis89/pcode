@@ -3446,6 +3446,116 @@ def test_observer_history_shows_only_the_selected_branch(tmp_path):
     ]
 
 
+def test_observer_history_keeps_delegate_task_arguments_and_worker_status(tmp_path):
+    from types import SimpleNamespace
+
+    from pcode.host import observer_history
+
+    delegate_args = '{"task":"inspect","model":"claude:sonnet","workspace_mode":"isolated"}'
+    records = [
+        {"version": 1, "kind": "turn_started", "prompt": "delegate"},
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "c1",
+            "name": "delegate_task",
+            "arguments": delegate_args,
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "c2",
+            "name": "read_file",
+            "arguments": '{"path":"src/pcode/host.py"}',
+        },
+        {
+            "version": 1,
+            "kind": "WorkerStatus",
+            "call_id": "c1",
+            "worker_id": "w1",
+            "question": "Continue?",
+            "tokens": 420,
+        },
+        {
+            "version": 1,
+            "kind": "ChildText",
+            "call_id": "c1",
+            "text": "working...",
+            "thinking": True,
+            "start": True,
+        },
+        {
+            "version": 1,
+            "kind": "ChildPlan",
+            "call_id": "c1",
+            "items": [{"content": "Inspect", "status": "in_progress"}],
+        },
+    ]
+    (tmp_path / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    journal = SimpleNamespace(directory=tmp_path, tree=SimpleNamespace(nodes={}))
+
+    history = observer_history(journal)
+    assert [r["kind"] for r in history] == [
+        "turn_started",
+        "ToolStarted",
+        "ToolStarted",
+        "WorkerStatus",
+    ]
+    assert history[1]["call_id"] == "c1" and history[1]["arguments"] == delegate_args
+    assert history[2]["call_id"] == "c2" and "arguments" not in history[2]
+    assert history[3]["call_id"] == "c1" and history[3]["worker_id"] == "w1"
+    assert history[3]["question"] == "Continue?" and history[3]["tokens"] == 420
+
+
+def test_host_buffer_coalesces_child_text():
+    from types import SimpleNamespace
+
+    host = SimpleNamespace(buffer=[])
+
+    def push(event):
+        SessionHost._buffer(host, "turn_event", (event,), {})
+
+    # Matching (call_id, thinking) with start=False coalesces and preserves before.start=True.
+    push(ChildText("c1", "hel", thinking=False, start=True))
+    push(ChildText("c1", "lo", thinking=False, start=False))
+    # event.start=True opens a new part instead of coalescing.
+    push(ChildText("c1", "next", thinking=False, start=True))
+    # Different thinking flag does not coalesce even when start=False.
+    push(ChildText("c1", "hmm", thinking=True, start=False))
+    # Continuation with before.start=False preserves start=False.
+    push(ChildText("c1", "!", thinking=True, start=False))
+    # Different call_id does not coalesce even when thinking matches and start=False.
+    push(ChildText("c2", "other", thinking=True, start=False))
+
+    assert [args[0] for _, args, _ in host.buffer] == [
+        ChildText("c1", "hello", thinking=False, start=True),
+        ChildText("c1", "next", thinking=False, start=True),
+        ChildText("c1", "hmm!", thinking=True, start=False),
+        ChildText("c2", "other", thinking=True, start=False),
+    ]
+
+
+def test_host_buffer_replaces_child_plan_snapshots():
+    from types import SimpleNamespace
+
+    host = SimpleNamespace(buffer=[])
+
+    def push(event):
+        SessionHost._buffer(host, "turn_event", (event,), {})
+
+    first = ChildPlan("c1", [{"content": "Step 1", "status": "in_progress"}])
+    updated = ChildPlan("c1", [{"content": "Step 1", "status": "completed"}])
+    other = ChildPlan("c2", [{"content": "Other step", "status": "pending"}])
+    other_updated = ChildPlan("c2", [{"content": "Other step", "status": "in_progress"}])
+
+    push(first)
+    push(updated)
+    push(other)
+    push(other_updated)
+
+    assert [args[0] for _, args, _ in host.buffer] == [updated, other_updated]
+
+
 def test_a_booting_host_shows_observers_the_conversation_it_is_resuming(tmp_path):
     """The socket opens before the runtime loads; history comes from the saved session."""
     from types import SimpleNamespace

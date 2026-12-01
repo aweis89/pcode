@@ -28,6 +28,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         var workerID: String?
         var role: String
         var detail: String
+        var agentType: String
+        var taskPrompt: String
+        var activityPhase: String
+        var model: String?
+        var workspaceMode: String?
+        var branch: String?
+        var planStep: String?
+        var tokens: Int?
+        var review: String?
+        var fallback: String?
+        var livePlan: [PCodePlanItem]
+        var liveThinking: String
+        var liveText: String
         var status: PCodeInspectorAgentItem.Status
         var startedAt: Date?
         var elapsedSeconds: Double?
@@ -37,6 +50,10 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         var error: String?
         var lastActivityAt: Date
         var sequence: Int
+        var createdSequence: Int
+        var turnID: String?
+        var turnIndex: Int?
+        var turnTitle: String?
 
         func makeItem() -> PCodeInspectorAgentItem {
             PCodeInspectorAgentItem(
@@ -45,6 +62,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 workerID: workerID,
                 role: role,
                 detail: detail,
+                agentType: agentType,
+                taskPrompt: taskPrompt,
+                activityPhase: activityPhase,
+                model: model,
+                workspaceMode: workspaceMode,
+                branch: branch,
+                planStep: planStep,
+                tokens: tokens,
+                review: review,
+                fallback: fallback,
+                livePlan: livePlan,
+                liveThinking: liveThinking,
+                liveText: liveText,
                 status: status,
                 startedAt: startedAt,
                 elapsedSeconds: elapsedSeconds,
@@ -53,7 +83,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 pendingQuestion: pendingQuestion,
                 error: error,
                 lastActivityAt: lastActivityAt,
-                sequence: sequence
+                sequence: sequence,
+                createdSequence: createdSequence,
+                turnID: turnID,
+                turnIndex: turnIndex,
+                turnTitle: turnTitle
             )
         }
     }
@@ -65,6 +99,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     private var nextNestedIntID: Int = 1
     private var syntheticAgentCounter: Int = 0
     private var sequence: Int = 0
+    private var currentTurnIndex: Int = 0
+    private var currentTurnID: String?
+    private var currentTurnTitle: String?
 
     /// Orders this store's records among the session's other activity (the pane hands its
     /// agents and commands stores one sequencer between them).
@@ -117,14 +154,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         applyInternal(event, now: now, replayingHistory: false)
     }
 
-    /// Optional hook for future `WorkerStatus` notifications (waiting question, worker ID, status).
+    /// Optional hook for `WorkerStatus` notifications (waiting question, worker ID, status, metadata).
     func updateWorkerState(
         callID: String,
         workerID: String? = nil,
         status: PCodeInspectorAgentItem.Status? = nil,
         pendingQuestion: String? = nil,
+        fallback: String? = nil,
+        tokens: Int? = nil,
+        review: String? = nil,
+        workspace: String? = nil,
         clearPendingQuestion: Bool = false,
-        now: Date = Date()
+        now: Date = Date(),
+        replayingHistory: Bool = false
     ) {
         guard var record = recordsByID[callID] else { return }
         var changed = false
@@ -132,33 +174,70 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             record.workerID = workerID
             changed = true
         }
-        if let status, record.status != status {
-            record.status = status
+        if let tokens, record.tokens != tokens {
+            record.tokens = tokens
             changed = true
-            if status != .running && status != .waiting {
-                if record.pendingQuestion != nil {
-                    record.pendingQuestion = nil
-                }
-                let childFailed = (status == .failed || status == .cancelled)
-                for idx in record.nestedCalls.indices where record.nestedCalls[idx].call.isRunning {
-                    record.nestedCalls[idx].call = Self.settling(record.nestedCalls[idx].call, failed: childFailed)
+        }
+        if let review {
+            let trimmed = review.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, record.review != trimmed {
+                record.review = trimmed
+                changed = true
+            }
+        }
+        if let workspace {
+            let trimmed = workspace.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, record.workspaceMode != trimmed {
+                record.workspaceMode = trimmed
+                changed = true
+            }
+        }
+        let isAlreadySettled = record.status != .running && record.status != .waiting
+        if let status, record.status != status {
+            let statusIsActive = (status == .running || status == .waiting)
+            if !(isAlreadySettled && statusIsActive) {
+                record.status = status
+                changed = true
+                if !statusIsActive {
+                    if record.pendingQuestion != nil {
+                        record.pendingQuestion = nil
+                    }
+                    if record.fallback != nil {
+                        record.fallback = nil
+                    }
+                    if !record.activityPhase.isEmpty {
+                        record.activityPhase = ""
+                    }
+                    let childFailed = (status == .failed || status == .cancelled)
+                    for idx in record.nestedCalls.indices where record.nestedCalls[idx].call.isRunning {
+                        record.nestedCalls[idx].call = Self.settling(record.nestedCalls[idx].call, failed: childFailed)
+                    }
                 }
             }
         }
+        let isCurrentlyActive = record.status == .running || record.status == .waiting
         if clearPendingQuestion {
             if record.pendingQuestion != nil {
                 record.pendingQuestion = nil
+                changed = true
+            }
+            if record.fallback != nil {
+                record.fallback = nil
                 changed = true
             }
             if record.status == .waiting {
                 record.status = .running
                 changed = true
             }
-        } else if let pendingQuestion {
+        } else if isCurrentlyActive, let pendingQuestion {
             let trimmed = pendingQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 if record.pendingQuestion != nil {
                     record.pendingQuestion = nil
+                    changed = true
+                }
+                if record.fallback != nil {
+                    record.fallback = nil
                     changed = true
                 }
                 if record.status == .waiting {
@@ -170,10 +249,23 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                     record.pendingQuestion = trimmed
                     changed = true
                 }
+                if let fallback {
+                    let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedFallback.isEmpty, record.fallback != trimmedFallback {
+                        record.fallback = trimmedFallback
+                        changed = true
+                    }
+                }
                 if record.status == .running {
                     record.status = .waiting
                     changed = true
                 }
+            }
+        } else if isCurrentlyActive, let fallback {
+            let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedFallback.isEmpty, record.fallback != trimmedFallback {
+                record.fallback = trimmedFallback
+                changed = true
             }
         }
         guard changed else { return }
@@ -181,11 +273,52 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         record.lastActivityAt = now
         record.sequence = sequence
         recordsByID[callID] = record
+        if !replayingHistory {
+            rebuildAgents()
+        }
+    }
+
+    /// Backfills metadata recovered asynchronously from a spilled report's YAML frontmatter.
+    func applySpilledMetadata(callID: String, metadata: PCodeAgentReportResolver.FrontmatterMetadata) {
+        guard var record = recordsByID[callID] else { return }
+        var changed = false
+        if (record.workerID ?? "").isEmpty, let workerID = metadata.workerID, !workerID.isEmpty {
+            record.workerID = workerID
+            changed = true
+        }
+        if (record.workspaceMode ?? "").isEmpty, let mode = metadata.workspaceMode, !mode.isEmpty {
+            record.workspaceMode = mode
+            changed = true
+        }
+        if (record.branch ?? "").isEmpty, let branch = metadata.branch, !branch.isEmpty {
+            record.branch = branch
+            changed = true
+        }
+        if (record.model ?? "").isEmpty, let model = metadata.model, !model.isEmpty {
+            record.model = model
+            changed = true
+        }
+        guard changed else { return }
+        recordsByID[callID] = record
         rebuildAgents()
     }
 
     private func applyInternal(_ event: PCodeHostEvent, now: Date, replayingHistory: Bool) {
         switch event {
+        case .turnStarted(let prompt, let isSide, let runID):
+            guard !isSide else { return }
+            currentTurnIndex += 1
+            currentTurnID = runID.isEmpty ? nil : runID
+            currentTurnTitle = Self.firstLineSnippet(prompt)
+
+        case .user(let text):
+            if currentTurnIndex == 0 {
+                currentTurnIndex = 1
+            }
+            if currentTurnTitle == nil || currentTurnTitle?.isEmpty == true {
+                currentTurnTitle = Self.firstLineSnippet(text)
+            }
+
         case .toolStarted(
             let callID,
             let parentCallID,
@@ -193,22 +326,30 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let detail,
             let command,
             let purpose,
-            _
+            let arguments,
+            let agent,
+            let task,
+            let activity
         ):
             guard !callID.isEmpty else { return }
             var changed = false
 
             let isDelegate = Self.isDelegateTool(name)
             if isDelegate {
-                upsertAgentStarted(
+                if upsertAgentStarted(
                     callID: callID,
                     parentCallID: parentCallID,
                     detail: detail,
                     purpose: purpose,
+                    arguments: arguments,
+                    agent: agent,
+                    task: task,
+                    activity: activity,
                     now: now,
                     replayingHistory: replayingHistory
-                )
-                changed = true
+                ) {
+                    changed = true
+                }
             }
 
             if !parentCallID.isEmpty && !isDelegate {
@@ -317,7 +458,17 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 }
             }
 
-        case .workerStatus(let callID, let workerID, let question, let answered, let status):
+        case .workerStatus(
+            let callID,
+            let workerID,
+            let question,
+            let answered,
+            let status,
+            let fallback,
+            let tokens,
+            let review,
+            let workspace
+        ):
             let mappedStatus: PCodeInspectorAgentItem.Status? = {
                 guard let status else { return nil }
                 switch status.lowercased() {
@@ -334,9 +485,50 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 workerID: workerID.isEmpty ? nil : workerID,
                 status: mappedStatus,
                 pendingQuestion: question,
+                fallback: fallback,
+                tokens: tokens,
+                review: review,
+                workspace: workspace,
                 clearPendingQuestion: answered != nil,
-                now: now
+                now: now,
+                replayingHistory: replayingHistory
             )
+
+        case .childText(let callID, let text, let thinking, let start):
+            guard !callID.isEmpty, !text.isEmpty, var record = recordsByID[callID] else { return }
+            let maxChars = 8_000
+            if thinking {
+                if start && !record.liveThinking.isEmpty {
+                    record.liveThinking += "\n\n" + text
+                } else {
+                    record.liveThinking += text
+                }
+                if record.liveThinking.count > maxChars {
+                    record.liveThinking = String(record.liveThinking.suffix(maxChars))
+                }
+            } else {
+                if start && !record.liveText.isEmpty {
+                    record.liveText += "\n\n" + text
+                } else {
+                    record.liveText += text
+                }
+                if record.liveText.count > maxChars {
+                    record.liveText = String(record.liveText.suffix(maxChars))
+                }
+            }
+            recordsByID[callID] = record
+            if !replayingHistory {
+                rebuildAgents()
+            }
+
+        case .childPlan(let callID, let items):
+            guard !callID.isEmpty, var record = recordsByID[callID] else { return }
+            guard record.livePlan != items else { return }
+            record.livePlan = items
+            recordsByID[callID] = record
+            if !replayingHistory {
+                rebuildAgents()
+            }
 
         case .turnEnded(let status, _):
             let settled = settleActiveAgents(for: status, now: now, replayingHistory: replayingHistory)
@@ -371,52 +563,139 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         nextNestedIntID = 1
         syntheticAgentCounter = 0
         sequence = 0
+        currentTurnIndex = 0
+        currentTurnID = nil
+        currentTurnTitle = nil
     }
 
+    @discardableResult
     private func upsertAgentStarted(
         callID: String,
         parentCallID: String,
         detail: String,
         purpose: String,
+        arguments: String,
+        agent: String,
+        task: String,
+        activity: String,
         now: Date,
         replayingHistory: Bool
-    ) {
-        sequence = sequencer.next()
+    ) -> Bool {
         let trimmedPurpose = purpose.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDetail = detail.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedParent = parentCallID.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existing = recordsByID[callID]
+        let trimmedAgent = agent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedTask = task.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedActivity = activity.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedArgs = Self.parseDelegateArguments(arguments)
+
+        let incomingTaskPrompt: String = {
+            if let argPrompt = parsedArgs.taskPrompt, !argPrompt.isEmpty { return argPrompt }
+            return trimmedTask
+        }()
+        let incomingAgentType = !trimmedAgent.isEmpty ? trimmedAgent : "worker"
+        let cleanedDetail = Self.stripLeadingAgentPrefix(trimmedDetail, agentType: incomingAgentType)
+
+        if var record = recordsByID[callID] {
+            // Restated ToolStarted heartbeat (e.g. activity phase change): update metadata/phase
+            // in place without bumping createdSequence/sequence/lastActivityAt or clobbering
+            // waiting status or errors.
+            var changed = false
+            if !trimmedActivity.isEmpty && record.activityPhase != trimmedActivity {
+                record.activityPhase = trimmedActivity
+                changed = true
+            }
+            if !trimmedAgent.isEmpty && record.agentType == "worker" && trimmedAgent != "worker" {
+                record.agentType = trimmedAgent
+                changed = true
+            }
+            if record.taskPrompt.isEmpty && !incomingTaskPrompt.isEmpty {
+                record.taskPrompt = incomingTaskPrompt
+                changed = true
+            }
+            if (record.model ?? "").isEmpty, let model = parsedArgs.model, !model.isEmpty {
+                record.model = model
+                changed = true
+            }
+            if (record.workspaceMode ?? "").isEmpty, let mode = parsedArgs.workspaceMode, !mode.isEmpty {
+                record.workspaceMode = mode
+                changed = true
+            }
+            if (record.planStep ?? "").isEmpty, let step = parsedArgs.planStep, !step.isEmpty {
+                record.planStep = step
+                changed = true
+            }
+            if record.parentAgentID == nil && !trimmedParent.isEmpty {
+                record.parentAgentID = trimmedParent
+                changed = true
+            }
+            if record.workerID == nil {
+                if let extracted = Self.extractWorkerID(from: trimmedDetail) ?? Self.extractWorkerID(from: trimmedPurpose) {
+                    record.workerID = extracted
+                    changed = true
+                }
+            }
+            if record.role == "Sub-agent" || record.role.isEmpty {
+                let candidate = !trimmedPurpose.isEmpty ? trimmedPurpose : (!trimmedTask.isEmpty ? trimmedTask : cleanedDetail)
+                if !candidate.isEmpty && candidate != record.role {
+                    record.role = candidate
+                    changed = true
+                }
+            }
+            if record.detail.isEmpty && !trimmedDetail.isEmpty {
+                record.detail = trimmedDetail
+                changed = true
+            }
+            if let buffered = pendingChildrenByParent.removeValue(forKey: callID), !buffered.isEmpty {
+                for child in buffered {
+                    Self.upsertNestedCall(child, into: &record.nestedCalls)
+                }
+                changed = true
+            }
+            if changed {
+                recordsByID[callID] = record
+            }
+            return changed
+        }
+
+        sequence = sequencer.next()
+        let createdSeq = sequence
 
         let resolvedRole: String
         if !trimmedPurpose.isEmpty {
             resolvedRole = trimmedPurpose
-        } else if !trimmedDetail.isEmpty {
-            resolvedRole = trimmedDetail
-        } else if let existingRole = existing?.role, !existingRole.isEmpty {
-            resolvedRole = existingRole
+        } else if !trimmedTask.isEmpty {
+            resolvedRole = trimmedTask
+        } else if !cleanedDetail.isEmpty {
+            resolvedRole = cleanedDetail
         } else {
             resolvedRole = "Sub-agent"
         }
 
-        let resolvedDetail: String
-        if !trimmedDetail.isEmpty {
-            resolvedDetail = trimmedDetail
-        } else {
-            resolvedDetail = existing?.detail ?? ""
-        }
-
-        let workerID = existing?.workerID
-            ?? Self.extractWorkerID(from: trimmedDetail)
+        let workerID = Self.extractWorkerID(from: trimmedDetail)
             ?? Self.extractWorkerID(from: trimmedPurpose)
 
-        let resolvedParentID: String? = !trimmedParent.isEmpty ? trimmedParent : existing?.parentAgentID
+        let resolvedParentID: String? = !trimmedParent.isEmpty ? trimmedParent : nil
 
-        var record = existing ?? AgentRecord(
+        var record = AgentRecord(
             id: callID,
             parentAgentID: resolvedParentID,
             workerID: workerID,
             role: resolvedRole,
-            detail: resolvedDetail,
+            detail: trimmedDetail,
+            agentType: incomingAgentType,
+            taskPrompt: incomingTaskPrompt,
+            activityPhase: trimmedActivity,
+            model: parsedArgs.model,
+            workspaceMode: parsedArgs.workspaceMode,
+            branch: nil,
+            planStep: parsedArgs.planStep,
+            tokens: nil,
+            review: nil,
+            fallback: nil,
+            livePlan: [],
+            liveThinking: "",
+            liveText: "",
             status: .running,
             startedAt: replayingHistory ? nil : now,
             elapsedSeconds: nil,
@@ -425,22 +704,12 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             pendingQuestion: nil,
             error: nil,
             lastActivityAt: now,
-            sequence: sequence
+            sequence: sequence,
+            createdSequence: createdSeq,
+            turnID: currentTurnID,
+            turnIndex: currentTurnIndex > 0 ? currentTurnIndex : nil,
+            turnTitle: currentTurnTitle
         )
-
-        record.parentAgentID = resolvedParentID ?? record.parentAgentID
-
-        record.workerID = workerID ?? record.workerID
-        record.role = resolvedRole
-        record.detail = resolvedDetail
-        record.status = .running
-        if record.startedAt == nil && !replayingHistory {
-            record.startedAt = now
-        }
-        record.elapsedSeconds = nil
-        record.error = nil
-        record.lastActivityAt = now
-        record.sequence = sequence
 
         if let buffered = pendingChildrenByParent.removeValue(forKey: callID) {
             for child in buffered {
@@ -449,6 +718,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         }
 
         recordsByID[callID] = record
+        return true
     }
 
     private func upsertAgentSummary(
@@ -513,7 +783,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             resolvedElapsed = existing?.elapsedSeconds
         }
 
+        let frontmatter = result.flatMap(PCodeAgentReportResolver.parseFrontmatterMetadata(_:))
         let workerID = existing?.workerID
+            ?? frontmatter?.workerID
             ?? Self.extractWorkerID(from: trimmedDetail)
             ?? result.flatMap(Self.extractWorkerID(from:))
 
@@ -543,6 +815,19 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             workerID: workerID,
             role: resolvedRole,
             detail: resolvedDetail,
+            agentType: existing?.agentType ?? "worker",
+            taskPrompt: existing?.taskPrompt ?? "",
+            activityPhase: "",
+            model: existing?.model ?? frontmatter?.model,
+            workspaceMode: existing?.workspaceMode ?? frontmatter?.workspaceMode,
+            branch: existing?.branch ?? frontmatter?.branch,
+            planStep: existing?.planStep,
+            tokens: existing?.tokens,
+            review: existing?.review,
+            fallback: nil,
+            livePlan: existing?.livePlan ?? [],
+            liveThinking: existing?.liveThinking ?? "",
+            liveText: existing?.liveText ?? "",
             status: status,
             startedAt: existing?.startedAt,
             elapsedSeconds: resolvedElapsed,
@@ -551,7 +836,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             pendingQuestion: nil,
             error: resolvedError,
             lastActivityAt: now,
-            sequence: sequence
+            sequence: sequence,
+            createdSequence: existing?.createdSequence ?? sequence,
+            turnID: existing?.turnID ?? currentTurnID,
+            turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
+            turnTitle: existing?.turnTitle ?? currentTurnTitle
         )
     }
 
@@ -629,6 +918,10 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         } else {
             mergedDetail = existing?.detail ?? ""
         }
+        let resolvedOutput = result ?? existing?.output ?? ""
+        let resolvedExitCode = exitCode
+            ?? existing?.exitCode
+            ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
         let call = PCodePeekToolCall(
             id: existing?.id ?? intID(for: callID),
             name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -636,11 +929,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             failed: failed,
             elapsedSeconds: elapsedSeconds ?? existing?.elapsedSeconds,
             command: command.isEmpty ? (existing?.command ?? "") : command,
-            output: result ?? existing?.output ?? "",
+            output: resolvedOutput,
             isRunning: false,
             startedAt: nil,
             isBackgroundJob: isBackgroundJob || (existing?.isBackgroundJob ?? false),
-            exitCode: exitCode ?? existing?.exitCode,
+            exitCode: resolvedExitCode,
             purpose: existing?.purpose ?? ""
         )
         return NestedCallRecord(callID: callID, call: call)
@@ -738,6 +1031,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             if record.status == .running || record.status == .waiting {
                 record.status = targetStatus
                 record.pendingQuestion = nil
+                record.fallback = nil
+                record.activityPhase = ""
                 if record.elapsedSeconds == nil, let startedAt = record.startedAt, !replayingHistory {
                     record.elapsedSeconds = max(0, now.timeIntervalSince(startedAt))
                 }
@@ -799,6 +1094,67 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     static func isDelegateTool(_ name: String) -> Bool {
         PCodeToolGrouper.isDelegateTool(name)
+    }
+
+    struct DelegateArguments: Equatable, Sendable {
+        let model: String?
+        let workspaceMode: String?
+        let planStep: String?
+        let taskPrompt: String?
+    }
+
+    /// Parses `delegate_task` JSON `arguments` (mirroring `workers.delegate_options` in Python).
+    nonisolated static func parseDelegateArguments(_ raw: String) -> DelegateArguments {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return DelegateArguments(model: nil, workspaceMode: nil, planStep: nil, taskPrompt: nil)
+        }
+        func stringOption(_ key: String) -> String? {
+            guard let val = obj[key], !(val is NSNull) else { return nil }
+            let str = (val as? String ?? "\(val)").trimmingCharacters(in: .whitespacesAndNewlines)
+            return str.isEmpty ? nil : str
+        }
+        let prompt = stringOption("task") ?? stringOption("prompt")
+        return DelegateArguments(
+            model: stringOption("model"),
+            workspaceMode: stringOption("workspace_mode"),
+            planStep: stringOption("plan_step"),
+            taskPrompt: prompt
+        )
+    }
+
+    /// Strips a redundant leading `"worker · "` or `"\(agentType) · "` prefix from a detail string.
+    nonisolated static func stripLeadingAgentPrefix(_ text: String, agentType: String = "worker") -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let prefixes = [
+            "worker · ",
+            "\(agentType) · ",
+        ]
+        for prefix in prefixes where trimmed.lowercased().hasPrefix(prefix.lowercased()) {
+            let remainder = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !remainder.isEmpty {
+                return remainder
+            }
+        }
+        return trimmed
+    }
+
+    /// Extracts a concise single-line snippet from a user prompt for Turn section headers.
+    nonisolated static func firstLineSnippet(_ prompt: String, maxChars: Int = 80) -> String? {
+        let lines = prompt.split(whereSeparator: \.isNewline)
+        guard let first = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            return nil
+        }
+        let cleaned = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.count <= maxChars {
+            return cleaned
+        }
+        return String(cleaned.prefix(maxChars - 1)) + "…"
     }
 
     /// Extracts an explicit worker handle like `w1` or `w2.1` when present in metadata or report text.
@@ -890,6 +1246,16 @@ extension PCodeInspectorActivityView {
                 VStack(alignment: .leading, spacing: 10) {
                     agentMetaLine(agent, childAgentCount: childAgents.count)
 
+                    let cleanTitle = Self.cleanAgentTitle(for: agent)
+                    let trimmedPrompt = agent.taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedPrompt.isEmpty && trimmedPrompt != cleanTitle {
+                        agentPromptDisclosure(agentID: agent.id, prompt: trimmedPrompt)
+                    }
+
+                    if !agent.livePlan.isEmpty {
+                        agentLivePlanSection(items: agent.livePlan)
+                    }
+
                     if let question = agent.pendingQuestion, !question.isEmpty {
                         pendingQuestionBanner(agent: agent, question: question)
                     }
@@ -929,11 +1295,17 @@ extension PCodeInspectorActivityView {
 
                     if !agent.reportMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         reportSection(agent: agent)
-                    } else if agent.isActive && agent.nestedCalls.isEmpty && childAgents.isEmpty {
-                        Text("Waiting for agent activity…")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .padding(.vertical, 2)
+                    } else if agent.isActive {
+                        let hasLiveStream = !agent.liveText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || !agent.liveThinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if hasLiveStream {
+                            agentLiveStreamBox(liveText: agent.liveText, liveThinking: agent.liveThinking)
+                        } else if agent.nestedCalls.isEmpty && childAgents.isEmpty && agent.livePlan.isEmpty {
+                            Text("Waiting for agent activity…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .padding(.vertical, 2)
+                        }
                     }
                 }
                 .padding(10)
@@ -941,10 +1313,64 @@ extension PCodeInspectorActivityView {
         )
     }
 
+    static func cleanAgentTitle(for agent: PCodeInspectorAgentItem) -> String {
+        let stripped = PCodeInspectorAgentsStore.stripLeadingAgentPrefix(agent.role, agentType: agent.agentType)
+        return stripped.isEmpty ? "Sub-agent" : stripped
+    }
+
+    static func shortModelName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if let colon = trimmed.firstIndex(of: ":") {
+            let after = String(trimmed[trimmed.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !after.isEmpty { return after }
+        }
+        return trimmed
+    }
+
+    static func agentSubtitle(for agent: PCodeInspectorAgentItem) -> String? {
+        var tokens: [String] = []
+        let agentType = agent.agentType.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !agentType.isEmpty && agentType.lowercased() != "worker" {
+            tokens.append(agentType)
+        }
+        if let model = agent.model, !model.isEmpty {
+            let short = shortModelName(model)
+            if !short.isEmpty { tokens.append(short) }
+        }
+        if let mode = agent.workspaceMode?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !mode.isEmpty, mode.lowercased() != "auto" {
+            tokens.append(mode)
+        }
+        if agent.status == .waiting {
+            tokens.append("? asks parent")
+        } else if agent.isActive {
+            let phase = agent.activityPhase.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !phase.isEmpty {
+                tokens.append(phase)
+            } else if !agent.nestedCalls.isEmpty {
+                let count = agent.nestedCalls.count
+                tokens.append("\(count) \(count == 1 ? "tool" : "tools")")
+            }
+        } else {
+            if !agent.nestedCalls.isEmpty {
+                let count = agent.nestedCalls.count
+                tokens.append("\(count) \(count == 1 ? "tool" : "tools")")
+            }
+            if let review = agent.review?.trimmingCharacters(in: .whitespacesAndNewlines), !review.isEmpty {
+                tokens.append(review)
+            }
+        }
+        let title = cleanAgentTitle(for: agent)
+        let distinct = tokens.filter { $0.caseInsensitiveCompare(title) != .orderedSame }
+        return distinct.isEmpty ? nil : distinct.joined(separator: " · ")
+    }
+
     func agentHeaderRow(_ agent: PCodeInspectorAgentItem, isExpanded: Bool) -> some View {
-        let subtitle = !agent.detail.isEmpty && agent.detail != agent.role ? agent.detail : nil
+        let title = Self.cleanAgentTitle(for: agent)
+        let subtitle = Self.agentSubtitle(for: agent)
         return PCodeActivityRowHeader(
-            title: agent.role,
+            title: title,
             subtitle: subtitle,
             titleIsCode: false,
             kindSystemImage: "person.2",
@@ -972,6 +1398,115 @@ extension PCodeInspectorActivityView {
                 }
             }
         )
+        .contextMenu {
+            Button("Show in Transcript") {
+                actions.revealInTranscript(agent.id)
+            }
+        }
+    }
+
+    func agentPromptDisclosure(agentID: String, prompt: String) -> some View {
+        let isOpen = expandedPromptAgentIDs.contains(agentID)
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    if isOpen {
+                        expandedPromptAgentIDs.remove(agentID)
+                    } else {
+                        expandedPromptAgentIDs.insert(agentID)
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isOpen ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10)
+                    Text("Prompt")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isOpen {
+                Text(prompt)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
+                    )
+            }
+        }
+    }
+
+    func agentLivePlanSection(items: [PCodePlanItem]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Plan (\(PCodePlanProgress.countLabel(items)))")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                ForEach(Array(PCodePlanProgress.rows(items).enumerated()), id: \.offset) { _, entry in
+                    let item = entry.item
+                    let status = PCodePlanProgress.Status(item.status)
+                    HStack(alignment: .top, spacing: 5) {
+                        Text(PCodePlanProgress.glyph(item.status))
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(status == .completed ? .green : (status == .inProgress ? Color.accentColor : .secondary))
+                            .frame(width: 12, alignment: .center)
+                        Text(PCodePlanProgress.title(item))
+                            .font(.system(size: 11))
+                            .foregroundStyle(status.isSettled ? .secondary : .primary)
+                            .strikethrough(status == .cancelled)
+                            .lineLimit(2)
+                    }
+                    .padding(.leading, CGFloat(min(entry.depth, 3)) * 10)
+                }
+            }
+            .padding(7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
+            )
+        }
+    }
+
+    func agentLiveStreamBox(liveText: String, liveThinking: String) -> some View {
+        let trimmedText = liveText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedThinking = liveThinking.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showingText = !trimmedText.isEmpty
+        let raw = showingText ? trimmedText : trimmedThinking
+        let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
+        let tail = lines.count > 10 ? lines.suffix(10).joined(separator: "\n") : raw
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(showingText ? "Live output" : "Thinking")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Text(tail)
+                .font(.system(size: 11))
+                .italic(!showingText)
+                .foregroundStyle(showingText ? .primary : .secondary)
+                .lineLimit(10)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(isDark ? 0.04 : 0.025))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .stroke(Color.primary.opacity(isDark ? 0.09 : 0.07), lineWidth: 1)
+        )
     }
 
     /// Status in words and what the agent has done so far, at the top of its detail.
@@ -994,8 +1529,45 @@ extension PCodeInspectorActivityView {
                     .accessibilityLabel("\(agent.nestedCalls.count) tool calls")
             }
 
-            Spacer(minLength: 0)
+            if let tokens = agent.tokens, tokens > 0 {
+                Text(Self.formatTokenCount(tokens))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+
+            if let branch = agent.branch, !branch.isEmpty {
+                Text(branch)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                actions.revealInTranscript(agent.id)
+            } label: {
+                Image(systemName: "arrow.up.backward.square")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show in Transcript")
+            .accessibilityLabel("Show in Transcript")
         }
+    }
+
+    static func formatTokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM tok", Double(count) / 1_000_000.0)
+        }
+        if count >= 1_000 {
+            return String(format: "%.1fk tok", Double(count) / 1_000.0)
+        }
+        return "\(count) tok"
     }
 
     static func statusLabel(for status: PCodeInspectorAgentItem.Status) -> String {
@@ -1099,6 +1671,13 @@ extension PCodeInspectorActivityView {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.primary)
                 .textSelection(.enabled)
+
+            if let fallback = agent.fallback, !fallback.isEmpty {
+                Text("If unanswered: \(fallback)")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
         }
         .padding(8)
         .background(
@@ -1626,10 +2205,13 @@ extension PCodeInspectorActivityView {
                   !failedSpillHandles.contains(handle)
             else { return }
             let loaded = await Task.detached(priority: .userInitiated) {
-                PCodeAgentReportResolver.loadSpilledReport(handle: handle)
+                PCodeAgentReportResolver.loadSpilledReportWithMetadata(handle: handle)
             }.value
             if let loaded {
-                resolvedSpilledReports[handle] = loaded
+                resolvedSpilledReports[handle] = loaded.body
+                if let metadata = loaded.metadata {
+                    agentsStore.applySpilledMetadata(callID: agent.id, metadata: metadata)
+                }
             } else {
                 failedSpillHandles.insert(handle)
             }
@@ -1839,6 +2421,13 @@ private struct PCodeInspectorMarkdownView: View {
 /// Cleans model-facing report wrappers (`[Tool output too large ...]` / YAML frontmatter / `[worker wN]`),
 /// loads full spilled reports from `~/.local/state/pcode/tool-results`, and slices long reports.
 enum PCodeAgentReportResolver {
+    struct FrontmatterMetadata: Equatable, Sendable {
+        let workerID: String?
+        let workspaceMode: String?
+        let branch: String?
+        let model: String?
+    }
+
     struct ParsedSpill: Equatable {
         let handle: String
         let previewBody: String
@@ -1959,7 +2548,77 @@ enum PCodeAgentReportResolver {
         return (st.st_mode & S_IFMT) == S_IFDIR && st.st_uid == getuid()
     }
 
+    /// Extracts `worker_id`, `workspace_mode`, `branch`, and `model` from a leading YAML frontmatter
+    /// block (`---\n...\n---`), including when preceded by a `[Tool output too large ...]` header line.
+    static func parseFrontmatterMetadata(_ raw: String) -> FrontmatterMetadata? {
+        var text = String(raw.drop(while: \.isNewline))
+        if text.hasPrefix("[Tool output too large ("), let newline = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: newline)...].drop(while: \.isNewline))
+        }
+        guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n") else { return nil }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.count >= 3 else { return nil }
+        var closingIndex: Int?
+        for idx in 1..<lines.count {
+            if lines[idx] == "---" {
+                closingIndex = idx
+                break
+            }
+        }
+        guard let end = closingIndex, end > 1, let keyRegex = frontmatterKeyRegex else { return nil }
+        var fields: [String: String] = [:]
+        for idx in 1..<end {
+            let line = String(lines[idx])
+            let ns = line as NSString
+            let range = NSRange(location: 0, length: ns.length)
+            guard keyRegex.firstMatch(in: line, options: [], range: range) != nil,
+                  let colon = line.firstIndex(of: ":")
+            else { return nil }
+            let key = String(line[..<colon]).trimmingCharacters(in: .whitespaces).lowercased()
+            var value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            if (value.hasPrefix("\"") && value.hasSuffix("\"") && value.count >= 2)
+                || (value.hasPrefix("'") && value.hasSuffix("'") && value.count >= 2)
+            {
+                value = String(value.dropFirst().dropLast())
+            }
+            if !value.isEmpty {
+                fields[key] = value
+            }
+        }
+        let workerID = fields["worker_id"]
+        let workspaceMode = fields["workspace_mode"]
+        let branch = fields["branch"]
+        let model = fields["model"]
+        guard workerID != nil || workspaceMode != nil || branch != nil || model != nil else { return nil }
+        return FrontmatterMetadata(
+            workerID: workerID,
+            workspaceMode: workspaceMode,
+            branch: branch,
+            model: model
+        )
+    }
+
     static func loadSpilledReport(
+        handle: String,
+        baseDirectory: URL = defaultToolResultsDirectory
+    ) -> String? {
+        loadSpilledReportWithMetadata(handle: handle, baseDirectory: baseDirectory)?.body
+    }
+
+    static func loadSpilledReportWithMetadata(
+        handle: String,
+        baseDirectory: URL = defaultToolResultsDirectory
+    ) -> (body: String, metadata: FrontmatterMetadata?)? {
+        guard let raw = loadRawSpilledText(handle: handle, baseDirectory: baseDirectory) else {
+            return nil
+        }
+        let metadata = parseFrontmatterMetadata(raw)
+        return (body: stripWorkerHeader(raw), metadata: metadata)
+    }
+
+    /// Loads raw spilled tool output text from `baseDirectory` (strictly validated against symlinks,
+    /// foreign ownership, and `maxSpillBytes`), without stripping worker headers.
+    static func loadRawSpilledText(
         handle: String,
         baseDirectory: URL = defaultToolResultsDirectory
     ) -> String? {
@@ -2026,7 +2685,7 @@ enum PCodeAgentReportResolver {
                 }
             }
             guard !readFailed, let text = String(data: data, encoding: .utf8) else { continue }
-            return stripWorkerHeader(text)
+            return text
         }
         return nil
     }

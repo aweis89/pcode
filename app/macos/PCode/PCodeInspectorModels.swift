@@ -410,6 +410,19 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     let workerID: String?
     let role: String
     let detail: String
+    let agentType: String
+    let taskPrompt: String
+    let activityPhase: String
+    let model: String?
+    let workspaceMode: String?
+    let branch: String?
+    let planStep: String?
+    let tokens: Int?
+    let review: String?
+    let fallback: String?
+    let livePlan: [PCodePlanItem]
+    let liveThinking: String
+    let liveText: String
     let status: Status
     let startedAt: Date?
     let elapsedSeconds: Double?
@@ -421,6 +434,11 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
     /// commands (`PCodeActivitySequencer`): what the Activity tab sorts by.
     let lastActivityAt: Date
     let sequence: Int
+    /// Sequence assigned when this agent first appeared, used for stable ordering of active rows.
+    let createdSequence: Int
+    let turnID: String?
+    let turnIndex: Int?
+    let turnTitle: String?
 
     init(
         id: String,
@@ -428,6 +446,19 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         workerID: String? = nil,
         role: String,
         detail: String = "",
+        agentType: String = "worker",
+        taskPrompt: String = "",
+        activityPhase: String = "",
+        model: String? = nil,
+        workspaceMode: String? = nil,
+        branch: String? = nil,
+        planStep: String? = nil,
+        tokens: Int? = nil,
+        review: String? = nil,
+        fallback: String? = nil,
+        livePlan: [PCodePlanItem] = [],
+        liveThinking: String = "",
+        liveText: String = "",
         status: Status = .running,
         startedAt: Date? = nil,
         elapsedSeconds: Double? = nil,
@@ -436,13 +467,30 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         pendingQuestion: String? = nil,
         error: String? = nil,
         lastActivityAt: Date = .distantPast,
-        sequence: Int = 0
+        sequence: Int = 0,
+        createdSequence: Int? = nil,
+        turnID: String? = nil,
+        turnIndex: Int? = nil,
+        turnTitle: String? = nil
     ) {
         self.id = id
         self.parentAgentID = parentAgentID
         self.workerID = workerID
         self.role = role
         self.detail = detail
+        self.agentType = agentType
+        self.taskPrompt = taskPrompt
+        self.activityPhase = activityPhase
+        self.model = model
+        self.workspaceMode = workspaceMode
+        self.branch = branch
+        self.planStep = planStep
+        self.tokens = tokens
+        self.review = review
+        self.fallback = fallback
+        self.livePlan = livePlan
+        self.liveThinking = liveThinking
+        self.liveText = liveText
         self.status = status
         self.startedAt = startedAt
         self.elapsedSeconds = elapsedSeconds
@@ -452,6 +500,10 @@ struct PCodeInspectorAgentItem: Identifiable, Equatable, Sendable {
         self.error = error
         self.lastActivityAt = lastActivityAt
         self.sequence = sequence
+        self.createdSequence = createdSequence ?? sequence
+        self.turnID = turnID
+        self.turnIndex = turnIndex
+        self.turnTitle = turnTitle
     }
 
     var isActive: Bool { status == .running || status == .waiting }
@@ -467,6 +519,7 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     }
 
     let id: String
+    let parentCallID: String
     let command: String
     let detail: String
     let output: String
@@ -478,11 +531,17 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
     /// See `PCodeInspectorAgentItem.lastActivityAt`.
     let lastActivityAt: Date
     let sequence: Int
+    /// Sequence assigned when this command first appeared, used for stable ordering of active rows.
+    let createdSequence: Int
     /// The registry job (`j3`) behind this row, when a call left one running.
     let jobID: String?
+    let turnID: String?
+    let turnIndex: Int?
+    let turnTitle: String?
 
     init(
         id: String,
+        parentCallID: String = "",
         command: String,
         detail: String = "",
         output: String = "",
@@ -493,10 +552,14 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
         elapsedSeconds: Double? = nil,
         lastActivityAt: Date = .distantPast,
         sequence: Int = 0,
-        jobID: String? = nil
+        createdSequence: Int? = nil,
+        jobID: String? = nil,
+        turnID: String? = nil,
+        turnIndex: Int? = nil,
+        turnTitle: String? = nil
     ) {
-        self.jobID = jobID
         self.id = id
+        self.parentCallID = parentCallID
         self.command = command
         self.detail = detail
         self.output = output
@@ -507,6 +570,11 @@ struct PCodeInspectorCommandItem: Identifiable, Equatable, Sendable {
         self.elapsedSeconds = elapsedSeconds
         self.lastActivityAt = lastActivityAt
         self.sequence = sequence
+        self.createdSequence = createdSequence ?? sequence
+        self.jobID = jobID
+        self.turnID = turnID
+        self.turnIndex = turnIndex
+        self.turnTitle = turnTitle
     }
 
     var isRunning: Bool { status == .running }
@@ -532,6 +600,7 @@ struct PCodeInspectorActions {
         _ completion: @escaping @MainActor (Result<String, Error>) -> Void
     ) -> Void)?
     let scrollToTurn: @MainActor (_ turnID: String) -> Void
+    let revealInTranscript: @MainActor (_ callID: String) -> Void
     let navigateTree: (@MainActor (
         _ nodeID: String?,
         _ edit: Bool,
@@ -555,6 +624,7 @@ struct PCodeInspectorActions {
             _ completion: @escaping @MainActor (Result<String, Error>) -> Void
         ) -> Void)? = nil,
         scrollToTurn: @escaping @MainActor (_ turnID: String) -> Void = { _ in },
+        revealInTranscript: @escaping @MainActor (_ callID: String) -> Void = { _ in },
         navigateTree: (@MainActor (
             _ nodeID: String?,
             _ edit: Bool,
@@ -569,6 +639,7 @@ struct PCodeInspectorActions {
         self.prefillWorkerAction = prefillWorkerAction ?? insertIntoComposer
         self.manageWorker = manageWorker
         self.scrollToTurn = scrollToTurn
+        self.revealInTranscript = revealInTranscript
         self.navigateTree = navigateTree
     }
 
@@ -589,6 +660,7 @@ final class PCodeInspectorState: ObservableObject {
 
     static let sessionDiffViewModeKey = "PCodeInspectorSessionDiffViewMode"
     static let diffWrapLinesKey = "PCodeInspectorDiffWrapLines"
+    static let commandWrapLinesKey = "PCodeInspectorCommandWrapLines"
     static let showFileListKey = "PCodeInspectorShowFileList"
 
     @Published var isOpen: Bool = true {
@@ -633,6 +705,11 @@ final class PCodeInspectorState: ObservableObject {
     @Published var wrapDiffLines: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorState.diffWrapLinesKey) {
         didSet {
             UserDefaults.standard.set(wrapDiffLines, forKey: Self.diffWrapLinesKey)
+        }
+    }
+    @Published var wrapCommandOutput: Bool = UserDefaults.standard.bool(forKey: PCodeInspectorState.commandWrapLinesKey) {
+        didSet {
+            UserDefaults.standard.set(wrapCommandOutput, forKey: Self.commandWrapLinesKey)
         }
     }
     @Published var isExpanded: Bool = false

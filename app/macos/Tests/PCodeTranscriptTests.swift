@@ -1356,9 +1356,11 @@ struct PCodeTranscriptTests {
             kwargs: [:])
         #expect(rpcEvent == .editPreview(callID: "c4", path: "src/app.py", text: "+new", kind: "edit"))
 
-        // Display-only ChildText, plan snapshots, and terminal-only redraw are ignored cleanly
+        // ChildText decodes live sub-agent text; plan snapshots and terminal-only redraw are ignored cleanly
         #expect(PCodeHostEventDecoder.decodeRPCCall(method: "redraw", args: [], kwargs: [:]) == nil)
-        #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "ChildText", fields: ["call_id": "c1", "text": "hi"]) == nil)
+        #expect(
+            PCodeHostEventDecoder.decodeRuntimeEvent(kind: "ChildText", fields: ["call_id": "c1", "text": "hi"])
+                == .childText(callID: "c1", text: "hi", thinking: false, start: false))
         let planFields: [String: Any] = ["items": [["content": "Step", "status": "pending"]]]
         #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "PlanUpdated", fields: planFields) == nil)
         #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "PlanPreview", fields: planFields) == nil)
@@ -2574,18 +2576,15 @@ struct PCodeTranscriptTests {
         #expect(doc.items[1].kind == .tool)
         #expect(doc.items[2].kind == .tool)
 
-        // First tool finishes while second is still running -> t1 folds into group row above active t2.
+        // First tool finishes while second is still running -> lone settled t1 stays ungrouped above active t2.
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.2, error: "", result: nil, isBackgroundJob: false), reveal: true)
 
-        #expect(doc.items.count == 3) // prompt + toolGroup([t1]) + t2(running)
-        #expect(doc.items[1].kind == .toolGroup)
-        let groupID = doc.items[1].id
-        if case .toolGroup(let payload) = doc.items[1].payload {
-            #expect(payload.totalCount == 1)
-            #expect(payload.plainSummaryText == "1 tool · 1 read")
-            #expect(payload.absorbPulse == 1)
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool])
+        #expect(doc.items[1].id == "call-t1")
+        if case .tool(let settledCall, _) = doc.items[1].payload {
+            #expect(settledCall.isRunning == false)
         } else {
-            Issue.record("Expected toolGroup payload at index 1")
+            Issue.record("Expected ungrouped settled tool at index 1")
         }
         #expect(doc.items[2].id == "call-t2")
         if case .tool(let activeCall, _) = doc.items[2].payload {
@@ -2594,16 +2593,36 @@ struct PCodeTranscriptTests {
             Issue.record("Expected running tool at index 2")
         }
 
-        // Second tool finishes -> folds into the SAME group row (stable ID, pulse incremented).
+        // Start a third tool and settle the second -> two settled tools fold into a group row above active t3.
+        reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
         reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", failed: false, elapsedSeconds: 1.4, error: "", result: "ok", isBackgroundJob: false), reveal: true)
 
-        #expect(doc.items.count == 2) // prompt + toolGroup([t1, t2])
-        #expect(doc.items[1].id == groupID)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool]) // prompt + toolGroup([t1, t2]) + t3(running)
+        let groupID = doc.items[1].id
         if case .toolGroup(let payload) = doc.items[1].payload {
             #expect(payload.totalCount == 2)
             #expect(payload.plainSummaryText == "2 tools · 1 read · 1 shell")
+            #expect(payload.absorbPulse == 1)
+        } else {
+            Issue.record("Expected toolGroup payload at index 1")
+        }
+        #expect(doc.items[2].id == "call-t3")
+        if case .tool(let activeCall, _) = doc.items[2].payload {
+            #expect(activeCall.isRunning == true)
+        } else {
+            Issue.record("Expected running tool t3 at index 2")
+        }
+
+        // Third tool finishes -> folds into the SAME group row (stable ID, pulse incremented).
+        reducer.apply(.toolSummary(callID: "t3", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.3, error: "", result: nil, isBackgroundJob: false), reveal: true)
+
+        #expect(doc.items.count == 2) // prompt + toolGroup([t1, t2, t3])
+        #expect(doc.items[1].id == groupID)
+        if case .toolGroup(let payload) = doc.items[1].payload {
+            #expect(payload.totalCount == 3)
+            #expect(payload.plainSummaryText == "3 tools · 2 reads · 1 shell")
             #expect(payload.absorbPulse == 2)
-            #expect(payload.formattedTotalElapsed == "1.6s")
+            #expect(payload.formattedTotalElapsed == "1.9s")
         } else {
             Issue.record("Expected updated toolGroup at index 1")
         }
@@ -2617,27 +2636,30 @@ struct PCodeTranscriptTests {
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
+        // Seed one settled tool so that once t1's hold expires, [t0, t1] fold into a group above active t2.
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "seed.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
         reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", purpose: ""), reveal: true)
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
 
         // Settled at once, so its card stays (now finished) instead of folding straight away.
-        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool])
-        #expect(doc.items[1].id == "call-t1")
-        if case .tool(let call, _) = doc.items[1].payload {
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .tool])
+        #expect(doc.items[2].id == "call-t1")
+        if case .tool(let call, _) = doc.items[2].payload {
             #expect(call.isRunning == false)
         } else {
-            Issue.record("Expected the settled t1 card at index 1")
+            Issue.record("Expected the settled t1 card at index 2")
         }
 
         try await Task.sleep(nanoseconds: 500_000_000)
 
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool])
         if case .toolGroup(let payload) = doc.items[1].payload {
-            #expect(payload.totalCount == 1)
+            #expect(payload.totalCount == 2)
+            #expect(payload.plainSummaryText == "2 reads")
             #expect(payload.absorbPulse == 1)
         } else {
-            Issue.record("Expected t1 folded into a group")
+            Issue.record("Expected t0 and t1 folded into a group")
         }
         #expect(doc.items[2].id == "call-t2")
     }
@@ -2656,6 +2678,8 @@ struct PCodeTranscriptTests {
         }
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
+        // Seed one settled tool so collapsing t1 forms a 2-tool group once its hold expires.
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "seed.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
         reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", purpose: ""), reveal: true)
         start()
         settle() // First hold: its timer fires at ~0.4s.
@@ -2664,7 +2688,7 @@ struct PCodeTranscriptTests {
         settle() // Second hold, armed at ~0.25s: due at ~0.65s.
 
         try await Task.sleep(nanoseconds: 250_000_000) // ~0.5s: past the first hold's timer.
-        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool])
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .tool])
 
         // Expanded by the user: the fold waits rather than pulling it out from under them.
         doc.toggleExpansionForAccessibility(id: "call-t1")
@@ -2997,9 +3021,16 @@ struct PCodeTranscriptTests {
         reducer.apply(.turnStarted(prompt: "Parallel", isSide: false, runID: "r1"), reveal: false)
         reducer.apply(.toolStarted(callID: "p1", parentCallID: "", name: "shell", detail: "slow", command: "slow", purpose: ""), reveal: true)
         reducer.apply(.toolStarted(callID: "p2", parentCallID: "", name: "read_file", detail: "fast.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolStarted(callID: "p3", parentCallID: "", name: "read_file", detail: "fast2.swift", command: "", purpose: ""), reveal: true)
 
-        // p2 finishes before p1 -> p2 folds into group above still-running p1.
+        // p2 finishes before p1 -> lone settled p2 moves above still-running p1/p3 without forming a 1-tool group.
         reducer.apply(.toolSummary(callID: "p2", parentCallID: "", name: "read_file", detail: "fast.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .tool])
+        #expect(doc.items[1].id == "call-p2")
+        #expect(doc.items[2].id == "call-p1")
+
+        // p3 finishes before p1 -> [p2, p3] fold into a group above still-running p1.
+        reducer.apply(.toolSummary(callID: "p3", parentCallID: "", name: "read_file", detail: "fast2.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: true)
         #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .tool])
         #expect(doc.items[2].id == "call-p1")
         let stableGroupID = doc.items[1].id
@@ -3798,7 +3829,7 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "shell", detail: "pytest", command: "pytest", purpose: ""), reveal: true)
         scrollView.layoutSubtreeIfNeeded()
 
-        // First tool converts in-place into a 1-tool group pill -> no tuck layer needed.
+        // Lone settled tool stays ungrouped while t2 is still running -> no tuck layer needed.
         reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: true)
         #expect(tuckLayers().isEmpty)
 
@@ -4135,6 +4166,210 @@ struct PCodeTranscriptTests {
             return false
         }
         #expect(completedErrors.isEmpty)
+    }
+
+    @Test @MainActor func toolGrouperSingleSettledStaysUngroupedAndSingleCategorySummaryOmitsToolCount() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+
+        // settled.count == 1 stays ungrouped even while a second tool is actively running.
+        let oneSettled = PCodeTranscriptItem(
+            id: "call-1",
+            payload: .tool(
+                PCodePeekToolCall(id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.1, command: ""),
+                isExpanded: false),
+            spacingAfter: 4)
+        let oneRunning = PCodeTranscriptItem(
+            id: "call-2",
+            payload: .tool(
+                PCodePeekToolCall(id: 2, name: "shell", detail: "swift test", failed: false, elapsedSeconds: nil, command: "swift test", isRunning: true),
+                isExpanded: false),
+            spacingAfter: 4)
+
+        let ungrouped = PCodeToolGrouper.project(
+            rawItems: [oneSettled, oneRunning],
+            groupTools: true,
+            expandedGroupIDs: [],
+            absorbPulses: [:])
+        #expect(ungrouped.items.map(\.kind) == [.tool, .tool])
+        #expect(ungrouped.items.map(\.id) == ["call-1", "call-2"])
+        #expect(ungrouped.groupIDByRawItemID.isEmpty)
+
+        // Five settled reads fold into one group whose summary omits "5 tools · " ("5 reads").
+        let fiveReads = (1...5).map { idx in
+            PCodeTranscriptItem(
+                id: "call-r\(idx)",
+                payload: .tool(
+                    PCodePeekToolCall(id: idx, name: "read_file", detail: "f\(idx).swift", failed: false, elapsedSeconds: 0.1, command: ""),
+                    isExpanded: false),
+                spacingAfter: 4)
+        }
+        let grouped = PCodeToolGrouper.project(
+            rawItems: fiveReads,
+            groupTools: true,
+            expandedGroupIDs: [],
+            absorbPulses: [:])
+        #expect(grouped.items.map(\.kind) == [.toolGroup])
+        if case .toolGroup(let payload) = grouped.items[0].payload {
+            #expect(payload.totalCount == 5)
+            #expect(payload.plainSummaryText == "5 reads")
+            let rendered = PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme)
+            #expect(rendered.string == "5 reads")
+        } else {
+            Issue.record("Expected single-category toolGroup for 5 reads")
+        }
+
+        // Adding a failure in the same category restores the ok/failed lead.
+        var withFailure = Array(fiveReads.prefix(2))
+        withFailure.append(PCodeTranscriptItem(
+            id: "call-fail",
+            payload: .tool(
+                PCodePeekToolCall(id: 9, name: "read_file", detail: "missing.swift", failed: true, elapsedSeconds: 0.1, command: ""),
+                isExpanded: false),
+            spacingAfter: 4))
+        let failedGroup = PCodeToolGrouper.project(
+            rawItems: withFailure,
+            groupTools: true,
+            expandedGroupIDs: [],
+            absorbPulses: [:])
+        if case .toolGroup(let payload) = failedGroup.items[0].payload {
+            #expect(payload.plainSummaryText == "2 ok · 1 failed · 3 reads (1 failed)")
+            let rendered = PCodeToolGroupCardView.attributedText(for: payload, typography: snap, theme: theme)
+            #expect(rendered.string == "2 ok · 1 failed · 3 reads (1 failed)")
+        } else {
+            Issue.record("Expected failed single-category toolGroup")
+        }
+    }
+
+    @Test @MainActor func flushHeldOpenToolFoldsWhenProseCommitsAndSkipsExpandedCard() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = true
+        // Long hold ensures only the synchronous flush (not the timer) can fold t1/t3.
+        doc.minimumLiveCardSeconds = 10
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: "ok", isBackgroundJob: false), reveal: true)
+
+        // t1 is held open before prose commits.
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool])
+        #expect(doc.indexOfItem(id: "call-t1") != nil)
+
+        // Committing a settled prose block flushes held-open non-in-use tool folds synchronously.
+        reducer.apply(.textDelta("First paragraph.\n\n"), reveal: true)
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .prose])
+        if case .toolGroup(let payload) = doc.items[1].payload {
+            #expect(payload.totalCount == 2)
+            #expect(payload.plainSummaryText == "2 reads")
+        } else {
+            Issue.record("Expected held-open t1 to flush into toolGroup on prose commit")
+        }
+        reducer.apply(.message(markdown: "First paragraph."), reveal: true)
+
+        // An expanded (in-use) held-open tool card is NOT pulled out from under the user on prose commit.
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "c.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "d.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t3", parentCallID: "", name: "read_file", detail: "d.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: "line 1\nline 2", isBackgroundJob: false), reveal: true)
+        doc.toggleExpansionForAccessibility(id: "call-t3")
+        #expect(doc.isItemExpanded(id: "call-t3"))
+
+        reducer.apply(.textDelta("Second paragraph.\n\n"), reveal: true)
+        #expect(doc.indexOfItem(id: "call-t3") != nil)
+        #expect(doc.isItemExpanded(id: "call-t3"))
+    }
+
+    @Test @MainActor func contentDistanceFromBottomIgnoresBottomSlack() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // Overflow the 300pt viewport, then open 6 running tools while pinned at bottom.
+        reducer.apply(.turnStarted(prompt: "Check build", isSide: false, runID: "r1"), reveal: false)
+        let filler = (1...14).map { "Paragraph \($0) with enough text to overflow the short viewport." }.joined(separator: "\n\n")
+        reducer.apply(.message(markdown: filler), reveal: false)
+        for idx in 1...6 {
+            reducer.apply(.toolStarted(callID: "s\(idx)", parentCallID: "", name: "read_file", detail: "file\(idx).swift", command: "", purpose: ""), reveal: true)
+        }
+        scrollView.layoutSubtreeIfNeeded()
+        doc.scrollToBottomAndPin()
+
+        // Settle all 6 tools so they fold into one compact group, creating bottomSlack while pinned.
+        for idx in 1...6 {
+            reducer.apply(.toolSummary(callID: "s\(idx)", parentCallID: "", name: "read_file", detail: "file\(idx).swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        }
+        scrollView.layoutSubtreeIfNeeded()
+
+        let slack = doc.frame.size.height - doc.layoutEngine.totalHeight
+        #expect(slack > 40)
+
+        // Pause the pane and add a bottom inset smaller than `slack`: the raw document frame
+        // (which includes slack) appears off-bottom, but `contentDistanceFromBottom` ignores slack.
+        doc.setPaneActive(false)
+        let smallInset = min(30, slack * 0.5)
+        scrollView.contentInsets.bottom = smallInset
+
+        let rawFrameDist = PCodeStickyBottomState.distanceFromBottom(
+            clipOriginY: scrollView.contentView.bounds.origin.y,
+            documentHeight: doc.frame.size.height,
+            clipHeight: scrollView.contentView.bounds.height,
+            topInset: scrollView.contentInsets.top,
+            bottomInset: scrollView.contentInsets.bottom)
+        #expect(rawFrameDist > doc.stickyBottom.bottomThreshold)
+        #expect(doc.contentDistanceFromBottom(in: scrollView) <= 0)
+
+        // When scrolled/inset past the slack by 80pt, contentDistanceFromBottom reports ~80pt (not 80 + slack).
+        scrollView.contentInsets.bottom = slack + 80
+        let contentDist = doc.contentDistanceFromBottom(in: scrollView)
+        #expect(abs(contentDist - 80) < 1.0)
+        #expect(!doc.hasUnreadStreamingContent)
+    }
+
+    @Test @MainActor func revealItemAutoExpandsCollapsedToolGroupAndScrollsToCall() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "a", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "shell", detail: "swift test", command: "swift test", failed: false, elapsedSeconds: 0.5, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolSummary(callID: "t3", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: "b", isBackgroundJob: false), reveal: false)
+        let longBody = (1...24).map { "Result paragraph \($0) pushing the collapsed tool group well above the viewport." }.joined(separator: "\n\n")
+        reducer.apply(.message(markdown: longBody), reveal: false)
+        scrollView.layoutSubtreeIfNeeded()
+        doc.scrollToBottomAndPin()
+
+        // Before reveal: t2 is collapsed inside its tool group and viewport is scrolled far below it.
+        #expect(doc.indexOfItem(id: "call-t2") == nil)
+        #expect(scrollView.documentVisibleRect.minY > 200)
+
+        // Reveal by raw callID: auto-expands the group, unpins from bottom, and scrolls t2 into view.
+        #expect(doc.revealItem(callID: "t2"))
+        guard let revealedIdx = doc.indexOfItem(id: "call-t2") else {
+            Issue.record("Expected call-t2 to be expanded and indexed after revealItem")
+            return
+        }
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        let entry = doc.layoutEngine.entries[revealedIdx]
+        let itemRect = CGRect(x: 0, y: entry.yOffset, width: 720, height: max(1, entry.height))
+        #expect(scrollView.documentVisibleRect.intersects(itemRect))
+
+        // Prefixed callID also works; empty and unknown callIDs return false.
+        #expect(doc.revealItem(callID: "call-t3"))
+        #expect(!doc.revealItem(callID: ""))
+        #expect(!doc.revealItem(callID: "nonexistent"))
     }
 
     @Test @MainActor func settledCollapsedToolRightAlignsDurationInElapsedLabel() {

@@ -763,4 +763,103 @@ struct PCodeHostStateTests {
         #expect(PCodeSandboxState.fromPreferences(["extensions_on": "manager, sandbox"]).enabled == true)
         #expect(PCodeSandboxState.fromPreferences(["sandbox": "", "extensions_on": "sandbox"]).enabled == true)
     }
+
+    @Test func decodesDelegateToolStartedWorkerStatusMetadataChildTextAndChildPlan() {
+        let delegateArgs = #"{"model":"claude:sonnet","workspace_mode":"isolated","plan_step":"s2","task":"Check tests"}"#
+        let delegateEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ToolStarted",
+            fields: [
+                "call_id": "d1",
+                "parent_call_id": "",
+                "name": "delegate_task",
+                "detail": "reviewer · Check tests",
+                "command": "",
+                "purpose": "Checking tests",
+                "arguments": delegateArgs,
+                "agent": "reviewer",
+                "task": "Check tests",
+                "activity": "thinking",
+            ]
+        )
+        #expect(delegateEvent == .toolStarted(
+            callID: "d1",
+            parentCallID: "",
+            name: "delegate_task",
+            detail: "reviewer · Check tests",
+            command: "",
+            purpose: "Checking tests",
+            arguments: delegateArgs,
+            agent: "reviewer",
+            task: "Check tests",
+            activity: "thinking"
+        ))
+
+        // Non-edit, non-delegate tools drop raw arguments to avoid retaining large payloads.
+        let readEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ToolStarted",
+            fields: [
+                "call_id": "r1",
+                "name": "read_file",
+                "detail": "README.md",
+                "arguments": #"{"path":"README.md"}"#,
+            ]
+        )
+        #expect(readEvent == .toolStarted(
+            callID: "r1",
+            parentCallID: "",
+            name: "read_file",
+            detail: "README.md",
+            command: "",
+            purpose: "",
+            arguments: ""
+        ))
+
+        let workerEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "WorkerStatus",
+            fields: [
+                "call_id": "d1",
+                "worker_id": "w4",
+                "question": "Keep old API?",
+                "status": "waiting",
+                "fallback": "Preserve legacy path",
+                "tokens": NSNumber(value: 14_200),
+                "review": "ready to merge",
+                "workspace": "isolated",
+            ]
+        )
+        #expect(workerEvent == .workerStatus(
+            callID: "d1",
+            workerID: "w4",
+            question: "Keep old API?",
+            answered: nil,
+            status: "waiting",
+            fallback: "Preserve legacy path",
+            tokens: 14_200,
+            review: "ready to merge",
+            workspace: "isolated"
+        ))
+
+        let childText = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ChildText",
+            fields: ["call_id": "d1", "text": "Inspecting parser", "thinking": true, "start": true]
+        )
+        #expect(childText == .childText(callID: "d1", text: "Inspecting parser", thinking: true, start: true))
+        #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "ChildText", fields: ["text": "orphan"]) == nil)
+
+        let childPlan = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ChildPlan",
+            fields: [
+                "call_id": "d1",
+                "items": [
+                    ["id": "1", "content": "Read tests", "status": "completed"],
+                    ["id": "2", "content": "Add cases", "status": "in_progress", "active_form": "Adding cases"],
+                ],
+            ]
+        )
+        #expect(childPlan == .childPlan(callID: "d1", items: [
+            PCodePlanItem(id: "1", content: "Read tests", status: "completed", activeForm: "", size: nil),
+            PCodePlanItem(id: "2", content: "Add cases", status: "in_progress", activeForm: "Adding cases", size: nil),
+        ]))
+        #expect(PCodeHostEventDecoder.decodeRuntimeEvent(kind: "ChildPlan", fields: ["items": []]) == nil)
+    }
 }

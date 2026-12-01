@@ -455,6 +455,24 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     hostID: hostID,
                     completion: completion
                 )
+            },
+            scrollToTurn: { turnID in
+                if state.isExpanded {
+                    state.isExpanded = false
+                }
+                if isOverlay {
+                    closePanel()
+                }
+                pane.revealTurn(turnID)
+            },
+            revealInTranscript: { callID in
+                if state.isExpanded {
+                    state.isExpanded = false
+                }
+                if isOverlay {
+                    closePanel()
+                }
+                _ = pane.onRevealTranscriptItem?(callID)
             }
         )
     }
@@ -676,7 +694,13 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         HStack(spacing: 6) {
             HStack(spacing: 2) {
                 tabButton(.files, count: filesTabCount, running: filesTabIsLive)
-                tabButton(.activity, count: activityRunningCount, running: activityRunningCount > 0)
+                tabButton(
+                    .activity,
+                    count: activityRunningCount > 0 ? activityRunningCount : activitySettledCount,
+                    running: activityRunningCount > 0,
+                    waitingCount: waitingAgentCount,
+                    hasFailure: activityRunningCount == 0 && activityHasLatestTurnFailure
+                )
                 tabButton(
                     .browser,
                     count: 0,
@@ -723,9 +747,37 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         PCodeActivityEntry.activeCount(agents: agentsStore.agents, commands: commandsStore.commands)
     }
 
+    private var waitingAgentCount: Int {
+        agentsStore.agents.reduce(0) { $0 + ($1.status == .waiting ? 1 : 0) }
+    }
+
+    private var activitySettledCount: Int {
+        agentsStore.rootAgents.count + commandsStore.mainSessionCommands.count
+    }
+
+    private var activityHasLatestTurnFailure: Bool {
+        let maxAgentTurn = agentsStore.rootAgents.compactMap(\.turnIndex).max()
+        let maxCommandTurn = commandsStore.mainSessionCommands.compactMap(\.turnIndex).max()
+        let latestTurn = [maxAgentTurn, maxCommandTurn].compactMap { $0 }.max()
+        let agentFailed = agentsStore.rootAgents.contains { agent in
+            (latestTurn == nil || agent.turnIndex == latestTurn) && agent.status == .failed
+        }
+        if agentFailed { return true }
+        return commandsStore.mainSessionCommands.contains { command in
+            (latestTurn == nil || command.turnIndex == latestTurn)
+                && (command.status == .failed || command.status == .exitedNonZero)
+        }
+    }
+
     /// A tab: its title, a live dot while something in it is happening, and a count (changed
-    /// files; running agents and commands).
-    private func tabButton(_ tab: PCodeInspectorTab, count: Int, running: Bool) -> some View {
+    /// files; running or settled agents and commands).
+    private func tabButton(
+        _ tab: PCodeInspectorTab,
+        count: Int,
+        running: Bool,
+        waitingCount: Int = 0,
+        hasFailure: Bool = false
+    ) -> some View {
         let selected = effectiveActiveTab == tab
         let isDark = colorScheme == .dark
         return Button {
@@ -747,8 +799,16 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     .font(.system(size: 12, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                if running {
+                if waitingCount > 0 {
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                } else if running {
                     PCodeInspectorPulseDot(pulsing: true)
+                } else if hasFailure {
+                    Circle()
+                        .fill(Color.orange.opacity(0.85))
+                        .frame(width: 5.5, height: 5.5)
                 }
                 if count > 0 {
                     Text("\(count)")
@@ -768,16 +828,27 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Self.tabAccessibilityLabel(tab, count: count, running: running))
+        .accessibilityLabel(Self.tabAccessibilityLabel(tab, count: count, running: running, waitingCount: waitingCount))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
-    static func tabAccessibilityLabel(_ tab: PCodeInspectorTab, count: Int, running: Bool) -> String {
+    static func tabAccessibilityLabel(
+        _ tab: PCodeInspectorTab,
+        count: Int,
+        running: Bool,
+        waitingCount: Int = 0
+    ) -> String {
         switch tab {
         case .files:
             return count > 0 ? "Files, \(count) changed" : "Files"
         case .activity:
-            return running ? "Activity, \(count) running" : "Activity"
+            if waitingCount > 0 {
+                return "Activity, \(waitingCount) waiting"
+            }
+            if running {
+                return "Activity, \(count) running"
+            }
+            return count > 0 ? "Activity, \(count) items" : "Activity"
         case .browser:
             return running ? "Browser, active" : "Browser"
         }

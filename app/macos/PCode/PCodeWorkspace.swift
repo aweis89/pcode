@@ -992,6 +992,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript
     /// to a turn. False when the transcript has no such turn (yet).
     var onScrollToTurn: ((String) -> Bool)?
+    /// Wired by `PCodeLiveTranscriptPane` so the Activity tab can reveal and highlight a tool call
+    /// (auto-expanding its collapsed tool group if needed).
+    var onRevealTranscriptItem: ((String) -> Bool)?
     /// A turn to scroll to once the transcript's history arrives: a sidebar search
     /// result opened in a pane that hasn't loaded yet.
     private var pendingRevealTurnID: (id: String, until: Date)?

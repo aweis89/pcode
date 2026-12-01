@@ -83,6 +83,51 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         return number.intValue
     }
 
+    private static let commandExitedRegex = try? NSRegularExpression(
+        pattern: #"^Command exited with code (-?\d+)\.?$"#
+    )
+    private static let jobExitMarkerRegex = try? NSRegularExpression(
+        pattern: #"\[j\d+ · exit (-?\d+) · [^\]]*\]"#
+    )
+
+    /// Infers a structured exit code from command output when the event payload omitted `exit_code`.
+    /// Matches ACP/Antigravity's `"Command exited with code <N>."` near the head/tail of output first,
+    /// then host job markers `[jN · exit <N> · ...]` near the head/tail.
+    static func inferredExitCode(fromOutput output: String?) -> Int? {
+        guard let output, !output.isEmpty else { return nil }
+
+        let nonEmptyLines = output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let candidates = Array(nonEmptyLines.prefix(6)) + Array(nonEmptyLines.suffix(6))
+
+        if let regex = commandExitedRegex {
+            for line in candidates {
+                let ns = line as NSString
+                if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+                   match.numberOfRanges > 1,
+                   let code = Int(ns.substring(with: match.range(at: 1)))
+                {
+                    return code
+                }
+            }
+        }
+
+        if let regex = jobExitMarkerRegex {
+            for line in candidates.reversed() {
+                let ns = line as NSString
+                if let last = regex.matches(in: line, range: NSRange(location: 0, length: ns.length)).last,
+                   last.numberOfRanges > 1,
+                   let code = Int(ns.substring(with: last.range(at: 1)))
+                {
+                    return code
+                }
+            }
+        }
+        return nil
+    }
+
     /// Short inline tag identifying an async job wait (e.g. `"async · j2"`, `"async · j2 · exit 2"`).
     /// Sanitized to a single bounded line so multi-line errors cannot break a collapsed pill
     /// or overflow the expanded header's tap area.
