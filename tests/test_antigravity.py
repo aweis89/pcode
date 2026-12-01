@@ -699,6 +699,269 @@ def test_deferred_steering_commits_at_step_boundary_mid_text_and_mid_tool():
     )
 
 
+def test_deferred_steering_commits_before_reply_while_background_tool_is_still_running():
+    """A backgrounded `run_command` still in_progress must not hold back a steering
+    commit until the build finishes (which would place the prompt after the model's answer)."""
+    from pydantic_ai.messages import PartEndEvent, PartStartEvent
+
+    from pcode.antigravity import AntigravityStream
+    from pcode.steering import Steering
+
+    async def exercise_held_background_tool():
+        events_log: list[str] = []
+        queue: list[str] = []
+        updates: asyncio.Queue = asyncio.Queue()
+        steer_sent = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        r1 = loop.create_future()
+        r2 = loop.create_future()
+
+        class FakeConn:
+            def begin(self, method, params):
+                events_log.append(f"rpc:{params['prompt'][0]['text']}")
+                steer_sent.set()
+                return r2
+
+        class FakeSession:
+            session_id = "s-bg-held"
+            connection = FakeConn()
+            daemon_tools: set[str] = set()
+
+        def take(*, defer_commit=False):
+            taken = list(queue)
+            queue.clear()
+            if not defer_commit:
+                events_log.append(f"commit:{taken}")
+            return taken
+
+        def commit(msgs):
+            events_log.append(f"commit:{msgs}")
+
+        steering = Steering(take, lambda: bool(queue), commit_messages=commit)
+
+        class FakeCtx:
+            messages = [ModelRequest(parts=[UserPromptPart("build it")])]
+            capabilities = {"steering": steering}
+
+        stream = AntigravityStream(
+            model_request_parameters=ModelRequestParameters(),
+            model_id="fake-neon",
+            run_context=FakeCtx(),
+        )
+        stream.session = FakeSession()
+        stream.reply = r1
+        stream.replies = [r1]
+
+        async def feed():
+            # Step 1 starts a long build that stays in_progress in the background.
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "build-1",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "title": "Run build",
+                }
+            )
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"text": "Waiting for it to finish."},
+                }
+            )
+            updates.put_nowait({"sessionUpdate": "usage_update", "used": 100})
+            # Prompt 1 settles while build-1 is still running -> stream enters holding.
+            r1.set_result({"stopReason": "end_turn"})
+            updates.put_nowait(r1)
+            await asyncio.sleep(0.05)
+
+            # User sends steering while held on build-1.
+            queue.append("open it when ready")
+            await asyncio.wait_for(steer_sent.wait(), 2.0)
+
+            # Model checks status and answers the steer while build-1 is STILL running.
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "check-1",
+                    "name": "manage_task",
+                    "status": "in_progress",
+                    "title": "Check task",
+                }
+            )
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "check-1",
+                    "status": "completed",
+                    "title": "Check task",
+                }
+            )
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"text": "Will do, still compiling."},
+                }
+            )
+            updates.put_nowait({"sessionUpdate": "usage_update", "used": 120})
+            await asyncio.sleep(0.05)
+
+            # Only later does build-1 finish.
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "build-1",
+                    "status": "completed",
+                    "title": "Run build",
+                }
+            )
+            r2.set_result({"stopReason": "end_turn"})
+            updates.put_nowait(r2)
+
+        async def _get_event_iterator():
+            async for ev in stream._events(updates, stream.session):
+                yield ev
+
+        stream._get_event_iterator = _get_event_iterator
+        feeder = asyncio.create_task(feed())
+        async for ev in stream:
+            if isinstance(ev, PartEndEvent) and isinstance(ev.part, TextPart):
+                events_log.append(f"part_end:{ev.part.content}")
+            elif isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                events_log.append(f"part_start:{ev.part.content}")
+            elif isinstance(ev, PartStartEvent) and isinstance(ev.part, NativeToolCallPart):
+                events_log.append(f"tool_start:{ev.part.tool_call_id}")
+            elif isinstance(ev, PartStartEvent) and isinstance(ev.part, NativeToolReturnPart):
+                events_log.append(f"tool_return:{ev.part.tool_call_id}")
+        await feeder
+        return events_log
+
+    log = run(exercise_held_background_tool())
+    assert "rpc:open it when ready" in log
+    assert (
+        log.index("part_end:Waiting for it to finish.")
+        < log.index("commit:['open it when ready']")
+        < log.index("tool_start:check-1")
+        < log.index("part_start:Will do, still compiling.")
+        < log.index("tool_return:build-1")
+    )
+
+    async def exercise_active_step_with_background_tool():
+        """Mid-text steering while an earlier backgrounded tool is still running
+        commits at the text step boundary, not after the background tool finishes."""
+        events_log: list[str] = []
+        queue: list[str] = []
+        updates: asyncio.Queue = asyncio.Queue()
+        steer_sent = asyncio.Event()
+        text_started = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        r1 = loop.create_future()
+        r2 = loop.create_future()
+
+        class FakeConn:
+            def begin(self, method, params):
+                events_log.append(f"rpc:{params['prompt'][0]['text']}")
+                steer_sent.set()
+                return r2
+
+        class FakeSession:
+            session_id = "s-bg-mid-text"
+            connection = FakeConn()
+            daemon_tools: set[str] = set()
+
+        def take(*, defer_commit=False):
+            taken = list(queue)
+            queue.clear()
+            return taken
+
+        def commit(msgs):
+            events_log.append(f"commit:{msgs}")
+
+        steering = Steering(take, lambda: bool(queue), commit_messages=commit)
+
+        class FakeCtx:
+            messages = [ModelRequest(parts=[UserPromptPart("build and summarize")])]
+            capabilities = {"steering": steering}
+
+        stream = AntigravityStream(
+            model_request_parameters=ModelRequestParameters(),
+            model_id="fake-neon",
+            run_context=FakeCtx(),
+        )
+        stream.session = FakeSession()
+        stream.reply = r1
+        stream.replies = [r1]
+
+        async def feed():
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "build-2",
+                    "kind": "execute",
+                    "status": "in_progress",
+                    "title": "Run build",
+                }
+            )
+            # Model gets control back while build-2 is still running, and starts text.
+            updates.put_nowait(
+                {"sessionUpdate": "agent_message_chunk", "content": {"text": "Build "}}
+            )
+            await asyncio.wait_for(text_started.wait(), 2.0)
+            # Two steers arrive: first mid-text, second after usage_update before step 2.
+            queue.append("also lint")
+            await asyncio.wait_for(steer_sent.wait(), 2.0)
+            steer_sent.clear()
+            updates.put_nowait(
+                {"sessionUpdate": "agent_message_chunk", "content": {"text": "started."}}
+            )
+            updates.put_nowait({"sessionUpdate": "usage_update", "used": 100})
+            await asyncio.sleep(0.08)
+            queue.append("and check types")
+            await asyncio.wait_for(steer_sent.wait(), 2.0)
+            # Model answers steers while build-2 is still running.
+            updates.put_nowait(
+                {"sessionUpdate": "agent_message_chunk", "content": {"text": "Checking both."}}
+            )
+            updates.put_nowait({"sessionUpdate": "usage_update", "used": 130})
+            updates.put_nowait(
+                {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "build-2",
+                    "status": "completed",
+                    "title": "Run build",
+                }
+            )
+            r2.set_result({"stopReason": "end_turn"})
+            updates.put_nowait(r2)
+
+        async def _get_event_iterator():
+            async for ev in stream._events(updates, stream.session):
+                yield ev
+
+        stream._get_event_iterator = _get_event_iterator
+        feeder = asyncio.create_task(feed())
+        async for ev in stream:
+            if isinstance(ev, PartEndEvent) and isinstance(ev.part, TextPart):
+                events_log.append(f"part_end:{ev.part.content}")
+            elif isinstance(ev, PartStartEvent) and isinstance(ev.part, TextPart):
+                events_log.append(f"part_start:{ev.part.content}")
+                if ev.part.content == "Build ":
+                    text_started.set()
+            elif isinstance(ev, PartStartEvent) and isinstance(ev.part, NativeToolReturnPart):
+                events_log.append(f"tool_return:{ev.part.tool_call_id}")
+        await feeder
+        return events_log
+
+    mid_log = run(exercise_active_step_with_background_tool())
+    assert (
+        mid_log.index("part_end:Build started.")
+        < mid_log.index("commit:['also lint']")
+        < mid_log.index("commit:['and check types']")
+        < mid_log.index("part_start:Checking both.")
+        < mid_log.index("tool_return:build-2")
+    )
+
+
 def test_a_steered_turn_that_is_cancelled_still_continues(fake_agy, tmp_path):
     queue: list = []
 

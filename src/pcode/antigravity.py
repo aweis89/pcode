@@ -1900,11 +1900,19 @@ class _ToolState:
     title: str = ""
     is_daemon: bool = False
     status: str = ""
+    # True once the tool has returned control to the model (e.g. a backgrounded
+    # `run_command` or a tool still running after `session/prompt` settled).
+    backgrounded: bool = False
 
     @property
     def active(self) -> bool:
         """Whether this non-daemon tool is still pending or running."""
         return self.status in {"pending", "in_progress"} and not self.is_daemon
+
+    @property
+    def blocking(self) -> bool:
+        """Whether this tool is still blocking the current model step."""
+        return self.active and not self.backgrounded
 
     @property
     def outlives_prompt(self) -> bool:
@@ -2000,7 +2008,7 @@ class AntigravityStream(StreamedResponse):
         """Commit pending steering now, or right after the open text/thinking part closes."""
         if not self.pending_steer_commits:
             return
-        if self.part_kind in {"text", "thinking"}:
+        if self.part_kind in {"text", "thinking"} or self.flush_after_part_end:
             # Force the next step's output to start a new part so `PartEndEvent`
             # settles step 1's message/thinking ahead of the steering record.
             self._vendor("steer")
@@ -2039,6 +2047,14 @@ class AntigravityStream(StreamedResponse):
 
     def _has_running_tools(self) -> bool:
         return any(tool.active for tool in self.tools.values())
+
+    def _has_blocking_tools(self) -> bool:
+        return any(tool.blocking for tool in self.tools.values())
+
+    def _mark_active_tools_backgrounded(self) -> None:
+        for tool in self.tools.values():
+            if tool.active:
+                tool.backgrounded = True
 
     def _should_hold(self, reply: asyncio.Future) -> bool:
         if reply.cancelled() or reply.exception() is not None:
@@ -2134,7 +2150,7 @@ class AntigravityStream(StreamedResponse):
                     if (
                         self.pending_steer_commits
                         and not self.step_open
-                        and not self._has_running_tools()
+                        and not self._has_blocking_tools()
                     ):
                         self._stage_pending_steers()
                 else:
@@ -2153,7 +2169,7 @@ class AntigravityStream(StreamedResponse):
                     if (
                         self.pending_steer_commits
                         and not self.step_open
-                        and not self._has_running_tools()
+                        and not self._has_blocking_tools()
                     ):
                         self._stage_pending_steers()
                 if self.holding and quiet_deadline is not None and loop.time() >= quiet_deadline:
@@ -2171,6 +2187,7 @@ class AntigravityStream(StreamedResponse):
                         break
                     self.holding = True
                     self.step_open = False
+                    self._mark_active_tools_backgrounded()
                     self.awaiting_subagent = self.subagent_launched
                     self.subagent_launched = False
                     reply_open = False
@@ -2186,20 +2203,20 @@ class AntigravityStream(StreamedResponse):
             content = update.get("content")
             chunk_text = content.get("text", "") if isinstance(content, dict) else ""
             if kind in {"agent_thought_chunk", "agent_message_chunk"} and chunk_text:
-                if (
-                    self.pending_steer_commits
-                    and not self.step_open
-                    and not self._has_running_tools()
-                ):
-                    flush_deadline = None
-                    self._stage_pending_steers()
+                if not self.step_open:
+                    # The model started generating again while an earlier tool is still
+                    # active, so that tool has already backgrounded and is not blocking.
+                    self._mark_active_tools_backgrounded()
+                    if self.pending_steer_commits and not self._has_blocking_tools():
+                        flush_deadline = None
+                        self._stage_pending_steers()
                 self.step_open = True
                 self.step_emitted = True
             elif (
                 kind == "tool_call"
                 and self.pending_steer_commits
                 and not self.step_open
-                and not self._has_running_tools()
+                and not self._has_blocking_tools()
                 and flush_deadline is None
             ):
                 # Step 2 started directly with a tool call (no text/thinking preamble).
@@ -2216,17 +2233,23 @@ class AntigravityStream(StreamedResponse):
                 if self.step_emitted:
                     self.step_open = False
                     self.step_emitted = False
-                    if self.pending_steer_commits and not self._has_running_tools():
+                    if self.pending_steer_commits and not self._has_blocking_tools():
                         # Brief grace window in case a tool_call from this step follows immediately.
                         flush_deadline = loop.time() + 0.05
             elif kind in {"tool_call", "tool_call_update"}:
-                self.step_open = False
-                self.step_emitted = True
-                if self._has_running_tools():
-                    flush_deadline = None
-                elif self.pending_steer_commits:
-                    flush_deadline = None
-                    self._stage_pending_steers()
+                call_id = str(update.get("toolCallId") or "")
+                tool_state = self.tools.get(call_id)
+                non_blocking = tool_state is not None and (
+                    tool_state.is_daemon or tool_state.backgrounded
+                )
+                if not non_blocking:
+                    self.step_open = False
+                    self.step_emitted = True
+                    if self._has_blocking_tools():
+                        flush_deadline = None
+                    elif self.pending_steer_commits:
+                        flush_deadline = None
+                        self._stage_pending_steers()
             if self.holding:
                 if kind == "usage_update":
                     reply_open = False
@@ -2308,7 +2331,7 @@ class AntigravityStream(StreamedResponse):
                 self._send_prompt(blocks, updates)
                 sent_any = True
         if messages:
-            if not sent_any or (not self.step_open and not self._has_running_tools()):
+            if not sent_any or (not self.step_open and not self._has_blocking_tools()):
                 self.pending_steer_commits.append(commit)
                 self._stage_pending_steers()
             else:
