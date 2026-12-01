@@ -130,6 +130,8 @@ TRANSIENT_TRANSPORT = frozenset(
         "WriteTimeout",
         "APITimeoutError",
         "IncompleteRead",
+        # A live stream went silent mid-response; the retry starts a fresh request.
+        "StreamIdleTimeout",
         # A `claude:` CLI process ended mid-request; the retry starts another.
         "ClaudeProcessError",
         # A `claude:` request got no HTTP response; the retry forks the transcript.

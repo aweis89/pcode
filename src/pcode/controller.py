@@ -1691,6 +1691,8 @@ class SessionController:
 
     def cancel_all(self) -> None:
         """The session is ending: stop what Ctrl+C would, and a sign-in it spares."""
+        if not self.running and self.runtime is not None:
+            self.runtime.interrupt_cancel = True
         self.cancel()
         if self.login_task is not None:
             self.login_task.cancel()
@@ -1746,6 +1748,8 @@ class SessionController:
             self.interrupt_pending = True
             # As Ctrl+C: a command the turn waits on stops with it, so the
             # continued turn never finds a twin of the one it starts again.
+            if self.runtime is not None:
+                self.runtime.interrupt_cancel = True
             self.set_cancel_policy("stop")
             if not self.live_task.cancelling():
                 self.live_task.cancel()

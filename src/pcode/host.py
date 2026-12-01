@@ -641,7 +641,8 @@ class HostView:
             return None
 
     async def choose_model(self, values, providers, current):
-        return await self._ask("choose_model", list(values), sorted(providers), current)
+        with self._host.awaiting_user():
+            return await self._ask("choose_model", list(values), sorted(providers), current)
 
     async def read_asides(self):
         """Open the side-answer viewer in the asking terminal, without waiting for it.
@@ -681,7 +682,8 @@ class HostView:
         await self._ask("browse_jobs")
 
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None:
-        return await self._ask("read_secret", title, prompt, detail)
+        with self._host.awaiting_user():
+            return await self._ask("read_secret", title, prompt, detail)
 
     async def confirm(
         self,
@@ -703,15 +705,18 @@ class HostView:
         ):
             if client is not None and not client.headless and client not in candidates:
                 candidates.append(client)
-        for client in candidates:
-            try:
-                return bool(
-                    await client.peer.request(
-                        "confirm", title, message, detail, allow_label, deny_label
+        if not candidates:
+            return False
+        with self._host.awaiting_user():
+            for client in candidates:
+                try:
+                    return bool(
+                        await client.peer.request(
+                            "confirm", title, message, detail, allow_label, deny_label
+                        )
                     )
-                )
-            except ConnectionError, RemoteError:
-                continue
+                except ConnectionError, RemoteError:
+                    continue
         return False
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None:
@@ -731,18 +736,22 @@ class HostView:
                 "error": "The side-pane browser requires an attached Pcode.app window.",
             }
         last_error = "The side-pane browser requires Pcode.app."
-        for client in candidates:
-            try:
-                result = await client.peer.request("browser_action", action, params or {})
-            except (ConnectionError, RemoteError) as error:
-                last_error = str(error)
-                continue
-            if isinstance(result, dict):
-                if result.get("ok") is False and "requires Pcode.app" in str(
-                    result.get("error", "")
-                ):
-                    last_error = str(result["error"])
+        wait_ctx = (
+            self._host.awaiting_user() if action == "request_human" else contextlib.nullcontext()
+        )
+        with wait_ctx:
+            for client in candidates:
+                try:
+                    result = await client.peer.request("browser_action", action, params or {})
+                except (ConnectionError, RemoteError) as error:
+                    last_error = str(error)
                     continue
+                if isinstance(result, dict):
+                    if result.get("ok") is False and "requires Pcode.app" in str(
+                        result.get("error", "")
+                    ):
+                        last_error = str(result["error"])
+                        continue
                 return result
         return {"ok": False, "error": last_error}
 
@@ -823,6 +832,8 @@ class SessionHost:
         self._plan_read: asyncio.Task | None = None
         # Something replaced the plan store while a read was in flight.
         self._plan_stale = False
+        # Active prompts parked waiting on user input (approval, secret, picker, browser handoff).
+        self._user_wait_count = 0
 
     @property
     def socket(self) -> Path:
@@ -1451,6 +1462,19 @@ class SessionHost:
             setattr(self.entry, key, value)
         write_entry(self.entry, self.directory, touch=touch)
 
+    @contextlib.contextmanager
+    def awaiting_user(self):
+        """Publish `waiting_for_user` in `HostEntry` while a prompt blocks on user input."""
+        self._user_wait_count += 1
+        if self._user_wait_count == 1 and not self.entry.waiting_for_user:
+            self.update(waiting_for_user=True, touch=False)
+        try:
+            yield
+        finally:
+            self._user_wait_count = max(0, self._user_wait_count - 1)
+            if self._user_wait_count == 0 and self.entry.waiting_for_user:
+                self.update(waiting_for_user=False, touch=False)
+
     def turn_began(self, prompt: str) -> None:
         self.reset_buffer()
         changes: dict[str, str] = {"state": "working"}
@@ -1485,6 +1509,10 @@ class SessionHost:
         outcome = {"done": "done", "failed": "failed", "cancelled": "cancelled"}.get(
             self.activity.prompt_state, "done"
         )
+        if outcome == "cancelled":
+            session = getattr(self.controller.runtime, "session", None)
+            if session is not None and session.info.status == "interrupted":
+                outcome = "interrupted"
         self.active_at = time.monotonic()
         self.push_state()
         self.update(

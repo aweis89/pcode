@@ -4012,3 +4012,52 @@ def test_host_client_navigate_tree_rpc():
         assert res_boot == {"ok": False, "message": "Session is still starting."}
 
     asyncio.run(run())
+
+
+def test_host_awaiting_user_publishes_waiting_for_user_flag(host_dir, tmp_path):
+    entry = HostEntry(id="hwait01", pid=os.getpid(), model="test", workspace=str(tmp_path))
+    host = SessionHost(entry, host_dir)
+    write_entry(host.entry, host_dir, touch=False)
+
+    assert not host.entry.waiting_for_user
+    with host.awaiting_user():
+        assert host.entry.waiting_for_user is True
+        saved = list_hosts(host_dir)
+        assert len(saved) == 1 and saved[0].waiting_for_user is True
+        # Nested waits keep the flag set until the outermost wait ends.
+        with host.awaiting_user():
+            assert host.entry.waiting_for_user is True
+        assert host.entry.waiting_for_user is True
+    assert host.entry.waiting_for_user is False
+    saved = list_hosts(host_dir)
+    assert len(saved) == 1 and saved[0].waiting_for_user is False
+
+
+def test_shutdown_cancel_records_interrupted_while_user_cancel_records_cancelled(
+    host_dir, tmp_path
+):
+    async def run_case(*, shutdown: bool) -> str:
+        workspace = tmp_path / ("shutdown" if shutdown else "cancel")
+        workspace.mkdir()
+        script = Script()
+        saved = SavedSession.create("function:script", workspace, workspace / "sessions")
+        host_id = "hstop01" if shutdown else "hstop02"
+        host = await start_host(host_id, workspace, script, saved=saved)
+        try:
+            host.controller.submit("hang forever", "queue")
+            deadline = time.monotonic() + 5
+            while not script.requests and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            assert script.requests
+            if shutdown:
+                await stop_host(host)
+            else:
+                host.controller.cancel()
+                await asyncio.wait_for(host.controller.turn_idle.wait(), timeout=5)
+                await stop_host(host)
+            return saved.info.status
+        finally:
+            saved.close()
+
+    assert asyncio.run(run_case(shutdown=True)) == "interrupted"
+    assert asyncio.run(run_case(shutdown=False)) == "cancelled"

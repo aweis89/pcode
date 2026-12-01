@@ -163,6 +163,8 @@ class HostEntry:
     # Terminals showing it now, and whether a turn finished with none watching.
     attached: int = 0
     unseen: bool = False
+    # Parked waiting on user input (approval, secret prompt, picker, browser handoff).
+    waiting_for_user: bool = False
     # What keeps it running with no terminal attached ("" for nothing), so a
     # host that should have stopped itself says why it has not.
     held: str = ""

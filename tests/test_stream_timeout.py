@@ -12,8 +12,9 @@ from pydantic_ai.models.function import FunctionModel
 from pcode import stream_timeout
 from pcode.diagnostics import transient
 from pcode.live import AgentRuntime, error_message
-from pcode.stream_timeout import FirstEventTimeout
+from pcode.stream_timeout import FirstEventTimeout, StreamIdleTimeout
 from pcode.stream_timeout import first_event_timeout as configured_timeout
+from pcode.stream_timeout import stream_idle_timeout as configured_idle_timeout
 
 
 def test_silent_stream_is_retried_and_the_retry_answers(monkeypatch):
@@ -105,3 +106,78 @@ def test_timeout_applies_unless_set_disabled_or_an_agent_process(
         return (result.model_settings or {}).get("first_event_timeout")
 
     assert asyncio.run(apply()) == expected
+
+
+def test_mid_stream_stall_is_retried_and_recovers(monkeypatch):
+    monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 0.2)
+    calls = []
+    notices = []
+
+    async def respond(messages, info):
+        calls.append(len(calls))
+        yield "partial "
+        if len(calls) == 1:
+            await asyncio.sleep(30)  # stalled mid-stream after first chunk
+        yield "recovered"
+
+    async def run():
+        runtime = AgentRuntime(
+            Agent(FunctionModel(stream_function=respond), capabilities=[FirstEventTimeout()])
+        )
+        runtime.retry_attempts = 1
+        runtime.retry_notice = notices.append
+        try:
+            async with asyncio.timeout(10):
+                events = [e async for e in runtime.stream("hello")]
+                return events
+        finally:
+            runtime.close()
+
+    asyncio.run(run())
+    assert len(calls) == 2
+    assert len(notices) == 1
+    assert "went idle" in notices[0]
+    assert "1/1" in notices[0]
+
+
+def test_mid_stream_stall_fails_with_clear_message_when_retries_exhausted(monkeypatch):
+    monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 0.15)
+
+    async def respond(messages, info):
+        yield "start "
+        await asyncio.sleep(30)
+
+    async def run():
+        runtime = AgentRuntime(
+            Agent(FunctionModel(stream_function=respond), capabilities=[FirstEventTimeout()])
+        )
+        runtime.retry_attempts = 0
+        try:
+            async with asyncio.timeout(10):
+                with pytest.raises(StreamIdleTimeout) as raised:
+                    async for _ in runtime.stream("hello"):
+                        pass
+                return raised.value
+        finally:
+            runtime.close()
+
+    error = asyncio.run(run())
+    assert transient(error)
+    assert "went idle for 0.15 seconds" in error_message(error)
+
+
+def test_stream_idle_timeout_preference_and_wrapper_filtering(monkeypatch):
+    from pcode.preferences import save_preferences
+
+    assert configured_idle_timeout() == 300.0
+    save_preferences(stream_idle_timeout="0")
+    assert configured_idle_timeout() == 0.0
+
+    monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 300.0)
+    cap = FirstEventTimeout()
+    assert cap.get_wrapper_model(SimpleNamespace(system="claude")) is None
+    assert cap.get_wrapper_model(SimpleNamespace(system="antigravity")) is None
+    assert cap.get_wrapper_model(FunctionModel(lambda m, i: None)) is not None
+
+    monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 0.0)
+    assert cap.get_wrapper_model(FunctionModel(lambda m, i: None)) is None

@@ -265,6 +265,8 @@ class AgentRuntime:
         self._provider_wake_notice: Callable[[], None] | None = None
         # Prompts whose images were reported this turn; see `_with_images`.
         self._images_reported: set[str] = set()
+        # Set by the controller when cancelling a turn due to shutdown/handoff rather than Ctrl+C.
+        self.interrupt_cancel: bool = False
         # Shell jobs outlive both the run and the conversation, so the registry
         # is not reset by `_clear`, `/new`, or conversation checkout.
         self.jobs = job_registry()
@@ -1540,7 +1542,10 @@ class AgentRuntime:
                         run_id=run_id,
                         provider_context=provider_context(ran_on),
                     )
-                saved.info.status = "cancelled" if cancelled else "failed"
+                if cancelled:
+                    saved.info.status = "interrupted" if self.interrupt_cancel else "cancelled"
+                else:
+                    saved.info.status = "failed"
                 saved.save_info()
                 try:
                     # Keep completed tool results even if the *following* request
@@ -1604,6 +1609,7 @@ class AgentRuntime:
                 self.tree.nodes[run_id].history = deepcopy(context.history)
 
         finally:
+            self.interrupt_cancel = False
             # The auto-compaction summarizer is its own agent run: its usage
             # reaches neither `after_model_request` nor this run's result. It is
             # reset per attempt, so a retry loop cannot double-count it.
@@ -2081,6 +2087,11 @@ def error_message(error: Exception, *, unexpected: str | None = None) -> str:
 
         # Pydantic AI's own message: the model name and the seconds, nothing private.
         return f"{find_cause(error, ModelRequestTimeout)}."
+    if "StreamIdleTimeout" in names:
+        from pcode.stream_timeout import StreamIdleTimeout
+
+        cause = find_cause(error, StreamIdleTimeout)
+        return f"{cause.message}." if cause is not None else "Model stream went idle."
     if names & {"APITimeoutError", "ConnectTimeout", "ReadTimeout", "WriteTimeout"}:
         return (
             "Provider request timed out. Check provider/proxy connectivity and retry when ready. "

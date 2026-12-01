@@ -179,6 +179,7 @@ def no_first_event_timeout(monkeypatch):
     from pcode import stream_timeout
 
     monkeypatch.setattr(stream_timeout, "first_event_timeout", lambda: 0.0)
+    monkeypatch.setattr(stream_timeout, "stream_idle_timeout", lambda: 0.0)
 
 
 @pytest.fixture(autouse=True)

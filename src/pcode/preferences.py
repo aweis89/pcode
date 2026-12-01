@@ -545,6 +545,14 @@ SETTINGS = {
         whole_number=True,
         description="Seconds a model request may stream nothing before it is retried; 0 disables",
     ),
+    "stream_idle_timeout": Setting(
+        "300",
+        whole_number=True,
+        description=(
+            "Seconds a live model stream may go silent between events before it is retried; "
+            "0 disables"
+        ),
+    ),
     # Pydantic AI's default of 1 ends the turn on a second malformed call, which a
     # long `replacements` array can hit by itself.
     "tool_retries": Setting(
