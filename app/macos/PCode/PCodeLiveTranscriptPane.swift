@@ -1249,13 +1249,15 @@ struct PCodePendingPromptsOverlay: View {
         let alignment: HorizontalAlignment = style == .rightPill ? .trailing : .leading
         let columnWidth = PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose
 
+        let barWeight: NSFont.Weight? = Self.promptBodyWeight(for: style, baseWeight: typography.snapshot.weight)
+
         VStack(alignment: alignment, spacing: style == .band ? 0 : 8) {
             ForEach(visible) { item in
                 PCodePendingPromptBubble(
                     prompt: item,
                     style: style,
                     theme: theme,
-                    bodyFont: Font(typography.snapshot.proseNSFont()),
+                    bodyFont: Font(typography.snapshot.proseNSFont(weight: barWeight)),
                     columnWidth: columnWidth)
                     .transition(Self.transition(for: style))
             }
@@ -1271,6 +1273,19 @@ struct PCodePendingPromptsOverlay: View {
         // A band spans the pane like the transcript's; the rest sit in its text column.
         .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
                                         width: columnWidth, enabled: style != .band))
+    }
+
+    private static func promptBodyWeight(
+        for style: PCodePromptStyle,
+        baseWeight: PCodeTypography.Weight
+    ) -> NSFont.Weight? {
+        guard style == .bar else { return nil }
+        switch baseWeight {
+        case .regular: return .medium
+        case .medium: return .semibold
+        case .semibold: return .bold
+        case .bold: return .heavy
+        }
     }
 
     private func overflowLabel(count: Int) -> some View {
@@ -1335,6 +1350,7 @@ private struct PCodeTranscriptColumn: ViewModifier {
 private struct PCodePendingPromptBubble: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.displayScale) private var displayScale
     let prompt: PCodePendingPrompt
     let style: PCodePromptStyle
     let theme: PCodeTranscriptTheme
@@ -1351,11 +1367,16 @@ private struct PCodePendingPromptBubble: View {
 
     private var foreground: Color { ghostty.config.foregroundColor }
 
+    private var hairlineHeight: CGFloat {
+        1.0 / max(1.0, displayScale)
+    }
+
     /// The tint over the opaque backing; a band's matches the transcript band's wash.
     private var surfaceFill: Color {
         switch (style, isSteering) {
         case (.band, true): return accentColor.opacity(theme.isDark ? 0.10 : 0.07)
-        case (.band, false): return foreground.opacity(theme.isDark ? 0.045 : 0.036)
+        case (.band, false): return foreground.opacity(theme.isDark ? 0.035 : 0.036)
+        case (.leftWash, false): return foreground.opacity(theme.isDark ? 0.075 : 0.062)
         case (_, true): return accentColor.opacity(theme.isDark ? 0.16 : 0.11)
         case (_, false): return foreground.opacity(theme.isDark ? 0.085 : 0.055)
         }
@@ -1436,8 +1457,8 @@ private struct PCodePendingPromptBubble: View {
                     surfaceFill
                 }
             )
-            .overlay(alignment: .top) { hairlineColor.frame(height: 1) }
-            .overlay(alignment: .bottom) { hairlineColor.frame(height: 1) }
+            .overlay(alignment: .top) { hairlineColor.frame(height: hairlineHeight) }
+            .overlay(alignment: .bottom) { hairlineColor.frame(height: hairlineHeight) }
     }
 
     /// A slim accent rail beside the text, as the transcript's bar style draws it.

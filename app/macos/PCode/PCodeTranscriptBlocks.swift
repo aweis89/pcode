@@ -326,12 +326,13 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .prompt
     let textView = PCodeTextKit2BlockView()
     private let surfaceLayer = CALayer()
-    private let topDivider = CALayer()
-    private let bottomDivider = CALayer()
+    let topDivider = CALayer()
+    let bottomDivider = CALayer()
     private let accentBar = NSView()
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsSide = false
     private var lastStyle: PCodePromptStyle = .defaultStyle
+    private var lastBandSize: CGSize = .zero
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -364,6 +365,19 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        guard lastStyle == .band, lastBandSize.width > 0, lastBandSize.height > 0 else { return }
+        let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        let hairline = 1.0 / scale
+        let bottomY = max(0, ((lastBandSize.height - hairline) * scale).rounded() / scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        topDivider.frame = CGRect(x: 0, y: 0, width: lastBandSize.width, height: hairline)
+        bottomDivider.frame = CGRect(x: 0, y: bottomY, width: lastBandSize.width, height: hairline)
+        CATransaction.commit()
     }
 
     func configure(
@@ -433,9 +447,13 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             accentBar.isHidden = true
             accentBar.frame = .zero
             totalHeight = textHeight + topPad + bottomPad
+            lastBandSize = CGSize(width: width, height: totalHeight)
             surfaceRect = CGRect(x: 0, y: 0, width: width, height: totalHeight)
-            topRuleRect = CGRect(x: 0, y: 0, width: width, height: 1)
-            bottomRuleRect = CGRect(x: 0, y: max(0, totalHeight - 1), width: width, height: 1)
+            let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+            let hairline = 1.0 / scale
+            let bottomY = max(0, ((totalHeight - hairline) * scale).rounded() / scale)
+            topRuleRect = CGRect(x: 0, y: 0, width: width, height: hairline)
+            bottomRuleRect = CGRect(x: 0, y: bottomY, width: width, height: hairline)
 
         case .bar:
             let topPad: CGFloat = 3
@@ -493,7 +511,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             case .leftWash:
                 let fill: NSColor = lastIsSide
                     ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.14 : 0.09)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.052)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.075 : 0.062)
                 surfaceLayer.backgroundColor = fill.cgColor
                 surfaceLayer.cornerRadius = 11
                 surfaceLayer.borderWidth = 0
@@ -501,7 +519,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             case .band:
                 let fill: NSColor = lastIsSide
                     ? NSColor.systemOrange.withAlphaComponent(theme.isDark ? 0.11 : 0.075)
-                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.045 : 0.036)
+                    : theme.foreground.withAlphaComponent(theme.isDark ? 0.035 : 0.036)
                 surfaceLayer.backgroundColor = fill.cgColor
                 surfaceLayer.cornerRadius = 0
                 surfaceLayer.borderWidth = 0
@@ -693,7 +711,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
                 : .clear
             copyButton.applyTheme(foreground: theme.secondaryForeground, background: bg)
         }
-        copyButton.alphaValue = active ? 1.0 : 0.55
+        copyButton.alphaValue = active ? 1.0 : 0.35
     }
 
     @objc private func copyMarkdownPressed() {
@@ -824,7 +842,7 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
                 : .clear
             copyButton.applyTheme(foreground: theme.secondaryForeground, background: bg)
         }
-        copyButton.alphaValue = active ? 1.0 : 0.55
+        copyButton.alphaValue = active ? 1.0 : 0.35
     }
 
     @objc private func copyMarkdownPressed() {
@@ -1553,7 +1571,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private let iconView = NSImageView()
     private let spinnerView = PCodeRunningSpinnerView()
     private let headerTapButton = NSButton()
-    private let elapsedLabel = NSTextField(labelWithString: "")
+    let elapsedLabel = NSTextField(labelWithString: "")
     private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     private let inspectButton = NSButton()
     private let toggleButton = NSButton()
@@ -1789,7 +1807,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ]))
         }
 
-        if !call.isRunning, let elapsed = call.formattedElapsed {
+        if isExpanded, !call.isRunning, let elapsed = call.formattedElapsed {
             out.append(NSAttributedString(
                 string: "  (\(elapsed))",
                 attributes: [
@@ -1913,7 +1931,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             iconView.contentTintColor = call.failed ? .systemRed : theme.secondaryForeground.withAlphaComponent(0.8)
         }
 
-        let elapsedWidth: CGFloat = (call.isRunning && call.startedAt != nil) ? 54 : 0
+        let showLiveElapsed = call.isRunning && call.startedAt != nil
+        let settledElapsedText: String? = (!call.isRunning && !isExpanded) ? call.formattedElapsed : nil
+        let elapsedWidth: CGFloat = showLiveElapsed ? 54 : (settledElapsedText != nil ? 48 : 0)
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
         let chevronWidth: CGFloat = canExpand ? 26 : 10
@@ -1980,12 +2000,23 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             cursorX -= 4
         }
 
-        if call.isRunning && call.startedAt != nil {
+        if showLiveElapsed {
             elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
             elapsedLabel.textColor = theme.accent.withAlphaComponent(0.85)
             cursorX -= elapsedWidth
             elapsedLabel.frame = CGRect(x: max(leftPad, cursorX), y: 5, width: elapsedWidth, height: 16)
             updateLiveElapsed()
+        } else if let settledElapsedText {
+            elapsedLabel.stringValue = settledElapsedText
+            elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+            elapsedLabel.textColor = theme.secondaryForeground.withAlphaComponent(0.58)
+            elapsedLabel.isHidden = false
+            cursorX -= elapsedWidth
+            elapsedLabel.frame = CGRect(
+                x: max(leftPad, cursorX),
+                y: floor((min(contentHeight, 26) - 15) * 0.5),
+                width: elapsedWidth,
+                height: 15)
         } else {
             elapsedLabel.isHidden = true
             elapsedLabel.stringValue = ""
@@ -2050,7 +2081,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         } else {
             // Settled, collapsed tool rows use a soft borderless fill at rest so they
             // separate cleanly from prose without adding heavy boxed borders.
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.052 : 0.038)
+            bgColor = theme.foreground.withAlphaComponent(0.052)
             borderWidth = 0
             borderColor = nil
         }
@@ -2120,7 +2151,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsRunning = false
     private var lastIsExpanded = false
-    private var lastHasFailures = false
+    private var lastAllFailed = false
     private var lastHovered = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
     private var hasConfigured = false
@@ -2191,7 +2222,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         onToggle = nil
         lastIsRunning = false
         lastIsExpanded = false
-        lastHasFailures = false
+        lastAllFailed = false
         hasConfigured = false
     }
 
@@ -2378,7 +2409,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         self.lastTheme = theme
         self.lastIsRunning = payload.runningCount > 0
         self.lastIsExpanded = payload.isExpanded
-        self.lastHasFailures = payload.failedCount > 0
+        self.lastAllFailed = payload.failedCount > 0 && payload.succeededCount == 0
         self.lastStackPosition = stackPosition
         self.hasConfigured = true
 
@@ -2495,7 +2526,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         let bgColor: NSColor?
         let borderWidth: CGFloat
         let borderColor: NSColor?
-        if lastHasFailures {
+        if lastAllFailed {
             bgColor = NSColor.systemRed.withAlphaComponent(theme.isDark ? 0.08 : 0.055)
             borderWidth = 1
             borderColor = NSColor.systemRed.withAlphaComponent(theme.isDark ? 0.30 : 0.24)
@@ -2515,12 +2546,12 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         } else {
             // Collapsed, settled tool groups use a soft borderless fill at rest so they
             // separate cleanly from prose without heavy boxed borders.
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.052 : 0.038)
+            bgColor = theme.foreground.withAlphaComponent(0.052)
             borderWidth = 0
             borderColor = nil
         }
 
-        let effectiveStack: PCodeToolStackPosition = (lastIsRunning || lastIsExpanded || lastHasFailures) ? .standalone : lastStackPosition
+        let effectiveStack: PCodeToolStackPosition = (lastIsRunning || lastIsExpanded || lastAllFailed) ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             CATransaction.begin()
             if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -2589,7 +2620,9 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
         case .info:
             color = theme.secondaryForeground
         case .warning:
-            color = .systemOrange
+            color = theme.isDark
+                ? .systemOrange
+                : NSColor(calibratedRed: 0.70, green: 0.34, blue: 0.0, alpha: 1.0)
         case .error:
             color = .systemRed
         }
@@ -3158,6 +3191,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     let textView = PCodeTextKit2BlockView()
     private let rule = NSView()
     private var lastTheme: PCodeTranscriptTheme?
+    private var lastIsStreaming = false
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
@@ -3168,7 +3202,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         wantsLayer = true
         addSubview(textView)
         rule.wantsLayer = true
-        rule.layer?.cornerRadius = 1
+        rule.layer?.cornerRadius = 0.75
         addSubview(rule)
     }
 
@@ -3237,6 +3271,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
             foreground: theme.secondaryForeground,
             secondaryForeground: theme.secondaryForeground.withAlphaComponent(0.55),
             accent: theme.accent,
+            linkColor: theme.linkColor,
             promptBackground: theme.promptBackground,
             codeBackground: theme.codeBackground,
             inlineCodeFill: theme.inlineCodeFill,
@@ -3252,6 +3287,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         selectedRange: NSRange?
     ) -> CGFloat {
         lastTheme = theme
+        lastIsStreaming = thinking.isStreaming
         setPulsing(thinking.isStreaming)
 
         let inset = Self.leadingInset
@@ -3264,13 +3300,14 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         textView.selectedRange = selectedRange
         let top = Self.verticalPadding
         textView.frame = CGRect(x: inset + Self.bodyIndent, y: top, width: textWidth, height: textHeight)
-        rule.frame = CGRect(x: inset + 1, y: top + 2, width: 2, height: max(0, textHeight - 4))
+        rule.frame = CGRect(x: inset + 1, y: top + 2, width: 1.5, height: max(0, textHeight - 4))
 
         applyLayerColors()
         return textHeight + Self.verticalPadding * 2
     }
 
     func resetForTranscriptReuse() {
+        lastIsStreaming = false
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
@@ -3298,7 +3335,13 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     private func applyLayerColors() {
         guard let theme = lastTheme else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            rule.layer?.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.16 : 0.14).cgColor
+            let ruleColor: NSColor
+            if lastIsStreaming {
+                ruleColor = theme.accent.withAlphaComponent(theme.isDark ? 0.55 : 0.45)
+            } else {
+                ruleColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.14 : 0.12)
+            }
+            rule.layer?.backgroundColor = ruleColor.cgColor
         }
     }
 }

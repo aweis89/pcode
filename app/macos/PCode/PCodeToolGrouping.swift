@@ -59,15 +59,17 @@ final class PCodeTranscriptPreferences: ObservableObject {
 }
 
 /// Framing for prompt rows (`PCodePromptRowView`).
-enum PCodePromptStyle: String, CaseIterable {
+enum PCodePromptStyle: String, CaseIterable, Identifiable {
     /// Right-aligned, content-hugging soft borderless pill.
     case rightPill
     /// Left-aligned, content-hugging soft borderless wash.
     case leftWash
     /// Full-bleed edge-to-edge subtle structural band with top/bottom hairlines.
     case band
-    /// Slim left accent rail paired with regular-weight prompt text.
+    /// Slim left accent rail paired with slightly firmer prompt text.
     case bar
+
+    var id: String { rawValue }
 
     /// Used until the user picks a style from the transcript menu.
     static let defaultStyle: PCodePromptStyle = .band
@@ -79,6 +81,34 @@ enum PCodePromptStyle: String, CaseIterable {
         case .band: return "Full-Bleed Band"
         case .bar: return "Accent Bar"
         }
+    }
+
+    var cliName: String {
+        switch self {
+        case .band: return "band"
+        case .leftWash: return "left-wash"
+        case .rightPill: return "right-pill"
+        case .bar: return "bar"
+        }
+    }
+
+    init?(cliName: String) {
+        switch cliName.lowercased() {
+        case "band": self = .band
+        case "left-wash", "leftwash": self = .leftWash
+        case "right-pill", "rightpill": self = .rightPill
+        case "bar": self = .bar
+        default: return nil
+        }
+    }
+
+    /// Cycling order for bare `/prompt-style`.
+    static let cycleOrder: [PCodePromptStyle] = [.band, .leftWash, .rightPill, .bar]
+
+    var next: PCodePromptStyle {
+        let order = Self.cycleOrder
+        guard let idx = order.firstIndex(of: self) else { return .band }
+        return order[(idx + 1) % order.count]
     }
 }
 
