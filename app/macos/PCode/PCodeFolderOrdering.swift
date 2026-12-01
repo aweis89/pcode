@@ -15,10 +15,17 @@ enum PCodeFolderDropEdge: Equatable {
 /// starting new sessions, or receiving messages never reshuffles projects back and forth.
 /// Users can drag folders to reorder them within either section.
 enum PCodeFolderOrdering {
+    /// App-private UTType for internal sidebar folder drags so Finder `.fileURL` drops
+    /// never hit folder drop delegates and dragged folders never vend generic `public.data`.
+    static let dragType = UTType(importedAs: "com.pcode.sidebar-folder")
+
     struct ReconcileResult: Equatable {
         let activeOrder: [String]
         let inactiveOrder: [String]
-        let currentActive: Set<String>
+        /// Folders that are currently active, plus any previously active folders not yet
+        /// recorded in `inactiveOrder` (e.g. a newly created session whose pane closed
+        /// before `reloadHistory()` finished writing it into `history`).
+        let trackedActive: Set<String>
     }
 
     /// Normalize paths and deduplicate while preserving first occurrence.
@@ -101,10 +108,16 @@ enum PCodeFolderOrdering {
             nextInactive.append(contentsOf: newlyDiscovered)
         }
 
+        // Preserve previously-active folders that have not yet shown up in `inactiveOrder`
+        // (for instance, closing a brand-new session before `reloadHistory()` lands), so
+        // when they do appear in `inactiveCandidates` they still land at the top of Inactive.
+        let currentActiveSet = Set(normalizedActive)
+        let pendingDeactivated = previouslyActive.filter { !currentActiveSet.contains($0) && !inactiveSeen.contains($0) }
+
         return ReconcileResult(
             activeOrder: nextActive,
             inactiveOrder: nextInactive,
-            currentActive: Set(normalizedActive)
+            trackedActive: currentActiveSet.union(pendingDeactivated)
         )
     }
 
@@ -192,6 +205,7 @@ final class PCodeSidebarFolderDragState: ObservableObject {
     var onDraggingChanged: ((Bool) -> Void)?
     private var cleanupTimer: Timer?
     private var mouseUpObservedAt: Date?
+    private var lastDropActivityAt: Date?
 
     func begin(path: String, isActive: Bool) {
         let normalized = PCodeWorkspace.normalizePath(path)
@@ -200,11 +214,17 @@ final class PCodeSidebarFolderDragState: ObservableObject {
         dragging = next
         target = nil
         mouseUpObservedAt = nil
+        lastDropActivityAt = Date()
         if !wasDragging { onDraggingChanged?(true) }
         startCleanupTimer()
     }
 
+    func noteDropActivity() {
+        lastDropActivityAt = Date()
+    }
+
     func updateTarget(path: String, edge: PCodeFolderDropEdge) {
+        noteDropActivity()
         let next = DropTarget(path: path, edge: edge)
         if target != next { target = next }
     }
@@ -219,26 +239,30 @@ final class PCodeSidebarFolderDragState: ObservableObject {
         if target != nil { target = nil }
         if dragging != nil { dragging = nil }
         mouseUpObservedAt = nil
+        lastDropActivityAt = nil
         if wasDragging { onDraggingChanged?(false) }
     }
 
     private func startCleanupTimer() {
         stopCleanupTimer()
         // SwiftUI `.onDrag` provides no cancel callback when a drag ends outside the window
-        // or via Escape. Once the primary button has stayed released past the drop window,
-        // clear any leftover drag state automatically.
+        // or via Escape. Clear lingering drag state once the primary button has been released
+        // AND no drop-delegate updates have arrived recently (protecting Trackpad Drag Lock
+        // and Three-Finger Drag repositioning where `pressedMouseButtons` can briefly be 0).
         let timer = Timer(timeInterval: 0.12, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.dragging != nil else { return }
+                let now = Date()
                 let leftButtonDown = (NSEvent.pressedMouseButtons & 1) != 0
-                if leftButtonDown {
+                let recentDropActivity = self.lastDropActivityAt.map { now.timeIntervalSince($0) < 0.35 } ?? false
+                if leftButtonDown || recentDropActivity {
                     self.mouseUpObservedAt = nil
                 } else if let since = self.mouseUpObservedAt {
-                    if Date().timeIntervalSince(since) >= 0.25 {
+                    if now.timeIntervalSince(since) >= 0.25 {
                         self.end()
                     }
                 } else {
-                    self.mouseUpObservedAt = Date()
+                    self.mouseUpObservedAt = now
                 }
             }
         }
@@ -268,26 +292,28 @@ struct PCodeFolderDropDelegate: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool {
         // Only accept internal sidebar folder drags within the same section (live or non-live),
-        // so Finder `.fileURL` drops pass straight through to the sidebar's folder-add drop handler.
+        // so Finder `.fileURL` drops never match this delegate.
         guard let dragged = dragState.dragging,
               dragged.isActive == targetIsActive else {
             return false
         }
-        return info.hasItemsConforming(to: [.data])
+        return info.hasItemsConforming(to: [PCodeFolderOrdering.dragType])
     }
 
     func dropEntered(info: DropInfo) {
-        updateIndicator(for: info)
+        dragState.noteDropActivity()
+        _ = updateIndicator(for: info)
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
+        dragState.noteDropActivity()
         guard let dragged = dragState.dragging,
               dragged.isActive == targetIsActive else {
             dragState.clearTarget(for: targetPath)
             return DropProposal(operation: .forbidden)
         }
-        updateIndicator(for: info)
-        return DropProposal(operation: .move)
+        let wouldMove = updateIndicator(for: info)
+        return DropProposal(operation: wouldMove ? .move : .cancel)
     }
 
     func dropExited(info: DropInfo) {
@@ -306,23 +332,26 @@ struct PCodeFolderDropDelegate: DropDelegate {
         return moved
     }
 
-    private func updateIndicator(for info: DropInfo) {
+    @discardableResult
+    private func updateIndicator(for info: DropInfo) -> Bool {
         guard let dragged = dragState.dragging,
               dragged.isActive == targetIsActive else {
             dragState.clearTarget(for: targetPath)
-            return
+            return false
         }
         let edge = PCodeFolderOrdering.dropEdge(locationY: info.location.y, sectionHeight: sectionHeight)
-        if PCodeFolderOrdering.wouldChangeVisibleOrder(
+        let wouldMove = PCodeFolderOrdering.wouldChangeVisibleOrder(
             moving: dragged.path,
             target: targetPath,
             edge: edge,
             visiblePaths: sectionPaths
-        ) {
+        )
+        if wouldMove {
             dragState.updateTarget(path: targetPath, edge: edge)
         } else {
             dragState.clearTarget(for: targetPath)
         }
+        return wouldMove
     }
 }
 

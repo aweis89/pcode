@@ -796,7 +796,7 @@ struct PCodeSidebarTests {
         )
         #expect(seed.activeOrder == [a, b])
         #expect(seed.inactiveOrder == [c, d, e])
-        #expect(seed.currentActive == [a, b])
+        #expect(seed.trackedActive == [a, b])
 
         // 2. Switching / hibernating / waking / message updates reverse candidate discovery order,
         //    but persisted orders do not budge.
@@ -805,7 +805,7 @@ struct PCodeSidebarTests {
             inactiveCandidates: [e, d, c],
             activeOrder: seed.activeOrder,
             inactiveOrder: seed.inactiveOrder,
-            previouslyActive: seed.currentActive
+            previouslyActive: seed.trackedActive
         )
         #expect(afterChurn.activeOrder == [a, b])
         #expect(afterChurn.inactiveOrder == [c, d, e])
@@ -816,7 +816,7 @@ struct PCodeSidebarTests {
             inactiveCandidates: [e, c],
             activeOrder: afterChurn.activeOrder,
             inactiveOrder: afterChurn.inactiveOrder,
-            previouslyActive: afterChurn.currentActive
+            previouslyActive: afterChurn.trackedActive
         )
         #expect(dActivated.activeOrder == [a, b, d])
         #expect(dActivated.inactiveOrder == [c, d, e])
@@ -828,7 +828,7 @@ struct PCodeSidebarTests {
             inactiveCandidates: [e, c, a],
             activeOrder: dActivated.activeOrder,
             inactiveOrder: dActivated.inactiveOrder,
-            previouslyActive: dActivated.currentActive
+            previouslyActive: dActivated.trackedActive
         )
         #expect(aDeactivated.activeOrder == [a, b, d])
         #expect(aDeactivated.inactiveOrder == [a, c, d, e])
@@ -839,7 +839,7 @@ struct PCodeSidebarTests {
             inactiveCandidates: [d, a, c, e],
             activeOrder: aDeactivated.activeOrder,
             inactiveOrder: aDeactivated.inactiveOrder,
-            previouslyActive: aDeactivated.currentActive
+            previouslyActive: aDeactivated.trackedActive
         )
         #expect(dDeactivated.inactiveOrder == [a, c, d, e])
 
@@ -849,9 +849,37 @@ struct PCodeSidebarTests {
             inactiveCandidates: [c, d, e],
             activeOrder: dDeactivated.activeOrder,
             inactiveOrder: dDeactivated.inactiveOrder,
-            previouslyActive: dDeactivated.currentActive
+            previouslyActive: dDeactivated.trackedActive
         )
         #expect(PCodeFolderOrdering.orderedPaths(candidates: [b, a], savedOrder: aReopened.activeOrder) == [a, b])
+
+        // 7. Brand-new folder closes before `reloadHistory()` adds its saved session to `history`:
+        //    intermediate reconcile sees it in neither list, then history reload still places it at top of inactive.
+        let brandNew = PCodeWorkspace.normalizePath("/tmp/rec-new")
+        let withNew = PCodeFolderOrdering.reconcile(
+            activeCandidates: [a, b, brandNew],
+            inactiveCandidates: [c, d, e],
+            activeOrder: aReopened.activeOrder,
+            inactiveOrder: aReopened.inactiveOrder,
+            previouslyActive: aReopened.trackedActive
+        )
+        let closedBeforeHistory = PCodeFolderOrdering.reconcile(
+            activeCandidates: [a, b],
+            inactiveCandidates: [c, d, e],
+            activeOrder: withNew.activeOrder,
+            inactiveOrder: withNew.inactiveOrder,
+            previouslyActive: withNew.trackedActive
+        )
+        #expect(closedBeforeHistory.trackedActive.contains(brandNew))
+        let afterHistoryReload = PCodeFolderOrdering.reconcile(
+            activeCandidates: [a, b],
+            inactiveCandidates: [brandNew, c, d, e],
+            activeOrder: closedBeforeHistory.activeOrder,
+            inactiveOrder: closedBeforeHistory.inactiveOrder,
+            previouslyActive: closedBeforeHistory.trackedActive
+        )
+        #expect(afterHistoryReload.inactiveOrder.first == brandNew)
+        #expect(!afterHistoryReload.trackedActive.contains(brandNew))
     }
 
     @Test func folderOrderingMoveReordersWithinSectionAndPreservesRememberedHiddenEntries() {

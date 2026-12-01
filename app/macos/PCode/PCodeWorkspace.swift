@@ -2357,7 +2357,7 @@ final class PCodeWorkspace: ObservableObject {
         // its panes close): the relaunched app reopens them. Nor twice.
         guard !restarting, !restoring else { return }
         restoring = true
-        suppressingFolderOrderSync = true
+        folderOrderSyncSuppressionDepth += 1
         hasRestored = true
         PCodeStartupTrace.mark("restore start")
         let saved = UserDefaults.standard.stringArray(forKey: Self.openKey) ?? []
@@ -2409,7 +2409,7 @@ final class PCodeWorkspace: ObservableObject {
                     saved: saved, marked: Set(marked), ready: ready, all: all, selectedID: selectedID,
                     hosted: hosted, openElsewhere: openElsewhere)
                 self.reopenHostPanes(savedHosts, live: liveHosts)
-                self.suppressingFolderOrderSync = false
+                self.folderOrderSyncSuppressionDepth = max(0, self.folderOrderSyncSuppressionDepth - 1)
                 self.syncFolderOrders()
                 PCodeStartupTrace.mark("reopen done (\(self.panes.count) panes)")
             }
@@ -2729,11 +2729,21 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
-    /// Folders that were active on the last sync, used to place newly deactivated folders
-    /// at the top of the inactive section rather than burying them at the bottom.
+    /// Folders that were active on the last sync (or deactivated before their saved session
+    /// appeared in `history`), so newly deactivated folders land at the top of Inactive.
     private var previouslyActiveFolders: Set<String> = []
-    /// Suppresses folder order sync while `restore()` is still reopening saved panes/dormant sessions.
-    private var suppressingFolderOrderSync = false
+    /// Nesting counter suppressing intermediate `syncFolderOrders()` calls during compound
+    /// transitions (e.g. startup restore, waking dormant panes, opening/removing folders).
+    private var folderOrderSyncSuppressionDepth = 0
+
+    private func withDeferredFolderOrderSync(_ body: () -> Void) {
+        folderOrderSyncSuppressionDepth += 1
+        defer {
+            folderOrderSyncSuppressionDepth = max(0, folderOrderSyncSuppressionDepth - 1)
+            syncFolderOrders()
+        }
+        body()
+    }
     /// Collapsed project folders in the sidebar.
     @Published var collapsedFolders: Set<String> = Set(
         (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.collapsedKey) ?? []).map(PCodeWorkspace.normalizePath)
@@ -3124,7 +3134,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Record any newly seen active/inactive folders into persisted section orders so
     /// switching panes, hibernating/waking, or receiving messages never reshuffles them.
     private func syncFolderOrders() {
-        guard !suppressingFolderOrderSync else { return }
+        guard folderOrderSyncSuppressionDepth == 0 else { return }
         let candidates = Self.folderCandidates(
             panes: panes,
             projectPathForPane: { projectPath(for: $0) },
@@ -3142,7 +3152,7 @@ final class PCodeWorkspace: ObservableObject {
             inactiveOrder: inactiveFolderOrder,
             previouslyActive: previouslyActiveFolders
         )
-        previouslyActiveFolders = reconciled.currentActive
+        previouslyActiveFolders = reconciled.trackedActive
         if reconciled.activeOrder != activeFolderOrder {
             activeFolderOrder = reconciled.activeOrder
         }
@@ -3436,21 +3446,23 @@ final class PCodeWorkspace: ObservableObject {
             openDirectoryPicker()
             return
         }
-        hiddenFolders.remove(dir)
-        collapsedFolders.remove(dir)
-        showingDirectoryPicker = false
-        // One blank pane per directory: show the one already waiting instead of stacking another.
-        let candidates = panes.map {
-            PCodeBlankPane.Candidate(directory: $0.directory, isBlank: $0.isBlank, hasDraft: $0.hasDraft)
+        withDeferredFolderOrderSync {
+            hiddenFolders.remove(dir)
+            collapsedFolders.remove(dir)
+            showingDirectoryPicker = false
+            // One blank pane per directory: show the one already waiting instead of stacking another.
+            let candidates = panes.map {
+                PCodeBlankPane.Candidate(directory: $0.directory, isBlank: $0.isBlank, hasDraft: $0.hasDraft)
+            }
+            if let index = PCodeBlankPane.reusableIndex(in: candidates, directory: dir, allowDraft: reuseDraft) {
+                select(panes[index])
+                return
+            }
+            guard let pane = makePane(args: ["--host"], directory: dir, projectPath: dir, sessionID: nil) else { return }
+            adopt(pane)
+            panes.insert(pane, at: 0)
+            select(pane)
         }
-        if let index = PCodeBlankPane.reusableIndex(in: candidates, directory: dir, allowDraft: reuseDraft) {
-            select(panes[index])
-            return
-        }
-        guard let pane = makePane(args: ["--host"], directory: dir, projectPath: dir, sessionID: nil) else { return }
-        adopt(pane)
-        panes.insert(pane, at: 0)
-        select(pane)
     }
 
     func openDirectoryPicker() {
@@ -3587,15 +3599,17 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
-        // Place a newly added folder at the top of the inactive section before un-hiding/pinning
-        // triggers `syncFolderOrders`, while preserving its slot if already ordered there.
-        if !inactiveFolderOrder.contains(normalized) {
-            inactiveFolderOrder.insert(normalized, at: 0)
-        }
-        hiddenFolders.remove(normalized)
-        collapsedFolders.remove(normalized)
-        if !pinnedFolders.contains(normalized) {
-            pinnedFolders.insert(normalized, at: 0)
+        withDeferredFolderOrderSync {
+            // Place a newly added folder at the top of the inactive section while preserving
+            // its slot if already ordered there.
+            if !inactiveFolderOrder.contains(normalized) {
+                inactiveFolderOrder.insert(normalized, at: 0)
+            }
+            hiddenFolders.remove(normalized)
+            collapsedFolders.remove(normalized)
+            if !pinnedFolders.contains(normalized) {
+                pinnedFolders.insert(normalized, at: 0)
+            }
         }
         return true
     }
@@ -3603,10 +3617,14 @@ final class PCodeWorkspace: ObservableObject {
     func removeFolder(_ path: String) {
         peek.clearHoverAndUnpinned()
         let normalized = Self.normalizePath(path)
-        pinnedFolders.removeAll { $0 == normalized }
-        hiddenFolders.insert(normalized)
-        inactiveFolderOrder.removeAll { $0 == normalized }
-        recentLimits[normalized] = nil
+        withDeferredFolderOrderSync {
+            pinnedFolders.removeAll { $0 == normalized }
+            hiddenFolders.insert(normalized)
+            activeFolderOrder.removeAll { $0 == normalized }
+            inactiveFolderOrder.removeAll { $0 == normalized }
+            previouslyActiveFolders.remove(normalized)
+            recentLimits[normalized] = nil
+        }
     }
 
     /// Present a native macOS folder chooser (`NSOpenPanel`).
@@ -3657,24 +3675,26 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard PCode.valid(info.id, length: 1...64) else { return }
         let project = info.normalizedProjectPath
-        hiddenFolders.remove(project)
-        collapsedFolders.remove(project)
-        guard let pane = makePane(
-            args: ["--host", "-c", info.id],
-            directory: info.workspace,
-            projectPath: project,
-            sessionID: info.id
-        ) else { return }
-        pane.openedLabel = info.label
-        adopt(pane)
-        // Opened some other way (peek, a hosted row) while dormant: it's live now.
-        // Only once its pane exists, so a failed open leaves it listed.
-        if dormant.contains(where: { $0.id == info.id }) { dormant.removeAll { $0.id == info.id } }
-        releasing[info.id] = nil
-        panes.append(pane)
-        schedulePresize()
-        saveOpen()
-        if shouldSelect { select(pane) }
+        withDeferredFolderOrderSync {
+            hiddenFolders.remove(project)
+            collapsedFolders.remove(project)
+            guard let pane = makePane(
+                args: ["--host", "-c", info.id],
+                directory: info.workspace,
+                projectPath: project,
+                sessionID: info.id
+            ) else { return }
+            pane.openedLabel = info.label
+            adopt(pane)
+            releasing[info.id] = nil
+            // Append the live pane before dropping the dormant entry so the project never
+            // momentarily looks inactive mid-wake.
+            panes.append(pane)
+            if dormant.contains(where: { $0.id == info.id }) { dormant.removeAll { $0.id == info.id } }
+            schedulePresize()
+            saveOpen()
+            if shouldSelect { select(pane) }
+        }
     }
 
     // MARK: Session Forking
@@ -3755,46 +3775,50 @@ final class PCodeWorkspace: ObservableObject {
             showingDirectoryPicker = false
         }
         let project = Self.normalizePath(target.projectPath)
-        hiddenFolders.remove(project)
-        collapsedFolders.remove(project)
-        collapsedForkParents.remove(target.sourceSessionID)
-        revealFork(sessionID: target.sourceSessionID)
+        var createdPane: PCodeSessionPane?
+        withDeferredFolderOrderSync {
+            hiddenFolders.remove(project)
+            collapsedFolders.remove(project)
+            collapsedForkParents.remove(target.sourceSessionID)
+            revealFork(sessionID: target.sourceSessionID)
 
-        let spawnOptions = PCodeForkSpawnOptions(
-            sourceSessionID: target.sourceSessionID,
-            turnID: target.turnID,
-            worktree: true
-        )
-        let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        var args = ["--host", "-c", target.sourceSessionID, "--fork", "--worktree"]
-        if let turnID = target.turnID, !turnID.isEmpty {
-            args += ["--fork-turn", turnID]
-        }
-        if !PCodeNativeComposer.enabled, !prompt.isEmpty {
-            args += ["--", prompt]
-        }
-        guard let pane = makePane(
-            args: args,
-            directory: target.directory,
-            projectPath: project,
-            sessionID: nil,
-            fork: spawnOptions
-        ) else { return nil }
-        pane.openedLabel = target.sourceTitle
-        adopt(pane)
-        panes.append(pane)
-        schedulePresize()
-        saveOpen()
+            let spawnOptions = PCodeForkSpawnOptions(
+                sourceSessionID: target.sourceSessionID,
+                turnID: target.turnID,
+                worktree: true
+            )
+            let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            var args = ["--host", "-c", target.sourceSessionID, "--fork", "--worktree"]
+            if let turnID = target.turnID, !turnID.isEmpty {
+                args += ["--fork-turn", turnID]
+            }
+            if !PCodeNativeComposer.enabled, !prompt.isEmpty {
+                args += ["--", prompt]
+            }
+            guard let pane = makePane(
+                args: args,
+                directory: target.directory,
+                projectPath: project,
+                sessionID: nil,
+                fork: spawnOptions
+            ) else { return }
+            pane.openedLabel = target.sourceTitle
+            adopt(pane)
+            panes.append(pane)
+            schedulePresize()
+            saveOpen()
 
-        if !prompt.isEmpty {
-            _ = pane.composer?.submit(prompt)
+            if !prompt.isEmpty {
+                _ = pane.composer?.submit(prompt)
+            }
+            if request.switchToFork {
+                select(pane)
+            } else {
+                selectedPane?.composer?.showToast("Forked in background — check the sidebar.")
+            }
+            createdPane = pane
         }
-        if request.switchToFork {
-            select(pane)
-        } else {
-            selectedPane?.composer?.showToast("Forked in background — check the sidebar.")
-        }
-        return pane
+        return createdPane
     }
 
     // MARK: Path & time helpers
@@ -5637,17 +5661,17 @@ struct PCodeWorkspaceView: View {
     private var sessionList: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date
-            let groups = workspace.projectGroups
-            let activeGroups = groups.filter(\.isActive)
-            let inactiveGroups = groups.filter { !$0.isActive }
-            let showSectionLabels = !activeGroups.isEmpty && !inactiveGroups.isEmpty
-            let activePaths = activeGroups.map(\.path)
-            let inactivePaths = inactiveGroups.map(\.path)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
                     if workspace.unreadFilterOn {
                         unreadList(now: now)
                     } else {
+                        let groups = workspace.projectGroups
+                        let activeGroups = groups.filter(\.isActive)
+                        let inactiveGroups = groups.filter { !$0.isActive }
+                        let showSectionLabels = !activeGroups.isEmpty && !inactiveGroups.isEmpty
+                        let activePaths = activeGroups.map(\.path)
+                        let inactivePaths = inactiveGroups.map(\.path)
                         if !activeGroups.isEmpty {
                             if showSectionLabels {
                                 folderSectionLabel("Active")
@@ -5668,6 +5692,7 @@ struct PCodeWorkspaceView: View {
                     }
                 }
                 .padding(.horizontal, 8)
+                .padding(.top, 4)
                 .padding(.bottom, 12)
             }
         }
@@ -6087,7 +6112,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             .onDrag {
                 workspace.peek.clearHoverAndUnpinned()
                 folderDrag.begin(path: group.path, isActive: group.isActive)
-                return NSItemProvider(item: Data(group.path.utf8) as NSData, typeIdentifier: UTType.data.identifier)
+                return NSItemProvider(
+                    item: Data(group.path.utf8) as NSData,
+                    typeIdentifier: PCodeFolderOrdering.dragType.identifier
+                )
             }
             .contextMenu { folderMenu() }
 
@@ -6128,7 +6156,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         }
         .zIndex(folderDrag.target?.path == group.path ? 1 : 0)
         .onDrop(
-            of: [.data],
+            of: [PCodeFolderOrdering.dragType],
             delegate: PCodeFolderDropDelegate(
                 targetPath: group.path,
                 targetIsActive: group.isActive,
