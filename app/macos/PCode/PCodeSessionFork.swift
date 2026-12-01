@@ -184,6 +184,8 @@ enum PCodeForkWorkspaceProbe {
 /// - Visual indentation caps at `maxVisualDepth` (2) so titles stay readable in narrow sidebars.
 enum PCodeSidebarForkTree {
     static let maxVisualDepth = 2
+    /// How far each nesting level indents a row.
+    static let indentPerLevel: CGFloat = 14
 
     struct Item<ID: Hashable> {
         let id: ID
@@ -197,8 +199,6 @@ enum PCodeSidebarForkTree {
         let id: ID
         let depth: Int
         let isFork: Bool
-        let isLastSibling: Bool
-        let ancestorHasMoreSiblings: [Bool]
         let directChildCount: Int
         let totalDescendantCount: Int
         let isCollapsed: Bool
@@ -211,8 +211,6 @@ enum PCodeSidebarForkTree {
         let row: PCodeSidebarRow
         let depth: Int
         let isFork: Bool
-        let isLastSibling: Bool
-        let ancestorHasMoreSiblings: [Bool]
         let directChildCount: Int
         let totalDescendantCount: Int
         let isCollapsed: Bool
@@ -293,106 +291,33 @@ enum PCodeSidebarForkTree {
         var result: [LaidOut<ID>] = []
         result.reserveCapacity(items.count)
 
-        func visit(_ idx: Int, logicalDepth: Int, isLast: Bool, ancestorRails: [Bool]) {
+        func visit(_ idx: Int, logicalDepth: Int) {
             let item = items[idx]
             let direct = children[idx] ?? []
             let sid = item.sessionID
             let collapsed = !direct.isEmpty && (sid.map(collapsedParents.contains) ?? false)
             let visualDepth = min(logicalDepth, maxVisualDepth)
-            let clampedRails: [Bool]
-            if visualDepth <= 1 {
-                clampedRails = []
-            } else {
-                clampedRails = Array(ancestorRails.prefix(visualDepth - 1))
-            }
             let parentTitle = item.forkedFrom.flatMap { titleBySessionID[$0] }
             result.append(LaidOut(
                 id: item.id,
                 depth: visualDepth,
                 isFork: item.forkedFrom != nil && !(item.forkedFrom?.isEmpty ?? true),
-                isLastSibling: isLast,
-                ancestorHasMoreSiblings: clampedRails,
                 directChildCount: direct.count,
                 totalDescendantCount: descendantCounts[idx],
                 isCollapsed: collapsed,
                 parentTitle: parentTitle
             ))
             guard !collapsed else { return }
-            let nextRails = logicalDepth == 0 ? [] : (ancestorRails + [!isLast])
-            for (childOffset, childIdx) in direct.enumerated() {
-                visit(
-                    childIdx,
-                    logicalDepth: logicalDepth + 1,
-                    isLast: childOffset == direct.count - 1,
-                    ancestorRails: nextRails
-                )
+            for childIdx in direct {
+                visit(childIdx, logicalDepth: logicalDepth + 1)
             }
         }
 
-        for (rootOffset, rootIdx) in roots.enumerated() {
-            visit(
-                rootIdx,
-                logicalDepth: 0,
-                isLast: rootOffset == roots.count - 1,
-                ancestorRails: []
-            )
+        for rootIdx in roots {
+            visit(rootIdx, logicalDepth: 0)
         }
 
         return result
-    }
-}
-
-// MARK: - Sidebar Fork Guide Rail
-
-/// Subtle git-tree connector rails drawn to the left of nested fork rows in the sidebar.
-struct PCodeSidebarForkRail: View {
-    let depth: Int
-    let isLastSibling: Bool
-    let ancestorHasMoreSiblings: [Bool]
-
-    static let indentPerLevel: CGFloat = 14
-
-    var body: some View {
-        let totalWidth = CGFloat(depth) * Self.indentPerLevel
-        Canvas { context, size in
-            let stroke = Color.secondary.opacity(0.28)
-            let lineWidth: CGFloat = 1.0
-            let midY = size.height * 0.5
-
-            // Vertical continuation lines for ancestor levels that still have siblings below.
-            for (level, hasMore) in ancestorHasMoreSiblings.enumerated() where hasMore {
-                let x = CGFloat(level) * Self.indentPerLevel + Self.indentPerLevel * 0.5
-                var path = Path()
-                path.move(to: CGPoint(x: x, y: 0))
-                path.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(path, with: .color(stroke), lineWidth: lineWidth)
-            }
-
-            // Current level vertical + horizontal elbow.
-            let x = CGFloat(depth - 1) * Self.indentPerLevel + Self.indentPerLevel * 0.5
-            let endX = totalWidth - 2
-            let radius: CGFloat = 4
-
-            var vertical = Path()
-            vertical.move(to: CGPoint(x: x, y: 0))
-            if isLastSibling {
-                vertical.addLine(to: CGPoint(x: x, y: max(0, midY - radius)))
-                vertical.addQuadCurve(
-                    to: CGPoint(x: min(endX, x + radius), y: midY),
-                    control: CGPoint(x: x, y: midY)
-                )
-                vertical.addLine(to: CGPoint(x: endX, y: midY))
-            } else {
-                vertical.addLine(to: CGPoint(x: x, y: size.height))
-                var branch = Path()
-                branch.move(to: CGPoint(x: x, y: midY))
-                branch.addLine(to: CGPoint(x: endX, y: midY))
-                context.stroke(branch, with: .color(stroke), lineWidth: lineWidth)
-            }
-            context.stroke(vertical, with: .color(stroke), lineWidth: lineWidth)
-        }
-        .frame(width: totalWidth)
-        .allowsHitTesting(false)
     }
 }
 

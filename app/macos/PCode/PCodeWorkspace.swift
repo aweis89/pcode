@@ -4285,8 +4285,6 @@ final class PCodeWorkspace: ObservableObject {
                 row: rows[entry.id],
                 depth: entry.depth,
                 isFork: entry.isFork,
-                isLastSibling: entry.isLastSibling,
-                ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
                 directChildCount: entry.directChildCount,
                 totalDescendantCount: entry.totalDescendantCount,
                 isCollapsed: entry.isCollapsed,
@@ -6542,82 +6540,74 @@ private struct PCodeSessionRow<Actions: View>: View {
         // one; a starred row or parent with forks keeps the line so its badge stays visible.
         let hasForkToggle = (forkEntry?.directChildCount ?? 0) > 0 && onToggleForkCollapse != nil
         let hasSecondLine = !subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle
-        let isNested = forkEntry?.isNested == true
-        HStack(spacing: 0) {
-            if let entry = forkEntry, entry.isNested {
-                PCodeSidebarForkRail(
-                    depth: entry.depth,
-                    isLastSibling: entry.isLastSibling,
-                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings
-                )
-            }
-            HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
-                Group {
-                    if isDraft {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
-                    }
+        // A nested fork is indented under its parent; its branch glyph says the rest.
+        let forkIndent = CGFloat(forkEntry?.depth ?? 0) * PCodeSidebarForkTree.indentPerLevel
+        HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
+            Group {
+                if isDraft {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                } else {
+                    PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
                 }
-                .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
-                // The title gets the whole first line; the change chip, star and … menu
-                // sit at the trailing end of the subtitle line, so the title isn't cut
-                // short to make room for them (or for the menu while it's hidden).
-                VStack(alignment: .leading, spacing: 1) {
+            }
+            .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+            // The title gets the whole first line; the change chip, star and … menu
+            // sit at the trailing end of the subtitle line, so the title isn't cut
+            // short to make room for them (or for the menu while it's hidden).
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if forkEntry?.isFork == true {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary.opacity(0.75))
+                            .help(forkHelpText)
+                    }
+                    Text(title)
+                        .fontWeight(unread ? .semibold : .regular)
+                        .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+                        .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                    if !hasSecondLine { trailingControls }
+                }
+                if hasSecondLine {
                     HStack(spacing: 4) {
-                        if forkEntry?.isFork == true {
-                            Image(systemName: "arrow.triangle.branch")
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.secondary.opacity(0.75))
-                                .help(forkHelpText)
-                        }
-                        Text(title)
-                            .fontWeight(unread ? .semibold : .regular)
-                            .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                        Text(subtitleText)
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
-                            .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
-                        if !hasSecondLine { trailingControls }
+                            .accessibilityHidden(true)
+                        trailingControls
                     }
-                    if hasSecondLine {
-                        HStack(spacing: 4) {
-                            Text(subtitleText)
-                                .font(.caption)
-                                .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityHidden(true)
-                            trailingControls
-                        }
-                        // Sized to the chip (the tallest control) so it never spills
-                        // toward the title.
-                        .frame(height: 15)
-                    }
+                    // Sized to the chip (the tallest control) so it never spills
+                    // toward the title.
+                    .frame(height: 15)
                 }
             }
-            .padding(.horizontal, PCodeSidebarLayout.rowPadding)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(
-                        isSelected
-                            ? Color.accentColor.opacity(0.22)
-                            : (hovering ? Color.primary.opacity(0.06) : Color.clear)
-                    )
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { onSelect() }
-            .onHover { inside in
-                hovering = inside
-                onHoverChange?(inside)
-            }
         }
-        .padding(.leading, isNested ? 4 : 0)
+        .padding(.horizontal, PCodeSidebarLayout.rowPadding)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(
+                    isSelected
+                        ? Color.accentColor.opacity(0.22)
+                        : (hovering ? Color.primary.opacity(0.06) : Color.clear)
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect() }
+        .onHover { inside in
+            hovering = inside
+            onHoverChange?(inside)
+        }
+        .padding(.leading, forkIndent)
         .animation(.easeOut(duration: 0.15), value: unread)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
