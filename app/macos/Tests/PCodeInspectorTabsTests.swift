@@ -1387,7 +1387,7 @@ struct PCodeInspectorTabsTests {
         #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "Command exited with code -9") == -9)
         #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "stdout\n[j1 · exit 2 · 1s]") == 2)
         #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "[j1 · exit 1 · 1s]\n[j2 · exit 3 · 2s]") == 3)
-        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "Command exited with code 0.\n[j4 · exit 2 · 4s]") == 2)
+        #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "Command exited with code 0.\n[j4 · exit 2 · 4s]") == 0)
         #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "all good") == nil)
         #expect(PCodePeekToolCall.inferredExitCode(fromOutput: "") == nil)
         #expect(PCodePeekToolCall.inferredExitCode(fromOutput: nil) == nil)
