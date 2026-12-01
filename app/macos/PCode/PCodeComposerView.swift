@@ -694,6 +694,13 @@ struct PCodeNativeSessionPaneContent: View {
                     Button { session.openModelPicker() } label: { modelLabel }
                         .buttonStyle(.plain)
                         .help("Switch model (⌘L / /model) — \(activeModel)")
+                        .onAppear { session.modelPillAnchors += 1 }
+                        .onDisappear { session.modelPillAnchors -= 1 }
+                        .popover(isPresented: modelPopoverShown, arrowEdge: .top) {
+                            if let picker = session.modelPopover {
+                                PCodeModelPopover(picker: picker, colorScheme: colorScheme)
+                            }
+                        }
                 } else {
                     modelLabel
                 }
@@ -783,6 +790,14 @@ struct PCodeNativeSessionPaneContent: View {
         }
         .padding(.horizontal, 4)
         .help("Context window usage")
+    }
+
+    /// Whether the model popover is up; closing it any other way than a pick cancels
+    /// the picker, which answers the host's `choose_model` with nil.
+    private var modelPopoverShown: Binding<Bool> {
+        Binding(
+            get: { session.modelPopover != nil },
+            set: { shown in if !shown { session.modelPopover?.cancel() } })
     }
 
     @ViewBuilder
@@ -1646,5 +1661,178 @@ private struct PCodeEffortPopover: View {
         .padding(10)
         .frame(width: 230)
         .environment(\.colorScheme, colorScheme)
+    }
+}
+
+/// Popover anchored to the composer toolbar's model pill: `choose_model`'s list in the
+/// effort popover's style. `PCodePicker` does the filtering, the keys and the answer.
+private struct PCodeModelPopover: View {
+    @ObservedObject var picker: PCodePicker
+    let colorScheme: ColorScheme
+
+    @State private var listHeight: CGFloat?
+    /// The row the pointer last selected, which the list must not scroll to.
+    @State private var hovered: Int?
+
+    static let maxListHeight: CGFloat = 340
+    static let estimatedRowHeight: CGFloat = 38
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "cpu")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("Model")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("⌘L")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 4)
+
+            searchField
+
+            Divider()
+
+            list
+        }
+        .padding(10)
+        .frame(width: 300)
+        .environment(\.colorScheme, colorScheme)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+            ZStack(alignment: .leading) {
+                if picker.query.isEmpty {
+                    Text("Search, or provider:model-id")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 2)
+                        .allowsHitTesting(false)
+                }
+                PCodeModelSearchField(picker: picker)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.06)))
+    }
+
+    @ViewBuilder
+    private var list: some View {
+        if picker.rows.isEmpty {
+            Text(picker.emptyText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(picker.rows.enumerated()), id: \.offset) { index, row in
+                            rowView(row, index: index).id(index)
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+                }
+                .frame(height: min(
+                    Self.maxListHeight,
+                    listHeight ?? CGFloat(picker.rows.count) * Self.estimatedRowHeight))
+                .onAppear { proxy.scrollTo(picker.selected, anchor: .center) }
+                .onChange(of: picker.selected) { index in
+                    if index == hovered { hovered = nil } else { proxy.scrollTo(index) }
+                }
+            }
+        }
+    }
+
+    private func rowView(_ row: PCodePicker.Row, index: Int) -> some View {
+        let current = row.marker == "current"
+        let highlighted = index == picker.selected
+        let text = Self.text(for: row)
+        return Button {
+            picker.select(index)
+            picker.accept()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .opacity(current ? 1 : 0)
+                    .frame(width: 12, alignment: .center)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(text.title)
+                        .font(.system(size: 12, weight: current ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(text.subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(highlighted ? Color.primary.opacity(0.08) : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            guard inside else { return }
+            hovered = index
+            picker.select(index)
+        }
+    }
+
+    /// A row's model name over its provider: `anthropic:claude-x` is "claude-x" over
+    /// "Anthropic"; a typed custom id says so.
+    static func text(for row: PCodePicker.Row) -> (title: String, subtitle: String) {
+        let parts = row.id.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return (row.label, "") }
+        let provider = PCodeNativeCommands.providerNames[parts[0]] ?? parts[0]
+        let custom = row.marker == PCodePicker.customMarker
+        return (parts[1], custom ? "Custom model · \(provider)" : provider)
+    }
+}
+
+/// The model popover's search line: `PCodePicker`'s AppKit field (so arrows, Return
+/// and Esc reach the picker), drawn in the system font like the rest of the popover.
+private struct PCodeModelSearchField: NSViewRepresentable {
+    @ObservedObject var picker: PCodePicker
+
+    func makeNSView(context: Context) -> PCodePickField {
+        let field = PCodePickField()
+        field.picker = picker
+        field.delegate = field
+        field.takesWindowKey = true
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.cell?.usesSingleLineMode = true
+        field.cell?.lineBreakMode = .byTruncatingTail
+        field.font = .systemFont(ofSize: 12)
+        field.textColor = .labelColor
+        field.editor?.insertionPointColor = .labelColor
+        picker.field = field
+        return field
+    }
+
+    func updateNSView(_ field: PCodePickField, context: Context) {
+        if field.stringValue != picker.query { field.stringValue = picker.query }
     }
 }

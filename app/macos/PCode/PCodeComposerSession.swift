@@ -263,6 +263,10 @@ final class PCodeComposerSession: ObservableObject {
     lazy var btwDrawer = PCodeDrawer(onFocusInput: { [weak self] in self?.focus() })
     /// The model picker open for this pane's host (`choose_model`), cancelled with the pane.
     var modelPicker: PCodePicker?
+    /// That picker while it shows as a popover off the composer's model pill.
+    @Published var modelPopover: PCodePicker?
+    /// Interactive composer toolbars showing a model pill to anchor that popover on.
+    var modelPillAnchors = 0
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// When busy was set before the host confirmed it; cleared by the host's own `busy`.

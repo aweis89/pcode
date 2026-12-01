@@ -79,6 +79,9 @@ enum PCodeNativeCommands {
         case sheet(title: String, content: (_ dismiss: @escaping () -> Void) -> AnyView)
         /// A picker already given its list (`PCodePicker.showLocal`).
         case picker(title: String, PCodePicker)
+        /// `choose_model`'s picker: a popover off the composer's model pill when the
+        /// pane shows one, else a `.picker` sheet titled "Choose model".
+        case modelPicker(PCodePicker)
     }
 
     /// What the router needs from the pane, its host connection and the workspace.
@@ -332,7 +335,7 @@ enum PCodeNativeCommands {
             finish(nil)
             return picker
         }
-        context.present(.picker(title: "Choose model", picker))
+        context.present(.modelPicker(picker))
         return picker
     }
 
