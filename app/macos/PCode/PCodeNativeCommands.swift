@@ -24,10 +24,9 @@ enum PCodeNativeCommands {
         case tree
         /// Pcode.app's Settings window (`/config`).
         case settings
-        /// The sidebar's session search, by title and conversation (`/resume`).
-        case resume
-        /// A running session host: by id (or prefix), or nil for a list of them (`/attach`).
-        case attach(String?)
+        /// Another session's pane (`/switch`, `/resume`, `/attach`): by session or
+        /// host id (or a prefix of one), or nil for the sidebar's session search.
+        case switchSession(String?)
         /// A new session in this pane's folder, sent `prompt` (`/new PROMPT`).
         case newSession(prompt: String)
         /// Restart this pane's host on the pcode installed now (`/restart`).
@@ -53,7 +52,7 @@ enum PCodeNativeCommands {
         case copy
         /// `/config list|diff|get|set|unset ...`: `pcode config` run for its output.
         case config([String])
-        /// `/show-thinking [mode]`: nil cycles.
+        /// `/show-thinking [on|off]`, as the `show_thinking` mode to set: nil toggles.
         case thinking(String?)
         /// `/group-tools [on|off]`: nil toggles.
         case groupTools(Bool?)
@@ -131,10 +130,11 @@ enum PCodeNativeCommands {
             // pass through to the host for transcript output.
             return argument.isEmpty ? .action(.usage) : nil
         case "/tools":
+            // `failed` and `edits` are the terminal's; kept so muscle memory lands somewhere.
             switch argument {
             case "edits": return .action(.inspector("changes"))
             case "", "failed": return .action(.inspector("commands"))
-            default: return .usage("Usage: /tools [failed|edits]")
+            default: return .usage("Usage: /tools")
             }
         case "/diffs":
             return .action(.inspector("changes"))
@@ -148,20 +148,18 @@ enum PCodeNativeCommands {
             return .action(.tree)
         case "/agents":
             return .action(.inspector("agents"))
-        case "/resume":
-            return .action(.resume)
-        case "/attach", "/switch":
+        case "/switch", "/resume", "/attach":
             if argument == "-" {
-                return .unsupported("/attach - isn't native yet: pick the previous session in the sidebar.")
+                return .unsupported("\(name) - isn't native yet: pick the previous session in the sidebar.")
             }
-            return .action(.attach(argument.isEmpty ? nil : argument))
+            return .action(.switchSession(argument.isEmpty ? nil : argument))
         case "/fork":
             return .unsupported("/fork isn't in Pcode.app yet: run it in a terminal pcode.")
         case "/restart":
             switch argument {
             case "": return .action(.restartHost)
             case "all": return .unsupported("/restart all isn't native: Restart Pcode (in the app menu) restarts every session.")
-            default: return .usage("Usage: /restart [all]")
+            default: return .usage("Usage: /restart")
             }
         case "/show-activity", "/show-tasks", "/autohide-tasks":
             return .unsupported("Pcode.app has no activity panel; the plan is in the Session Inspector's Activity tab, with its progress above the composer.")
@@ -170,9 +168,14 @@ enum PCodeNativeCommands {
         case "/show-commands":
             return .unsupported("Pcode.app keeps shell output in the Activity tab of the Session Inspector.")
         case "/show-thinking":
-            let mode = argument == "status-line" ? "activity-panel" : argument  // RENAMED_VALUES
-            if mode.isEmpty { return .thinking(nil) }
-            return thinkingModes.contains(mode) ? .thinking(mode) : .usage("Usage: /show-thinking [\(thinkingModes.joined(separator: "|"))]")
+            // The app shows thinking in the transcript or not at all, so `on` is the
+            // terminal's `scrollback` (still accepted, as it's what preferences hold).
+            switch argument {
+            case "": return .thinking(nil)
+            case "on", "scrollback": return .thinking("scrollback")
+            case "off": return .thinking("off")
+            default: return .usage("Usage: /show-thinking [on|off]")
+            }
         case "/group-tools":
             switch argument {
             case "": return .groupTools(nil)
@@ -187,9 +190,6 @@ enum PCodeNativeCommands {
             return nil
         }
     }
-
-    /// `THINKING_MODES` (`pcode.preferences`).
-    static let thinkingModes = ["off", "activity-panel", "scrollback"]
 
     /// The mode bare `/show-thinking` moves to. The app shows thinking or not, so
     /// it cycles off and scrollback, as pcode's editor does inside the app.
@@ -266,7 +266,7 @@ enum PCodeNativeCommands {
             // for what the mode needs; the preference keeps it for the next session.
             context.notify("set_thinking", [next])
             savePreference("show_thinking", next)
-            context.toast("Thinking: \(next).")
+            context.toast("Thinking: \(next == "off" ? "off" : "on").")
         case .groupTools(let wanted):
             let preferences = PCodeTranscriptPreferences.shared
             preferences.groupTools = wanted ?? !preferences.groupTools

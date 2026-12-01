@@ -500,9 +500,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         "When the cache misses, the loader reads the file from disk, parses each record, "
         + "and stores the result so the next request returns quickly."
 
-    /// Horizontal reading column. Rows are `proseWidth` wide; code, tables and diffs grow
-    /// to fit their content up to `wideWidth`. All start at `originX`, so a wider row's
-    /// extra width goes to the right, until it would pass `maxX` (`minX(forWidth:)`).
+    /// Horizontal reading column. Rows are `proseWidth` wide and start at `originX`; code,
+    /// tables and diffs grow to fit their content up to `wideWidth`. A wider top-level row
+    /// shares `originX` unless `minX(forWidth:)` slides it left to stay inside `maxX`;
+    /// indented rows keep `originX + indent` and are capped at `maxX` instead.
     struct Column: Equatable {
         let originX: CGFloat
         let proseWidth: CGFloat
@@ -608,23 +609,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     private func ownNaturalWidth(for item: PCodeTranscriptItem) -> CGFloat {
+        naturalMeasure(for: item).width
+    }
+
+    /// `item`'s natural width (and a table's column widths), measured once per revision
+    /// and shared by layout and the row's `configure`, so neither measures it again.
+    private func naturalMeasure(for item: PCodeTranscriptItem) -> NaturalMeasure {
         if let cached = naturalWidthCache[item.id], cached.revision == item.revision {
-            return cached.width
+            return cached.measure
         }
-        let width: CGFloat
+        let measure: NaturalMeasure
         switch item.payload {
         case .codeBlock(_, let code, _, _, _, _):
-            width = PCodeCodeBlockView.naturalWidth(code: code, typography: typography)
+            measure = NaturalMeasure(width: PCodeCodeBlockView.naturalWidth(code: code, typography: typography))
         case .table(let table):
-            width = PCodeTableBlockView.naturalWidth(table: table, typography: typography, theme: theme)
+            let columns = PCodeTableBlockView.naturalColumnWidths(table: table, typography: typography, theme: theme)
+            measure = NaturalMeasure(width: columns.reduce(0, +), tableColumns: columns)
         case .diff(let payload, _):
             let patch = cachedDiffAttributedString(for: item.id, payload: payload).string
-            width = PCodeCodeBlockView.naturalWidth(code: patch, typography: typography)
+            measure = NaturalMeasure(width: PCodeCodeBlockView.naturalWidth(code: patch, typography: typography))
         default:
-            width = 0
+            measure = NaturalMeasure(width: 0)
         }
-        naturalWidthCache[item.id] = (item.revision, width)
-        return width
+        naturalWidthCache[item.id] = (item.revision, measure)
+        return measure
     }
 
     /// Draw quote bars beside a code card split out of a blockquote, aligned with the prose
@@ -755,8 +763,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private var reusePools: [PCodeTranscriptItem.Kind: [any PCodeTranscriptRowHosting]] = [:]
     private var attributedCache: [String: NSAttributedString] = [:]
     private var attributedCacheOrder: [String] = []
-    /// `ownNaturalWidth` per item ID, valid for that revision; invalidated with the attributed cache.
-    private var naturalWidthCache: [String: (revision: UInt64, width: CGFloat)] = [:]
+    private struct NaturalMeasure {
+        let width: CGFloat
+        var tableColumns: [CGFloat] = []
+    }
+    /// `naturalMeasure` per item ID, valid for that revision; invalidated with the attributed cache.
+    private var naturalWidthCache: [String: (revision: UInt64, measure: NaturalMeasure)] = [:]
     private static let maxAttributedCacheEntries = 256
     private var appearanceGeneration: UInt64 = 0
     private var lastContentWidth: CGFloat = 0
@@ -3130,6 +3142,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 language: lang,
                 showHeader: showHeader,
                 width: width,
+                naturalWidth: ownNaturalWidth(for: item),
                 typography: typography,
                 theme: theme,
                 highlighter: highlighter,
@@ -3141,6 +3154,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             return view.configure(
                 table: table,
                 width: width,
+                naturalColumnWidths: naturalMeasure(for: item).tableColumns,
                 typography: typography,
                 theme: theme,
                 documentView: self,
@@ -3206,6 +3220,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 isExpanded: isExpanded,
                 attributedPatch: attr,
                 width: width,
+                naturalWidth: isExpanded ? ownNaturalWidth(for: item) : 0,
                 typography: typography,
                 theme: theme,
                 documentView: self,

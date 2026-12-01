@@ -8,7 +8,8 @@ struct PCodeCommand: Codable, Equatable, Sendable {
     enum Handling: String, Codable, Sendable {
         /// The session host: send it with the client's `command` intent.
         case session
-        /// The terminal editor in pcode, with no native equivalent yet.
+        /// A terminal command the app doesn't offer (`hiddenCommands`): the
+        /// router answers it, usually with a toast saying why it isn't here.
         case terminal
         /// The app itself (a native view, picker or composer action).
         case native
@@ -101,7 +102,7 @@ private extension KeyedDecodingContainer {
     }
 }
 
-/// The native composer's `/` menu: the terminal's own commands (static, below)
+/// The native composer's `/` menu: the app's own commands (static, below)
 /// plus the session's, from the host's session state or a saved snapshot of it.
 ///
 /// Completion follows `SlashCompleter.get_completions` in
@@ -165,11 +166,11 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         self.snapshot = snapshot
     }
 
-    /// Every command the composer offers: the terminal's, then the session's.
+    /// Every command the composer offers: the app's, then the session's.
     /// A session command never shadows a terminal one (pcode refuses those names).
     var commands: [PCodeCommand] {
-        let builtIn = Set(Self.terminalCommands.flatMap { [$0.name] + $0.aliases })
-        return Self.terminalCommands + snapshot.commands.filter { !builtIn.contains($0.name) }
+        let builtIn = Set(Self.builtInCommands.flatMap { [$0.name] + $0.aliases }).union(Self.hiddenCommands)
+        return Self.builtInCommands + snapshot.commands.filter { !builtIn.contains($0.name) }
     }
 
     /// The command for a name or alias.
@@ -187,8 +188,8 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         let name = String(first)
         // `background_prompt`: `/new` with a prompt; bare `/new` resets the session.
         if name == "/new", parts.count == 2, !parts[1].allSatisfy(\.isWhitespace) { return .native }
-        let terminal = Self.terminalCommands.first { $0.name == name || $0.aliases.contains(name) }
-        return terminal?.handling ?? .session
+        if Self.builtInCommands.contains(where: { $0.name == name || $0.aliases.contains(name) }) { return .native }
+        return Self.hiddenCommands.contains(name) ? .terminal : .session
     }
 
     /// Completions for the composer's text around the caret, as pcode's `/` menu offers them.
@@ -273,62 +274,52 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         return word.hasPrefix("$") || word.hasPrefix("+") ? String(word) : nil
     }
 
-    // MARK: Terminal commands
+    // MARK: The app's commands
 
-    /// What pcode's terminal handles itself and so never appears in session
-    /// state: `TERMINAL_COMMANDS` in `src/pcode/controller.py`, with names,
-    /// descriptions, arguments and groups from their `Command(...)`
-    /// registrations in `PcodeApp.__init__` (`src/pcode/app.py`). Keep in sync.
+    /// The commands Pcode.app runs itself (`PCodeNativeCommands.route(for:)`, the
+    /// "Native command routes" table in dev/native-app-plan.md), as the `/` menu and
+    /// `/help` offer them. Every name here and in `hiddenCommands` is in
+    /// `TERMINAL_COMMANDS` (`src/pcode/controller.py`), so the host never claims
+    /// them; tests keep the three in step.
     ///
-    /// `.native` marks the ones `PCodeNativeCommands.route(for:)` answers natively (the
-    /// "Native command routes" table in dev/native-app-plan.md); `.terminal` the ones it
-    /// can only explain in a toast. A test keeps the two in step.
-    /// `/syntax` takes Pygments style names, which pcode lists at run time, and
-    /// `/config` lists every setting key; only its subcommands are here.
-    static let terminalCommands: [PCodeCommand] = {
-        let onOff = ["on", "off"]
-        let modes = ["off", "activity-panel", "scrollback"]  // THINKING_MODES, COMMAND_MODES
-        return [
-            PCodeCommand("/help", "List commands and keyboard shortcuts", aliases: ["/commands"], group: "App", handling: .native),
-            PCodeCommand(
-                "/config", "Browse saved settings, or use list / diff / get KEY / set KEY VALUE / unset KEY",
-                arguments: ["list", "diff", "get", "set", "unset"], freeArguments: true, group: "App", handling: .native),
-            PCodeCommand("/bind", "List, set, or reset prompt keybindings; bind KEY /command [args]", freeArguments: true, group: "App", completer: "complete_bind", handling: .terminal),
-            PCodeCommand("/unbind", "Disable a prompt binding; /bind reset KEY restores its default", freeArguments: true, group: "App", handling: .terminal),
-            PCodeCommand("/quit", "Exit pcode", aliases: ["/exit"], group: "App", handling: .native),
-            PCodeCommand("/status", "Show model, workspace, session, and context usage", group: "Inspect", handling: .native),
-            PCodeCommand("/tools", "Browse tool calls and results; 'failed' or 'edits' narrows them", arguments: ["failed", "edits"], group: "Inspect", handling: .native),
-            PCodeCommand("/diffs", "Git diff of this worktree's branch, or of files edited this session", group: "Inspect", handling: .native),
-            PCodeCommand("/links", "Pick a URL from this conversation and open it in the browser", group: "Inspect", handling: .native),
-            PCodeCommand("/copy", "Choose a response to copy, or a quote or code block from it", group: "Inspect", handling: .native),
-            PCodeCommand("/paste-image", "Save the clipboard's image and add its path to the prompt", group: "Inspect", handling: .native),
-            PCodeCommand("/tree", "Browse the conversation tree and fork from any point", group: "Inspect", handling: .native),
-            PCodeCommand("/agents", "Follow delegated agents' own output, live and read-only", group: "Inspect", handling: .native),
-            PCodeCommand("/resume", "Search saved sessions by title and conversation", group: "Session", handling: .native),
-            PCodeCommand(
-                "/attach", "Show a running session here, leaving this one running if it is in a host: HOST | - (the previous one); bare lists them",
-                aliases: ["/switch"], freeArguments: true, group: "Session", handling: .native),
-            PCodeCommand(
-                "/fork", "Copy this conversation into a background session in its own worktree; with PROMPT it works on that and this terminal stays here",
-                freeArguments: true, group: "Session", handling: .terminal),
-            PCodeCommand(
-                "/restart", "Restart this background session's host on the pcode installed now, continuing a running turn; all: every host on older code",
-                arguments: ["all"], group: "Session", handling: .native),
-            PCodeCommand("/stop", "End this background session's host and quit, as any exit does", group: "Session", handling: .native),
-            PCodeCommand("/detach", "Quit, leaving this session's background host running; a session running here moves into a host instead", group: "Session", handling: .terminal),
-            PCodeCommand("/show-activity", "Activity panel (thinking, tool calls, tasks, commands): on / off; bare toggles", arguments: onOff, group: "Display", handling: .terminal),
-            PCodeCommand("/show-tasks", "Task list in the activity panel: on / off; bare toggles", arguments: onOff, group: "Display", handling: .terminal),
-            PCodeCommand("/autohide-tasks", "Hide the task list when a turn ends: on / off; bare toggles", arguments: onOff, group: "Display", handling: .terminal),
-            PCodeCommand("/show-thinking", "Where thinking shows: off / activity-panel / scrollback; bare cycles", arguments: modes, freeArguments: true, group: "Display", handling: .native),
-            PCodeCommand("/show-edits", "Edit diffs and previews in scrollback: on / off; bare toggles", arguments: onOff, group: "Display", handling: .terminal),
-            PCodeCommand("/show-commands", "Where shell command output shows: off / activity-panel / scrollback; bare cycles", arguments: modes, freeArguments: true, group: "Display", handling: .terminal),
-            PCodeCommand("/group-tools", "Fold runs of tool calls into one scrollback line: on / off; bare toggles", arguments: onOff, group: "Display", handling: .native),
-            PCodeCommand("/theme", "Set the palette: dark / light / auto; bare toggles dark/light", arguments: ["dark", "light", "auto"], group: "Display", handling: .terminal),
-            PCodeCommand("/syntax", "Set the code, menu and prompt style for the active palette", group: "Display", handling: .terminal),
-            PCodeCommand("/theme-preview", "Sample output plus every syntax style and how to select one", group: "Display", handling: .terminal),
-            PCodeCommand("/redraw", "Rebuild scrollback at the current width and display settings", group: "Display", handling: .native),
-        ]
-    }()
+    /// Names, arguments and descriptions are the app's own, not a copy of the
+    /// terminal's `Command(...)` registrations in `src/pcode/app.py`: only what
+    /// works here is offered. `/config` lists every setting key at run time; only
+    /// its subcommands are here.
+    static let builtInCommands: [PCodeCommand] = [
+        PCodeCommand("/help", "List available commands", aliases: ["/commands"], group: "App", handling: .native),
+        PCodeCommand(
+            "/config", "Open Settings, or list / diff / get KEY / set KEY VALUE / unset KEY saved settings",
+            arguments: ["list", "diff", "get", "set", "unset"], freeArguments: true, group: "App", handling: .native),
+        PCodeCommand("/quit", "Close this session's pane, ending its host", aliases: ["/exit"], group: "App", handling: .native),
+        PCodeCommand("/status", "Show model, workspace, session, and context usage", group: "Inspect", handling: .native),
+        PCodeCommand("/tools", "Open the Inspector's Activity tab on shell commands and jobs", group: "Inspect", handling: .native),
+        PCodeCommand("/diffs", "Open the Inspector's Files tab on changed files, as diffs", group: "Inspect", handling: .native),
+        PCodeCommand("/agents", "Open the Inspector's Activity tab on delegated agents", group: "Inspect", handling: .native),
+        PCodeCommand("/links", "Pick a URL from this conversation and open it", group: "Inspect", handling: .native),
+        PCodeCommand("/copy", "Choose a response to copy, or a quote or code block from it", group: "Inspect", handling: .native),
+        PCodeCommand("/tree", "Browse the conversation tree and fork from any point", group: "Inspect", handling: .native),
+        PCodeCommand(
+            "/switch", "Search sessions by title and conversation, or give a session's ID",
+            aliases: ["/resume", "/attach"], freeArguments: true, group: "Session", handling: .native),
+        PCodeCommand("/restart", "Restart this session's host on the pcode installed now, continuing a running turn", group: "Session", handling: .native),
+        PCodeCommand(
+            "/show-thinking", "Show the model's thinking in the transcript: on / off; bare toggles",
+            arguments: ["on", "off"], group: "Display", handling: .native),
+        PCodeCommand(
+            "/group-tools", "Fold runs of tool calls into one transcript row: on / off; bare toggles",
+            arguments: ["on", "off"], group: "Display", handling: .native),
+    ]
+
+    /// Terminal commands the app doesn't offer, because they do nothing here or
+    /// repeat a native control (`/stop` is `/quit`, `/paste-image` is ⌘V). Typed
+    /// anyway, the router answers them (mostly with a toast saying why) rather
+    /// than sending them to the host.
+    static let hiddenCommands: Set<String> = [
+        "/bind", "/unbind", "/fork", "/stop", "/detach", "/paste-image",
+        "/show-activity", "/show-tasks", "/autohide-tasks", "/show-edits", "/show-commands",
+        "/theme", "/syntax", "/theme-preview", "/redraw",
+    ]
 }
 
 /// Saves and loads catalog snapshots so the `/` menu works on the first frame,

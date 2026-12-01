@@ -416,9 +416,12 @@ command, and `run(_:context:)` does it through a `Context` (built for a real
 pane by `Context.live(session:client:)`). Host popup requests have their own
 entry points on the same type. Sheets go over the window as AppKit sheets
 (`PCodeNativeSheetPresenter`), so the pane's views don't change.
-`PCodeHostRequests` calls these for `run_command` and the popup requests, and
-`PCodeCommandCatalog.terminalCommands` marks a command `.native` exactly when it
-has a route here that isn't a toast (a test keeps them in step).
+`PCodeHostRequests` calls these for `run_command` and the popup requests.
+The `/` menu and `/help` offer only `PCodeCommandCatalog.builtInCommands`, the
+commands with a real route here, under the app's own names, arguments and
+descriptions. The rest of `TERMINAL_COMMANDS` are `hiddenCommands`: still routed
+if typed (mostly to a toast), never offered. Tests keep both lists in step with
+the router and with `TERMINAL_COMMANDS`.
 
 | Command / request | Native route | Entry point |
 | --- | --- | --- |
@@ -427,25 +430,24 @@ has a route here that isn't a toast (a test keeps them in step).
 | `/config ARGS` | `pcode config ARGS` run for its output: a toast if it's one line, a text sheet otherwise | `runConfig`, `PCodeTextSheet` |
 | `/bind`, `/unbind` | Not supported, toast: prompt_toolkit keybindings; the composer uses macOS text keys | |
 | `/quit`, `/exit` | Close the pane (stops its host) | `session.onCloseRequested` |
-| `/stop` | Same as `/quit`: closing a native pane ends its host | `session.onCloseRequested` |
+| `/stop` (hidden) | Same as `/quit`: closing a native pane ends its host | `session.onCloseRequested` |
 | `/detach` | Not supported, toast: a native pane's host lives as long as the pane | |
 | `/status` | Session sheet: mirrored state at once, then the host's `query("session_overview")` rows | `PCodeSessionInfoSheet` |
-| `/tools`, `/tools failed` | Inspector Commands tab (shell calls and jobs; other tools are in the transcript) | `pane.inspectorState` |
-| `/tools edits`, `/diffs` | Inspector Changes tab | `pane.inspectorState` |
+| `/tools` (`failed` still accepted) | Inspector Activity tab, commands filter (shell calls and jobs; other tools are in the transcript) | `pane.inspectorState` |
+| `/diffs` (or `/tools edits`) | Inspector Files tab, changed files as diffs | `pane.inspectorState` |
 | `/links` | Picker of URLs from the transcript's prompts and answers (newest first); Enter opens, `file://` links in the editor at their line | `PCodePicker.showLocal`, `PCodeExternalEditor.open(fileURL:)`, `NSWorkspace.open` |
 | `/copy` | Picker of answers, their code blocks nested; Enter copies | `PCodePicker.showLocal`, `NSPasteboard` |
-| `/paste-image` | Composer image paste | `session.pasteImage(from:)` |
-| `/tree` | Inspector Tree tab | `pane.inspectorState` |
-| `/agents` | Inspector Agents tab | `pane.inspectorState` |
-| `/resume` | Picker of saved sessions; Enter opens one in a pane | `workspace.history`, `workspace.open(_:)` |
-| `/attach`, `/switch` (bare) | Picker of background hosts | `workspace.projectGroups[].hostedSessions` |
-| `/attach HOST` | Opens that host's session: exact id, else a prefix of exactly one, as `find_host` | `attachTarget`, `workspace.open(_:)` |
-| `/attach -` | Not supported, toast: use the sidebar | |
+| `/paste-image` (hidden: ⌘V does it) | Composer image paste | `session.pasteImage(from:)` |
+| `/tree` | Conversation tree popup | `PCodeConversationTreePopup` |
+| `/agents` | Inspector Activity tab, agents filter | `pane.inspectorState` |
+| `/switch` (aliases `/resume`, `/attach`) | Picker of the sidebar's sessions, current and background-hosted ones marked; Enter switches to its pane | `workspace.history`, `workspace.open(_:)` |
+| `/switch ID` | Switches to that session: a background-hosted one by host or session id, any other by session id; exact, else a prefix of exactly one, as `find_host` | `attachTarget`, `workspace.allHistory`, `workspace.open(_:)` |
+| `/switch -` | Not supported, toast: use the sidebar | |
 | `/fork` | Not supported, toast: needs the terminal's fork-into-worktree flow | |
 | `/new PROMPT` | New pane in this folder; the prompt waits in its outbox | `workspace.newSession(directory:)`, `composer.submit` |
 | `/restart` | Restart this pane's host | `session.requestRelaunch(isManual: true)` |
 | `/restart all` | Not supported, toast: Restart Pcode restarts every session | |
-| `/show-thinking [mode]` | `set_thinking` intent (the host pushes `thinking_mode` to the transcript) and `show_thinking` saved to preferences.json; bare cycles off/scrollback | `context.notify`, `savePreference` |
+| `/show-thinking [on\|off]` | `set_thinking` intent (the host pushes `thinking_mode` to the transcript) and `show_thinking` saved to preferences.json as `scrollback` or `off`; bare toggles | `context.notify`, `savePreference` |
 | `/group-tools [on\|off]` | The transcript's own toggle | `PCodeTranscriptPreferences.shared.groupTools` |
 | `/show-activity`, `/show-tasks`, `/autohide-tasks` | Not supported, toast: no activity panel (the task strip is phase 4) | |
 | `/show-edits` | Not supported, toast: edits always show, folded, plus the Changes tab | |
@@ -472,7 +474,7 @@ threads; Escape closes. While it shows a thread, Enter follows up, and
 
 Still not native, or not verified natively:
 
-- Toasts only: `/bind`, `/unbind`, `/detach`, `/fork`, `/attach -`,
+- Toasts only (all hidden from the `/` menu): `/bind`, `/unbind`, `/detach`, `/fork`, `/switch -`,
   `/restart all`, `/show-activity`, `/show-tasks`, `/autohide-tasks`,
   `/show-edits`, `/show-commands`, `/theme`, `/syntax`, `/theme-preview`.
 - No vi bindings, and no user keybindings (`/bind`) in the composer.

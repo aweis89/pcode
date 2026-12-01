@@ -76,26 +76,23 @@ extension PCodeNativeCommands {
             }
         case .settings:
             MainActor.assumeIsolated { PCodeSettingsController.shared.show() }
-        case .resume:
-            MainActor.assumeIsolated { workspace?.beginSessionSearch() }
-        case .attach(let wanted):
+        case .switchSession(let wanted):
             guard let workspace else { return }
-            let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
             if let wanted {
-                switch attachTarget(wanted, among: hosted.map { (host: $0.host.hostID, session: $0.info.id) }) {
-                case .found(let index): workspace.open(hosted[index].info)
-                case .none: toast("No running session \(wanted).")
-                case .ambiguous: toast("\(wanted) matches several running sessions: use more characters.")
+                let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
+                let running = Set(hosted.map(\.info.id))
+                // Running sessions match by host id too; saved ones by session id.
+                let saved = workspace.allHistory.filter { !running.contains($0.id) }
+                let candidates = hosted.map { (host: $0.host.hostID, session: $0.info.id, info: $0.info) }
+                    + saved.map { (host: "", session: $0.id, info: $0) }
+                switch attachTarget(wanted, among: candidates.map { (host: $0.host, session: $0.session) }) {
+                case .found(let index): workspace.open(candidates[index].info)
+                case .none: toast("No session \(wanted).")
+                case .ambiguous: toast("\(wanted) matches several sessions: use more characters.")
                 }
                 return
             }
-            guard !hosted.isEmpty else { return toast("No other session is running in the background.") }
-            let picker = PCodePicker()
-            picker.showLocal(hostList(hosted.map { (id: $0.info.id, title: $0.title, folder: $0.info.directoryName, state: $0.host.state) })) { [weak workspace] id, _ in
-                guard let workspace, let match = hosted.first(where: { $0.info.id == id }) else { return }
-                workspace.open(match.info)
-            }
-            present(.picker(title: "Running sessions", picker))
+            MainActor.assumeIsolated { workspace.beginSessionSearch() }
         case .newSession(let prompt):
             guard let workspace else { return }
             // From a blank pane in the same folder, that pane is the new session
@@ -131,10 +128,12 @@ extension PCodeNativeCommands {
         case ambiguous
     }
 
-    /// `/attach HOST`, as `find_host` matches: an exact host or session id, else a
-    /// prefix of exactly one of them.
+    /// `/switch ID`, as `find_host` matches: an exact host or session id, else a
+    /// prefix of exactly one of them. An empty host id never matches.
     static func attachTarget(_ wanted: String, among hosts: [(host: String, session: String)]) -> AttachTarget {
-        if let exact = hosts.firstIndex(where: { $0.host == wanted || $0.session == wanted }) { return .found(exact) }
+        if let exact = hosts.firstIndex(where: { (!$0.host.isEmpty && $0.host == wanted) || $0.session == wanted }) {
+            return .found(exact)
+        }
         let matches = hosts.indices.filter { hosts[$0].host.hasPrefix(wanted) || hosts[$0].session.hasPrefix(wanted) }
         switch matches.count {
         case 0: return .none
@@ -143,13 +142,4 @@ extension PCodeNativeCommands {
         }
     }
 
-    /// The bare `/attach` picker: sessions running in background hosts.
-    static func hostList(_ hosts: [(id: String, title: String, folder: String, state: String)]) -> [String: Any] {
-        let items = hosts.map { host in
-            pickItem(
-                id: host.id, label: host.title, detail: "\(host.folder) · \(host.state)",
-                search: [host.title, host.folder, host.id])
-        }
-        return pickList(title: "Running sessions", empty: "No matching sessions.", items: items, enterLabel: "Open")
-    }
 }

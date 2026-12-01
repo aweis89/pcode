@@ -423,8 +423,8 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
 
-    /// Aligns the composer's inner text column (`14pt` inset each side) with the
-    /// transcript's `800pt` reading column on wide windows.
+    /// An `800pt` text column (`14pt` inset each side), centered like the transcript's
+    /// prose column, which sits inside it at its narrower reading measure.
     static let maxCardWidth: CGFloat = PCodeTranscriptDocumentView.maxContentWidth + 28
     static let horizontalPadding: CGFloat = 16
     private static let cornerRadius: CGFloat = 14
