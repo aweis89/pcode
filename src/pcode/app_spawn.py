@@ -47,16 +47,20 @@ def spawn_only(args: argparse.Namespace) -> int:
 
 def spawn_for_app(args: argparse.Namespace) -> dict:
     """Spawn (or find) the host for the pane `args` describe, as `_run_hosted` would."""
+    from pcode import worktree
     from pcode.app import _resumed_workspace, _running_host
     from pcode.host_protocol import socket_path
     from pcode.preferences import load_preferences, rejected_project_keys, set_project_root
     from pcode.project_trust import is_trusted, project_code, prompt_trust, trust, trust_key
     from pcode.remote import app_host_id, spawn_host
     from pcode.sessions import SessionError, read_info, resolve_session
+    from pcode.tasks import TaskStore
 
     mode = args.spawn_only or "ask"
     workspace = (args.workspace or Path.cwd()).resolve()
     resume, saved_model = None, None
+    if getattr(args, "task", None) and (args.resume or args.fork):
+        raise ValueError("--task cannot be combined with --continue or --fork.")
     if args.resume:
         if not args.fork:
             running = _running_host(args.resume, args.session_dir, workspace)
@@ -89,20 +93,36 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             trust(workspace)
         else:
             prompt_trust(workspace, ask=None)  # Notes on stderr that the code is skipped.
+    claimed_task = None
+    task_store = None
+    worktree_arg = args.worktree
+    if getattr(args, "task", None):
+        task_store = TaskStore(workspace)
+        claimed_task = task_store.claim(args.task)
+        if worktree_arg is None and not args.no_worktree and worktree.main_checkout(workspace):
+            worktree_arg = True
     model = saved_model or args.model or load_preferences().get("model")
-    identity, process, log = spawn_host(
-        identity=app_host_id(),
-        model=model,
-        workspace=workspace,
-        resume=resume,
-        session_dir=args.session_dir,
-        no_save=args.no_save,
-        worktree=args.worktree,
-        no_worktree=args.no_worktree,
-        sandbox=True if args.sandbox else (False if args.no_sandbox else None),
-        fork=args.fork,
-        fork_turn=args.fork_turn,
-    )
+    try:
+        identity, process, log = spawn_host(
+            identity=app_host_id(),
+            model=model,
+            workspace=workspace,
+            resume=resume,
+            session_dir=args.session_dir,
+            no_save=args.no_save,
+            worktree=worktree_arg,
+            no_worktree=args.no_worktree,
+            sandbox=True if args.sandbox else (False if args.no_sandbox else None),
+            fork=args.fork,
+            fork_turn=args.fork_turn,
+            task_id=claimed_task.id if claimed_task is not None else None,
+        )
+    except BaseException:
+        if task_store is not None and claimed_task is not None:
+            task_store.release_claim(claimed_task.id)
+        raise
+    if task_store is not None and claimed_task is not None:
+        task_store.update_claim(claimed_task.id, owner_pid=process.pid, host_id=identity)
     return {
         "id": identity,
         "socket": str(socket_path(identity)),

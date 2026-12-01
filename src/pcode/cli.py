@@ -88,6 +88,11 @@ def main() -> None:
         from pcode.app_ui import main as app_ui
 
         sys.exit(app_ui(sys.argv[2:]))
+    if sys.argv[1:2] == ["task"]:
+        # Local task store CLI: fast short-lived command, no frontend needed.
+        from pcode.tasks import main as task_main
+
+        sys.exit(task_main(sys.argv[2:]))
     # First, before the slow imports: the default action would kill the process.
     signal.signal(signal.SIGUSR2, remember_app_restart)
     from pcode.proctitle import rename

@@ -102,7 +102,7 @@ fi
 # --delete: a Swift file removed here must not linger in the build.
 rsync -a --delete app/macos/PCode/ "$src/macos/Sources/Features/PCode/"
 # The fuzzy-match cases pcode's own tests pin, so both ports test one file.
-rsync -a --delete app/macos/Tests/ tests/data/pick_fuzzy_cases.json "$src/macos/Tests/Features/PCode/"
+rsync -a --delete app/macos/Tests/ tests/data/pick_fuzzy_cases.json tests/data/task_cases.json "$src/macos/Tests/Features/PCode/"
 rsync -a --delete --exclude .build --exclude .swiftpm --exclude Package.resolved \
     app/macos/Deps/ "$src/macos/PCodeDeps/"
 # Xcode reads pins only from the workspace's file, and drops every pin when its

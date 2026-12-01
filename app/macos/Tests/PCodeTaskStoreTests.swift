@@ -1,0 +1,257 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+/// Verifies `PCodeTaskStore` against the shared `tests/data/task_cases.json` fixtures
+/// so Swift and Python never drift on project keys, frontmatter parsing, or formatting,
+/// plus tests CRUD and pure Kanban board column derivation.
+@Suite
+struct PCodeTaskStoreTests {
+    struct ProjectKeyCase: Decodable, Sendable, CustomTestStringConvertible {
+        let path: String
+        let key: String
+        var testDescription: String { path }
+    }
+
+    struct ExpectedTask: Decodable, Sendable {
+        let id: String
+        let title: String
+        let body: String
+        let ready: Bool
+        let done: Bool
+        let created_at: String
+        let updated_at: String
+        let blocked_by: [String]
+        let discovered_from: String
+        let session_id: String
+    }
+
+    struct ParseCase: Decodable, Sendable, CustomTestStringConvertible {
+        let name: String
+        let fallback_id: String
+        let markdown: String
+        let canonical: String
+        let expected: ExpectedTask
+        var testDescription: String { name }
+    }
+
+    struct InvalidCase: Decodable, Sendable, CustomTestStringConvertible {
+        let name: String
+        let markdown: String
+        var testDescription: String { name }
+    }
+
+    struct Fixture: Decodable {
+        let project_keys: [ProjectKeyCase]
+        let parse_cases: [ParseCase]
+        let invalid_cases: [InvalidCase]
+    }
+
+    private final class Anchor {}
+
+    static let fixture: Fixture = {
+        guard let url = Bundle(for: Anchor.self).url(forResource: "task_cases", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let fixture = try? JSONDecoder().decode(Fixture.self, from: data)
+        else {
+            return Fixture(project_keys: [], parse_cases: [], invalid_cases: [])
+        }
+        return fixture
+    }()
+
+    @Test func theFixtureLoads() {
+        #expect(!Self.fixture.project_keys.isEmpty)
+        #expect(!Self.fixture.parse_cases.isEmpty)
+        #expect(!Self.fixture.invalid_cases.isEmpty)
+    }
+
+    @Test(arguments: fixture.project_keys)
+    func projectKeyMatchesPython(_ testCase: ProjectKeyCase) {
+        #expect(PCodeTaskStore.projectKey(for: testCase.path) == testCase.key)
+    }
+
+    @Test(arguments: fixture.parse_cases)
+    func parseAndFormatMatchesPython(_ testCase: ParseCase) throws {
+        let parsed = try PCodeTaskStore.parse(testCase.markdown, fallbackID: testCase.fallback_id)
+        #expect(parsed.id == testCase.expected.id)
+        #expect(parsed.title == testCase.expected.title)
+        #expect(parsed.body == testCase.expected.body)
+        #expect(parsed.ready == testCase.expected.ready)
+        #expect(parsed.done == testCase.expected.done)
+        #expect(parsed.createdAt == testCase.expected.created_at)
+        #expect(parsed.updatedAt == testCase.expected.updated_at)
+        #expect(parsed.blockedBy == testCase.expected.blocked_by)
+        #expect(parsed.discoveredFrom == testCase.expected.discovered_from)
+        #expect(parsed.sessionID == testCase.expected.session_id)
+
+        let formatted = try PCodeTaskStore.format(parsed)
+        #expect(formatted == testCase.canonical)
+        let roundTripped = try PCodeTaskStore.format(PCodeTaskStore.parse(formatted))
+        #expect(roundTripped == testCase.canonical)
+    }
+
+    @Test(arguments: fixture.invalid_cases)
+    func invalidFilesThrow(_ testCase: InvalidCase) {
+        #expect(throws: Error.self) {
+            _ = try PCodeTaskStore.parse(testCase.markdown)
+        }
+    }
+
+    @Test func diskCRUDAndBindSession() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-tests-\(UUID().uuidString)")
+        let project = tmp.appendingPathComponent("repo")
+        let root = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let first = try PCodeTaskStore.create(projectPath: project.path, title: "First card", body: "Some details", root: root)
+        let second = try PCodeTaskStore.create(
+            projectPath: project.path, title: "Second card", ready: true, blockedBy: [first.id], root: root
+        )
+
+        let listed = PCodeTaskStore.list(projectPath: project.path, root: root)
+        #expect(Set(listed.map(\.id)) == [first.id, second.id])
+
+        let readied = try PCodeTaskStore.setReady(true, id: first.id, projectPath: project.path, root: root)
+        #expect(readied.ready == true)
+
+        let bound = try PCodeTaskStore.bindSession("sess1234", id: first.id, projectPath: project.path, root: root)
+        #expect(bound.sessionID == "sess1234")
+
+        let finished = try PCodeTaskStore.setDone(true, id: first.id, projectPath: project.path, root: root)
+        #expect(finished.done == true)
+
+        let activeOnly = PCodeTaskStore.list(projectPath: project.path, includeDone: false, root: root)
+        #expect(activeOnly.map(\.id) == [second.id])
+
+        PCodeTaskStore.delete(id: second.id, projectPath: project.path, root: root)
+        #expect(PCodeTaskStore.get(id: second.id, projectPath: project.path, root: root) == nil)
+    }
+
+    @Test func tmpAndPrivateTmpResolveToSameProjectDirectory() throws {
+        let name = "pcode-symlink-test-\(UUID().uuidString)"
+        let tmpPath = "/tmp/\(name)"
+        let privateTmpPath = "/private/tmp/\(name)"
+        try FileManager.default.createDirectory(atPath: privateTmpPath, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(atPath: privateTmpPath) }
+
+        let root = URL(fileURLWithPath: "/private/tmp/\(name)-root")
+        let dirA = PCodeTaskStore.projectDirectory(for: tmpPath, root: root)
+        let dirB = PCodeTaskStore.projectDirectory(for: privateTmpPath, root: root)
+        #expect(dirA == dirB)
+    }
+
+    @Test func boardDerivesColumnsBlockersAndNeedsYouPriority() {
+        let now = Date()
+        let blocker = PCodeTask(id: "blk00001", title: "Prerequisite", ready: false, done: false)
+        let readyBlocked = PCodeTask(id: "rdy00001", title: "Blocked card", ready: true, done: false, blockedBy: ["blk00001"])
+        let readyFree = PCodeTask(id: "rdy00002", title: "Free card", ready: true, done: false)
+        let runningTask = PCodeTask(id: "run00001", title: "Running task", ready: true, done: false, sessionID: "s-run")
+        let waitingTask = PCodeTask(id: "wtn00001", title: "Waiting task", ready: true, done: false, sessionID: "s-wait")
+        let reviewTask = PCodeTask(id: "rev00001", title: "Review task", ready: true, done: false, sessionID: "s-rev")
+        let doneTask = PCodeTask(id: "don00001", title: "Merged task", ready: true, done: true, sessionID: "s-done")
+
+        let sessions: [PCodeBoardSessionSnapshot] = [
+            PCodeBoardSessionSnapshot(
+                sessionID: "s-run", paneID: UUID(), title: "Running task", activity: .running,
+                failureReason: nil, isUnread: false, isOpenPane: true, isHosted: true,
+                worktreeName: "pcode-s-run", planCompleted: 2, planTotal: 5, planHeadline: "Write tests",
+                updatedDate: now
+            ),
+            PCodeBoardSessionSnapshot(
+                sessionID: "s-wait", paneID: UUID(), title: "Waiting task", activity: .waiting,
+                failureReason: nil, isUnread: false, isOpenPane: true, isHosted: true,
+                worktreeName: "pcode-s-wait", planCompleted: 1, planTotal: 3, planHeadline: "Ask user",
+                updatedDate: now.addingTimeInterval(-30)
+            ),
+            PCodeBoardSessionSnapshot(
+                sessionID: "s-rev", paneID: nil, title: "Review task", activity: .idle,
+                failureReason: nil, isUnread: true, isOpenPane: false, isHosted: true,
+                worktreeName: "pcode-s-rev", planCompleted: 3, planTotal: 3, planHeadline: nil,
+                updatedDate: now.addingTimeInterval(-10)
+            ),
+            // Untracked active session (started with ⌘N, not a task card)
+            PCodeBoardSessionSnapshot(
+                sessionID: "s-adhoc", paneID: UUID(), title: "Ad-hoc session", activity: .failed,
+                failureReason: "Last turn failed", isUnread: false, isOpenPane: true, isHosted: false,
+                worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil,
+                updatedDate: now.addingTimeInterval(-5)
+            ),
+            // Old closed, read, idle session should NOT clutter Needs you.
+            PCodeBoardSessionSnapshot(
+                sessionID: "s-old", paneID: nil, title: "Old session", activity: .idle,
+                failureReason: nil, isUnread: false, isOpenPane: false, isHosted: false,
+                worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil,
+                updatedDate: now.addingTimeInterval(-86400)
+            ),
+        ]
+
+        let columns = PCodeTaskBoard.buildColumns(
+            tasks: [blocker, readyBlocked, readyFree, runningTask, waitingTask, reviewTask, doneTask],
+            sessions: sessions
+        )
+
+        #expect(columns[.backlog]?.map(\.task?.id) == ["blk00001"])
+        // Free ready cards sort ahead of blocked ones.
+        #expect(columns[.ready]?.map(\.task?.id) == ["rdy00002", "rdy00001"])
+        #expect(columns[.ready]?.last?.isBlocked == true)
+        #expect(columns[.ready]?.last?.blockerTitles == ["Prerequisite"])
+
+        #expect(columns[.running]?.map(\.task?.id) == ["run00001"])
+        #expect(columns[.running]?.first?.planLabel == "2/5")
+
+        // Needs you order: Waiting -> Failed (ad-hoc) -> Unread (reviewTask)
+        #expect(columns[.needsYou]?.map(\.sessionID) == ["s-wait", "s-adhoc", "s-rev"])
+        #expect(columns[.needsYou]?.first?.needsYouReason == .waiting)
+        #expect(columns[.needsYou]?.last?.canMerge == true)
+
+        #expect(columns[.done]?.map(\.task?.id) == ["don00001"])
+
+        // Starting a Ready card moves it into Running immediately while the host boots.
+        let starting = PCodeTaskBoard.buildColumns(
+            tasks: [readyFree],
+            sessions: [],
+            startingTaskIDs: ["rdy00002"]
+        )
+        #expect(starting[.running]?.map(\.task?.id) == ["rdy00002"])
+        #expect(starting[.ready]?.isEmpty == true)
+    }
+
+    @Test func duplicateIDsBlockedByInjectionAndCaseInsensitiveLookup() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-sec-\(UUID().uuidString)")
+        let project = tmp.appendingPathComponent("repo")
+        let root = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        // Frontmatter injection in blockedBy must be rejected.
+        #expect(throws: Error.self) {
+            _ = try PCodeTaskStore.create(
+                projectPath: project.path,
+                title: "Bad blocker",
+                blockedBy: ["a1b2c3d4\nready: true"],
+                root: root
+            )
+        }
+
+        // Duplicate IDs across two files on disk must deduplicate without crashing.
+        let dir = PCodeTaskStore.projectDirectory(for: project.path, root: root)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let card = "---\nid: abcd1234\ntitle: Original\nready: false\ndone: true\n---\n"
+        try card.write(to: dir.appendingPathComponent("abcd1234.md"), atomically: true, encoding: .utf8)
+        try card.write(to: dir.appendingPathComponent("abcd1234-copy.md"), atomically: true, encoding: .utf8)
+
+        let listed = PCodeTaskStore.list(projectPath: project.path, root: root)
+        #expect(listed.count == 1)
+        let cols = PCodeTaskBoard.buildColumns(tasks: listed, sessions: [])
+        #expect(cols[.done]?.count == 1)
+
+        // Case-insensitive exact lookup works.
+        #expect(PCodeTaskStore.get(id: "ABCD1234", projectPath: project.path, root: root)?.id == "abcd1234")
+
+        // Moving a Done card back to Backlog clears done.
+        let reopened = try PCodeTaskStore.setReady(false, id: "abcd1234", projectPath: project.path, root: root)
+        #expect(reopened.done == false)
+        #expect(reopened.ready == false)
+    }
+}

@@ -55,6 +55,7 @@ def make_app(width=80, workspace=None):
                 "/new",
                 "/delete",
                 "/resume",
+                "/todo",
                 "/rename",
                 "/attach",
                 "/fork",
