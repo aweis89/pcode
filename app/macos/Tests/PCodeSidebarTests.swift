@@ -717,5 +717,183 @@ struct PCodeSidebarTests {
             hiddenFolders: [],
             activityForRow: { _ in .idle })
         #expect(ackGroups[0].hasFailed == false)
+        // A recent-only folder (even with a failed session) is inactive, not live.
+        #expect(ackGroups[0].isActive == false)
+        #expect(group.isActive == true)
+    }
+
+    // MARK: Folder ordering & drag-to-reorder
+
+    @Test func buildProjectGroupsKeepsActiveAboveInactiveWithoutReshufflingOnActivityUpdates() throws {
+        let projA = PCodeWorkspace.normalizePath("/tmp/order-a")
+        let projB = PCodeWorkspace.normalizePath("/tmp/order-b")
+        let projC = PCodeWorkspace.normalizePath("/tmp/order-c")
+        let projD = PCodeWorkspace.normalizePath("/tmp/order-d")
+        let projE = PCodeWorkspace.normalizePath("/tmp/order-e")
+
+        let aDormant = try makeInfo("a1", workspace: projA, updated: "2026-11-26T01:00:00+00:00")
+        let bHosted = try makeInfo("b1", workspace: projB, updated: "2026-11-26T05:00:00+00:00")
+        let cRecent = try makeInfo("c1", workspace: projC, updated: "2026-11-26T02:00:00+00:00")
+        let dRecent = try makeInfo("d1", workspace: projD, updated: "2026-11-26T06:00:00+00:00")
+
+        let bHost = PCodeHostStatus(
+            hostID: "hb", pid: 10, sessionID: "b1", state: "working",
+            title: "Busy", outcome: "", turns: 3, unseen: true, updated: 999)
+
+        // Saved orders place B before A in active, and C before D before pinned E in inactive.
+        // Even though history lists D newest and B has a working host, saved section orders win,
+        // and all active folders stay above all inactive folders.
+        let groups = PCodeWorkspace.buildProjectGroups(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            history: [dRecent, bHosted, cRecent, aDormant],
+            detachedHostStatuses: ["b1": bHost],
+            pinnedFolders: [projE],
+            hiddenFolders: [],
+            dormant: [aDormant],
+            activeFolderOrder: [projB, projA],
+            inactiveFolderOrder: [projC, projD, projE])
+
+        #expect(groups.map(\.path) == [projB, projA, projC, projD, projE])
+        #expect(groups.map(\.isActive) == [true, true, false, false, false])
+
+        // Now D gets a detached host (becomes active) while B's host stops (becomes inactive):
+        // active projects auto-move above inactive, keeping remembered slots for B and A.
+        let dHost = PCodeHostStatus(
+            hostID: "hd", pid: 11, sessionID: "d1", state: "idle",
+            title: "D", outcome: "", turns: 1, unseen: false, updated: 1000)
+        let afterTransition = PCodeWorkspace.buildProjectGroups(
+            panes: [],
+            projectPathForPane: { $0.projectPath },
+            history: [dRecent, bHosted, cRecent, aDormant],
+            detachedHostStatuses: ["d1": dHost],
+            pinnedFolders: [projE],
+            hiddenFolders: [],
+            dormant: [aDormant],
+            activeFolderOrder: [projB, projA],
+            inactiveFolderOrder: [projC, projD, projE])
+
+        // A stays first among active (remembered), D appends as newly active; B appears after known inactive
+        // until reconcile places it at top of inactive.
+        #expect(afterTransition.map(\.path) == [projA, projD, projC, projE, projB])
+        #expect(afterTransition.map(\.isActive) == [true, true, false, false, false])
+    }
+
+    @Test func folderOrderingReconcileStabilizesOrderAndHandlesSectionTransitions() {
+        let a = PCodeWorkspace.normalizePath("/tmp/rec-a")
+        let b = PCodeWorkspace.normalizePath("/tmp/rec-b")
+        let c = PCodeWorkspace.normalizePath("/tmp/rec-c")
+        let d = PCodeWorkspace.normalizePath("/tmp/rec-d")
+        let e = PCodeWorkspace.normalizePath("/tmp/rec-e")
+
+        // 1. Initial seed preserves discovery order for both sections.
+        let seed = PCodeFolderOrdering.reconcile(
+            activeCandidates: [a, b],
+            inactiveCandidates: [c, d, e],
+            activeOrder: [],
+            inactiveOrder: [],
+            previouslyActive: []
+        )
+        #expect(seed.activeOrder == [a, b])
+        #expect(seed.inactiveOrder == [c, d, e])
+        #expect(seed.currentActive == [a, b])
+
+        // 2. Switching / hibernating / waking / message updates reverse candidate discovery order,
+        //    but persisted orders do not budge.
+        let afterChurn = PCodeFolderOrdering.reconcile(
+            activeCandidates: [b, a],
+            inactiveCandidates: [e, d, c],
+            activeOrder: seed.activeOrder,
+            inactiveOrder: seed.inactiveOrder,
+            previouslyActive: seed.currentActive
+        )
+        #expect(afterChurn.activeOrder == [a, b])
+        #expect(afterChurn.inactiveOrder == [c, d, e])
+
+        // 3. Inactive folder `d` becomes active: appends at end of active without shifting `a, b`.
+        let dActivated = PCodeFolderOrdering.reconcile(
+            activeCandidates: [d, b, a],
+            inactiveCandidates: [e, c],
+            activeOrder: afterChurn.activeOrder,
+            inactiveOrder: afterChurn.inactiveOrder,
+            previouslyActive: afterChurn.currentActive
+        )
+        #expect(dActivated.activeOrder == [a, b, d])
+        #expect(dActivated.inactiveOrder == [c, d, e])
+
+        // 4. Active folder `a` closes (never previously in inactiveOrder): inserts at top of inactive,
+        //    while `a` still remembers its slot in activeOrder.
+        let aDeactivated = PCodeFolderOrdering.reconcile(
+            activeCandidates: [b, d],
+            inactiveCandidates: [e, c, a],
+            activeOrder: dActivated.activeOrder,
+            inactiveOrder: dActivated.inactiveOrder,
+            previouslyActive: dActivated.currentActive
+        )
+        #expect(aDeactivated.activeOrder == [a, b, d])
+        #expect(aDeactivated.inactiveOrder == [a, c, d, e])
+
+        // 5. `d` closes again: already has a remembered slot in inactiveOrder between `c` and `e`.
+        let dDeactivated = PCodeFolderOrdering.reconcile(
+            activeCandidates: [b],
+            inactiveCandidates: [d, a, c, e],
+            activeOrder: aDeactivated.activeOrder,
+            inactiveOrder: aDeactivated.inactiveOrder,
+            previouslyActive: aDeactivated.currentActive
+        )
+        #expect(dDeactivated.inactiveOrder == [a, c, d, e])
+
+        // 6. `a` reopens: returns to its remembered first slot in activeOrder.
+        let aReopened = PCodeFolderOrdering.reconcile(
+            activeCandidates: [b, a],
+            inactiveCandidates: [c, d, e],
+            activeOrder: dDeactivated.activeOrder,
+            inactiveOrder: dDeactivated.inactiveOrder,
+            previouslyActive: dDeactivated.currentActive
+        )
+        #expect(PCodeFolderOrdering.orderedPaths(candidates: [b, a], savedOrder: aReopened.activeOrder) == [a, b])
+    }
+
+    @Test func folderOrderingMoveReordersWithinSectionAndPreservesRememberedHiddenEntries() {
+        let a = PCodeWorkspace.normalizePath("/tmp/mv-a")
+        let b = PCodeWorkspace.normalizePath("/tmp/mv-b")
+        let c = PCodeWorkspace.normalizePath("/tmp/mv-c")
+        let hiddenX = PCodeWorkspace.normalizePath("/tmp/mv-x")
+        let hiddenY = PCodeWorkspace.normalizePath("/tmp/mv-y")
+
+        let visible = [a, b, c]
+        let saved = [hiddenX, a, hiddenY, b, c]
+
+        // No-op drops: self, before immediate next, after immediate previous.
+        #expect(!PCodeFolderOrdering.wouldChangeVisibleOrder(moving: a, target: a, edge: .before, visiblePaths: visible))
+        #expect(!PCodeFolderOrdering.wouldChangeVisibleOrder(moving: a, target: b, edge: .before, visiblePaths: visible))
+        #expect(!PCodeFolderOrdering.wouldChangeVisibleOrder(moving: b, target: a, edge: .after, visiblePaths: visible))
+
+        // Valid moves.
+        #expect(PCodeFolderOrdering.wouldChangeVisibleOrder(moving: c, target: a, edge: .before, visiblePaths: visible))
+        #expect(PCodeFolderOrdering.wouldChangeVisibleOrder(moving: a, target: b, edge: .after, visiblePaths: visible))
+        #expect(PCodeFolderOrdering.wouldChangeVisibleOrder(moving: a, target: c, edge: .after, visiblePaths: visible))
+
+        // Drag `c` before `a`: visible becomes [c, a, b], hiddenX and hiddenY stay intact.
+        let movedTop = PCodeFolderOrdering.move(c, relativeTo: a, edge: .before, in: saved, visiblePaths: visible)
+        #expect(movedTop == [hiddenX, c, a, hiddenY, b])
+        #expect(PCodeFolderOrdering.orderedPaths(candidates: visible, savedOrder: movedTop) == [c, a, b])
+
+        // Drag `a` after `b`: visible becomes [b, a, c].
+        let movedMid = PCodeFolderOrdering.move(a, relativeTo: b, edge: .after, in: saved, visiblePaths: visible)
+        #expect(movedMid == [hiddenX, hiddenY, b, a, c])
+        #expect(PCodeFolderOrdering.orderedPaths(candidates: visible, savedOrder: movedMid) == [b, a, c])
+
+        // Drag `a` after `c`: visible becomes [b, c, a].
+        let movedEnd = PCodeFolderOrdering.move(a, relativeTo: c, edge: .after, in: saved, visiblePaths: visible)
+        #expect(movedEnd == [hiddenX, hiddenY, b, c, a])
+        #expect(PCodeFolderOrdering.orderedPaths(candidates: visible, savedOrder: movedEnd) == [b, c, a])
+
+        // Drop edge calculation.
+        #expect(PCodeFolderOrdering.dropEdge(locationY: 10, sectionHeight: 100) == .before)
+        #expect(PCodeFolderOrdering.dropEdge(locationY: 49.9, sectionHeight: 100) == .before)
+        #expect(PCodeFolderOrdering.dropEdge(locationY: 50, sectionHeight: 100) == .after)
+        #expect(PCodeFolderOrdering.dropEdge(locationY: 95, sectionHeight: 100) == .after)
+        #expect(PCodeFolderOrdering.dropEdge(locationY: 10, sectionHeight: 0) == .before)
     }
 }

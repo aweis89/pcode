@@ -1682,12 +1682,17 @@ struct PCodeProjectGroup: Identifiable {
         visualRows.contains { resolvedActivity(for: $0) == .failed }
     }
 
+    /// Whether the folder currently has at least one open, dormant, or detached live-hosted session.
+    var isActive: Bool {
+        !openRows.isEmpty || !hostedSessions.isEmpty
+    }
+
     /// Aggregate activity across all rows in the folder.
     var activity: PCodeSessionPane.Activity? {
         if hasWaiting { return .waiting }
         if hasRunning { return .running }
         if hasFailed { return .failed }
-        if !openRows.isEmpty || !hostedSessions.isEmpty { return .idle }
+        if isActive { return .idle }
         return nil
     }
 
@@ -2352,6 +2357,7 @@ final class PCodeWorkspace: ObservableObject {
         // its panes close): the relaunched app reopens them. Nor twice.
         guard !restarting, !restoring else { return }
         restoring = true
+        suppressingFolderOrderSync = true
         hasRestored = true
         PCodeStartupTrace.mark("restore start")
         let saved = UserDefaults.standard.stringArray(forKey: Self.openKey) ?? []
@@ -2403,6 +2409,8 @@ final class PCodeWorkspace: ObservableObject {
                     saved: saved, marked: Set(marked), ready: ready, all: all, selectedID: selectedID,
                     hosted: hosted, openElsewhere: openElsewhere)
                 self.reopenHostPanes(savedHosts, live: liveHosts)
+                self.suppressingFolderOrderSync = false
+                self.syncFolderOrders()
                 PCodeStartupTrace.mark("reopen done (\(self.panes.count) panes)")
             }
             // Restarted sessions' hosts registered during the wait: reload
@@ -2650,6 +2658,7 @@ final class PCodeWorkspace: ObservableObject {
             allHistory, keep: keep, recentLimits: recentLimits, defaultLimit: Self.initialRecentLimit)
         if slice.sessions != history { history = slice.sessions }
         if slice.remaining != remainingRecentCounts { remainingRecentCounts = slice.remaining }
+        syncFolderOrders()
     }
 
     /// Of `all` (newest first), every session in `keep` plus each project's
@@ -2686,14 +2695,45 @@ final class PCodeWorkspace: ObservableObject {
     /// Folders explicitly added to the sidebar (may have no sessions yet).
     @Published var pinnedFolders: [String] = (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.pinnedKey) ?? [])
         .map(PCodeWorkspace.normalizePath) {
-        didSet { UserDefaults.standard.set(pinnedFolders, forKey: Self.pinnedKey) }
+        didSet {
+            UserDefaults.standard.set(pinnedFolders, forKey: Self.pinnedKey)
+            syncFolderOrders()
+        }
     }
     /// Folders the user hid from the sidebar (never deletes sessions on disk).
     @Published var hiddenFolders: Set<String> = Set(
         (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.hiddenKey) ?? []).map(PCodeWorkspace.normalizePath)
     ) {
-        didSet { UserDefaults.standard.set(Array(hiddenFolders), forKey: Self.hiddenKey) }
+        didSet {
+            UserDefaults.standard.set(Array(hiddenFolders), forKey: Self.hiddenKey)
+            syncFolderOrders()
+        }
     }
+    /// Stable persisted folder order for the active (live) section.
+    @Published private(set) var activeFolderOrder: [String] = PCodeFolderOrdering.normalize(
+        UserDefaults.standard.stringArray(forKey: PCodeWorkspace.activeFolderOrderKey) ?? []
+    ) {
+        didSet {
+            if activeFolderOrder != oldValue {
+                UserDefaults.standard.set(activeFolderOrder, forKey: Self.activeFolderOrderKey)
+            }
+        }
+    }
+    /// Stable persisted folder order for the inactive (non-live) section.
+    @Published private(set) var inactiveFolderOrder: [String] = PCodeFolderOrdering.normalize(
+        UserDefaults.standard.stringArray(forKey: PCodeWorkspace.inactiveFolderOrderKey) ?? []
+    ) {
+        didSet {
+            if inactiveFolderOrder != oldValue {
+                UserDefaults.standard.set(inactiveFolderOrder, forKey: Self.inactiveFolderOrderKey)
+            }
+        }
+    }
+    /// Folders that were active on the last sync, used to place newly deactivated folders
+    /// at the top of the inactive section rather than burying them at the bottom.
+    private var previouslyActiveFolders: Set<String> = []
+    /// Suppresses folder order sync while `restore()` is still reopening saved panes/dormant sessions.
+    private var suppressingFolderOrderSync = false
     /// Collapsed project folders in the sidebar.
     @Published var collapsedFolders: Set<String> = Set(
         (UserDefaults.standard.stringArray(forKey: PCodeWorkspace.collapsedKey) ?? []).map(PCodeWorkspace.normalizePath)
@@ -2787,6 +2827,17 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// True while the user is dragging a sidebar project folder to reorder it.
+    var isDraggingFolder = false {
+        didSet {
+            if isDraggingFolder {
+                cancelSidebarHide()
+            } else {
+                scheduleSidebarHideIfPointerOutside()
+            }
+        }
+    }
+
     private var sidebarMonitoringActive = false
     private var sidebarMouseMonitor: Any?
     private var sidebarRevealWork: DispatchWorkItem?
@@ -2800,6 +2851,8 @@ final class PCodeWorkspace: ObservableObject {
     private static let collapsedKey = "PCodeWorkspaceCollapsedFolders"
     private static let starredKey = "PCodeWorkspaceStarredSessions"
     private static let folderHeightsKey = "PCodeWorkspaceFolderHeights"
+    private static let activeFolderOrderKey = "PCodeWorkspaceActiveFolderOrder"
+    private static let inactiveFolderOrderKey = "PCodeWorkspaceInactiveFolderOrder"
     private static let sidebarWidthKey = "PCodeWorkspaceSidebarWidth"
     private static let sidebarAutoHideKey = "PCodeWorkspaceSidebarAutoHide"
 
@@ -2919,6 +2972,7 @@ final class PCodeWorkspace: ObservableObject {
             && !sessionSearchActive
             && !isResizingSidebar
             && !isSidebarDropTargeted
+            && !isDraggingFolder
             && menuTrackingDepth == 0
             && !peek.isShowing
             && window?.attachedSheet == nil
@@ -3013,6 +3067,7 @@ final class PCodeWorkspace: ObservableObject {
         cancelSidebarHide()
         isResizingSidebar = false
         isSidebarDropTargeted = false
+        isDraggingFolder = false
         sidebarRevealed = false
     }
 
@@ -3021,8 +3076,126 @@ final class PCodeWorkspace: ObservableObject {
         info(for: pane)?.normalizedProjectPath ?? pane.projectPath
     }
 
-    /// Pure grouping helper for sidebar folders: open panes first, then detached live hosts,
-    /// pinned folders, and recent saved sessions (excluding hidden folders unless active or starred).
+    /// Partition visible sidebar folders into active (live) and inactive (non-live)
+    /// candidate lists in their fallback discovery order.
+    static func folderCandidates(
+        panes: [PCodeSessionPane],
+        projectPathForPane: (PCodeSessionPane) -> String,
+        history: [PCodeSessionInfo],
+        detachedHostStatuses: [String: PCodeHostStatus],
+        pinnedFolders: [String],
+        hiddenFolders: Set<String>,
+        starredSessionIDs: Set<String> = [],
+        dormant: [PCodeSessionInfo] = []
+    ) -> (active: [String], inactive: [String]) {
+        let openIDs = Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
+        var active: [String] = []
+        var activeSeen: Set<String> = []
+        func registerActive(_ path: String) {
+            if activeSeen.insert(path).inserted { active.append(path) }
+        }
+        for pane in panes {
+            registerActive(projectPathForPane(pane))
+        }
+        for info in dormant {
+            registerActive(info.normalizedProjectPath)
+        }
+        for info in history where !openIDs.contains(info.id) && detachedHostStatuses[info.id] != nil {
+            registerActive(info.normalizedProjectPath)
+        }
+
+        var inactive: [String] = []
+        var inactiveSeen: Set<String> = []
+        func registerInactive(_ path: String) {
+            guard !activeSeen.contains(path) else { return }
+            if inactiveSeen.insert(path).inserted { inactive.append(path) }
+        }
+        for path in pinnedFolders where !hiddenFolders.contains(path) {
+            registerInactive(path)
+        }
+        for info in history where !openIDs.contains(info.id) && detachedHostStatuses[info.id] == nil {
+            let project = info.normalizedProjectPath
+            guard starredSessionIDs.contains(info.id) || !hiddenFolders.contains(project) else { continue }
+            registerInactive(project)
+        }
+        return (active, inactive)
+    }
+
+    /// Record any newly seen active/inactive folders into persisted section orders so
+    /// switching panes, hibernating/waking, or receiving messages never reshuffles them.
+    private func syncFolderOrders() {
+        guard !suppressingFolderOrderSync else { return }
+        let candidates = Self.folderCandidates(
+            panes: panes,
+            projectPathForPane: { projectPath(for: $0) },
+            history: history,
+            detachedHostStatuses: detachedHostStatuses,
+            pinnedFolders: pinnedFolders,
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starredSessionIDs,
+            dormant: dormant.map { historyByID[$0.id] ?? $0 }
+        )
+        let reconciled = PCodeFolderOrdering.reconcile(
+            activeCandidates: candidates.active,
+            inactiveCandidates: candidates.inactive,
+            activeOrder: activeFolderOrder,
+            inactiveOrder: inactiveFolderOrder,
+            previouslyActive: previouslyActiveFolders
+        )
+        previouslyActiveFolders = reconciled.currentActive
+        if reconciled.activeOrder != activeFolderOrder {
+            activeFolderOrder = reconciled.activeOrder
+        }
+        if reconciled.inactiveOrder != inactiveFolderOrder {
+            inactiveFolderOrder = reconciled.inactiveOrder
+        }
+    }
+
+    /// Reorder a folder within its own section (active or inactive). Returns true when
+    /// the visible order changed.
+    @discardableResult
+    func moveFolder(
+        _ path: String,
+        relativeTo targetPath: String,
+        edge: PCodeFolderDropEdge,
+        isActive: Bool
+    ) -> Bool {
+        let normalizedPath = Self.normalizePath(path)
+        let normalizedTarget = Self.normalizePath(targetPath)
+        let visiblePaths = projectGroups
+            .filter { $0.isActive == isActive }
+            .map(\.path)
+        guard PCodeFolderOrdering.wouldChangeVisibleOrder(
+            moving: normalizedPath,
+            target: normalizedTarget,
+            edge: edge,
+            visiblePaths: visiblePaths
+        ) else {
+            return false
+        }
+        if isActive {
+            activeFolderOrder = PCodeFolderOrdering.move(
+                normalizedPath,
+                relativeTo: normalizedTarget,
+                edge: edge,
+                in: activeFolderOrder,
+                visiblePaths: visiblePaths
+            )
+        } else {
+            inactiveFolderOrder = PCodeFolderOrdering.move(
+                normalizedPath,
+                relativeTo: normalizedTarget,
+                edge: edge,
+                in: inactiveFolderOrder,
+                visiblePaths: visiblePaths
+            )
+        }
+        return true
+    }
+
+    /// Pure grouping helper for sidebar folders: active (live) folders always appear above
+    /// inactive (non-live) folders, each ordered by its persisted section order so switching
+    /// panes, hibernating/waking, or receiving messages does not reshuffle folders.
     /// Within each folder, starred sessions sort first, open panes sort by session creation time
     /// descending, and hosted/recent sessions sort by last active descending.
     static func buildProjectGroups(
@@ -3037,36 +3210,27 @@ final class PCodeWorkspace: ObservableObject {
         sortDateForPane: ((PCodeSessionPane) -> Date)? = nil,
         dormant: [PCodeSessionInfo] = [],
         isBlankPane: (PCodeSessionPane) -> Bool = { $0.isBlank },
-        activityForRow: ((PCodeSidebarRow) -> PCodeSessionPane.Activity)? = nil
+        activityForRow: ((PCodeSidebarRow) -> PCodeSessionPane.Activity)? = nil,
+        activeFolderOrder: [String] = [],
+        inactiveFolderOrder: [String] = []
     ) -> [PCodeProjectGroup] {
         let openIDs = Set(panes.compactMap(\.sessionID)).union(dormant.map(\.id))
-        var order: [String] = []
-        var seen: Set<String> = []
-        func register(_ path: String) {
-            if seen.insert(path).inserted { order.append(path) }
-        }
 
         var openByProject: [String: [PCodeSessionPane]] = [:]
         for pane in panes {
             let project = projectPathForPane(pane)
-            register(project)
             openByProject[project, default: []].append(pane)
         }
         var dormantByProject: [String: [PCodeSessionInfo]] = [:]
         for info in dormant {
             let project = info.normalizedProjectPath
-            register(project)
             dormantByProject[project, default: []].append(info)
         }
         var hostedByProject: [String: [PCodeHostedSession]] = [:]
         for info in history where !openIDs.contains(info.id) {
             guard let host = detachedHostStatuses[info.id] else { continue }
             let project = info.normalizedProjectPath
-            register(project)
             hostedByProject[project, default: []].append(PCodeHostedSession(info: info, host: host))
-        }
-        for path in pinnedFolders where !hiddenFolders.contains(path) {
-            register(path)
         }
         var recentByProject: [String: [PCodeSessionInfo]] = [:]
         for info in history where !openIDs.contains(info.id) && detachedHostStatuses[info.id] == nil {
@@ -3074,9 +3238,22 @@ final class PCodeWorkspace: ObservableObject {
             let hasStarred = starredSessionIDs.contains(info.id)
             guard hasStarred || !hiddenFolders.contains(project) || openByProject[project] != nil
                 || dormantByProject[project] != nil || hostedByProject[project] != nil else { continue }
-            register(project)
             recentByProject[project, default: []].append(info)
         }
+
+        let candidates = folderCandidates(
+            panes: panes,
+            projectPathForPane: projectPathForPane,
+            history: history,
+            detachedHostStatuses: detachedHostStatuses,
+            pinnedFolders: pinnedFolders,
+            hiddenFolders: hiddenFolders,
+            starredSessionIDs: starredSessionIDs,
+            dormant: dormant
+        )
+        let order = PCodeFolderOrdering.orderedPaths(candidates: candidates.active, savedOrder: activeFolderOrder)
+            + PCodeFolderOrdering.orderedPaths(candidates: candidates.inactive, savedOrder: inactiveFolderOrder)
+
         return order.map { path in
             // A blank pane (a draft, `PCodeBlankPane`) leads its project's open rows.
             let sortedOpen = (openByProject[path] ?? []).sorted { lhs, rhs in
@@ -3161,7 +3338,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Sidebar groups: pinned folders, open-pane folders, detached-host folders, and recent-session folders (excluding hidden).
+    /// Sidebar groups: active (live) folders above inactive (non-live) folders, each in its stable order.
     var projectGroups: [PCodeProjectGroup] {
         Self.buildProjectGroups(
             panes: panes,
@@ -3174,7 +3351,9 @@ final class PCodeWorkspace: ObservableObject {
             remainingRecentCounts: remainingRecentCounts,
             sortDateForPane: { [self] pane in pane.sortDate(saved: info(for: pane)) },
             dormant: dormant.map { historyByID[$0.id] ?? $0 },
-            activityForRow: { [self] row in activity(for: row) })
+            activityForRow: { [self] row in activity(for: row) },
+            activeFolderOrder: activeFolderOrder,
+            inactiveFolderOrder: inactiveFolderOrder)
     }
 
     /// Projects offered by the Command Center: current project first, then all known projects.
@@ -3408,6 +3587,11 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(path)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: normalized, isDirectory: &isDir), isDir.boolValue else { return false }
+        // Place a newly added folder at the top of the inactive section before un-hiding/pinning
+        // triggers `syncFolderOrders`, while preserving its slot if already ordered there.
+        if !inactiveFolderOrder.contains(normalized) {
+            inactiveFolderOrder.insert(normalized, at: 0)
+        }
         hiddenFolders.remove(normalized)
         collapsedFolders.remove(normalized)
         if !pinnedFolders.contains(normalized) {
@@ -3421,6 +3605,7 @@ final class PCodeWorkspace: ObservableObject {
         let normalized = Self.normalizePath(path)
         pinnedFolders.removeAll { $0 == normalized }
         hiddenFolders.insert(normalized)
+        inactiveFolderOrder.removeAll { $0 == normalized }
         recentLimits[normalized] = nil
     }
 
@@ -5089,6 +5274,7 @@ struct PCodeWorkspaceView: View {
     @State private var sidebarMounted = false
     @State private var projectSettingsGroup: PCodeProjectGroup?
     @State private var sidebarUnmountWork: DispatchWorkItem?
+    @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     private static let sidebarAnimationDuration: TimeInterval = 0.2
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
@@ -5163,6 +5349,7 @@ struct PCodeWorkspaceView: View {
                             } else {
                                 isDropTargeted = false
                                 workspace.isSidebarDropTargeted = false
+                                folderDrag.end()
                                 workspace.peek.clearHoverAndUnpinned()
                                 let work = DispatchWorkItem {
                                     sidebarUnmountWork = nil
@@ -5292,10 +5479,15 @@ struct PCodeWorkspaceView: View {
         }
         .onChange(of: isDropTargeted) { workspace.isSidebarDropTargeted = $0 }
         .onAppear {
+            folderDrag.onDraggingChanged = { [weak workspace] dragging in
+                workspace?.isDraggingFolder = dragging
+            }
             workspace.peek.startMonitoring()
             workspace.startSidebarMonitoring()
         }
         .onDisappear {
+            folderDrag.end()
+            folderDrag.onDraggingChanged = nil
             workspace.peek.stopMonitoring()
             workspace.stopSidebarMonitoring()
         }
@@ -5438,26 +5630,40 @@ struct PCodeWorkspaceView: View {
         .onDisappear {
             isDropTargeted = false
             workspace.isSidebarDropTargeted = false
+            folderDrag.end()
         }
     }
 
     private var sessionList: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date
+            let groups = workspace.projectGroups
+            let activeGroups = groups.filter(\.isActive)
+            let inactiveGroups = groups.filter { !$0.isActive }
+            let showSectionLabels = !activeGroups.isEmpty && !inactiveGroups.isEmpty
+            let activePaths = activeGroups.map(\.path)
+            let inactivePaths = inactiveGroups.map(\.path)
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 2) {
                     if workspace.unreadFilterOn {
                         unreadList(now: now)
                     } else {
-                        ForEach(workspace.projectGroups) { group in
-                            PCodeFolderSectionView(
-                                workspace: workspace,
-                                group: group,
-                                now: now,
-                                dividerColor: ghostty.config.splitDividerColor,
-                                folderMenu: { folderMenu(group) },
-                                rowMenu: { rowMenu($0) }
-                            )
+                        if !activeGroups.isEmpty {
+                            if showSectionLabels {
+                                folderSectionLabel("Active")
+                            }
+                            ForEach(activeGroups) { group in
+                                folderSection(group, sectionPaths: activePaths, now: now)
+                            }
+                        }
+                        if !inactiveGroups.isEmpty {
+                            if showSectionLabels {
+                                folderSectionLabel("Inactive")
+                                    .padding(.top, 6)
+                            }
+                            ForEach(inactiveGroups) { group in
+                                folderSection(group, sectionPaths: inactivePaths, now: now)
+                            }
                         }
                     }
                 }
@@ -5465,6 +5671,30 @@ struct PCodeWorkspaceView: View {
                 .padding(.bottom, 12)
             }
         }
+    }
+
+    private func folderSectionLabel(_ text: String) -> some View {
+        Text(text.uppercased())
+            .font(.system(size: 9.5, weight: .semibold))
+            .kerning(0.4)
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .padding(.leading, 6)
+            .padding(.top, 2)
+            .padding(.bottom, 2)
+    }
+
+    private func folderSection(_ group: PCodeProjectGroup, sectionPaths: [String], now: Date) -> some View {
+        PCodeFolderSectionView(
+            workspace: workspace,
+            folderDrag: folderDrag,
+            group: group,
+            sectionPaths: sectionPaths,
+            now: now,
+            dividerColor: ghostty.config.splitDividerColor,
+            folderMenu: { folderMenu(group) },
+            rowMenu: { rowMenu($0) }
+        )
     }
 
     /// The unread filter: one flat list, each row naming its folder.
@@ -5827,13 +6057,16 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
 /// One project folder section in the sidebar: auto-fits its sessions until the user drags its bottom divider.
 private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     let group: PCodeProjectGroup
+    let sectionPaths: [String]
     let now: Date
     let dividerColor: Color
     @ViewBuilder var folderMenu: () -> FolderMenu
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
     @State private var measuredHeight: CGFloat = 0
+    @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
     @State private var handleHovered = false
 
@@ -5850,6 +6083,12 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 onNewSession: { workspace.newSession(directory: group.path) }
             )
             .padding(.horizontal, 4)
+            .opacity(folderDrag.dragging?.path == group.path ? 0.45 : 1)
+            .onDrag {
+                workspace.peek.clearHoverAndUnpinned()
+                folderDrag.begin(path: group.path, isActive: group.isActive)
+                return NSItemProvider(item: Data(group.path.utf8) as NSData, typeIdentifier: UTType.data.identifier)
+            }
             .contextMenu { folderMenu() }
 
             if !collapsed {
@@ -5870,6 +6109,39 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 folderResizeDivider(currentHeight: customHeight ?? measuredHeight)
             }
         }
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { sectionHeight = proxy.size.height }
+                .onChange(of: proxy.size.height) { sectionHeight = $0 }
+        })
+        .overlay(alignment: .top) {
+            if folderDrag.target == .init(path: group.path, edge: .before) {
+                PCodeFolderDropIndicator()
+                    .offset(y: -3)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if folderDrag.target == .init(path: group.path, edge: .after) {
+                PCodeFolderDropIndicator()
+                    .offset(y: 3)
+            }
+        }
+        .zIndex(folderDrag.target?.path == group.path ? 1 : 0)
+        .onDrop(
+            of: [.data],
+            delegate: PCodeFolderDropDelegate(
+                targetPath: group.path,
+                targetIsActive: group.isActive,
+                sectionPaths: sectionPaths,
+                sectionHeight: sectionHeight,
+                dragState: folderDrag,
+                onMove: { moving, target, edge, isActive in
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        workspace.moveFolder(moving, relativeTo: target, edge: edge, isActive: isActive)
+                    }
+                }
+            )
+        )
     }
 
     @ViewBuilder
@@ -6234,42 +6506,46 @@ private struct PCodeFolderHeader: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Button(action: onToggle) {
-                HStack(spacing: 5) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
+            // Use `onTapGesture` rather than a plain `Button` so dragging anywhere on the
+            // folder header immediately begins `.onDrag` instead of being swallowed by a
+            // button press-tracking gesture.
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .frame(width: 10)
+                Image(systemName: isCollapsed ? "folder" : "folder.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Text(group.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if let profileName = nonDefaultProfileName {
+                    Text(profileName)
+                        .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                        .frame(width: 10)
-                    Image(systemName: isCollapsed ? "folder" : "folder.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                    Text(group.name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let profileName = nonDefaultProfileName {
-                        Text(profileName)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color.primary.opacity(0.08))
-                            )
-                            .help("Profile: \(profileName)")
-                    }
-                    Spacer(minLength: 4)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.08))
+                        )
+                        .help("Profile: \(profileName)")
                 }
-                .contentShape(Rectangle())
+                Spacer(minLength: 4)
             }
-            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onToggle)
             .help(group.abbreviatedPath)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
             .accessibilityLabel(group.name)
             .accessibilityValue(unreadCount > 0 ? PCodeUnread.countDescription(unreadCount) : "")
+            .accessibilityAction { onToggle() }
 
             if group.hasRunning || group.hasWaiting || group.hasFailed {
                 HStack(spacing: 4) {
