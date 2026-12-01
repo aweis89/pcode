@@ -267,6 +267,8 @@ final class PCodeComposerSession: ObservableObject {
     @Published var modelPopover: PCodePicker?
     /// Interactive composer toolbars showing a model pill to anchor that popover on.
     var modelPillAnchors = 0
+    /// The same for the File pill and its `@` popover.
+    var filePillAnchors = 0
     /// False while a picker popover (model, files) closes from outside (a click
     /// elsewhere, its pill going away): the composer must not take the keyboard back.
     var popoverRefocuses = true
@@ -349,6 +351,8 @@ final class PCodeComposerSession: ObservableObject {
         terminateObserver = nil
         debugPlanTimer?.invalidate()
         debugPlanTimer = nil
+        // The pane is going: nothing it closes takes the keyboard back.
+        popoverRefocuses = false
         filePicker?.cancel()
         stopped = true
         // A secret prompt for this pane must not outlive it: cancelling answers the host nil.

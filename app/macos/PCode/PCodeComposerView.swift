@@ -658,7 +658,13 @@ struct PCodeNativeSessionPaneContent: View {
                 .layoutPriority(1)
                 .help("Insert a file reference (⌘⇧A)")
                 // Gone with its pill (another pane selected): closed, not left open.
-                .onDisappear { DispatchQueue.main.async { session.dismissFilePicker() } }
+                .onAppear { session.filePillAnchors += 1 }
+                .onDisappear {
+                    session.filePillAnchors -= 1
+                    DispatchQueue.main.async {
+                        if session.filePillAnchors == 0 { session.dismissFilePicker() }
+                    }
+                }
                 .pickerPopover(session.filePicker, dismiss: { session.dismissFilePicker() }) { picker in
                     PCodeNativePickerView(
                         picker: picker, title: "Insert File", icon: "at", shortcut: "⌘⇧A",

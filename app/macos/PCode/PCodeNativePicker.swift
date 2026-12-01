@@ -136,15 +136,22 @@ struct PCodeNativePickerView: View {
                 .frame(maxWidth: .infinity, maxHeight: fills ? .infinity : nil, alignment: .topLeading)
         } else {
             // The checkmark column only when some row is the current one.
-            let checks = picker.payload?.items.contains { $0.marker == "current" } ?? false
+            let checks = picker.hasCurrentRow
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(picker.rows.enumerated()), id: \.offset) { index, row in
-                            rowView(row, index: index, checks: checks).id(index)
+                        // Indices, not an enumerated copy of a list that can be thousands long.
+                        ForEach(picker.rows.indices, id: \.self) { index in
+                            rowView(picker.rows[index], index: index, checks: checks).id(index)
                         }
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        // Only a popover sizes to its rows, and only up to its cap: past
+                        // that, a lazy list's shifting estimates mustn't re-render it.
+                        guard case .fit(let maxHeight) = sizing else { return }
+                        let capped = min(height, maxHeight)
+                        if capped != listHeight { listHeight = capped }
+                    }
                 }
                 .frame(height: fittedHeight)
                 .frame(maxHeight: fills ? .infinity : nil)
@@ -314,6 +321,8 @@ private struct PCodePickerPopover<Popover: View>: ViewModifier {
                 if let current = picker ?? shown {
                     // A new picker: a fresh view and search field.
                     popover(current).id(ObjectIdentifier(current))
+                        // Closed for good: let the last list (a whole workspace's files) go.
+                        .onDisappear { if picker == nil { shown = nil } }
                 }
             }
             .onAppear { if let picker { shown = picker } }

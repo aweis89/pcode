@@ -159,6 +159,7 @@ extension PCodeComposerSession {
         completion.close()
         let paths = files.paths
         let picker = PCodePicker()
+        picker.closeChord = ("a", [.command, .shift])
         picker.onClosed = { [weak self, weak picker] in
             guard let self, self.filePicker === picker else { return }
             self.filePicker = nil

@@ -47,7 +47,7 @@ enum PCodeNativeSheetPresenter {
             content = AnyView(PCodeNativePickerView(
                 picker: picker, title: title, icon: pickerIcons[title] ?? "list.bullet",
                 sizing: .fill, onClose: { picker.cancel() }
-            ).background(Color(nsColor: .windowBackgroundColor)))
+            ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
             size = pickerSheetSize
         case .modelPicker(let picker):
             // No model pill to drop down from (`PCodeNativeCommandsLive`): a sheet.
@@ -56,7 +56,7 @@ enum PCodeNativeSheetPresenter {
                 picker: picker, title: "Model", icon: "cpu", shortcut: "⌘L",
                 placeholder: "Search, or provider:model-id", showsNote: false, sizing: .fill,
                 onClose: { picker.cancel() }, rowText: PCodeNativePickerView.modelText
-            ).background(Color(nsColor: .windowBackgroundColor)))
+            ).frame(minWidth: 420, minHeight: 300).background(Color(nsColor: .windowBackgroundColor)))
             size = pickerSheetSize
         }
         sheet.contentViewController = NSHostingController(rootView: content.environmentObject(ghostty))
