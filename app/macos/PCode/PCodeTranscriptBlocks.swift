@@ -2221,13 +2221,10 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         hasConfigured = false
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        guard onInspect != nil else { return super.menu(for: event) }
-        let menu = NSMenu()
-        let item = NSMenuItem(title: "Show in Activity", action: #selector(inspectPressed), keyEquivalent: "")
-        item.target = self
-        menu.addItem(item)
-        return menu
+    var hasInspectAction: Bool { onInspect != nil }
+
+    func triggerInspect() {
+        onInspect?()
     }
 
     @objc private func inspectPressed() {
@@ -2551,7 +2548,9 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
     private func runAbsorbPulse(theme: PCodeTranscriptTheme) {
         pulseLayer.removeAllAnimations()
-        pulseLayer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.14 : 0.10).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            pulseLayer.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.14 : 0.10).cgColor
+        }
         pulseLayer.opacity = 0
         let anim = CABasicAnimation(keyPath: "opacity")
         anim.fromValue = 1.0

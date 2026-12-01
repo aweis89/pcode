@@ -1460,12 +1460,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             flushedIDs.append(rawItemID)
         }
         guard !flushedIDs.isEmpty else { return }
-        let firstID = flushedIDs.first
-        let snapshot = firstID.flatMap { captureFoldSnapshot(for: $0) }
+        flushedIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
+        let targetID = flushedIDs.last
+        let snapshot = targetID.flatMap { captureFoldSnapshot(for: $0) }
         syncProjectedItems(
             revealNewIDs: [],
             foldSnapshot: snapshot,
-            pulseForRawItemID: firstID,
+            pulseForRawItemID: targetID,
             animateShift: true)
     }
 
@@ -2528,6 +2529,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             return false
         }
 
+        cancelResumingDwellTimer()
+        resetSmoothGlide()
+        unpinFromBottom()
+        newDividerScrollPending = false
+        newDividerWantsScroll = false
+
         if rawItemIndexByID[targetID] != nil,
            let groupID = groupIDByRawItemID[targetID],
            !expandedGroupIDs.contains(groupID)
@@ -2537,11 +2544,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
 
         guard let index = itemIndexByID[targetID] else { return false }
-        cancelResumingDwellTimer()
-        resetSmoothGlide()
-        unpinFromBottom()
-        newDividerScrollPending = false
-        newDividerWantsScroll = false
 
         scrollItemToVisible(at: index)
         mountViews(in: visibleRect)
@@ -2550,15 +2552,27 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         return true
     }
 
+    private static let revealFlashLayerName = "pcode.row.revealFlashLayer"
+
+    private static func removeRevealFlashLayers(from view: NSView) {
+        view.layer?.sublayers?
+            .filter { $0.name == Self.revealFlashLayerName }
+            .forEach { $0.removeFromSuperlayer() }
+    }
+
     private func flashHighlightedRow(id: String) {
         guard let rowView = mountedViews[id] else { return }
         rowView.wantsLayer = true
         guard let hostLayer = rowView.layer else { return }
+        Self.removeRevealFlashLayers(from: rowView)
 
         let overlay = CALayer()
+        overlay.name = Self.revealFlashLayerName
         overlay.frame = rowView.bounds
         overlay.cornerRadius = hostLayer.cornerRadius > 0 ? hostLayer.cornerRadius : 6
-        overlay.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.24 : 0.16).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            overlay.backgroundColor = theme.accent.withAlphaComponent(theme.isDark ? 0.24 : 0.16).cgColor
+        }
         overlay.zPosition = 50
         overlay.opacity = 0
         hostLayer.addSublayer(overlay)
@@ -3305,7 +3319,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 var scan = index - 1
                 while scan >= 0 {
                     let candidate = items[scan]
-                    if candidate.depth == 0 {
+                    if candidate.depth < item.depth {
                         if case .tool(let parentCall, _) = candidate.payload, parentCall.isDelegate {
                             parentCallID = candidate.id.hasPrefix("call-")
                                 ? String(candidate.id.dropFirst(5))
@@ -3548,6 +3562,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private func dequeueRowView(for kind: PCodeTranscriptItem.Kind) -> any PCodeTranscriptRowHosting {
         if var pool = reusePools[kind], let recycled = pool.popLast() {
             reusePools[kind] = pool
+            Self.removeRevealFlashLayers(from: recycled)
             return recycled
         }
         switch kind {
@@ -4204,6 +4219,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     /// pointer is on an answer's prose, and Select All.
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
+        let clickPoint = convert(event.locationInWindow, from: nil)
+        if let groupView = mountedViews.values.compactMap({ $0 as? PCodeToolGroupCardView })
+            .first(where: { $0.hasInspectAction && $0.frame.contains(clickPoint) })
+        {
+            let inspectItem = NSMenuItem(
+                title: "Show in Activity",
+                action: #selector(inspectToolGroupFromMenu(_:)),
+                keyEquivalent: "")
+            inspectItem.target = self
+            inspectItem.representedObject = groupView
+            menu.addItem(inspectItem)
+            menu.addItem(.separator())
+        }
         let copyItem = NSMenuItem(title: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
         copyItem.target = self
         menu.addItem(copyItem)
@@ -4259,6 +4287,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         if groupTools != next {
             groupTools = next
         }
+    }
+
+    @objc private func inspectToolGroupFromMenu(_ sender: Any?) {
+        guard let groupView = (sender as? NSMenuItem)?.representedObject as? PCodeToolGroupCardView else {
+            return
+        }
+        groupView.triggerInspect()
     }
 
     /// The Markdown source of the answer whose prose or footer is at `docPoint`, if any.

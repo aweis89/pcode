@@ -948,14 +948,15 @@ extension PCodeInspectorActivityView {
                             .buttonStyle(.borderless)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(Color.accentColor)
-                        }
-                        if let filePath = antigravitySpillPath {
-                            Button("Open file") {
-                                actions.openSource(filePath, nil, nil)
+
+                            if let filePath = antigravitySpillPath {
+                                Button("Open file") {
+                                    actions.openSource(filePath, nil, nil)
+                                }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.borderless)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
                         }
                     }
                     .padding(.horizontal, 10)
@@ -995,54 +996,88 @@ extension PCodeInspectorActivityView {
         pattern: #"You can find the full output in a file at (file://[^\s]+)"#
     )
 
-    /// Extracts a `file://` spill path from an Antigravity truncation notice, if present.
-    nonisolated static func parseAntigravitySpillPath(_ output: String) -> String? {
-        guard let regex = antigravitySpillRegex else { return nil }
-        let ns = output as NSString
-        guard let match = regex.firstMatch(in: output, range: NSRange(location: 0, length: ns.length)),
-              match.numberOfRanges > 1
-        else { return nil }
-        var rawURL = ns.substring(with: match.range(at: 1))
-        while let last = rawURL.last, last == "." || last == ")" || last == "]" || last == "," {
-            rawURL.removeLast()
+    private nonisolated static func canonicalSpillRoots(_ allowedRoots: [String]?) -> [String] {
+        let rawRoots: [String]
+        if let allowedRoots {
+            rawRoots = allowedRoots
+        } else {
+            let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
+            let stateRoot = PCodeAgentReportResolver.defaultToolResultsDirectory
+                .deletingLastPathComponent()
+                .standardizedFileURL.path
+            rawRoots = [
+                URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".gemini").standardizedFileURL.path,
+                stateRoot,
+                NSTemporaryDirectory(),
+            ]
         }
-        guard let url = URL(string: rawURL), url.isFileURL else { return nil }
-        return url.standardizedFileURL.path
+        return rawRoots.compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("/") else { return nil }
+            let canonical = URL(fileURLWithPath: trimmed, isDirectory: true)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL.path
+            guard !canonical.isEmpty, canonical != "/" else { return nil }
+            return canonical.hasSuffix("/") ? canonical : canonical + "/"
+        }
     }
 
-    /// Reads an Antigravity spilled output file after strictly validating that it is a regular
+    /// Extracts and validates a local `file://` spill path from an Antigravity truncation notice
+    /// near the head or tail of command output.
+    nonisolated static func parseAntigravitySpillPath(
+        _ output: String,
+        allowedRoots: [String]? = nil
+    ) -> String? {
+        guard let regex = antigravitySpillRegex else { return nil }
+        let nonEmptyLines = output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let candidates = Array(nonEmptyLines.prefix(6)) + Array(nonEmptyLines.suffix(6))
+        let roots = canonicalSpillRoots(allowedRoots)
+        guard !roots.isEmpty else { return nil }
+
+        for line in candidates {
+            let ns = line as NSString
+            guard let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)),
+                  match.numberOfRanges > 1
+            else { continue }
+            var rawURL = ns.substring(with: match.range(at: 1))
+            while let last = rawURL.last, last == "." || last == ")" || last == "]" || last == "," {
+                rawURL.removeLast()
+            }
+            guard let url = URL(string: rawURL), url.isFileURL else { continue }
+            if let host = url.host, !host.isEmpty, host.lowercased() != "localhost" {
+                continue
+            }
+            let path = url.standardizedFileURL.path
+            guard path.hasPrefix("/") else { continue }
+            let resolvedParent = URL(fileURLWithPath: path)
+                .deletingLastPathComponent()
+                .resolvingSymlinksInPath()
+                .standardizedFileURL.path
+            let canonicalPath = URL(fileURLWithPath: resolvedParent, isDirectory: true)
+                .appendingPathComponent((path as NSString).lastPathComponent)
+                .standardizedFileURL.path
+            guard roots.contains(where: { canonicalPath.hasPrefix($0) }) else { continue }
+            return path
+        }
+        return nil
+    }
+
+    /// Reads an Antigravity spilled output file after strictly validating via the opened fd
+    /// (`O_NOFOLLOW | O_NONBLOCK`, `fstat`, and `fcntl(F_GETPATH)`) that it is a regular
     /// non-symlink file owned by `getuid()`, <= `maxSpillBytes`, under `~/.gemini`,
     /// `~/.local/state/pcode`, or `NSTemporaryDirectory()`.
     nonisolated static func loadSafeSpilledOutputFile(
         atPath path: String,
         allowedRoots: [String]? = nil
     ) -> String? {
-        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
-        let stateRoot = PCodeAgentReportResolver.defaultToolResultsDirectory
-            .deletingLastPathComponent()
-            .standardizedFileURL.path
-        let tempRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .resolvingSymlinksInPath().standardizedFileURL.path
-        let roots = (allowedRoots ?? [
-            URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent(".gemini").standardizedFileURL.path,
-            stateRoot,
-            tempRoot,
-            URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).standardizedFileURL.path,
-        ]).map { root -> String in
-            root.hasSuffix("/") ? root : root + "/"
-        }
+        guard path.hasPrefix("/") else { return nil }
+        let roots = canonicalSpillRoots(allowedRoots)
+        guard !roots.isEmpty else { return nil }
 
-        let resolvedParent = URL(fileURLWithPath: path)
-            .deletingLastPathComponent()
-            .resolvingSymlinksInPath()
-            .standardizedFileURL.path
-        let resolvedPath = URL(fileURLWithPath: resolvedParent, isDirectory: true)
-            .appendingPathComponent((path as NSString).lastPathComponent)
-            .standardizedFileURL.path
-
-        guard roots.contains(where: { resolvedPath.hasPrefix($0) }) else { return nil }
-
-        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
 
@@ -1051,6 +1086,11 @@ extension PCodeInspectorActivityView {
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_uid == getuid()
         else { return nil }
+
+        var realBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(fd, F_GETPATH, &realBuf) == 0 else { return nil }
+        let realPath = String(cString: realBuf)
+        guard roots.contains(where: { realPath.hasPrefix($0) }) else { return nil }
 
         let maxBytes = PCodeAgentReportResolver.maxSpillBytes
         let fileSize = Int(st.st_size)
@@ -1220,17 +1260,19 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
 
     private func applyWrapConfiguration(scrollView: NSScrollView, textView: NSTextView) {
         if wrapLines {
-            let clipWidth = max(120, scrollView.contentView.bounds.width)
+            let clipWidth = scrollView.contentView.bounds.width
             scrollView.hasHorizontalScroller = false
             textView.isHorizontallyResizable = false
             textView.textContainer?.widthTracksTextView = true
             textView.textContainer?.containerSize = NSSize(
-                width: clipWidth,
+                width: clipWidth > 0 ? clipWidth : CGFloat.greatestFiniteMagnitude,
                 height: CGFloat.greatestFiniteMagnitude
             )
-            var frame = textView.frame
-            frame.size.width = clipWidth
-            textView.frame = frame
+            if clipWidth > 0 {
+                var frame = textView.frame
+                frame.size.width = clipWidth
+                textView.frame = frame
+            }
         } else {
             scrollView.hasHorizontalScroller = true
             textView.isHorizontallyResizable = true
@@ -1246,7 +1288,10 @@ private struct PCodeCommandOutputTailView: NSViewRepresentable {
         guard let textView = context.coordinator.textView else { return }
         context.coordinator.isFollowingTail = $isFollowingTail
 
-        if context.coordinator.lastWrapLines != wrapLines {
+        let clipWidth = scrollView.contentView.bounds.width
+        if context.coordinator.lastWrapLines != wrapLines
+            || (wrapLines && clipWidth > 0 && abs(textView.frame.width - clipWidth) > 0.5)
+        {
             context.coordinator.lastWrapLines = wrapLines
             applyWrapConfiguration(scrollView: scrollView, textView: textView)
             if let textContainer = textView.textContainer {

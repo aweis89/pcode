@@ -192,22 +192,30 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 changed = true
             }
         }
+        let isAlreadySettled = record.status != .running && record.status != .waiting
         if let status, record.status != status {
-            record.status = status
-            changed = true
-            if status != .running && status != .waiting {
-                if record.pendingQuestion != nil {
-                    record.pendingQuestion = nil
-                }
-                if record.fallback != nil {
-                    record.fallback = nil
-                }
-                let childFailed = (status == .failed || status == .cancelled)
-                for idx in record.nestedCalls.indices where record.nestedCalls[idx].call.isRunning {
-                    record.nestedCalls[idx].call = Self.settling(record.nestedCalls[idx].call, failed: childFailed)
+            let statusIsActive = (status == .running || status == .waiting)
+            if !(isAlreadySettled && statusIsActive) {
+                record.status = status
+                changed = true
+                if !statusIsActive {
+                    if record.pendingQuestion != nil {
+                        record.pendingQuestion = nil
+                    }
+                    if record.fallback != nil {
+                        record.fallback = nil
+                    }
+                    if !record.activityPhase.isEmpty {
+                        record.activityPhase = ""
+                    }
+                    let childFailed = (status == .failed || status == .cancelled)
+                    for idx in record.nestedCalls.indices where record.nestedCalls[idx].call.isRunning {
+                        record.nestedCalls[idx].call = Self.settling(record.nestedCalls[idx].call, failed: childFailed)
+                    }
                 }
             }
         }
+        let isCurrentlyActive = record.status == .running || record.status == .waiting
         if clearPendingQuestion {
             if record.pendingQuestion != nil {
                 record.pendingQuestion = nil
@@ -221,7 +229,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                 record.status = .running
                 changed = true
             }
-        } else if let pendingQuestion {
+        } else if isCurrentlyActive, let pendingQuestion {
             let trimmed = pendingQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 if record.pendingQuestion != nil {
@@ -253,7 +261,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
                     changed = true
                 }
             }
-        } else if let fallback {
+        } else if isCurrentlyActive, let fallback {
             let trimmedFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedFallback.isEmpty, record.fallback != trimmedFallback {
                 record.fallback = trimmedFallback
@@ -487,7 +495,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             )
 
         case .childText(let callID, let text, let thinking, let start):
-            guard !callID.isEmpty, var record = recordsByID[callID] else { return }
+            guard !callID.isEmpty, !text.isEmpty, var record = recordsByID[callID] else { return }
             let maxChars = 8_000
             if thinking {
                 if start && !record.liveThinking.isEmpty {
@@ -910,6 +918,10 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         } else {
             mergedDetail = existing?.detail ?? ""
         }
+        let resolvedOutput = result ?? existing?.output ?? ""
+        let resolvedExitCode = exitCode
+            ?? existing?.exitCode
+            ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
         let call = PCodePeekToolCall(
             id: existing?.id ?? intID(for: callID),
             name: name.isEmpty ? (existing?.name ?? "tool") : name,
@@ -917,11 +929,11 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             failed: failed,
             elapsedSeconds: elapsedSeconds ?? existing?.elapsedSeconds,
             command: command.isEmpty ? (existing?.command ?? "") : command,
-            output: result ?? existing?.output ?? "",
+            output: resolvedOutput,
             isRunning: false,
             startedAt: nil,
             isBackgroundJob: isBackgroundJob || (existing?.isBackgroundJob ?? false),
-            exitCode: exitCode ?? existing?.exitCode,
+            exitCode: resolvedExitCode,
             purpose: existing?.purpose ?? ""
         )
         return NestedCallRecord(callID: callID, call: call)
@@ -1019,6 +1031,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             if record.status == .running || record.status == .waiting {
                 record.status = targetStatus
                 record.pendingQuestion = nil
+                record.fallback = nil
+                record.activityPhase = ""
                 if record.elapsedSeconds == nil, let startedAt = record.startedAt, !replayingHistory {
                     record.elapsedSeconds = max(0, now.timeIntervalSince(startedAt))
                 }
@@ -1099,7 +1113,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             return DelegateArguments(model: nil, workspaceMode: nil, planStep: nil, taskPrompt: nil)
         }
         func stringOption(_ key: String) -> String? {
-            guard let val = obj[key] else { return nil }
+            guard let val = obj[key], !(val is NSNull) else { return nil }
             let str = (val as? String ?? "\(val)").trimmingCharacters(in: .whitespacesAndNewlines)
             return str.isEmpty ? nil : str
         }

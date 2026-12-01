@@ -136,7 +136,11 @@ OBSERVER_SKIPPED_KINDS = frozenset(
 # `delegate_task` keeps `arguments` so observers recover model/isolation/prompt.
 OBSERVER_DROPPED_FIELDS = {"ToolStarted": ("arguments",)}
 OBSERVER_EDIT_ARGUMENT_TOOLS = frozenset({"edit_file", "write_file", "edit", "write"})
-OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {"delegate_task"}
+OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
+    "delegate_task",
+    "delegate",
+    "invoke_subagent",
+}
 # Where a journal line names its kind: right after its version and time.
 _JOURNAL_KIND = re.compile(rb'"kind": "([^"]+)"')
 

@@ -814,7 +814,10 @@ struct PCodeInspectorActivityView: View {
             pendingFocusEntryID = PCodeActivityEntry.id(command: targetID)
             return
         }
-        if !command.parentCallID.isEmpty && state.activityFilter == .commands {
+        if !command.parentCallID.isEmpty {
+            if state.activityFilter != .commands {
+                state.activityFilter = .commands
+            }
             includeWorkerCommands = true
         }
         pendingFocusEntryID = nil
