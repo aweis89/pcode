@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report shell-report harness-src app app-build app-test app-lock app-patches-checkout app-patches-export app-status app-restart app-prune worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
+.PHONY: help install update uninstall run test test-socket test-tmux test-all lint fmt docs docs-serve screenshots screenshot-live icons cache-report shell-report harness-src app app-build app-test app-lock app-patches-checkout app-patches-export app-status app-restart app-prune app-release worktree worktree-merge worktree-remove worktree-clean worktrees clean-merged brew-stats brew-install brew-update brew-uninstall sync release
 
 # Harness lives in the pydantic-ai repo (src/pydantic_ai_harness, docs/harness,
 # tests/harness) and ships with each Pydantic AI release.
@@ -135,6 +135,9 @@ app-restart: ## Quit running Pcode.app builds and reopen builds/current with the
 
 app-prune: ## Trash old builds/ bundles, keeping current and any running one (ARGS=--dry-run)
 	app/scripts/prune.sh $(ARGS)
+
+app-release: ## Tag origin's master as the next Pcode.app release and push it (BUMP=minor|major, VERSION=x.y.z); CI publishes to Homebrew
+	@sh app/scripts/release.sh
 
 worktree: ## Create an isolated worktree under .worktrees/ (make worktree NAME=fix-foo [BASE=ref]); `pcode --worktree` does this per session
 	@uv run python -m pcode.worktree new $(NAME) $(if $(BASE),--base $(BASE))

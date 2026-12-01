@@ -32,6 +32,19 @@ clone git and are never counted; releases before v0.1.3 have no such asset.
 `scripts/release.sh` tags what origin's `master` has, never the local checkout,
 and refuses a commit whose `ci` run didn't pass (`FORCE=1` overrides it).
 
+## Releasing Pcode.app
+
+```sh
+make app-release                  # tag origin/master as the next pcode-app-v* patch and push it
+make app-release BUMP=minor       # or BUMP=major, or VERSION=0.3.0 for an exact one
+```
+
+`app/scripts/release.sh` mirrors `scripts/release.sh`, pushing a `pcode-app-vX.Y.Z`
+tag. `.github/workflows/app.yml` builds `Pcode.app` (arm64, ad-hoc signed),
+attaches `Pcode-X.Y.Z-arm64.zip` to a GitHub Release (`--latest=false` so the
+CLI release stays the repo's latest), and for non-prerelease tags updates
+`Casks/pcode.rb` in `aweis89/homebrew-tap`.
+
 ## Versions between releases
 
 An untagged build gets a dev version from git, such as
