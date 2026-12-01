@@ -58,7 +58,7 @@ from pcode.preferences import (
     subagent_models,
 )
 from pcode.rpc import transportable
-from pcode.runtime import CommandOutput, JobFinished, Message, ToolSummary
+from pcode.runtime import CommandOutput, JobFinished, Message, RunStatus, TextDelta, ToolSummary
 from pcode.shell_mode import execute, shell_command
 from pcode.tool_display import command_text, job_verdict
 
@@ -2136,6 +2136,10 @@ class SessionController:
                         journaled = True
                         self.view.session_changed()
                         self.start_naming(first_prompt)
+                    if isinstance(event, RunStatus):
+                        self.activity.status = event.text
+                    elif isinstance(event, TextDelta):
+                        self.activity.status = "Responding…"
                     self.view.turn_event(event)
                     if (job_id := delivered_job(event)) is not None:
                         self.report_delivered_job(job_id)

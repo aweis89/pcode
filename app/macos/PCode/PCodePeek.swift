@@ -198,6 +198,7 @@ struct PCodePeekTurn: Identifiable {
     var blocks: [PCodePeekBlock]
     var status: Status
     let side: Bool
+    var error: String? = nil
 }
 
 /// Lock-free, cached reader for `~/.local/state/pcode/sessions/<id>/transcript.jsonl`.
@@ -395,6 +396,7 @@ final class PCodeTranscriptLoader {
                 turns[idx].status = .cancelled
             case "turn_failed":
                 turns[idx].status = .failed
+                turns[idx].error = PCodeHostEventDecoder.journalErrorText(from: record["error"])
             default:
                 break
             }

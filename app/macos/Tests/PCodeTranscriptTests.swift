@@ -4014,6 +4014,72 @@ struct PCodeTranscriptTests {
         #expect(!doc.isDisplayLinkRunningForTesting)
         #expect(tableView?.layer?.mask == nil)
     }
+
+    @Test @MainActor func replayedTurnFailedRendersErrorMessageWithoutLiveDuplicate() {
+        let rateLimitRecord: [String: Any] = [
+            "kind": "turn_failed",
+            "error": [
+                "type": "ClaudeHTTPError",
+                "status": 429,
+                "provider_message": "You've hit your 5-hour limit · resets 7:40pm",
+                "provider_type": "rate_limit",
+            ],
+        ]
+        #expect(
+            PCodeHostEventDecoder.journalErrorText(from: rateLimitRecord["error"])
+                == "HTTP 429: You've hit your 5-hour limit · resets 7:40pm")
+        #expect(
+            PCodeHostEventDecoder.journalErrorText(from: [
+                "type": "OperationalError",
+                "message": "unable to open database file",
+            ]) == "OperationalError: unable to open database file")
+        #expect(PCodeHostEventDecoder.journalErrorText(from: nil) == nil)
+
+        // Replaying a failed turn from the journal emits an error note before the failed badge.
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        let event = PCodeHostEventDecoder.decodeJournalRecord(rateLimitRecord)
+        reducer.apply(.turnStarted(prompt: "continue", isSide: false, runID: "r1"), reveal: false)
+        if let event {
+            reducer.apply(event, reveal: false)
+        } else {
+            Issue.record("Expected turn_failed journal record to decode")
+        }
+
+        let errorNotes = doc.items.compactMap { item -> String? in
+            if case .note(let text, let tone) = item.payload, tone == .error { return text }
+            return nil
+        }
+        #expect(errorNotes == ["HTTP 429: You've hit your 5-hour limit · resets 7:40pm"])
+
+        // Live RPC `after_turn("failed")` leaves error nil so the separate `error` RPC isn't duplicated.
+        let liveEnd = PCodeHostEventDecoder.decodeRPCCall(method: "after_turn", args: ["failed"], kwargs: [:])
+        if case .turnEnded(let status, let errorText) = liveEnd {
+            #expect(status == .failed)
+            #expect(errorText == nil)
+        } else {
+            Issue.record("Expected after_turn(failed) to decode as .turnEnded")
+        }
+
+        // Peek builder also surfaces `turn.error` as an error note.
+        let peekTurn = PCodePeekTurn(
+            id: 1,
+            prompt: "continue",
+            blocks: [],
+            status: .failed,
+            side: false,
+            error: "HTTP 429: You've hit your 5-hour limit · resets 7:40pm")
+        let peekItems = PCodeTranscriptItem.flatten(turns: [peekTurn])
+        let peekErrors = peekItems.compactMap { item -> String? in
+            if case .note(let text, let tone) = item.payload, tone == .error { return text }
+            return nil
+        }
+        #expect(peekErrors == ["HTTP 429: You've hit your 5-hour limit · resets 7:40pm"])
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers
