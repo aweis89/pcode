@@ -382,7 +382,7 @@ final class PCodeUsageStore: ObservableObject {
         {
             return true
         }
-        if raw.contains("no ") && raw.contains(" login") {
+        if raw.contains("no ") && raw.contains(" login") && !raw.contains("for this login") {
             return true
         }
         return false
@@ -424,7 +424,7 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     func email(forProvider provider: String) -> String? {
-        usageByProvider[provider]?.displayEmail ?? PCodeProviderUsage.normalizedEmail(emailByProvider[provider])
+        PCodeProviderUsage.normalizedEmail(emailByProvider[provider]) ?? usageByProvider[provider]?.displayEmail
     }
 
     func isStale(provider: String, now: Date = Date()) -> Bool {
@@ -583,8 +583,18 @@ final class PCodeUsageStore: ObservableObject {
                     let loggedOut = Self.isLoggedOutError(message)
                     let email = PCodeProviderUsage.normalizedEmail(rawEmail)
                     if isCurrent {
-                        if loggedOut {
-                            self.emailByProvider.removeValue(forKey: provider)
+                        let accountChanged: Bool = {
+                            guard let email,
+                                  let existing = self.usageByProvider[provider]?.displayEmail
+                            else { return false }
+                            return existing.caseInsensitiveCompare(email) != .orderedSame
+                        }()
+                        if loggedOut || accountChanged {
+                            if let email {
+                                self.emailByProvider[provider] = email
+                            } else if loggedOut {
+                                self.emailByProvider.removeValue(forKey: provider)
+                            }
                             self.evictProvider(provider, ifUsedAtOrBefore: now)
                         } else if let email {
                             self.emailByProvider[provider] = email
@@ -599,10 +609,20 @@ final class PCodeUsageStore: ObservableObject {
                         }
                     } else {
                         var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
-                        if loggedOut {
+                        let accountChanged: Bool = {
+                            guard let email,
+                                  let existing = bucket.usageByProvider[provider]?.displayEmail
+                            else { return false }
+                            return existing.caseInsensitiveCompare(email) != .orderedSame
+                        }()
+                        if loggedOut || accountChanged {
                             bucket.usageByProvider.removeValue(forKey: provider)
                             bucket.lastUpdatedByProvider.removeValue(forKey: provider)
-                            bucket.emailByProvider.removeValue(forKey: provider)
+                            if let email {
+                                bucket.emailByProvider[provider] = email
+                            } else if loggedOut {
+                                bucket.emailByProvider.removeValue(forKey: provider)
+                            }
                         } else if let email {
                             bucket.emailByProvider[provider] = email
                         }
@@ -612,7 +632,7 @@ final class PCodeUsageStore: ObservableObject {
                             bucket.errorByProvider[provider] = "Unavailable"
                         }
                         self.bucketsByProfile[requestProfileID] = bucket
-                        if (loggedOut || email != nil) && requestProfileID == PCodeProfile.defaultID {
+                        if (loggedOut || accountChanged || email != nil) && requestProfileID == PCodeProfile.defaultID {
                             self.saveCache()
                         }
                     }

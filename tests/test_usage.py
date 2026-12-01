@@ -793,7 +793,19 @@ def test_claude_usage_summary_fetches_email_best_effort(monkeypatch):
     with pytest.raises(usage.UsageUnavailable, match="did not answer") as exc_info:
         usage.claude_usage_summary()
     assert exc_info.value.email is None
+    assert exc_info.value.timed_out is True
     assert proc.killed and proc.waited and proc.stdout.closed
+
+    # Timeout in /usage when auth status already finished still attaches the email.
+    proc = _FakeAuthProc(
+        json.dumps({"loggedIn": True, "email": "claude@example.com"}), running=False
+    )
+    next_proc = proc
+    with pytest.raises(usage.UsageUnavailable, match="did not answer") as exc_info:
+        usage.claude_usage_summary()
+    assert exc_info.value.email == "claude@example.com"
+    assert exc_info.value.timed_out is True
+    assert not proc.killed and proc.waited and proc.stdout.closed
 
 
 def test_print_usage_json_emits_email_on_logged_in_usage_error(monkeypatch, capsys):

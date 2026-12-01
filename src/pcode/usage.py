@@ -47,9 +47,10 @@ USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity")
 class UsageUnavailable(Exception):
     """A provider's usage could not be read; the message says why."""
 
-    def __init__(self, message: str, *, email: str | None = None) -> None:
+    def __init__(self, message: str, *, email: str | None = None, timed_out: bool = False) -> None:
         super().__init__(message)
         self.email = _clean_email(email)
+        self.timed_out = timed_out
 
 
 def usage_provider_for(model: str | None) -> str | None:
@@ -253,7 +254,7 @@ def _fetch_claude_report(
             env=env,
         )
     except subprocess.TimeoutExpired:
-        raise UsageUnavailable("Claude Code did not answer in time.") from None
+        raise UsageUnavailable("Claude Code did not answer in time.", timed_out=True) from None
     except OSError as error:
         raise UsageUnavailable(f"Could not run Claude Code ({type(error).__name__}).") from None
     try:
@@ -378,11 +379,11 @@ def claude_usage_summary() -> dict:
         try:
             report = _fetch_claude_report(executable=executable, env=env)
         except UsageUnavailable as error:
-            if auth_proc is not None and (
-                "did not answer in time" not in str(error) or auth_proc.poll() is not None
-            ):
+            if auth_proc is not None and (not error.timed_out or auth_proc.poll() is not None):
                 if email := _read_claude_email(auth_proc):
-                    raise UsageUnavailable(str(error), email=email) from None
+                    raise UsageUnavailable(
+                        str(error), email=email, timed_out=error.timed_out
+                    ) from None
             raise
         email = _read_claude_email(auth_proc) if auth_proc is not None else None
         return claude_summary(report, email=email)
