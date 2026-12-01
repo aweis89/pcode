@@ -2188,6 +2188,9 @@ class AntigravityStream(StreamedResponse):
                     self.holding = True
                     self.step_open = False
                     self._mark_active_tools_backgrounded()
+                    if self.pending_steer_commits:
+                        flush_deadline = None
+                        self._stage_pending_steers()
                     self.awaiting_subagent = self.subagent_launched
                     self.subagent_launched = False
                     reply_open = False
@@ -2226,6 +2229,11 @@ class AntigravityStream(StreamedResponse):
             )
             if self.holding and self.awaiting_subagent and substantive_wake:
                 self.awaiting_subagent = False
+            was_known_tool = (
+                str(update.get("toolCallId") or "") in self.tools
+                if kind in {"tool_call", "tool_call_update"}
+                else False
+            )
             for event in self._map(update):
                 self.events_seen = True
                 yield event
@@ -2239,17 +2247,24 @@ class AntigravityStream(StreamedResponse):
             elif kind in {"tool_call", "tool_call_update"}:
                 call_id = str(update.get("toolCallId") or "")
                 tool_state = self.tools.get(call_id)
-                non_blocking = tool_state is not None and (
-                    tool_state.is_daemon or tool_state.backgrounded
+                non_blocking_update = kind == "tool_call_update" and (
+                    not was_known_tool
+                    or (
+                        tool_state is not None and (tool_state.is_daemon or tool_state.backgrounded)
+                    )
                 )
-                if not non_blocking:
+                if not non_blocking_update:
                     self.step_open = False
                     self.step_emitted = True
                     if self._has_blocking_tools():
                         flush_deadline = None
                     elif self.pending_steer_commits:
-                        flush_deadline = None
-                        self._stage_pending_steers()
+                        if kind == "tool_call":
+                            # Brief grace window in case a parallel tool_call follows.
+                            flush_deadline = loop.time() + 0.05
+                        else:
+                            flush_deadline = None
+                            self._stage_pending_steers()
             if self.holding:
                 if kind == "usage_update":
                     reply_open = False

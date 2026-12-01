@@ -10,6 +10,7 @@ struct PCodeTranscriptTheme: Equatable {
     let foreground: NSColor
     let secondaryForeground: NSColor
     let accent: NSColor
+    let linkColor: NSColor
     let promptBackground: NSColor
     let codeBackground: NSColor
     let inlineCodeFill: NSColor
@@ -23,8 +24,24 @@ struct PCodeTranscriptTheme: Equatable {
         let codeBg = background.blended(
             withFraction: isLight ? 0.06 : 0.28,
             of: .black) ?? .textBackgroundColor
-        let inlineFill = isLight ? NSColor.black.withAlphaComponent(0.06) : NSColor.white.withAlphaComponent(0.10)
+        let inlineFill = isLight ? NSColor.black.withAlphaComponent(0.06) : NSColor.white.withAlphaComponent(0.065)
         let toolBg = isLight ? NSColor.black.withAlphaComponent(0.04) : NSColor.white.withAlphaComponent(0.05)
+        let linkColor: NSColor
+        if isLight {
+            linkColor = .controlAccentColor
+        } else {
+            var resolvedAccent: NSColor = .controlAccentColor
+            var mixTarget: NSColor = .white
+            NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+                if let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                    resolvedAccent = rgb
+                }
+                if let fgRGB = foreground.usingColorSpace(.sRGB) {
+                    mixTarget = fgRGB
+                }
+            }
+            linkColor = resolvedAccent.blended(withFraction: 0.28, of: mixTarget) ?? resolvedAccent
+        }
 
         return PCodeTranscriptTheme(
             isDark: !isLight,
@@ -32,6 +49,7 @@ struct PCodeTranscriptTheme: Equatable {
             foreground: foreground,
             secondaryForeground: foreground.withAlphaComponent(0.68),
             accent: .controlAccentColor,
+            linkColor: linkColor,
             promptBackground: promptBg,
             codeBackground: codeBg,
             inlineCodeFill: inlineFill,
@@ -733,11 +751,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
         }
     }
-    /// Framing for prompt rows; changing it re-measures, since padding differs per style.
+    /// Framing for prompt rows; changing it re-measures, since padding and `.bar` weight differ per style.
     var promptStyle: PCodePromptStyle = PCodeTranscriptPreferences.shared.promptStyle {
         didSet {
             guard promptStyle != oldValue else { return }
             appearanceGeneration &+= 1
+            clearAttributedCache()
             settlingAtTrueBottom {
                 layoutEngine.invalidateAllMeasurements()
                 remountVisibleViews()
@@ -2236,17 +2255,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     /// Finalize the current streaming turn with its terminal status.
-    func finishStreamingTurn(status: PCodePeekTurn.Status, reveal: Bool = true) {
+    func finishStreamingTurn(
+        status: PCodePeekTurn.Status,
+        reveal: Bool = true,
+        suppressStatusBadge: Bool = false
+    ) {
         flushHeldOpenToolFolds()
         finishStreamingMessage(reveal: reveal)
         let answer = lastTurnAnswer
         lastTurnAnswer = nil
         if status != .complete {
-            let item = PCodeTranscriptItem(
-                id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
-                payload: .status(status),
-                spacingAfter: 22)
-            upsertItem(item, reveal: reveal)
+            if !suppressStatusBadge {
+                let item = PCodeTranscriptItem(
+                    id: "stream-turn-\(streamingTurnCounter)-status-\(rawItems.count)",
+                    payload: .status(status),
+                    spacingAfter: 22)
+                upsertItem(item, reveal: reveal)
+            } else if let lastIdx = items.indices.last {
+                if let lastRawIdx = rawItemIndexByID[items[lastIdx].id] ?? rawItems.indices.last {
+                    rawItems[lastRawIdx] = rawItems[lastRawIdx].withSpacingAfter(22)
+                }
+                items[lastIdx] = items[lastIdx].withSpacingAfter(22)
+                layoutEngine.updateSpacingAfter(at: lastIdx, spacingAfter: 22)
+                mountViews(in: visibleRect)
+            }
         } else {
             if let answer,
                let lastIdx = items.indices.last,
@@ -3139,7 +3171,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         case .tool(let call, let isExpanded):
             return !call.isRunning && !call.failed && !isExpanded
         case .toolGroup(let payload):
-            return !payload.isExpanded && payload.failedCount == 0 && payload.runningCount == 0
+            let allFailed = payload.failedCount > 0 && payload.succeededCount == 0
+            return !payload.isExpanded && !allFailed && payload.runningCount == 0
         default:
             return false
         }
@@ -4539,8 +4572,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             if !label.isEmpty {
                 out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
             }
+            let bodyWeight: NSFont.Weight?
+            if promptStyle == .bar {
+                switch typography.weight {
+                case .regular: bodyWeight = .medium
+                case .medium: bodyWeight = .semibold
+                case .semibold: bodyWeight = .bold
+                case .bold: bodyWeight = .heavy
+                }
+            } else {
+                bodyWeight = nil
+            }
             let bodyAttrs: [NSAttributedString.Key: Any] = [
-                .font: typography.proseNSFont(),
+                .font: typography.proseNSFont(weight: bodyWeight),
                 .foregroundColor: theme.foreground,
                 .paragraphStyle: paragraph,
             ]

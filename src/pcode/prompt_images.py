@@ -69,7 +69,10 @@ def _candidates(text: str):
         # A Markdown link or image, `[shot](./shot.png)`: the target.
         token = token.rpartition("](")[2]
         if token.startswith("file://"):
-            token = unquote(urlsplit(token).path)
+            try:
+                token = unquote(urlsplit(token).path)
+            except ValueError:
+                continue
         token = token.removeprefix("@")
         if Path(token).suffix.lower() in IMAGE_SUFFIXES:
             yield token

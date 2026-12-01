@@ -104,9 +104,24 @@ def test_home_relative_paths(work, monkeypatch):
 
 
 def test_text_without_an_image_is_left_as_text(work):
-    for text in ("hello", "./notes.txt", "./missing.png", "/", "~", "a.png.b"):
+    for text in (
+        "hello",
+        "./notes.txt",
+        "./missing.png",
+        "/",
+        "~",
+        "a.png.b",
+        r"match `(file://[^\s]+)` in output",
+        "file://[not-ipv6]/shot.png",
+    ):
         attached = attach(text, work)
         assert attached.content == text and not attached.names and not attached.problems
+
+
+def test_malformed_file_url_does_not_block_real_image(work):
+    text = r"regex `(file://[^\s]+)` and look at ./shot.png"
+    [(_, picture)] = pictures(attach(text, work))
+    assert picture.data == PNG
 
 
 def test_one_image_named_twice_is_sent_once(work):

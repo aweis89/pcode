@@ -79,6 +79,7 @@ final class PCodeSettingsController: NSWindowController, NSWindowDelegate {
 
 struct PCodeSettingsView: View {
     @ObservedObject var typography: PCodeTypography = .shared
+    @ObservedObject var transcriptPrefs: PCodeTranscriptPreferences = .shared
     @ObservedObject var modelAccess: PCodeModelAccess = .shared
 
     @State private var monoFamilies: [String] = []
@@ -183,6 +184,26 @@ struct PCodeSettingsView: View {
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     }
+                }
+
+                Divider()
+                    .padding(.vertical, 2)
+
+                settingRow("Prompt Style") {
+                    Picker("", selection: $transcriptPrefs.promptStyle) {
+                        ForEach(PCodePromptStyle.cycleOrder) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                }
+
+                settingRow("Tool Groups") {
+                    Toggle("Fold consecutive tool calls into one row", isOn: $transcriptPrefs.groupTools)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
                 }
 
                 Divider()

@@ -594,6 +594,7 @@ final class PCodeTranscriptEventReducer {
     private var noteCounter = 0
     private var streamedTextInCurrentMessage = false
     private var turnAlreadyTerminated = false
+    private var emittedErrorNoteInCurrentTurn = false
     private var activeThinkingID: String?
     private var activeThinkingText: String = ""
     /// Wall-clock start of the live thinking block (nil while replaying history).
@@ -615,6 +616,7 @@ final class PCodeTranscriptEventReducer {
         noteCounter = 0
         streamedTextInCurrentMessage = false
         turnAlreadyTerminated = false
+        emittedErrorNoteInCurrentTurn = false
         activeThinkingID = nil
         activeThinkingText = ""
         activeThinkingStartedAt = nil
@@ -655,6 +657,7 @@ final class PCodeTranscriptEventReducer {
             activeShellModeCallID = nil
             streamedTextInCurrentMessage = false
             turnAlreadyTerminated = false
+            emittedErrorNoteInCurrentTurn = false
             doc.beginStreamingTurn(
                 prompt: prompt,
                 isSide: isSide,
@@ -956,6 +959,7 @@ final class PCodeTranscriptEventReducer {
                 turnAlreadyTerminated = true
             }
             if let errorText, !errorText.isEmpty {
+                emittedErrorNoteInCurrentTurn = true
                 noteCounter += 1
                 let item = PCodeTranscriptItem(
                     id: "host-note-\(noteCounter)",
@@ -963,7 +967,8 @@ final class PCodeTranscriptEventReducer {
                     spacingAfter: 6)
                 doc.upsertItem(item, reveal: reveal)
             }
-            doc.finishStreamingTurn(status: status, reveal: reveal)
+            let suppressFailedBadge = status == .failed && emittedErrorNoteInCurrentTurn
+            doc.finishStreamingTurn(status: status, reveal: reveal, suppressStatusBadge: suppressFailedBadge)
 
         case .user(let text):
             // `!command` shell mode emits `user` outside a model turn; a steering
@@ -1049,6 +1054,7 @@ final class PCodeTranscriptEventReducer {
             doc.upsertItem(item, reveal: reveal)
 
         case .error(let text):
+            emittedErrorNoteInCurrentTurn = true
             noteCounter += 1
             let item = PCodeTranscriptItem(
                 id: "host-note-\(noteCounter)",

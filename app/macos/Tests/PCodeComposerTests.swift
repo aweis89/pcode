@@ -840,4 +840,41 @@ struct PCodeComposerTests {
         controller.detach()
         #expect(!controller.hasItems)
     }
+
+    @Test func effortLevelsMatchCommandCatalog() {
+        #expect(Set(PCodeComposerSession.effortLevels) == Set(PCodeCommandCatalog.efforts))
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("n/a") == nil)
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("") == nil)
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("default") == "default")
+        #expect(PCodeSessionMetadataDisplay.normalizedEffort("high") == "high")
+    }
+
+    @Test func effortShortcutsPassThroughComposerTextView() {
+        // Cmd+Option+N / Cmd+Option+P are handled by the workspace shortcut buttons.
+        #expect(PCodeComposerTextView.action(
+            keyCode: 45, characters: "n", modifiers: [.command, .option],
+            onFirstLine: true, onLastLine: true) == nil)
+        #expect(PCodeComposerTextView.action(
+            keyCode: 35, characters: "p", modifiers: [.command, .option],
+            onFirstLine: true, onLastLine: true) == nil)
+    }
+
+    @MainActor
+    @Test func unattachedEffortChangesDoNotMutateStateOrQueueOutbox() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-effort")
+        defer { session.stop() }
+
+        session.setEffort("high")
+        session.setEffort("bogus")
+        session.adjustEffort(1)
+        session.adjustEffort(-1)
+        session.adjustEffort(0)
+
+        #expect(session.state.effort.isEmpty)
+        #expect(!session.isBusy)
+        #expect(!session.hasSentInput)
+    }
 }

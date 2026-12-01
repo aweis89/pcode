@@ -962,6 +962,27 @@ final class PCodeComposerSession: ObservableObject {
         send(.command("/model", marksSent: false))
     }
 
+    /// Valid thinking effort levels accepted by `/effort`.
+    static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
+
+    /// Set the session's thinking effort level via `/effort <level>`.
+    /// Waits for the host's `session_state` push rather than mutating `state.effort`
+    /// optimistically, so rejected changes (startup, gated models) never stick.
+    func setEffort(_ level: String) {
+        let normalized = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.effortLevels.contains(normalized),
+              let client, connection == .attached else { return }
+        deliver(.command("/effort \(normalized)", marksSent: false), to: client)
+    }
+
+    /// Step thinking effort up (`+1`) or down (`-1`), matching the terminal's Ctrl+N / Ctrl+P.
+    func adjustEffort(_ direction: Int) {
+        guard direction != 0,
+              let client, connection == .attached else { return }
+        let step = direction > 0 ? 1 : -1
+        client.notify("adjust_effort", [step])
+    }
+
     /// Current per-session sandbox state (live from the host once attached).
     var sandboxState: PCodeSandboxState {
         state.sandbox ?? initialSandbox

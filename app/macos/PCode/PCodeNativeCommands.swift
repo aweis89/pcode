@@ -56,6 +56,8 @@ enum PCodeNativeCommands {
         case thinking(String?)
         /// `/group-tools [on|off]`: nil toggles.
         case groupTools(Bool?)
+        /// `/prompt-style [band|left-wash|right-pill|bar]`: nil cycles.
+        case promptStyle(PCodePromptStyle?)
         /// No native equivalent: shown as a toast with the reason.
         case unsupported(String)
         /// A malformed argument: shown as a toast.
@@ -182,6 +184,14 @@ enum PCodeNativeCommands {
             case "on", "off": return .groupTools(argument == "on")
             default: return .usage("Usage: /group-tools [on|off]")
             }
+        case "/prompt-style":
+            if argument.isEmpty {
+                return .promptStyle(nil)
+            }
+            if let style = PCodePromptStyle(cliName: argument) {
+                return .promptStyle(style)
+            }
+            return .usage("Usage: /prompt-style [band|left-wash|right-pill|bar]")
         case "/theme", "/syntax", "/theme-preview":
             return .unsupported("Pcode.app follows macOS appearance and its Ghostty theme; \(name) styles the terminal editor only.")
         case "/redraw":
@@ -271,6 +281,11 @@ enum PCodeNativeCommands {
             let preferences = PCodeTranscriptPreferences.shared
             preferences.groupTools = wanted ?? !preferences.groupTools
             context.toast("Group tools: \(preferences.groupTools ? "on" : "off").")
+        case .promptStyle(let wanted):
+            let preferences = PCodeTranscriptPreferences.shared
+            let next = wanted ?? preferences.promptStyle.next
+            preferences.promptStyle = next
+            context.toast("Prompt style: \(next.title) (\(next.cliName)).")
         case .unsupported(let reason), .usage(let reason):
             context.toast(reason)
         case .ignore:
