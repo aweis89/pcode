@@ -179,10 +179,14 @@ struct PCodeProviderUsage: Equatable, Codable {
         self.email = email
     }
 
-    var displayEmail: String? {
-        guard let email else { return nil }
-        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+    static func normalizedEmail(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var displayEmail: String? {
+        Self.normalizedEmail(email)
     }
 
     var hasLimits: Bool {
@@ -225,11 +229,12 @@ struct PCodeProviderUsage: Equatable, Codable {
 final class PCodeUsageStore: ObservableObject {
     enum FetchResult: Sendable {
         case success(PCodeProviderUsage)
-        case failure(String?)
+        case failure(String?, email: String? = nil)
     }
 
     private struct PersistedCache: Codable {
         var usageByProvider: [String: PCodeProviderUsage]
+        var emailByProvider: [String: String]?
         var lastUpdatedByProvider: [String: Date]
         var lastUsedByProvider: [String: Date]
         var lastModelByProvider: [String: String]
@@ -237,6 +242,7 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     @Published private(set) var usageByProvider: [String: PCodeProviderUsage]
+    @Published private(set) var emailByProvider: [String: String]
     @Published private(set) var loadingProviders: Set<String> = []
     @Published private(set) var errorByProvider: [String: String] = [:]
     @Published private(set) var lastUpdatedByProvider: [String: Date]
@@ -250,6 +256,7 @@ final class PCodeUsageStore: ObservableObject {
 
     private struct ProfileBucket {
         var usageByProvider: [String: PCodeProviderUsage] = [:]
+        var emailByProvider: [String: String] = [:]
         var lastUpdatedByProvider: [String: Date] = [:]
         var errorByProvider: [String: String] = [:]
         var lastAttempt: [String: Date] = [:]
@@ -292,7 +299,17 @@ final class PCodeUsageStore: ObservableObject {
             self.fetcher = Self.fetchFromCLI
         }
         let decoded = Self.loadPersistedCache(defaults: cacheDefaults, key: cacheKey)
-        self._usageByProvider = Published(initialValue: decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
+        let initialUsage = decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
+        var initialEmails = (decoded?.emailByProvider ?? [:])
+            .filter { Self.supportedProviders.contains($0.key) }
+            .compactMapValues { PCodeProviderUsage.normalizedEmail($0) }
+        for (provider, usage) in initialUsage {
+            if initialEmails[provider] == nil, let email = usage.displayEmail {
+                initialEmails[provider] = email
+            }
+        }
+        self._usageByProvider = Published(initialValue: initialUsage)
+        self._emailByProvider = Published(initialValue: initialEmails)
         self._lastUpdatedByProvider = Published(initialValue: decoded?.lastUpdatedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
         self._lastUsedByProvider = Published(initialValue: decoded?.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
         self.lastModelByProvider = decoded?.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
@@ -406,6 +423,10 @@ final class PCodeUsageStore: ObservableObject {
         return usage.windows(forModel: lastModelByProvider[provider] ?? "")
     }
 
+    func email(forProvider provider: String) -> String? {
+        usageByProvider[provider]?.displayEmail ?? PCodeProviderUsage.normalizedEmail(emailByProvider[provider])
+    }
+
     func isStale(provider: String, now: Date = Date()) -> Bool {
         guard let updated = lastUpdatedByProvider[provider] else { return true }
         return now.timeIntervalSince(updated) >= ttl
@@ -425,6 +446,7 @@ final class PCodeUsageStore: ObservableObject {
         guard targetID != activeProfileID else { return }
         bucketsByProfile[activeProfileID] = ProfileBucket(
             usageByProvider: usageByProvider,
+            emailByProvider: emailByProvider,
             lastUpdatedByProvider: lastUpdatedByProvider,
             errorByProvider: errorByProvider,
             lastAttempt: lastAttempt
@@ -432,6 +454,7 @@ final class PCodeUsageStore: ObservableObject {
         activeProfileID = targetID
         let bucket = bucketsByProfile[targetID] ?? ProfileBucket()
         usageByProvider = bucket.usageByProvider
+        emailByProvider = bucket.emailByProvider
         lastUpdatedByProvider = bucket.lastUpdatedByProvider
         errorByProvider = bucket.errorByProvider
         lastAttempt = bucket.lastAttempt
@@ -515,9 +538,11 @@ final class PCodeUsageStore: ObservableObject {
                 }
                 switch result {
                 case .success(let usage):
+                    let email = usage.displayEmail
                     if usage.hasLimits {
                         if isCurrent {
                             self.usageByProvider[provider] = usage
+                            self.emailByProvider[provider] = email
                             self.lastUpdatedByProvider[provider] = now
                             self.errorByProvider.removeValue(forKey: provider)
                             if requestProfileID == PCodeProfile.defaultID {
@@ -526,6 +551,7 @@ final class PCodeUsageStore: ObservableObject {
                         } else {
                             var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
                             bucket.usageByProvider[provider] = usage
+                            bucket.emailByProvider[provider] = email
                             bucket.lastUpdatedByProvider[provider] = now
                             bucket.errorByProvider.removeValue(forKey: provider)
                             self.bucketsByProfile[requestProfileID] = bucket
@@ -533,23 +559,38 @@ final class PCodeUsageStore: ObservableObject {
                                 self.saveCache()
                             }
                         }
-                    } else if isCurrent {
-                        self.evictProvider(provider, ifUsedAtOrBefore: now)
-                        self.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
                     } else {
-                        var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
-                        bucket.usageByProvider.removeValue(forKey: provider)
-                        bucket.lastUpdatedByProvider.removeValue(forKey: provider)
-                        bucket.errorByProvider[provider] = "No \(Self.displayName(for: provider)) subscription login."
-                        self.bucketsByProfile[requestProfileID] = bucket
-                        if requestProfileID == PCodeProfile.defaultID {
-                            self.saveCache()
+                        let noLimitsMessage = email != nil
+                            ? "No limits reported for this login."
+                            : "No \(Self.displayName(for: provider)) subscription login."
+                        if isCurrent {
+                            self.emailByProvider[provider] = email
+                            self.evictProvider(provider, ifUsedAtOrBefore: now)
+                            self.errorByProvider[provider] = noLimitsMessage
+                        } else {
+                            var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                            bucket.usageByProvider.removeValue(forKey: provider)
+                            bucket.lastUpdatedByProvider.removeValue(forKey: provider)
+                            bucket.emailByProvider[provider] = email
+                            bucket.errorByProvider[provider] = noLimitsMessage
+                            self.bucketsByProfile[requestProfileID] = bucket
+                            if requestProfileID == PCodeProfile.defaultID {
+                                self.saveCache()
+                            }
                         }
                     }
-                case .failure(let message):
+                case .failure(let message, let rawEmail):
+                    let loggedOut = Self.isLoggedOutError(message)
+                    let email = PCodeProviderUsage.normalizedEmail(rawEmail)
                     if isCurrent {
-                        if Self.isLoggedOutError(message) {
+                        if loggedOut {
+                            self.emailByProvider.removeValue(forKey: provider)
                             self.evictProvider(provider, ifUsedAtOrBefore: now)
+                        } else if let email {
+                            self.emailByProvider[provider] = email
+                            if requestProfileID == PCodeProfile.defaultID {
+                                self.saveCache()
+                            }
                         }
                         if let message, !message.isEmpty {
                             self.errorByProvider[provider] = message
@@ -558,10 +599,12 @@ final class PCodeUsageStore: ObservableObject {
                         }
                     } else {
                         var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
-                        let loggedOut = Self.isLoggedOutError(message)
                         if loggedOut {
                             bucket.usageByProvider.removeValue(forKey: provider)
                             bucket.lastUpdatedByProvider.removeValue(forKey: provider)
+                            bucket.emailByProvider.removeValue(forKey: provider)
+                        } else if let email {
+                            bucket.emailByProvider[provider] = email
                         }
                         if let message, !message.isEmpty {
                             bucket.errorByProvider[provider] = message
@@ -569,7 +612,7 @@ final class PCodeUsageStore: ObservableObject {
                             bucket.errorByProvider[provider] = "Unavailable"
                         }
                         self.bucketsByProfile[requestProfileID] = bucket
-                        if loggedOut && requestProfileID == PCodeProfile.defaultID {
+                        if (loggedOut || email != nil) && requestProfileID == PCodeProfile.defaultID {
                             self.saveCache()
                         }
                     }
@@ -606,17 +649,21 @@ final class PCodeUsageStore: ObservableObject {
     private func saveCache() {
         guard let defaults = cacheDefaults else { return }
         let defaultUsage: [String: PCodeProviderUsage]
+        let defaultEmails: [String: String]
         let defaultUpdated: [String: Date]
         if activeProfileID == PCodeProfile.defaultID {
             defaultUsage = usageByProvider
+            defaultEmails = emailByProvider
             defaultUpdated = lastUpdatedByProvider
         } else {
             let bucket = bucketsByProfile[PCodeProfile.defaultID]
             defaultUsage = bucket?.usageByProvider ?? [:]
+            defaultEmails = bucket?.emailByProvider ?? [:]
             defaultUpdated = bucket?.lastUpdatedByProvider ?? [:]
         }
         let payload = PersistedCache(
             usageByProvider: defaultUsage,
+            emailByProvider: defaultEmails,
             lastUpdatedByProvider: defaultUpdated,
             lastUsedByProvider: lastUsedByProvider,
             lastModelByProvider: lastModelByProvider,
@@ -713,7 +760,8 @@ final class PCodeUsageStore: ObservableObject {
                 .split(whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .first(where: { !$0.isEmpty })
-            finish(.failure(errText))
+            let failureEmail = (try? JSONDecoder().decode(PCodeProviderUsage.self, from: data))?.displayEmail
+            finish(.failure(errText, email: failureEmail))
         }
     }
 }

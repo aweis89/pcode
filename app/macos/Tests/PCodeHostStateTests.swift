@@ -643,10 +643,66 @@ struct PCodeHostStateTests {
         failClaudeLoggedOut = true
         logoutStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
         #expect(logoutStore.usageByProvider["claude"] == nil)
+        #expect(logoutStore.email(forProvider: "claude") == nil)
         let afterLogout = PCodeUsageStore(cacheDefaults: defaults, cacheKey: "usage-cache") { _, _, done in
             done(.failure("unexpected"))
         }
         #expect(afterLogout.usageByProvider["claude"] == nil)
+        #expect(afterLogout.email(forProvider: "claude") == nil)
+
+        // Enterprise / non-subscription login (empty windows + active email):
+        // keeps email in memory & persisted cache while evicting stale limits.
+        var claudeResult: PCodeUsageStore.FetchResult = .success(PCodeProviderUsage(
+            provider: "claude",
+            windows: [],
+            groups: nil,
+            email: "enterprise@company.com"))
+        let enterpriseStore = PCodeUsageStore(
+            ttl: 180,
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { provider, _, done in
+            if provider == "claude" {
+                done(claudeResult)
+            } else {
+                done(.failure("Not logged in"))
+            }
+        }
+        enterpriseStore.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0)
+        #expect(enterpriseStore.windows(forProvider: "claude").isEmpty)
+        #expect(enterpriseStore.email(forProvider: "claude") == "enterprise@company.com")
+        #expect(enterpriseStore.errorByProvider["claude"] == "No limits reported for this login.")
+
+        let reloadedEnterprise = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloadedEnterprise.email(forProvider: "claude") == "enterprise@company.com")
+
+        // Non-logged-out failure carrying an active email (e.g. plan error) also retains email.
+        claudeResult = .failure(
+            "Usage is only available for Claude Pro and Max plans.",
+            email: "org-user@company.com"
+        )
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(300))
+        #expect(enterpriseStore.email(forProvider: "claude") == "org-user@company.com")
+        #expect(enterpriseStore.errorByProvider["claude"] == "Usage is only available for Claude Pro and Max plans.")
+
+        let reloadedAfterError = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-cache-enterprise"
+        ) { _, _, done in
+            done(.failure("unexpected"))
+        }
+        #expect(reloadedAfterError.email(forProvider: "claude") == "org-user@company.com")
+
+        // Switching to a logged-out empty-limits response clears the stored email.
+        claudeResult = .success(PCodeProviderUsage(provider: "claude", windows: [], groups: nil, email: nil))
+        enterpriseStore.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(600))
+        #expect(enterpriseStore.email(forProvider: "claude") == nil)
+        #expect(enterpriseStore.errorByProvider["claude"] == "No Claude Code subscription login.")
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
