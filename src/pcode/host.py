@@ -380,6 +380,10 @@ class _Client:
             peer.notify("thinking_mode", self.host.activity.thinking_mode)
 
     def set_sandbox(self, enabled: bool) -> None:
+        from pcode import sandbox
+
+        if not enabled and sandbox.is_locked():
+            raise PermissionError("Sandbox is locked on in a remote session.")
         self.host.controller.set_sandbox(bool(enabled))
         self.host.push_state()
 

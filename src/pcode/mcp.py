@@ -165,6 +165,10 @@ class ServerConfig(BaseModel):
     # Off by default: a server's schemas otherwise sit in every request of the
     # conversation, while tool search costs one call for the tools actually used.
     direct: bool = False
+    # Off by default: confining stdio MCP servers in the repo Seatbelt/bwrap
+    # profile breaks many servers (databases, Playwright, notes). Set true to
+    # launch this stdio subprocess through `sandbox.command_prefix()`.
+    sandbox: bool = False
     # What the server is for, shown to the model beside its name in the list of
     # enabled servers. Only worth setting when the name does not already say it.
     description: str | None = None
@@ -184,7 +188,9 @@ class ServerConfig(BaseModel):
             ):
                 raise ValueError("Invalid stdio options.")
             return self
-        if any(item is not None for item in (self.command, self.args, self.env, self.cwd)):
+        if self.sandbox or any(
+            item is not None for item in (self.command, self.args, self.env, self.cwd)
+        ):
             raise ValueError("Invalid HTTP options.")
         parsed = urlsplit(self.url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -200,7 +206,8 @@ def _config(name: str, raw: Any) -> ServerConfig:
     except ValidationError:
         # Pydantic errors include input values: never print credentials from config.
         raise ValueError(
-            f"Invalid MCP server '{name}'. Use command/args/env/cwd for stdio or url/headers "
+            f"Invalid MCP server '{name}'. Use command/args/env/cwd (optional sandbox: true) "
+            "for stdio or url/headers "
             'for HTTP (optional auth: "oauth" with client_id/client_secret, enabled: true, '
             "direct: true, description); "
             "other fields are not supported."
@@ -355,7 +362,41 @@ def _prepare_log(path: Path) -> Path:
     return path
 
 
-def build_toolset(name: str, raw: Any, *, interactive: bool = True):
+def _server_config(toolset: Any) -> ServerConfig | None:
+    """The validated `ServerConfig` inside our prefix/defer/NamedServer wrappers."""
+    current = toolset
+    while current is not None:
+        config = getattr(current, "config", None)
+        if isinstance(config, ServerConfig):
+            return config
+        current = getattr(current, "wrapped", None)
+    return None
+
+
+def unsandboxed_stdio_servers(mcp_state: "MCPState | None" = None) -> list[str]:
+    """Enabled stdio MCP server names that run outside the OS sandbox.
+
+    When `mcp_state` is given, inspects the session's live enabled servers;
+    otherwise falls back to `"enabled": true` stdio entries in `mcp.json`.
+    """
+    if mcp_state is not None:
+        return mcp_state.unsandboxed_stdio_servers()
+    try:
+        servers = configured_servers()
+    except ValueError:
+        return []
+    return sorted(
+        name
+        for name, raw in servers.items()
+        if isinstance(raw, dict)
+        and raw.get("enabled") is True
+        and isinstance(raw.get("command"), str)
+        and raw.get("command").strip()
+        and raw.get("sandbox") is not True
+    )
+
+
+def build_toolset(name: str, raw: Any, *, interactive: bool = True, workspace: Path | None = None):
     """Construct only the selected server. Connections are owned by each agent run.
 
     A non-interactive OAuth server may use stored tokens and refresh them, but
@@ -365,11 +406,31 @@ def build_toolset(name: str, raw: Any, *, interactive: bool = True):
     from fastmcp.client.transports import StdioTransport
     from pydantic_ai.mcp import MCPToolset
 
+    command = config.command
+    args = list(config.args or [])
+    if config.command and config.sandbox:
+        from pcode import sandbox
+
+        if sandbox.backend() is None:
+            raise ValueError(
+                f"MCP server '{name}' has sandbox: true, but no OS sandbox is available "
+                "(sandbox-exec on macOS, bwrap on Linux)."
+            )
+        target_workspace = (
+            workspace
+            if workspace is not None
+            else (Path(config.cwd).expanduser() if config.cwd else Path.cwd())
+        )
+        policy = sandbox.current_policy(target_workspace)
+        prefix = sandbox.command_prefix(policy)
+        command = prefix[0]
+        args = [*prefix[1:], config.command, *args]
+
     try:
         if config.command:
             transport = StdioTransport(
-                command=config.command,
-                args=config.args or [],
+                command=command,
+                args=args,
                 env=config.env,
                 cwd=config.cwd,
                 # FastMCP otherwise keeps subprocesses alive after toolset exit.
@@ -642,7 +703,9 @@ class MCPState:
         )
         self.on_connect_failure(name, error)
 
-    async def enable(self, name: str, *, interactive: bool = True) -> None:
+    async def enable(
+        self, name: str, *, interactive: bool = True, workspace: Path | None = None
+    ) -> None:
         if name in self.enabled:
             return
         servers = configured_servers()
@@ -650,7 +713,7 @@ class MCPState:
             raise ValueError(f"Unknown MCP server '{name}'. Use /mcp list.")
         # Read before building, so a bad entry fails here, not after enabling.
         description = _config(name, servers[name]).description
-        toolset = build_toolset(name, servers[name], interactive=interactive)
+        toolset = build_toolset(name, servers[name], interactive=interactive, workspace=workspace)
         # Only OAuth needs an enable-time connection. Entering the MCP toolset
         # initializes the server and completes native auth without a model call.
         # Publish it only after successful login AND connection cleanup, retaining
@@ -704,6 +767,15 @@ class MCPState:
     def servers(self) -> dict[str, str | None]:
         """Enabled server names, sorted, with the descriptions configured for them."""
         return {name: self.descriptions.get(name) for name in sorted(self.enabled)}
+
+    def unsandboxed_stdio_servers(self) -> list[str]:
+        """Enabled stdio server names that run outside the OS sandbox."""
+        names: list[str] = []
+        for name, toolset in self.enabled.items():
+            config = _server_config(toolset)
+            if config is not None and config.command and not config.sandbox:
+                names.append(name)
+        return sorted(names)
 
     def undefer(self) -> list[str]:
         """Send every enabled server's schemas up front, for the rest of the session.

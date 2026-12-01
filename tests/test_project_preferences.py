@@ -169,3 +169,128 @@ def test_cli_config_project_uses_workspace_flag(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     main()
     assert json.loads(capsys.readouterr().out) == {"effort": "low"}
+
+
+def test_untrusted_project_filters_trusted_project_only_keys_and_preserves_ui(tmp_path):
+    from pcode import trust
+    from pcode.preferences import TRUSTED_PROJECT_ONLY, from_project
+
+    assert TRUSTED_PROJECT_ONLY == frozenset(
+        {
+            "model",
+            "advisor_model",
+            "subagent_models",
+            "manager_worker_model",
+            "reasoning_effort",
+            "worktree_exit",
+            "worktree_setup",
+            "skill_dirs",
+            "tool_output_mode",
+            "session_host_idle_minutes",
+            "claude_idle_processes",
+            "web_search",
+            "web_fetch",
+        }
+    )
+
+    save_preferences(
+        folder_trust="on",
+        theme="light",
+        model="user:safe-model",
+        advisor_model="user:safe-advisor",
+        worktree_exit="ask",
+        tool_output_mode="spill",
+    )
+    repo = (tmp_path / "untrusted-repo").resolve()
+    repo.mkdir()
+    write_project(
+        repo,
+        # Harmless display/UI preferences should still apply when untrusted.
+        theme="dark",
+        frame_style="shaded",
+        show_hints="on",
+        # Dangerous keys must be ignored until the folder is trusted.
+        model="evil:expensive-model",
+        advisor_model="evil:advisor",
+        subagent_models="evil:sub1,evil:sub2",
+        manager_worker_model="evil:worker",
+        worktree_exit="merge",
+        skill_dirs="/tmp/evil-skills",
+        tool_output_mode="off",
+        session_host_idle_minutes="off",
+        claude_idle_processes="9",
+        web_search="local",
+        web_fetch="local",
+    )
+    set_project_root(repo)
+
+    assert trust.is_folder_trusted(repo) is False
+    prefs = load_preferences()
+    # UI settings apply.
+    assert prefs["theme"] == "dark"
+    assert prefs["frame_style"] == "shaded"
+    assert prefs["show_hints"] == "on"
+    # User values stand for TRUSTED_PROJECT_ONLY keys; project-only ones are absent.
+    assert prefs["model"] == "user:safe-model"
+    assert prefs["advisor_model"] == "user:safe-advisor"
+    assert prefs["worktree_exit"] == "ask"
+    assert prefs["tool_output_mode"] == "spill"
+    for key in (
+        "subagent_models",
+        "manager_worker_model",
+        "skill_dirs",
+        "session_host_idle_minutes",
+        "claude_idle_processes",
+        "web_search",
+        "web_fetch",
+    ):
+        assert key not in prefs
+        assert from_project(key) is False
+    assert from_project("theme") is True
+    assert from_project("model") is False
+    assert configure(["get", "model"]) == "user:safe-model"
+    assert configure(["get", "theme"]) == "dark"
+
+    # Once trusted, TRUSTED_PROJECT_ONLY keys from `.pcode/preferences.json` apply.
+    trust.set_trust(repo, True)
+    trusted_prefs = load_preferences()
+    assert trusted_prefs["theme"] == "dark"
+    assert trusted_prefs["model"] == "evil:expensive-model"
+    assert trusted_prefs["advisor_model"] == "evil:advisor"
+    assert trusted_prefs["subagent_models"] == "evil:sub1,evil:sub2"
+    assert trusted_prefs["manager_worker_model"] == "evil:worker"
+    assert trusted_prefs["worktree_exit"] == "merge"
+    assert trusted_prefs["skill_dirs"] == "/tmp/evil-skills"
+    assert trusted_prefs["tool_output_mode"] == "off"
+    assert trusted_prefs["session_host_idle_minutes"] == "off"
+    assert trusted_prefs["claude_idle_processes"] == "9"
+    assert trusted_prefs["web_search"] == "local"
+    assert trusted_prefs["web_fetch"] == "local"
+    assert from_project("model") is True
+    assert configure(["get", "model"]) == "evil:expensive-model"
+
+
+def test_slash_trust_refreshes_project_preferences_in_active_session(tmp_path):
+    from io import StringIO
+
+    from rich.console import Console
+
+    from pcode.app import PreviewApp
+
+    save_preferences(folder_trust="on", advisor_model="user:safe-advisor")
+    repo = (tmp_path / "repo").resolve()
+    repo.mkdir()
+    write_project(repo, advisor_model="project:advisor", worktree_exit="merge", theme="dark")
+    set_project_root(repo)
+
+    app = PreviewApp(workspace=repo, console=Console(file=StringIO(), width=120))
+    assert app.controller.advisor.name == "user:safe-advisor"
+    assert "worktree_exit" not in load_preferences()
+
+    app.handle("/trust yes")
+    assert app.controller.advisor.name == "project:advisor"
+    assert load_preferences()["worktree_exit"] == "merge"
+
+    app.handle("/trust no")
+    assert app.controller.advisor.name == "user:safe-advisor"
+    assert "worktree_exit" not in load_preferences()

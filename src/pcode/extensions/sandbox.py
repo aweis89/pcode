@@ -23,8 +23,8 @@ from pcode.jobs import COMMAND_SANDBOX
 
 # `save_file` and `upload_file` are the browser's: one writes what a page
 # serves, the other hands local files to a page.
-WRITE_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "save_file"})
-READ_TOOLS = frozenset({"read_file", "list_files", "grep", "upload_file"})
+WRITE_TOOLS = sandbox.WRITE_TOOLS
+READ_TOOLS = sandbox.READ_TOOLS
 MAX_UNSANDBOXED_OUTPUT = 32_000
 
 INSTRUCTIONS = (
@@ -255,6 +255,10 @@ def setup(pcode) -> None:
             f"Shell sandbox: {shell}",
             f"Config: {sandbox.config_path()}",
         ]
+        if sandbox.is_enabled() and (
+            mcp_note := sandbox.unsandboxed_mcp_note(sandbox._unsandboxed_mcp_servers())
+        ):
+            lines.append(mcp_note)
         return "\n".join(lines)
 
     if sandbox.is_enabled():

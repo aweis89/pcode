@@ -796,3 +796,44 @@ def test_a_connection_that_drops_mid_turn_does_not_fail_the_turn(stdio_server, p
 
 async def _collect(stream):
     return [event async for event in stream]
+
+
+def test_stdio_server_opt_in_sandbox_wraps_command_and_excludes_from_unsandboxed(
+    tmp_path, monkeypatch
+):
+    from pcode import sandbox
+
+    monkeypatch.setattr(sandbox, "backend", lambda: "seatbelt")
+    monkeypatch.setattr(sandbox, "_BASE_ROOTS_CACHE", {})
+    monkeypatch.setattr(
+        sandbox,
+        "command_prefix",
+        lambda policy, d=None: ["/usr/bin/sandbox-exec", "-p", "(version 1)"],
+    )
+
+    write_config(
+        {
+            "plain": {"command": sys.executable, "args": ["--version"]},
+            "confined": {"command": sys.executable, "args": ["--version"], "sandbox": True},
+            "http": {"url": "https://example.com/mcp"},
+        }
+    )
+
+    # HTTP server rejects sandbox: true.
+    with pytest.raises(ValueError, match="Invalid MCP server"):
+        build_toolset("bad_http", {"url": "https://example.com/mcp", "sandbox": True})
+
+    state = MCPState()
+    asyncio.run(state.enable("plain", workspace=tmp_path))
+    asyncio.run(state.enable("confined", workspace=tmp_path))
+    asyncio.run(state.enable("http", workspace=tmp_path))
+
+    plain_transport = mcp_transport(state.enabled["plain"])
+    assert plain_transport.command == sys.executable
+    assert plain_transport.args == ["--version"]
+
+    confined_transport = mcp_transport(state.enabled["confined"])
+    assert confined_transport.command == "/usr/bin/sandbox-exec"
+    assert confined_transport.args == ["-p", "(version 1)", sys.executable, "--version"]
+
+    assert state.unsandboxed_stdio_servers() == ["plain"]

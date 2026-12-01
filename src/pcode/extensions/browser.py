@@ -144,20 +144,32 @@ def _capability(pcode, toolset):
         return sandbox.tool_target(path, workspace)
 
     def refusal(targets: list[Path], *, write: bool) -> str | None:
-        """Why a target is off limits even with the sandbox off, or None.
+        """Why a target is off limits under the active sandbox policy, or None.
 
-        A page can ask for these: a download written into `.git/hooks` or
-        pcode's config runs as code, and an upload of a credential file
-        hands it to the page.
+        Even with the sandbox off, a page can ask for dangerous paths: a
+        download written into `.git/hooks` or pcode's config runs as code, and
+        an upload of a credential file hands it to the page. When the sandbox
+        is enabled, writes are also confined to the active writable roots.
         """
         try:
-            policy = sandbox.Policy.build(sandbox.base_roots(workspace))
+            policy = sandbox.current_policy(workspace)
         except ValueError as error:
             return f"Error: the sandbox policy is invalid ({error})."
+        enforced = sandbox.is_enabled()
         for target in targets:
-            if write and policy.guards(target):
-                return f"Error: {target} is in a protected location."
-            if not write and not policy.can_read(target):
+            if write:
+                if enforced:
+                    if not policy.can_write(target):
+                        if policy.guards(target):
+                            return f"Error: {target} is in a protected location."
+                        return (
+                            f"Error: {target} is outside the writable sandbox roots. "
+                            f"{policy.explain()} Ask the user to run `/allow-writes <dir>` "
+                            "if this write is intended."
+                        )
+                elif policy.guards(target):
+                    return f"Error: {target} is in a protected location."
+            elif not policy.can_read(target):
                 return f"Error: {target} holds credentials and cannot be uploaded."
         return None
 

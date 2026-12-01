@@ -29,6 +29,10 @@ EMPTY, MALFORMED, TOO_LONG = "empty", "malformed", "too-long"
 
 _LIST_HEADERS = ("List-Id", "List-Unsubscribe", "List-Post", "Mailing-List")
 _BULK = {"bulk", "list", "junk"}
+_AUTH_FAIL = re.compile(
+    r"(?:^|[;\s])(?:dkim\s*=\s*fail|spf\s*=\s*(?:fail|softfail))(?=$|[;\s(])",
+    re.IGNORECASE,
+)
 # A Gmail attribution: "On Mon, 1 Jan 2026 at 10:00, Name <a@b.c> wrote:", which
 # Gmail wraps onto two lines when long.
 _ATTRIBUTION = re.compile(r"^On .+wrote:\s*$", re.DOTALL)
@@ -52,6 +56,7 @@ class Incoming:
     sender_header: list[str]
     list_mail: bool
     report: bool
+    auth_failed: bool = False
     # The new text, or "" with `problem` saying why there is none.
     text: str = ""
     problem: str = ""
@@ -79,6 +84,7 @@ def parse(raw: bytes) -> Incoming:
         list_mail=any(key in message for key in _LIST_HEADERS)
         or str(message.get("Precedence", "")).strip().lower() in _BULK,
         report=content_type in ("multipart/report", "message/delivery-status"),
+        auth_failed=_auth_failed(message),
     )
 
 
@@ -107,6 +113,18 @@ def read_body(raw: bytes, incoming: Incoming) -> Incoming:
 def _addresses(message: EmailMessage, name: str) -> list[str]:
     values = [str(value) for value in message.get_all(name) or []]
     return [address.strip().lower() for _, address in getaddresses(values) if address.strip()]
+
+
+def _auth_failed(message: EmailMessage) -> bool:
+    """True only when an Authentication-Results header reports dkim=fail or spf=fail/softfail.
+
+    Gmail's own `\\Sent` copies from Gmail Web/iOS/Android often carry no
+    `Authentication-Results` header at all, so absence is never a failure.
+    """
+    return any(
+        bool(_AUTH_FAIL.search(str(value)))
+        for value in message.get_all("Authentication-Results") or []
+    )
 
 
 def _ancestry(message: EmailMessage) -> list[str]:

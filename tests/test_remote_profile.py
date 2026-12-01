@@ -385,19 +385,22 @@ def test_a_sandboxed_command_cannot_reach_pcode_app(profile, tmp_path, monkeypat
     server.listen()
     code = f"import socket; socket.socket(socket.AF_UNIX).connect({str(path)!r})"
 
-    def connect():
-        rules = sandbox.Policy.build([tmp_path], config={})
+    def connect(config=None):
+        rules = sandbox.Policy.build([tmp_path], config={} if config is None else config)
         prefix = sandbox.command_prefix(rules, tmp_path)
         return subprocess.run(
             [*prefix, sys.executable, "-c", code], capture_output=True, text=True, timeout=30
         )
 
     try:
-        result = connect()
+        # Remote profile blocks app-debug.sock even if sandbox.json sets allow_app_ui.
+        result = connect({"allow_app_ui": True})
         assert result.returncode != 0 and "not permitted" in result.stderr
-        # The same sandbox without the profile connects: the profile is what refuses.
+        # Local sessions also block app-debug.sock by default, with an opt-in escape hatch.
         remote_profile.activate(None)
-        assert connect().returncode == 0
+        local_default = connect({})
+        assert local_default.returncode != 0 and "not permitted" in local_default.stderr
+        assert connect({"allow_app_ui": True}).returncode == 0
     finally:
         server.close()
         shutil.rmtree(state, ignore_errors=True)
@@ -426,6 +429,9 @@ def test_a_remote_host_refuses_shell_mode(tmp_path, host_dir):
             terminal, _, _ = await attach(host)
             with pytest.raises(Exception, match="Shell mode is off"):
                 await terminal.peer.request("submit", "!echo hi", "shell")
+            with pytest.raises(Exception, match="Sandbox is locked"):
+                await terminal.peer.request("set_sandbox", False)
+            assert sandbox.is_enabled() is True
             terminal.close()
         finally:
             await stop_host(host)

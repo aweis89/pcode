@@ -235,3 +235,78 @@ def test_rejected_login_is_a_setup_error_naming_the_likely_causes(monkeypatch):
     client = GmailMailbox("owner@example.test", "abcd efgh ijkl mnop")
     with pytest.raises(module.SetupError, match="signed in as owner@example.test"):
         client.verify()
+
+
+def test_imap_uses_verified_tls_context(monkeypatch):
+    import ssl
+
+    from pcode.email_remote import mailbox as module
+
+    captured: dict = {}
+
+    class Imap:
+        def __init__(self, host, *, timeout=None, ssl_context=None):
+            captured["host"] = host
+            captured["timeout"] = timeout
+            captured["ssl_context"] = ssl_context
+
+        def login(self, user, password):
+            return "OK", []
+
+        def list(self):
+            return "OK", [b'(\\HasNoChildren \\All) "/" "[Gmail]/All Mail"']
+
+        def select(self, mailbox, readonly=False):
+            return "OK", [b"1"]
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr(module.imaplib, "IMAP4_SSL", Imap)
+    client = GmailMailbox("owner@example.test", "abcd efgh ijkl mnop")
+    client.verify()
+
+    ctx = captured["ssl_context"]
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+
+
+def test_smtp_uses_verified_tls_context(monkeypatch):
+    import ssl
+    from email.message import EmailMessage
+
+    from pcode.email_remote import mailbox as module
+
+    captured: dict = {}
+
+    class Smtp:
+        def __init__(self, host, port, *, timeout=None, context=None):
+            captured["host"] = host
+            captured["port"] = port
+            captured["timeout"] = timeout
+            captured["context"] = context
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, user, password):
+            pass
+
+        def send_message(self, message, *, from_addr, to_addrs):
+            pass
+
+    monkeypatch.setattr(module.smtplib, "SMTP_SSL", Smtp)
+    client = GmailMailbox("owner@example.test", "abcd efgh ijkl mnop")
+    msg = EmailMessage()
+    msg["Subject"] = "test"
+    msg.set_content("hello")
+    client.send(msg)
+
+    ctx = captured["context"]
+    assert isinstance(ctx, ssl.SSLContext)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True

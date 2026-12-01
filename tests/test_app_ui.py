@@ -94,6 +94,24 @@ def test_socket_path_matches_the_app(monkeypatch):
     assert app_ui.socket_paths() == {app_ui.socket_path(), default}
 
 
+def test_ghostty_socket_paths_and_sandbox_message(monkeypatch):
+    default = app_ui.DEFAULT_STATE / "pcode" / "ghostty-debug.sock"
+    monkeypatch.delenv("GHOSTTY_DEBUG_SOCKET", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", "~/custom-state")
+    assert app_ui.ghostty_socket_paths() == {
+        Path.home() / "custom-state" / "pcode" / "ghostty-debug.sock",
+        default,
+    }
+    monkeypatch.setenv("GHOSTTY_DEBUG_SOCKET", "relative/ignored.sock")
+    assert Path("relative/ignored.sock") not in app_ui.ghostty_socket_paths()
+    monkeypatch.setenv("GHOSTTY_DEBUG_SOCKET", "~/tilde-ghostty.sock")
+    assert Path.home() / "tilde-ghostty.sock" in app_ui.ghostty_socket_paths()
+    monkeypatch.setenv("GHOSTTY_DEBUG_SOCKET", "/tmp/abs-ghostty.sock")
+    assert Path("/tmp/abs-ghostty.sock") in app_ui.ghostty_socket_paths()
+    assert '"allow_app_ui": true' in app_ui.SANDBOX_MESSAGE
+    assert "sandbox.json" in app_ui.SANDBOX_MESSAGE
+
+
 def test_arguments_must_be_a_json_object(state):
     with pytest.raises(SystemExit) as exit:
         app_ui.main(["snap", "[1]"])

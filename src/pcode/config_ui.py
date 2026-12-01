@@ -28,6 +28,7 @@ from pcode.popup_ui import (
 from pcode.preferences import (
     SETTINGS,
     USER_ONLY,
+    blocked_project_keys,
     project_preferences_path,
     read_preferences,
     valid_preferences,
@@ -292,9 +293,9 @@ class ConfigBrowser:
         self.project_path = project_preferences_path()
         self.user = read_preferences()
         self.project = read_preferences(self.project_path) if self.project_path is not None else {}
-        self.valid_project = {
-            k: v for k, v in valid_preferences(self.project).items() if k not in USER_ONLY
-        }
+        valid_project = valid_preferences(self.project)
+        blocked = blocked_project_keys(valid_project)
+        self.valid_project = {k: v for k, v in valid_project.items() if k not in blocked}
         self.data = valid_preferences(self.user) | self.valid_project
 
     def filter(self, buffer=None) -> None:

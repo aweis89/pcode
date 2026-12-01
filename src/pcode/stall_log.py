@@ -17,6 +17,7 @@ locals, as `pcode.profiling` does.
 """
 
 import asyncio
+import contextlib
 import gc
 import json
 import os
@@ -369,10 +370,16 @@ class StallWatch:
             ],
         }
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if self.path.parent.name == "pcode":
+                with contextlib.suppress(OSError):
+                    os.chmod(self.path.parent, 0o700)
             if self.path.exists() and self.path.stat().st_size > MAX_BYTES:
                 os.replace(self.path, self.path.with_name(self.path.name + ".1"))
-            with self.path.open("a") as file:
+            flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(self.path, flags, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as file:
+                os.fchmod(file.fileno(), 0o600)
                 file.write(json.dumps(record) + "\n")
         except OSError:
             pass  # Diagnostics must never disturb the session.

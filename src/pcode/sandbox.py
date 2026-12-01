@@ -119,7 +119,42 @@ def project_grants(workspace: Path, config: dict | None = None) -> list[Path]:
     return _unique(matched)
 
 
-def status_dict(workspace: Path) -> dict:
+WRITE_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "save_file"})
+READ_TOOLS = frozenset({"read_file", "list_files", "grep", "upload_file"})
+
+
+def current_policy(workspace: Path, *, base: Iterable[Path] | None = None) -> Policy:
+    """Build the active policy for `workspace` from `sandbox.json` and current grants."""
+    config = load_config()
+    roots = _cached_base_roots(workspace, is_locked()) if base is None else base
+    grants = [*project_grants(workspace, config=config), *SESSION_GRANTS]
+    return Policy.build(roots, config=config, grants=grants)
+
+
+def unsandboxed_mcp_note(servers: Sequence[str]) -> str:
+    """One-line notice when enabled stdio MCP servers run outside the sandbox."""
+    if not servers:
+        return ""
+    count = len(servers)
+    verb = "server runs" if count == 1 else "servers run"
+    return (
+        f"Note: {count} stdio MCP {verb} outside the sandbox "
+        f'({", ".join(servers)}); set "sandbox": true in mcp.json to confine.'
+    )
+
+
+def _unsandboxed_mcp_servers(mcp_state=None) -> list[str]:
+    from pcode import remote_profile
+    from pcode.mcp import unsandboxed_stdio_servers
+
+    if mcp_state is None:
+        profile = remote_profile.active()
+        if profile is not None and not profile.mcp:
+            return []
+    return unsandboxed_stdio_servers(mcp_state)
+
+
+def status_dict(workspace: Path, *, mcp_state=None) -> dict:
     """Serializable snapshot of the session's sandbox state for hosts and UI."""
     locked = is_locked()
     enabled = is_enabled()
@@ -154,6 +189,7 @@ def status_dict(workspace: Path) -> dict:
         "session_grants": [str(path) for path in SESSION_GRANTS],
         "project_grants": project_list,
         "global_grants": global_list,
+        "unsandboxed_mcp_servers": _unsandboxed_mcp_servers(mcp_state),
         "config_path": str(config_path()),
         "config_error": config_error,
     }
@@ -169,6 +205,13 @@ DEFAULT_DENY_READ = (
     "~/.codex/auth.json",
     "~/.claude/.credentials.json",
     "~/.local/share/uv/credentials",
+    "~/.local/state/pcode/sessions",
+    "~/.local/state/pcode/tool-results",
+    "~/.local/state/pcode/library.log",
+    "~/Library/WebKit",
+    "~/Library/Cookies",
+    "~/.git-credentials",
+    "~/.kube/config",
 )
 CACHE_DIRS = ("~/.cache", "~/Library/Caches", "~/.npm")
 # Directory names that stay read-only wherever they appear: `.pcode` holds
@@ -212,9 +255,10 @@ def load_config() -> dict:
             or not all(isinstance(entry, str) and entry.strip() for entry in value)
         ):
             raise ValueError(f"{path}: '{field_name}' must be a list of non-empty strings")
-    shell_sandbox = data.get("shell_sandbox")
-    if shell_sandbox is not None and not isinstance(shell_sandbox, bool):
-        raise ValueError(f"{path}: 'shell_sandbox' must be a boolean")
+    for flag in ("shell_sandbox", "allow_app_ui", "deny_keychain"):
+        value = data.get(flag)
+        if value is not None and not isinstance(value, bool):
+            raise ValueError(f"{path}: '{flag}' must be a boolean")
     projects = data.get("projects")
     if projects is not None:
         if not isinstance(projects, dict) or not all(
@@ -451,6 +495,12 @@ class Policy:
         grants: Iterable[Path] = (),
     ) -> Policy:
         from pcode import codex_login, remote_profile
+        from pcode.app_ui import ghostty_socket_paths
+        from pcode.app_ui import socket_paths as app_sockets
+        from pcode.host_protocol import host_dir
+        from pcode.library_log import library_log_path
+        from pcode.sessions import session_root
+        from pcode.tool_output_limits import tool_results_path
 
         config = load_config() if config is None else config
         home = config_dir()
@@ -463,39 +513,49 @@ class Policy:
                 str(home / "profiles"),
                 str(home / "accounts"),
                 str(codex_login.credentials_path()),
+                str(session_root()),
+                str(tool_results_path()),
+                str(library_log_path()),
             ]
+        else:
+            deny = list(deny)
+        hosts = str(host_dir())
+        # Session host sockets and Ghostty's debug socket are blocked in every
+        # sandbox (local and remote): connecting to either escapes confinement.
+        deny.append(hosts)
+        sockets: list[Path] = [real(path) for path in (hosts, *ghostty_socket_paths())]
         services: list[str] = []
-        sockets: list[Path] = []
         protected = [real(home)]
+        profile = remote_profile.active()
+        # Pcode.app's socket, with Full Control, types into unsandboxed terminals:
+        # blocked by default, with a local-only opt-in for dogfooding `pcode app-ui`.
+        allow_app_ui = profile is None and config.get("allow_app_ui") is True
+        if not allow_app_ui:
+            sockets.extend(real(path) for path in app_sockets())
+        # Keychain is always blocked in remote profiles, and opt-in locally so
+        # git HTTPS (`osxkeychain`) and Keychain-backed `gh` keep working.
+        if profile is not None or config.get("deny_keychain") is True:
+            deny.append("~/Library/Keychains")
+            services.extend(remote_profile.KEYCHAIN_SERVICES)
         # A remote host's additions apply whatever sandbox.json says.
-        if (profile := remote_profile.active()) is not None:
-            from pcode.host_protocol import host_dir
-
-            hosts = str(host_dir())
-            deny = [
-                *deny,
-                *profile.deny_read,
-                hosts,
-                str(home / "profiles"),
-                str(home / "accounts"),
-                "~/Library/Keychains",
-            ]
-            services = list(remote_profile.KEYCHAIN_SERVICES)
-            from pcode.app_ui import socket_paths as app_sockets
-
-            # Pcode.app's socket, with Full Control, types into its unsandboxed
-            # terminals: a way out of this sandbox, like the session hosts'.
-            # (Both deny by path; a hard link to the socket elsewhere isn't.)
-            sockets = [real(path) for path in (*profile.deny_read, hosts, *app_sockets())]
+        if profile is not None:
+            deny.extend(
+                [
+                    *profile.deny_read,
+                    str(home / "profiles"),
+                    str(home / "accounts"),
+                ]
+            )
+            sockets.extend(real(path) for path in profile.deny_read)
             protected += profile_protected(base)
         return cls(
             write=_unique(
                 [*base, *(real(entry) for entry in (config.get("write") or [])), *grants]
             ),
             protected=_unique(protected),
-            deny_read=[_expand_pattern(str(entry)) for entry in deny],
-            deny_services=services,
-            deny_connect=sockets,
+            deny_read=list(dict.fromkeys(_expand_pattern(str(entry)) for entry in deny)),
+            deny_services=list(dict.fromkeys(services)),
+            deny_connect=_unique(sockets),
         )
 
     # -- decisions -----------------------------------------------------------
@@ -586,16 +646,28 @@ class Policy:
         for root in roots:
             if self.guards(root):
                 args += ["--bind", str(root), str(root)]
-        # A tmpfs over a socket directory hides its sockets, so none can be reached.
+        # A tmpfs over a socket directory hides its sockets, so none can be reached;
+        # an existing socket file is masked with /dev/null.
+        hidden: set[str] = set()
         for path in self.deny_connect:
+            text = str(path)
+            if text in hidden:
+                continue
             if path.is_dir():
-                args += ["--tmpfs", str(path)]
+                args += ["--tmpfs", text]
+                hidden.add(text)
+            elif path.exists():
+                args += ["--ro-bind", "/dev/null", text]
+                hidden.add(text)
         for pattern in self.deny_read:
             for match in sorted(glob.glob(pattern)):
+                if match in hidden:
+                    continue
                 if os.path.isdir(match):
                     args += ["--tmpfs", match]
                 else:
                     args += ["--ro-bind", "/dev/null", match]
+                hidden.add(match)
         return args
 
 
@@ -616,21 +688,22 @@ def _bwrap() -> str | None:
     return shutil.which("bwrap")
 
 
-def command_prefix(policy: Policy, job_directory: Path) -> list[str]:
-    """The argv that runs a job supervisor inside the sandbox.
+def command_prefix(policy: Policy, job_directory: Path | None = None) -> list[str]:
+    """The argv that runs a job supervisor (or sandboxed subprocess) inside the sandbox.
 
-    The job directory is writable so the supervisor can publish output and
-    status; nothing else beyond the policy is.
+    When `job_directory` is given, it is writable so the supervisor can publish
+    output and status; nothing else beyond the policy is.
     """
+    extra = () if job_directory is None else (job_directory,)
     kind = backend()
     if kind == "seatbelt":
         return [
             shutil.which("sandbox-exec") or "sandbox-exec",
             "-p",
-            policy.seatbelt_profile([job_directory]),
+            policy.seatbelt_profile(extra),
         ]
     if kind == "bwrap":
-        return [_bwrap() or "bwrap", *policy.bwrap_args([job_directory])]
+        return [_bwrap() or "bwrap", *policy.bwrap_args(extra)]
     raise RuntimeError("No OS sandbox is available (sandbox-exec on macOS, bwrap on Linux).")
 
 

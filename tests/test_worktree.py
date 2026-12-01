@@ -725,3 +725,44 @@ def test_repo_scope_reads_git_files_without_running_git(repo, tmp_path, monkeypa
     assert worktree.repo_scope(nested_bare) == nested_bare
     monkeypatch.setenv("GIT_DIR", str(repo / ".git"))
     assert worktree._read_main_checkout(repo) is worktree._ASK_GIT
+
+
+def test_spoofed_git_commondir_cannot_escape_repo_scope_or_sandbox_roots(repo, tmp_path):
+    from pcode import sandbox
+
+    real_wt = worktree.create(repo, "real-wt").path
+    assert worktree.repo_scope(real_wt) == repo
+    assert repo in sandbox.base_roots(real_wt)
+
+    # Vector 1: spoofed `.git` + `.fakegit/commondir` pointing at `repo/.git`.
+    spoof_fake = (tmp_path / "spoof-fake").resolve()
+    fakegit = spoof_fake / ".fakegit"
+    fakegit.mkdir(parents=True)
+    (fakegit / "HEAD").write_text("ref: refs/heads/main\n")
+    (fakegit / "commondir").write_text(f"{repo / '.git'}\n")
+    (fakegit / "gitdir").write_text(f"{spoof_fake / '.git'}\n")
+    (spoof_fake / ".git").write_text("gitdir: .fakegit\n")
+
+    # Vector 2: `.git` file pointing directly at `repo/.git`.
+    spoof_direct = (tmp_path / "spoof-direct").resolve()
+    spoof_direct.mkdir()
+    (spoof_direct / ".git").write_text(f"gitdir: {repo / '.git'}\n")
+
+    # Vector 3: `.git` file pointing at a real worktree admin dir whose `gitdir` points elsewhere.
+    spoof_wt = (tmp_path / "spoof-wt").resolve()
+    spoof_wt.mkdir()
+    (spoof_wt / ".git").write_text(f"gitdir: {repo / '.git' / 'worktrees' / 'real-wt'}\n")
+
+    # Vector 4: `.git` symlink to a real linked worktree's `.git` file.
+    spoof_link = (tmp_path / "spoof-link").resolve()
+    spoof_link.mkdir()
+    (spoof_link / ".git").symlink_to(real_wt / ".git")
+
+    for spoof in (spoof_fake, spoof_direct, spoof_wt, spoof_link):
+        assert worktree._read_main_checkout(spoof) is worktree._ASK_GIT
+        assert worktree.main_checkout(spoof) is None
+        assert worktree.describe(spoof) is None
+        assert worktree.repo_scope(spoof) == spoof
+        roots = sandbox.base_roots(spoof)
+        assert spoof in roots
+        assert repo not in roots
