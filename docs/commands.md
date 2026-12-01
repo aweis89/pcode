@@ -115,8 +115,8 @@ since the editor keeps the keyboard, and clicking a row accepts it.
 - `/usage [claude|openai-codex|antigravity|all]`: plan limits and spend, fetched when you
   run it. With no argument, checks the current model's provider when it is one of those
   three, or all of them otherwise. No admin key is needed. For Claude, pcode runs Claude
-  Code's own `/usage` headless (`claude -p /usage`) and shows its session and weekly
-  limits; the CLI answers from its own login, so pcode never reads Claude Code's token.
+  Code's own `/usage` headless (`claude -p /usage`) and shows its session, weekly, and
+  monthly spend limits; the CLI answers from its own login, so pcode never reads Claude Code's token.
   Codex shows the session (5h) and weekly percentages with their resets, plus spend
   against a cap where the seat has one, using pcode's `/login openai-codex` or the Codex
   CLI's `auth.json`, through `PCODE_LLM_PROXY` when set (undocumented endpoint, may

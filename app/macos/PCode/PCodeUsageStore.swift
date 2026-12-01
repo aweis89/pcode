@@ -14,20 +14,34 @@ enum PCodeUsagePace: Equatable {
     static let minimumUsed = 25
 }
 
-/// One quota window (e.g. `5h` or `wk`) for a subscription provider.
+/// One quota window (e.g. `5h`, `wk`, or `monthly`) for a subscription or spend-capped provider.
 struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     let key: String
     let label: String
     let usedPercent: Int
     let resetAt: Double?
+    let usedAmount: Double?
+    let limitAmount: Double?
+    let currency: String?
 
     var id: String { key }
 
-    init(key: String, label: String, usedPercent: Int, resetAt: Double? = nil) {
+    init(
+        key: String,
+        label: String,
+        usedPercent: Int,
+        resetAt: Double? = nil,
+        usedAmount: Double? = nil,
+        limitAmount: Double? = nil,
+        currency: String? = nil
+    ) {
         self.key = key
         self.label = label
         self.usedPercent = usedPercent
         self.resetAt = resetAt
+        self.usedAmount = usedAmount
+        self.limitAmount = limitAmount
+        self.currency = currency
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -35,12 +49,60 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         case label
         case usedPercent = "used_percent"
         case resetAt = "reset_at"
+        case usedAmount = "used_amount"
+        case limitAmount = "limit_amount"
+        case currency
+    }
+
+    /// True when this window represents a currency-denominated spend limit (e.g. Enterprise monthly cap).
+    var isSpendLimit: Bool {
+        guard let usedAmount, let limitAmount else { return false }
+        return usedAmount.isFinite && limitAmount.isFinite && usedAmount >= 0 && limitAmount > 0
+    }
+
+    private var isMonthlyWindow: Bool {
+        key == "monthly" || key == "extra_usage"
+    }
+
+    /// Fractional fill ratio (0...1) for progress bars, preserving tiny non-zero spend slivers.
+    var fillRatio: Double {
+        if isSpendLimit, let usedAmount, let limitAmount {
+            return min(1.0, max(0.0, usedAmount / limitAmount))
+        }
+        return min(1.0, max(0.0, Double(usedPercent) / 100.0))
     }
 
     /// Label shown in the titlebar pill. For the weekly window, replaces the static `wk`
     /// with the compact time remaining until reset (e.g. `6d5h`) when `resetAt` is in the future.
     func displayLabel(now: Date = Date()) -> String {
         countdownLabel(now: now) ?? label
+    }
+
+    /// Prefix label shown before `titleBarValue` in the titlebar pill (omitted for spend limits,
+    /// where `$5.23/$800` is already self-explanatory).
+    func titleBarLabel(verbose: Bool, now: Date = Date()) -> String? {
+        if isSpendLimit { return nil }
+        return verbose ? displayLabel(now: now) : countdownLabel(now: now)
+    }
+
+    /// Primary value shown in the titlebar pill (`$5.23/$800` / `$5/$800` for spend limits, else `N%`).
+    func titleBarValue(verbose: Bool) -> String {
+        guard isSpendLimit, let usedAmount, let limitAmount else {
+            return "\(usedPercent)%"
+        }
+        return Self.formatSpendCompact(
+            used: usedAmount,
+            limit: limitAmount,
+            currency: currency,
+            verbose: verbose)
+    }
+
+    /// Secondary spend breakdown shown below the bar in the usage popover (e.g. `$5.23 of $800.00`).
+    var spendDescription: String? {
+        guard isSpendLimit, let usedAmount, let limitAmount else { return nil }
+        let usedText = Self.formatMoney(usedAmount, currency: currency)
+        let limitText = Self.formatMoney(limitAmount, currency: currency)
+        return "\(usedText) of \(limitText)"
     }
 
     /// The weekly window's compact time until reset (e.g. `6d5h`); nil for other windows
@@ -55,15 +117,29 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         switch key {
         case "5h": return "Session (5h)"
         case "weekly": return "Weekly"
+        case "monthly": return "Monthly limit"
+        case "extra_usage": return "Extra usage"
         default: return label
         }
     }
 
-    /// Relative reset text for the usage popover (e.g. `resets in 2h 14m`).
-    func resetDescription(now: Date = Date()) -> String? {
-        guard let resetAt,
-              let formatted = Self.readableDuration(resetAt - now.timeIntervalSince1970)
-        else { return nil }
+    /// Reset text for the usage popover (`resets Dec 31` for monthly limits > 24h away,
+    /// otherwise `resets in 2h 14m`).
+    func resetDescription(now: Date = Date(), timeZone: TimeZone = .current) -> String? {
+        guard let resetAt, resetAt.isFinite else { return nil }
+        let remaining = resetAt - now.timeIntervalSince1970
+        guard remaining > 0 else { return nil }
+        if isMonthlyWindow, remaining > 86_400 {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let style = Date.FormatStyle(
+                locale: Locale(identifier: "en_US_POSIX"),
+                calendar: calendar,
+                timeZone: timeZone
+            ).month(.abbreviated).day(.defaultDigits)
+            return "resets \(Date(timeIntervalSince1970: resetAt).formatted(style))"
+        }
+        guard let formatted = Self.readableDuration(remaining) else { return nil }
         return "resets in \(formatted)"
     }
 
@@ -72,6 +148,16 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         switch key {
         case "5h": return 5 * 3_600
         case "weekly": return 7 * 86_400
+        case "monthly", "extra_usage":
+            guard let resetAt, resetAt.isFinite else { return 30 * 86_400 }
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = TimeZone(secondsFromGMT: 0)!
+            let end = Date(timeIntervalSince1970: resetAt)
+            guard let start = utc.date(byAdding: .month, value: -1, to: end) else {
+                return 30 * 86_400
+            }
+            let duration = end.timeIntervalSince(start)
+            return duration > 0 ? duration : 30 * 86_400
         default: return nil
         }
     }
@@ -93,10 +179,19 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         evenPacePercent(now: now).map { Int((Double(usedPercent) - $0).rounded()) }
     }
 
+    /// True when the limit has actually been reached (uses exact spend amounts when present
+    /// so near-100% rounding like `$797 / $800` does not falsely report "Limit reached").
+    private var isAtLimit: Bool {
+        if isSpendLimit, let usedAmount, let limitAmount {
+            return usedAmount >= limitAmount
+        }
+        return usedPercent >= 100
+    }
+
     /// Usage relative to even pace; nil when the pace is unknown.
     func pace(now: Date = Date()) -> PCodeUsagePace? {
         guard let ahead = pointsOverPace(now: now) else { return nil }
-        if usedPercent >= 100 { return .wellOver }
+        if isAtLimit { return .wellOver }
         guard usedPercent >= PCodeUsagePace.minimumUsed else { return .onTrack }
         if ahead >= PCodeUsagePace.wellOverMargin { return .wellOver }
         if ahead >= PCodeUsagePace.overMargin { return .over }
@@ -106,7 +201,7 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     /// Tooltip for a window's row (e.g. `12 points over even pace`).
     func paceDescription(now: Date = Date()) -> String? {
         guard let ahead = pointsOverPace(now: now) else { return nil }
-        if usedPercent >= 100 { return "Limit reached" }
+        if isAtLimit { return "Limit reached" }
         if ahead == 0 { return "On even pace" }
         let points = abs(ahead) == 1 ? "point" : "points"
         return "\(abs(ahead)) \(points) \(ahead > 0 ? "over" : "under") even pace"
@@ -149,6 +244,70 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         let hours = (totalMinutes % 1440) / 60
         let minutes = totalMinutes % 60
         return (days, hours, minutes)
+    }
+
+    private static let zeroDecimalCurrencies: Set<String> = [
+        "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA",
+        "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
+    ]
+
+    private static let currencySymbols: [String: String] = [
+        "USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥",
+    ]
+
+    private static func normalizedCurrency(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              trimmed.count == 3,
+              trimmed.allSatisfy(\.isASCII),
+              trimmed.allSatisfy(\.isLetter)
+        else { return "USD" }
+        return trimmed
+    }
+
+    private static func formatDecimal(_ amount: Double, fractionDigits: Int) -> String {
+        let rounded = fractionDigits == 0 ? amount.rounded() : amount
+        let normalized = rounded == 0 ? 0.0 : rounded
+        let style = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US"))
+            .precision(.fractionLength(fractionDigits))
+            .grouping(.automatic)
+        return normalized.formatted(style)
+    }
+
+    static func formatMoney(_ amount: Double, currency rawCurrency: String?) -> String {
+        let code = normalizedCurrency(rawCurrency)
+        let digits = zeroDecimalCurrencies.contains(code) ? 0 : 2
+        let number = formatDecimal(amount, fractionDigits: digits)
+        if let symbol = currencySymbols[code] {
+            return "\(symbol)\(number)"
+        }
+        return "\(number) \(code)"
+    }
+
+    static func formatSpendCompact(
+        used: Double,
+        limit: Double,
+        currency rawCurrency: String?,
+        verbose: Bool
+    ) -> String {
+        let code = normalizedCurrency(rawCurrency)
+        let zeroDecimal = zeroDecimalCurrencies.contains(code)
+        let usedWhole = abs(used - used.rounded()) < 0.005
+        let limitWhole = abs(limit - limit.rounded()) < 0.005
+        let usedDigits: Int
+        if zeroDecimal || usedWhole {
+            usedDigits = 0
+        } else if verbose {
+            usedDigits = used < 100 ? 2 : 0
+        } else {
+            usedDigits = used < 1 ? 2 : 0
+        }
+        let limitDigits = (zeroDecimal || limitWhole || limit >= 100) ? 0 : 2
+        let usedNum = formatDecimal(used, fractionDigits: usedDigits)
+        let limitNum = formatDecimal(limit, fractionDigits: limitDigits)
+        if let symbol = currencySymbols[code] {
+            return "\(symbol)\(usedNum)/\(symbol)\(limitNum)"
+        }
+        return "\(usedNum)/\(limitNum) \(code)"
     }
 }
 
@@ -216,6 +375,15 @@ struct PCodeProviderUsage: Equatable, Codable {
             }
         }
         return windows
+    }
+
+    /// Windows to render in the compact titlebar pill: omits `extra_usage` overage rows
+    /// when primary rate-limit windows are already shown, while keeping enterprise
+    /// `monthly` spend limits when they are the sole limit.
+    func titleBarWindows(forModel model: String) -> [PCodeUsageWindow] {
+        let all = windows(forModel: model)
+        let primary = all.filter { $0.key != "extra_usage" }
+        return primary.isEmpty ? all : primary
     }
 }
 
@@ -421,6 +589,14 @@ final class PCodeUsageStore: ObservableObject {
             return usage.windows(forModel: activeModel)
         }
         return usage.windows(forModel: lastModelByProvider[provider] ?? "")
+    }
+
+    func titleBarWindows(forProvider provider: String, activeModel: String? = nil) -> [PCodeUsageWindow] {
+        guard let usage = usageByProvider[provider] else { return [] }
+        if let activeModel, Self.provider(forModel: activeModel) == provider {
+            return usage.titleBarWindows(forModel: activeModel)
+        }
+        return usage.titleBarWindows(forModel: lastModelByProvider[provider] ?? "")
     }
 
     func email(forProvider provider: String) -> String? {

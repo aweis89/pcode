@@ -69,7 +69,7 @@ struct PCodeTitleBarUsageButton: View {
 
     private var entries: [PCodeTitleBarUsageEntry] {
         usageStore.recentProviders(activeModel: activeModel, now: clock).compactMap { provider in
-            let windows = usageStore.windows(forProvider: provider, activeModel: activeModel)
+            let windows = usageStore.titleBarWindows(forProvider: provider, activeModel: activeModel)
             guard !windows.isEmpty else { return nil }
             return PCodeTitleBarUsageEntry(
                 provider: provider,
@@ -162,13 +162,12 @@ struct PCodeTitleBarUsageButton: View {
                     HStack(spacing: 2.5) {
                         // Compact entries drop the static names but keep the weekly
                         // countdown, which a percent alone cannot be read without.
-                        if let label = verbose
-                            ? window.displayLabel(now: clock) : window.countdownLabel(now: clock) {
+                        if let label = window.titleBarLabel(verbose: verbose, now: clock) {
                             Text(label)
                                 .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                                 .foregroundStyle(.secondary.opacity(0.75))
                         }
-                        Text("\(window.usedPercent)%")
+                        Text(window.titleBarValue(verbose: verbose))
                             .font(.system(size: 11, weight: entry.isActive ? .medium : .regular).monospacedDigit())
                             .foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
                     }
@@ -453,7 +452,7 @@ struct PCodeUsagePopoverView: View {
     }
 
     private func windowRow(_ window: PCodeUsageWindow) -> some View {
-        let ratio = min(1.0, max(0.0, Double(window.usedPercent) / 100.0))
+        let ratio = window.fillRatio
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(window.popoverLabel)
@@ -497,6 +496,13 @@ struct PCodeUsagePopoverView: View {
                 .frame(height: geo.size.height)
             }
             .frame(height: 4)
+
+            if let spend = window.spendDescription {
+                Text(spend)
+                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .padding(.top, 2)
+            }
         }
         // On the whole row: the 4pt bar alone is too thin a hover target.
         .contentShape(Rectangle())
