@@ -248,25 +248,31 @@ enum PCodeCredentialParser {
     }
 
     /// Extracts a user-facing reason from `bw unlock --raw --quiet` stderr when native desktop
-    /// biometric unlock fails. Returns `nil` when stderr only contains the `inquirer` / readline
-    /// noise from falling through to the interactive password prompt with `/dev/null` stdin.
+    /// biometric unlock fails. Returns `nil` when stderr only contains Node runtime warnings or
+    /// the `inquirer` / readline crash from falling through to the password prompt with `/dev/null`.
     static func bitwardenBiometricFallbackReason(stderr: String) -> String? {
-        let lines = stderr
+        let stripped = stderr.replacingOccurrences(
+            of: #"\u{001B}\[[0-9;?]*[ -/]*[@-~]"#,
+            with: "",
+            options: .regularExpression
+        )
+        let lines = stripped
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
         for line in lines {
-            if line.hasPrefix("? Master password:")
+            // Once `bw` falls through to the interactive prompt on `/dev/null`, everything from
+            // that line onward is inquirer/Node readline crash noise.
+            if line.contains("? Master password:")
                 || line.contains("node:internal/readline")
                 || line.contains("ERR_USE_AFTER_CLOSE")
-                || line.hasPrefix("throw new ")
-                || line.hasPrefix("at ")
-                || line.hasPrefix("Node.js v")
-                || line == "^"
-                || line == "{"
-                || line == "}"
-                || line.hasPrefix("code:")
-                || line.hasPrefix("Error [ERR_USE_AFTER_CLOSE]")
+                || line.contains("ExitPromptError")
+            {
+                break
+            }
+            // Skip Node runtime warnings (e.g. `(node:12345) [DEP0040] DeprecationWarning: ...`).
+            if line.range(of: #"^\(node:\d+\)\s"#, options: .regularExpression) != nil
+                || line.hasPrefix("(Use `node --trace-")
             {
                 continue
             }
@@ -307,17 +313,37 @@ struct PCodeBitwardenVersion: Comparable, Equatable, Sendable {
         else { return nil }
 
         let stripped = (token.hasPrefix("v") || token.hasPrefix("V")) ? String(token.dropFirst()) : token
-        let core = stripped.split(maxSplits: 1, whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? stripped
-        let parts = core.split(separator: ".").compactMap { Int($0) }
-        guard parts.count >= 2 else { return nil }
+        guard let coreSub = stripped.split(
+            maxSplits: 1,
+            omittingEmptySubsequences: false,
+            whereSeparator: { $0 == "-" || $0 == "+" }
+        ).first, !coreSub.isEmpty else {
+            return nil
+        }
+        let segments = coreSub.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count == 2 || segments.count == 3 else { return nil }
+        var parts: [Int] = []
+        parts.reserveCapacity(segments.count)
+        for segment in segments {
+            guard !segment.isEmpty,
+                  segment.allSatisfy(\.isASCII),
+                  segment.allSatisfy(\.isNumber),
+                  let value = Int(segment)
+            else { return nil }
+            parts.append(value)
+        }
         self.major = parts[0]
         self.minor = parts[1]
-        self.patch = parts.count >= 3 ? parts[2] : 0
+        self.patch = parts.count == 3 ? parts[2] : 0
         self.raw = stripped
     }
 
     var supportsBiometricUnlock: Bool {
         self >= Self.minimumBiometric
+    }
+
+    static func == (lhs: PCodeBitwardenVersion, rhs: PCodeBitwardenVersion) -> Bool {
+        (lhs.major, lhs.minor, lhs.patch) == (rhs.major, rhs.minor, rhs.patch)
     }
 
     static func < (lhs: PCodeBitwardenVersion, rhs: PCodeBitwardenVersion) -> Bool {
@@ -348,9 +374,11 @@ actor PCodeCredentialService {
     /// ordinary `bw` queries.
     private static let onePasswordTimeout: TimeInterval = 90
     private static let bitwardenTimeout: TimeInterval = 45
+    private static let bitwardenVersionTimeout: TimeInterval = 10
     private static let bitwardenBiometricTimeout: TimeInterval = 90
 
     private var bitwardenSession: String? = ProcessInfo.processInfo.environment["BW_SESSION"]
+    private var inFlightBiometricUnlock: Task<PCodeBitwardenBiometricResult, Never>?
 
     /// Providers whose CLI is installed, in display order.
     nonisolated static func availableProviders() -> [PCodeCredentialProviderKind] {
@@ -401,9 +429,31 @@ actor PCodeCredentialService {
 
     /// Attempts native biometric unlock via Bitwarden Desktop (`bw unlock --raw --quiet`,
     /// available in Bitwarden CLI 2026.10.0+ with Bitwarden Desktop 2026.9.0+).
+    /// Concurrent callers share one in-flight prompt so multiple browser panes don't race on IPC.
     func tryUnlockBitwardenWithBiometrics() async -> PCodeBitwardenBiometricResult {
-        if let version = await bitwardenVersion(), !version.supportsBiometricUnlock {
-            return .unsupportedVersion(version.raw)
+        if let inFlight = inFlightBiometricUnlock {
+            return await inFlight.value
+        }
+        let task = Task { [self] in
+            await self.performBitwardenBiometricUnlock()
+        }
+        inFlightBiometricUnlock = task
+        let result = await task.value
+        inFlightBiometricUnlock = nil
+        return result
+    }
+
+    private func performBitwardenBiometricUnlock() async -> PCodeBitwardenBiometricResult {
+        do {
+            if let version = try await bitwardenVersion(), !version.supportsBiometricUnlock {
+                return .unsupportedVersion(version.raw)
+            }
+        } catch PCodeCredentialError.timedOut {
+            return .unavailable("Bitwarden CLI did not respond in time.")
+        } catch PCodeCredentialError.notInstalled {
+            return .unavailable(nil)
+        } catch {
+            // Version check failed for another reason; still try native unlock.
         }
         guard let executable = Self.executableURL(for: .bitwarden) else {
             return .unavailable(nil)
@@ -437,10 +487,13 @@ actor PCodeCredentialService {
         }
     }
 
-    private func bitwardenVersion() async -> PCodeBitwardenVersion? {
-        guard let output = try? await run(.bitwarden, ["--version"], includeSession: false) else {
-            return nil
-        }
+    private func bitwardenVersion() async throws -> PCodeBitwardenVersion? {
+        let output = try await run(
+            .bitwarden,
+            ["--version"],
+            includeSession: false,
+            timeoutOverride: Self.bitwardenVersionTimeout
+        )
         return PCodeBitwardenVersion(parsing: String(decoding: output, as: UTF8.self))
     }
 
@@ -461,12 +514,15 @@ actor PCodeCredentialService {
     }
 
     private func requireUnlockedBitwarden() async throws {
+        let usedSession = bitwardenSession
         let output = try await run(.bitwarden, ["status"])
         switch PCodeCredentialParser.bitwardenStatus(output) {
         case "unlocked": return
         case "unauthenticated": throw PCodeCredentialError.bitwardenLoggedOut
         case "locked":
-            bitwardenSession = nil
+            if bitwardenSession == usedSession {
+                bitwardenSession = nil
+            }
             throw PCodeCredentialError.bitwardenLocked
         default: throw PCodeCredentialError.invalidOutput(.bitwarden)
         }
@@ -485,6 +541,8 @@ actor PCodeCredentialService {
         environment["PATH"] = (extraPath + [environment["PATH"] ?? ""]).joined(separator: ":")
         var args = arguments
         if provider == .bitwarden {
+            environment.removeValue(forKey: "FORCE_COLOR")
+            environment["NO_COLOR"] = "1"
             if noInteraction {
                 args.append("--nointeraction")
             } else {
@@ -506,7 +564,8 @@ actor PCodeCredentialService {
         _ provider: PCodeCredentialProviderKind,
         _ arguments: [String],
         extraEnvironment: [String: String] = [:],
-        includeSession: Bool = true
+        includeSession: Bool = true,
+        timeoutOverride: TimeInterval? = nil
     ) async throws -> Data {
         guard let executable = Self.executableURL(for: provider) else {
             throw PCodeCredentialError.notInstalled(provider)
@@ -518,7 +577,7 @@ actor PCodeCredentialService {
             includeSession: includeSession,
             noInteraction: true
         )
-        let timeout = provider == .onePassword ? Self.onePasswordTimeout : Self.bitwardenTimeout
+        let timeout = timeoutOverride ?? (provider == .onePassword ? Self.onePasswordTimeout : Self.bitwardenTimeout)
         let result = try await PCodeCredentialProcess.run(
             executable: executable,
             arguments: prepared.arguments,

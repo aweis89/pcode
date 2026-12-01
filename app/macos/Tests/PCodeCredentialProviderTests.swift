@@ -51,14 +51,23 @@ struct PCodeCredentialProviderTests {
         let olderMajor = PCodeBitwardenVersion(parsing: "2025.12.1")
         #expect(olderMajor?.supportsBiometricUnlock == false)
 
+        // Equatable and Comparable agree when patch is omitted vs explicit 0.
+        #expect(PCodeBitwardenVersion(parsing: "2026.10") == PCodeBitwardenVersion.minimumBiometric)
+
         #expect(PCodeBitwardenVersion(parsing: "") == nil)
         #expect(PCodeBitwardenVersion(parsing: "not-a-version") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "2026.foo.10") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "-2026.10.0") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "2026.-1.0") == nil)
+        #expect(PCodeBitwardenVersion(parsing: "2026.10.0.1") == nil)
     }
 
     @Test
     func bitwardenBiometricFallbackReasonFiltersInquirerNoise() {
         let inquirerNoise = """
-        ? Master password: [input is hidden] node:internal/readline/interface:579
+        (node:12345) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.
+        (Use `node --trace-deprecation ...` to show where the warning was created)
+        \u{001B}[32m?\u{001B}[39m Master password: [input is hidden] node:internal/readline/interface:579
               throw new ERR_USE_AFTER_CLOSE('readline');
               ^
 
@@ -71,6 +80,7 @@ struct PCodeCredentialProviderTests {
         Node.js v26.8.1
         """
         #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: inquirerNoise) == nil)
+        #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: "ExitPromptError: User force closed") == nil)
         #expect(PCodeCredentialParser.bitwardenBiometricFallbackReason(stderr: "") == nil)
         #expect(
             PCodeCredentialParser.bitwardenBiometricFallbackReason(

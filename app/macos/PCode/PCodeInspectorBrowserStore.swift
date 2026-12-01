@@ -1163,10 +1163,15 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         if remembered == nil {
             for provider in credentialProviders {
                 do {
-                    items += try await listItemsUnlockingIfNeeded(provider, pageURL: target.url)
+                    items += try await listItemsUnlockingIfNeeded(
+                        provider,
+                        pageURL: target.url,
+                        generation: generation
+                    )
                 } catch {
                     errors.append(error.localizedDescription)
                 }
+                guard generation == fillGeneration else { return }
             }
             guard generation == fillGeneration else { return }
         }
@@ -1187,20 +1192,25 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     private func listItemsUnlockingIfNeeded(
         _ provider: PCodeCredentialProviderKind,
-        pageURL: URL
+        pageURL: URL,
+        generation: Int
     ) async throws -> [PCodeCredentialItem] {
         do {
             return try await listItems(provider, pageURL)
         } catch PCodeCredentialError.bitwardenLocked {
+            guard generation == fillGeneration else { return [] }
             // Try native Bitwarden Desktop biometric unlock (bw 2026.10.0+) first.
             let biometricResult = await PCodeCredentialService.shared.tryUnlockBitwardenWithBiometrics()
+            guard generation == fillGeneration else { return [] }
             if biometricResult == .unlocked {
                 return try await listItems(provider, pageURL)
             }
             guard let password = PCodeBitwardenUnlockPrompt.askForPassword(after: biometricResult) else {
                 throw PCodeCredentialError.bitwardenLocked
             }
+            guard generation == fillGeneration else { return [] }
             try await PCodeCredentialService.shared.unlockBitwarden(password: password)
+            guard generation == fillGeneration else { return [] }
             return try await listItems(provider, pageURL)
         }
     }
