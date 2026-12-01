@@ -339,6 +339,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let status: String
     /// The main checkout, for a session in one of its worktrees; absent in old sessions.
     let project: String?
+    /// The session this one was forked from (`/fork`, `--fork`), if any.
+    let forkedFrom: String?
     /// Precomputed at decode time off the main thread.
     let normalizedProjectPath: String
     let worktreeName: String?
@@ -347,6 +349,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, status, project
+        case forkedFrom = "forked_from"
     }
 
     init(from decoder: Decoder) throws {
@@ -360,6 +363,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         turns = try c.decode(Int.self, forKey: .turns)
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         project = try c.decodeIfPresent(String.self, forKey: .project)
+        forkedFrom = (try c.decodeIfPresent(String.self, forKey: .forkedFrom))
+            .flatMap { $0.isEmpty ? nil : $0 }
         let rawProject = project.flatMap { $0.isEmpty ? nil : $0 } ?? workspace
         normalizedProjectPath = PCodeWorkspace.normalizePath(rawProject)
         let normalizedWorkspace = PCodeWorkspace.normalizePath(workspace)
@@ -382,6 +387,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         turns = row.turns
         status = row.status
         project = row.project
+        forkedFrom = row.forkedFrom
         normalizedProjectPath = row.normalizedProjectPath
         worktreeName = row.worktreeName
         createdDate = row.createdReference.map(Date.init(timeIntervalSinceReferenceDate:))
@@ -652,7 +658,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 3
+        static let indexVersion = 4
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -678,6 +684,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             let turns: Int
             let status: String
             let project: String?
+            let forkedFrom: String?
             let normalizedProjectPath: String
             let worktreeName: String?
             let createdReference: Double?
@@ -693,6 +700,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                 turns = info.turns
                 status = info.status
                 project = info.project
+                forkedFrom = info.forkedFrom
                 normalizedProjectPath = info.normalizedProjectPath
                 worktreeName = info.worktreeName
                 createdReference = info.createdDate?.timeIntervalSinceReferenceDate
@@ -935,6 +943,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     var onBlankEnded: (() -> Void)?
     /// The session pcode reports (`pcode;session;<id>`), once it has.
     @Published var sessionID: String?
+    /// The session this pane was forked from (`/fork`, `--fork`), seeded immediately on
+    /// fork so the sidebar nests it beneath its parent before the host finishes booting.
+    @Published var forkedFrom: String?
     /// The saved label of the session this pane was opened to resume, so the
     /// sidebar names it straight away rather than as a new session until pcode
     /// boots and reports a title or the saved-session list catches up.
@@ -1087,11 +1098,12 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         directory: String,
         projectPath: String? = nil,
         sessionID: String?,
+        forkedFrom: String? = nil,
         pinnedBrowserHub: PCodePinnedBrowserHub? = nil
     ) {
         self.init(
             surface: surface, composer: nil, directory: directory, projectPath: projectPath,
-            sessionID: sessionID, pinnedBrowserHub: pinnedBrowserHub)
+            sessionID: sessionID, forkedFrom: forkedFrom, pinnedBrowserHub: pinnedBrowserHub)
     }
 
     convenience init(
@@ -1100,12 +1112,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         projectPath: String? = nil,
         sessionID: String?,
         restoringHost: Bool = false,
+        forkedFrom: String? = nil,
         pinnedBrowserHub: PCodePinnedBrowserHub? = nil
     ) {
         self.init(
             surface: nil, composer: composer, directory: directory,
             projectPath: projectPath, sessionID: sessionID, restoringHost: restoringHost,
-            pinnedBrowserHub: pinnedBrowserHub)
+            forkedFrom: forkedFrom, pinnedBrowserHub: pinnedBrowserHub)
     }
 
     private init(
@@ -1115,6 +1128,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         projectPath: String?,
         sessionID: String?,
         restoringHost: Bool = false,
+        forkedFrom: String? = nil,
         pinnedBrowserHub: PCodePinnedBrowserHub? = nil
     ) {
         self.surface = surface
@@ -1122,8 +1136,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         surface?.pcodeIsSessionPane = true
         self.directory = directory
         self.projectPath = PCodeWorkspace.normalizePath(projectPath ?? directory)
-        self.resuming = sessionID != nil || restoringHost
+        self.resuming = sessionID != nil || restoringHost || forkedFrom != nil
         self.sessionID = sessionID
+        self.forkedFrom = forkedFrom.flatMap { $0.isEmpty ? nil : $0 }
         let browserProject = self.projectPath
         let inspectorBundle = MainActor.assumeIsolated {
             // One sequencer between the two, so the Activity tab can order them together.
@@ -1154,6 +1169,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 guard let self else { return }
                 self.hostStatus = status
                 if let hostID = status?.hostID { self.lastHostID = hostID }
+                if self.forkedFrom == nil, let parent = status?.forkedFrom {
+                    self.forkedFrom = parent
+                }
                 self.resolver.setHost(status)
                 self.resolve()
             }
@@ -2681,6 +2699,8 @@ final class PCodeWorkspace: ObservableObject {
     ) {
         didSet { UserDefaults.standard.set(Array(collapsedFolders), forKey: Self.collapsedKey) }
     }
+    /// Parent session IDs whose nested forks are currently collapsed in the sidebar.
+    @Published var collapsedForkParents: Set<String> = []
     /// Per folder, how many recent sessions to show once the user clicked
     /// "Show more…" (`initialRecentLimit` otherwise); collapsing resets it.
     @Published private(set) var recentLimits: [String: Int] = [:] {
@@ -3471,6 +3491,113 @@ final class PCodeWorkspace: ObservableObject {
         if shouldSelect { select(pane) }
     }
 
+    // MARK: Session Forking
+
+    /// Build a fork target for a saved session info (dormant, hosted, or recent).
+    func forkTarget(for info: PCodeSessionInfo) -> PCodeForkTarget {
+        let host = hostStatus(forSession: info.id)
+        let title = Self.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label)
+        return PCodeForkTarget(
+            sourceSessionID: info.id,
+            sourceTitle: title,
+            directory: info.workspace,
+            projectPath: info.normalizedProjectPath
+        )
+    }
+
+    /// Build a fork target for an open pane (optionally pinned to a specific turn ID from `/tree`).
+    func forkTarget(
+        for pane: PCodeSessionPane,
+        turnID: String? = nil,
+        turnNumber: Int? = nil,
+        turnPromptExcerpt: String? = nil
+    ) -> PCodeForkTarget? {
+        guard let sessionID = pane.sessionID, !sessionID.isEmpty else { return nil }
+        return PCodeForkTarget(
+            sourceSessionID: sessionID,
+            sourceTitle: displayTitle(for: pane),
+            directory: pane.directory,
+            projectPath: projectPath(for: pane),
+            turnID: turnID,
+            turnNumber: turnNumber,
+            turnPromptExcerpt: turnPromptExcerpt
+        )
+    }
+
+    /// Present the Fork Session sheet for `target`.
+    @MainActor
+    func presentForkSheet(_ target: PCodeForkTarget) {
+        peek.dismiss(restoreFocus: false)
+        showingDirectoryPicker = false
+        PCodeForkSheetPresenter.present(
+            target: target,
+            in: window,
+            ghostty: ghostty
+        ) { [weak self] request in
+            _ = self?.forkSession(request)
+        }
+    }
+
+    /// Present the Fork Session sheet for the currently selected pane (⌘⇧B / File > Fork Session…).
+    @MainActor
+    func presentForkSheetForSelectedPane() {
+        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        guard let target = forkTarget(for: pane) else {
+            pane.composer?.showToast("Nothing to fork yet: send a message first.")
+            return
+        }
+        presentForkSheet(target)
+    }
+
+    /// Spawn a new forked session pane from `request`. Returns the created pane, if any.
+    @discardableResult
+    func forkSession(_ request: PCodeForkRequest) -> PCodeSessionPane? {
+        let target = request.target
+        guard PCode.valid(target.sourceSessionID, length: 1...64) else { return nil }
+        if request.switchToFork {
+            peek.dismiss(restoreFocus: false)
+            showingDirectoryPicker = false
+        }
+        let project = Self.normalizePath(target.projectPath)
+        hiddenFolders.remove(project)
+        collapsedFolders.remove(project)
+        collapsedForkParents.remove(target.sourceSessionID)
+        revealFork(sessionID: target.sourceSessionID)
+
+        let spawnOptions = PCodeForkSpawnOptions(
+            sourceSessionID: target.sourceSessionID,
+            turnID: target.turnID,
+            worktree: true
+        )
+        var args = ["--host", "-c", target.sourceSessionID, "--fork", "--worktree"]
+        if let turnID = target.turnID, !turnID.isEmpty {
+            args += ["--fork-turn", turnID]
+        }
+        guard let pane = makePane(
+            args: args,
+            directory: target.directory,
+            projectPath: project,
+            sessionID: nil,
+            fork: spawnOptions
+        ) else { return nil }
+        pane.openedLabel = target.sourceTitle
+        adopt(pane)
+        panes.append(pane)
+        schedulePresize()
+        saveOpen()
+
+        let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !prompt.isEmpty {
+            _ = pane.composer?.submit(prompt)
+        }
+        if request.switchToFork {
+            select(pane)
+        } else {
+            selectedPane?.composer?.showToast("Forked in background — check the sidebar.")
+        }
+        return pane
+    }
+
     // MARK: Path & time helpers
 
     static func normalizePath(_ path: String) -> String {
@@ -4036,7 +4163,122 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Every session row, in sidebar order (folders top to bottom, collapsed ones included).
     var sidebarRows: [PCodeSidebarRow] {
-        projectGroups.flatMap(\.visualRows)
+        projectGroups.flatMap { laidOutRows(for: $0, collapsedParents: []).map(\.row) }
+    }
+
+    /// Parent session ID for a sidebar row, when it was forked from another session.
+    func forkedFrom(for row: PCodeSidebarRow) -> String? {
+        switch row {
+        case .pane(let pane):
+            return pane.forkedFrom ?? info(for: pane)?.forkedFrom ?? pane.hostStatus?.forkedFrom
+        case .dormant(let info), .recent(let info):
+            return info.forkedFrom
+        case .hosted(let hosted):
+            return hosted.info.forkedFrom ?? hosted.host.forkedFrom
+        }
+    }
+
+    /// Display title for any sidebar row (used for fork tooltips and Fork sheet headers).
+    func displayTitle(for row: PCodeSidebarRow) -> String {
+        switch row {
+        case .pane(let pane):
+            return displayTitle(for: pane)
+        case .dormant(let info):
+            let host = hostStatus(forSession: info.id)
+            return Self.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label)
+        case .hosted(let hosted):
+            return hosted.title
+        case .recent(let info):
+            return info.label
+        }
+    }
+
+    /// Toggle whether `sessionID`'s nested forks are collapsed in the sidebar.
+    func toggleForkCollapsed(_ sessionID: String) {
+        peek.clearHoverAndUnpinned()
+        if collapsedForkParents.contains(sessionID) {
+            collapsedForkParents.remove(sessionID)
+        } else {
+            collapsedForkParents.insert(sessionID)
+        }
+    }
+
+    /// Expand any collapsed ancestor fork parents so `sessionID` is visible in the sidebar.
+    func revealFork(sessionID: String?) {
+        guard !collapsedForkParents.isEmpty, var current = sessionID, !current.isEmpty else { return }
+        var seen: Set<String> = []
+        while seen.insert(current).inserted {
+            let parent = panes.first(where: { $0.sessionID == current })?.forkedFrom
+                ?? historyByID[current]?.forkedFrom
+                ?? hostStatus(forSession: current)?.forkedFrom
+            guard let parent, !parent.isEmpty else { break }
+            collapsedForkParents.remove(parent)
+            current = parent
+        }
+    }
+
+    /// Visual tree layout of `group`'s rows with forks nested directly beneath their parent.
+    func laidOutRows(
+        for group: PCodeProjectGroup,
+        collapsedParents: Set<String>? = nil
+    ) -> [PCodeSidebarForkTree.Entry] {
+        let rows = group.visualRows
+        let starred = group.starredSessionIDs
+        let drafts = group.draftPaneIDs
+        var externalTitles: [String: String] = [:]
+        for row in rows {
+            if let parentID = forkedFrom(for: row), externalTitles[parentID] == nil {
+                if let saved = historyByID[parentID] {
+                    externalTitles[parentID] = saved.label
+                } else if let pane = panes.first(where: { $0.sessionID == parentID }) {
+                    externalTitles[parentID] = displayTitle(for: pane)
+                }
+            }
+        }
+        let items: [PCodeSidebarForkTree.Item<Int>] = rows.enumerated().map { idx, row in
+            let tier: Int
+            switch row {
+            case .pane(let pane) where drafts.contains(pane.id):
+                tier = -1
+            case .pane(let pane) where pane.sessionID.map(starred.contains) == true:
+                tier = 0
+            case .dormant(let info) where starred.contains(info.id):
+                tier = 0
+            case .hosted(let hosted) where starred.contains(hosted.id):
+                tier = 0
+            case .recent(let info) where starred.contains(info.id):
+                tier = 0
+            case .pane, .dormant, .hosted:
+                tier = 1
+            case .recent:
+                tier = 2
+            }
+            return PCodeSidebarForkTree.Item(
+                id: idx,
+                sessionID: row.sessionID,
+                forkedFrom: forkedFrom(for: row),
+                tier: tier,
+                title: displayTitle(for: row)
+            )
+        }
+        let laidOut = PCodeSidebarForkTree.layout(
+            items: items,
+            collapsedParents: collapsedParents ?? collapsedForkParents,
+            externalParentTitles: externalTitles
+        )
+        return laidOut.map { entry in
+            PCodeSidebarForkTree.Entry(
+                row: rows[entry.id],
+                depth: entry.depth,
+                isFork: entry.isFork,
+                isLastSibling: entry.isLastSibling,
+                ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
+                directChildCount: entry.directChildCount,
+                totalDescendantCount: entry.totalDescendantCount,
+                isCollapsed: entry.isCollapsed,
+                parentTitle: entry.parentTitle
+            )
+        }
     }
 
     /// How many sessions have an unread response.
@@ -4177,6 +4419,7 @@ final class PCodeWorkspace: ObservableObject {
         let now = Date()
         previous?.lastShownAt = now
         pane.lastShownAt = now
+        revealFork(sessionID: pane.sessionID ?? pane.forkedFrom)
         selected = pane.id
         saveSelected()
         // A new session left untouched goes away rather than lingering in the sidebar.
@@ -4512,7 +4755,8 @@ final class PCodeWorkspace: ObservableObject {
         args: [String],
         directory: String,
         projectPath: String? = nil,
-        sessionID: String?
+        sessionID: String?,
+        fork: PCodeForkSpawnOptions? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -4533,7 +4777,12 @@ final class PCodeWorkspace: ObservableObject {
             resolvedProject = home
         }
         if PCodeNativeComposer.enabled {
-            return makeNativePane(directory: resolvedDir, projectPath: resolvedProject, sessionID: sessionID)
+            return makeNativePane(
+                directory: resolvedDir,
+                projectPath: resolvedProject,
+                sessionID: sessionID,
+                fork: fork
+            )
         }
         guard let app = ghostty.app else { return nil }
         var config = Ghostty.SurfaceConfiguration()
@@ -4574,6 +4823,7 @@ final class PCodeWorkspace: ObservableObject {
             directory: resolvedDir,
             projectPath: resolvedProject,
             sessionID: sessionID,
+            forkedFrom: fork?.sourceSessionID,
             pinnedBrowserHub: pinnedBrowserHub)
         pane.launchHostID = launchHostID
         return pane
@@ -4582,15 +4832,20 @@ final class PCodeWorkspace: ObservableObject {
     /// A native-composer pane: no terminal; the host is spawned headless and the composer
     /// attaches to it over its socket (`PCodeComposerSession`).
     private func makeNativePane(
-        directory: String, projectPath: String, sessionID: String?, existingHostID: String? = nil
+        directory: String,
+        projectPath: String,
+        sessionID: String?,
+        existingHostID: String? = nil,
+        fork: PCodeForkSpawnOptions? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
-            existingHostID: existingHostID)
+            existingHostID: existingHostID, fork: fork)
         let pane = PCodeSessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,
+            forkedFrom: fork?.sourceSessionID,
             pinnedBrowserHub: pinnedBrowserHub)
         pane.launchHostID = launchHostID
         session.onSessionReported = { [weak self, weak pane] sessionID, hostID in
@@ -4976,6 +5231,9 @@ struct PCodeWorkspaceView: View {
                 // once the composer has the keyboard.
                 Button("") { workspace.beginSessionSearch() }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
+                // Also File > Fork Session… (⌘⇧B).
+                Button("") { workspace.presentForkSheetForSelectedPane() }
+                    .keyboardShortcut("b", modifiers: [.command, .shift])
                 Button("") { workspace.toggleSidebarAutoHide() }
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Button("") { workspace.toggleInspector() }
@@ -5305,6 +5563,13 @@ struct PCodeWorkspaceView: View {
             } label: {
                 Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
             }
+            if let target = workspace.forkTarget(for: pane) {
+                Button {
+                    workspace.presentForkSheet(target)
+                } label: {
+                    Label("Fork Session…", systemImage: "arrow.triangle.branch")
+                }
+            }
         }
         Divider()
         Button("Close Session") { workspace.requestClose(pane) }
@@ -5333,6 +5598,11 @@ struct PCodeWorkspaceView: View {
         } label: {
             Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
         }
+        Button {
+            workspace.presentForkSheet(workspace.forkTarget(for: info))
+        } label: {
+            Label("Fork Session…", systemImage: "arrow.triangle.branch")
+        }
         Divider()
         Button("Close Session") { workspace.closeDormant(info.id) }
         Button("Delete Session…", role: .destructive) { workspace.confirmDelete(info: info) }
@@ -5357,6 +5627,11 @@ struct PCodeWorkspaceView: View {
         } label: {
             Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
         }
+        Button {
+            workspace.presentForkSheet(workspace.forkTarget(for: hosted.info))
+        } label: {
+            Label("Fork Session…", systemImage: "arrow.triangle.branch")
+        }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(hosted.info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(hosted.id) }
@@ -5377,6 +5652,11 @@ struct PCodeWorkspaceView: View {
             workspace.toggleStar(info.id)
         } label: {
             Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
+        }
+        Button {
+            workspace.presentForkSheet(workspace.forkTarget(for: info))
+        } label: {
+            Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
         Button("Delete Session…", role: .destructive) { workspace.confirmDelete(info: info) }
         Divider()
@@ -5410,6 +5690,9 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
     let now: Date
     /// Named in the subtitle when the row is shown outside its folder (the unread list).
     var folderName: String? = nil
+    /// Optional fork-tree layout metadata (present inside folder sections).
+    var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    var onToggleForkCollapse: (() -> Void)? = nil
     @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
 
     var body: some View {
@@ -5439,8 +5722,10 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             folderName: folderName,
             isSelected: pane.id == workspace.selected,
             isStarred: workspace.isStarred(sessionID),
+            forkEntry: forkEntry,
             onSelect: { workspace.select(pane) },
             onToggleStar: sessionID.map { id in { workspace.toggleStar(id) } },
+            onToggleForkCollapse: onToggleForkCollapse,
             onShowChanges: { workspace.openInspectorChanges(in: pane) },
             onOpenBrowser: { workspace.openBrowser(for: pane) },
             onHoverChange: { hovering in
@@ -5464,8 +5749,10 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             unread: workspace.isUnread(row),
             isSelected: false,
             isStarred: workspace.isStarred(info.id),
+            forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
             onToggleStar: { workspace.toggleStar(info.id) },
+            onToggleForkCollapse: onToggleForkCollapse,
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
             }
@@ -5484,8 +5771,10 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             unread: workspace.isUnread(row),
             isSelected: false,
             isStarred: workspace.isStarred(hosted.id),
+            forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
             onToggleStar: { workspace.toggleStar(hosted.id) },
+            onToggleForkCollapse: onToggleForkCollapse,
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
             }
@@ -5504,8 +5793,10 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             unread: workspace.isUnread(row),
             isSelected: false,
             isStarred: workspace.isStarred(info.id),
+            forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
             onToggleStar: { workspace.toggleStar(info.id) },
+            onToggleForkCollapse: onToggleForkCollapse,
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
             }
@@ -5566,10 +5857,25 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     private var rowsContent: some View {
         VStack(alignment: .leading, spacing: 2) {
             // Draft panes first, then starred sessions, then open (by creation time),
-            // detached hosts and recent saved ones. The workspace publishes only the
-            // first page or so of each folder's recent sessions; the rest are counted.
-            ForEach(group.visualRows) { row in
-                PCodeSidebarRowView(workspace: workspace, row: row, now: now, menu: rowMenu)
+            // detached hosts and recent saved ones, with forks nested beneath their parents.
+            // The workspace publishes only the first page or so of each folder's recent
+            // sessions; the rest are counted.
+            let forkEntries = workspace.laidOutRows(for: group)
+            ForEach(forkEntries) { entry in
+                PCodeSidebarRowView(
+                    workspace: workspace,
+                    row: entry.row,
+                    now: now,
+                    forkEntry: entry,
+                    onToggleForkCollapse: entry.directChildCount > 0
+                        ? {
+                            if let sid = entry.row.sessionID {
+                                workspace.toggleForkCollapsed(sid)
+                            }
+                        }
+                        : nil,
+                    menu: rowMenu
+                )
             }
 
             if group.remainingRecentCount > 0 {
@@ -6091,8 +6397,10 @@ private struct PCodePaneRow<Actions: View>: View {
     var folderName: String? = nil
     var isSelected = false
     var isStarred = false
+    var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var onSelect: () -> Void
     var onToggleStar: (() -> Void)? = nil
+    var onToggleForkCollapse: (() -> Void)? = nil
     var onShowChanges: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
@@ -6123,10 +6431,12 @@ private struct PCodePaneRow<Actions: View>: View {
             unread: pane.unseen,
             isSelected: isSelected,
             isStarred: isStarred,
+            forkEntry: forkEntry,
             changesStore: pane.changesStore,
             browserPane: pane,
             onSelect: onSelect,
             onToggleStar: onToggleStar,
+            onToggleForkCollapse: onToggleForkCollapse,
             onShowChanges: onShowChanges,
             onOpenBrowser: onOpenBrowser,
             onHoverChange: onHoverChange,
@@ -6174,15 +6484,24 @@ private struct PCodeSessionRow<Actions: View>: View {
     var isStarred = false
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
+    var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var changesStore: PCodeSessionChangesStore? = nil
     var browserPane: PCodeSessionPane? = nil
     var onSelect: () -> Void
     var onToggleStar: (() -> Void)? = nil
+    var onToggleForkCollapse: (() -> Void)? = nil
     var onShowChanges: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
+
+    private var forkHelpText: String {
+        if let parent = forkEntry?.parentTitle, !parent.isEmpty {
+            return "Forked from \(parent)"
+        }
+        return "Forked session"
+    }
 
     /// What VoiceOver says of the row's state, e.g. "Unread, running".
     static func stateDescription(unread: Bool, activity: PCodeSessionPane.Activity?) -> String {
@@ -6201,72 +6520,118 @@ private struct PCodeSessionRow<Actions: View>: View {
         let subtitleText = subtitle ?? ""
         // A row with no subtitle (a draft without a worktree, a session with no
         // date) keeps its controls on the title line rather than gaining a blank
-        // one; a starred row keeps the line so its star stays visible.
-        let hasSecondLine = !subtitleText.isEmpty || (isStarred && onToggleStar != nil)
-        HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
-            Group {
-                if isDraft {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
-                } else {
-                    PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
-                }
+        // one; a starred row or parent with forks keeps the line so its badge stays visible.
+        let hasForkToggle = (forkEntry?.directChildCount ?? 0) > 0 && onToggleForkCollapse != nil
+        let hasSecondLine = !subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle
+        let isNested = forkEntry?.isNested == true
+        HStack(spacing: 0) {
+            if let entry = forkEntry, entry.isNested {
+                PCodeSidebarForkRail(
+                    depth: entry.depth,
+                    isLastSibling: entry.isLastSibling,
+                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings
+                )
             }
-            .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
-            // The title gets the whole first line; the change chip, star and … menu
-            // sit at the trailing end of the subtitle line, so the title isn't cut
-            // short to make room for them (or for the menu while it's hidden).
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(title)
-                        .fontWeight(unread ? .semibold : .regular)
-                        .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
-                        .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
-                    if !hasSecondLine { trailingControls }
+            HStack(spacing: PCodeSidebarLayout.rowStatusGap) {
+                Group {
+                    if isDraft {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
+                    }
                 }
-                if hasSecondLine {
+                .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+                // The title gets the whole first line; the change chip, star and … menu
+                // sit at the trailing end of the subtitle line, so the title isn't cut
+                // short to make room for them (or for the menu while it's hidden).
+                VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
-                        Text(subtitleText)
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
+                        if forkEntry?.isFork == true {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(.secondary.opacity(0.75))
+                                .help(forkHelpText)
+                        }
+                        Text(title)
+                            .fontWeight(unread ? .semibold : .regular)
+                            .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityHidden(true)
-                        trailingControls
+                            .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
+                            .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
+                        if !hasSecondLine { trailingControls }
                     }
-                    // Sized to the chip (the tallest control) so it never spills
-                    // toward the title.
-                    .frame(height: 15)
+                    if hasSecondLine {
+                        HStack(spacing: 4) {
+                            Text(subtitleText)
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityHidden(true)
+                            trailingControls
+                        }
+                        // Sized to the chip (the tallest control) so it never spills
+                        // toward the title.
+                        .frame(height: 15)
+                    }
                 }
             }
+            .padding(.horizontal, PCodeSidebarLayout.rowPadding)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.22)
+                            : (hovering ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { onSelect() }
+            .onHover { inside in
+                hovering = inside
+                onHoverChange?(inside)
+            }
         }
-        .padding(.horizontal, PCodeSidebarLayout.rowPadding)
-        .padding(.vertical, 4)
-        .background(
-            RoundedRectangle(cornerRadius: 6)
-                .fill(
-                    isSelected
-                        ? Color.accentColor.opacity(0.22)
-                        : (hovering ? Color.primary.opacity(0.06) : Color.clear)
-                )
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { onSelect() }
-        .onHover { inside in
-            hovering = inside
-            onHoverChange?(inside)
-        }
+        .padding(.leading, isNested ? 4 : 0)
         .animation(.easeOut(duration: 0.15), value: unread)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
     @ViewBuilder private var trailingControls: some View {
+        if let entry = forkEntry, entry.directChildCount > 0, let onToggleForkCollapse {
+            let count = entry.isCollapsed ? entry.totalDescendantCount : entry.directChildCount
+            Button(action: onToggleForkCollapse) {
+                HStack(spacing: 2) {
+                    Image(systemName: entry.isCollapsed ? "chevron.right" : "chevron.down")
+                        .font(.system(size: 7.5, weight: .semibold))
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.system(size: 8, weight: .medium))
+                    Text("\(count)")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                }
+                .foregroundStyle(entry.isCollapsed ? Color.primary.opacity(0.85) : Color.secondary)
+                .padding(.horizontal, 4)
+                .frame(height: 15)
+                .background(
+                    Capsule().fill(
+                        Color.primary.opacity(entry.isCollapsed ? 0.1 : (hovering ? 0.08 : 0.04))
+                    )
+                )
+            }
+            .buttonStyle(.plain)
+            .help(
+                entry.isCollapsed
+                    ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                    : "Collapse forked sessions"
+            )
+        }
         if let browserPane, let onOpenBrowser {
             PCodeSidebarBrowserIndicator(
                 pane: browserPane,

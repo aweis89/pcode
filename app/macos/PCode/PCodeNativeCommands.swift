@@ -29,6 +29,9 @@ enum PCodeNativeCommands {
         case switchSession(String?)
         /// A new session in this pane's folder, sent `prompt` (`/new PROMPT`).
         case newSession(prompt: String)
+        /// Fork this session into a new parallel session (`/fork [PROMPT]`).
+        /// Bare `/fork` (`prompt == nil`) switches to the fork; with a prompt it runs in background.
+        case forkSession(prompt: String?)
         /// Restart this pane's host on the pcode installed now (`/restart`).
         case restartHost
         /// The `/btw` drawer on the latest side thread (`read_asides`).
@@ -159,7 +162,7 @@ enum PCodeNativeCommands {
             }
             return .action(.switchSession(argument.isEmpty ? nil : argument))
         case "/fork":
-            return .unsupported("/fork isn't in Pcode.app yet: run it in a terminal pcode.")
+            return .action(.forkSession(prompt: argument.isEmpty ? nil : argument))
         case "/restart":
             switch argument {
             case "": return .action(.restartHost)

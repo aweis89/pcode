@@ -650,6 +650,7 @@ def spawn_host(
     no_worktree: bool = False,
     sandbox: bool | None = None,
     fork: bool = False,
+    fork_turn: str | None = None,
     directory: Path | None = None,
     profile: RemoteProfile | None = None,
     identity: str | None = None,
@@ -687,6 +688,8 @@ def spawn_host(
         argv += ["--resume", resume]
         if fork:
             argv.append("--fork")
+            if fork_turn:
+                argv += ["--fork-turn", fork_turn]
     if session_dir:
         argv += ["--session-dir", str(session_dir)]
     if no_save:

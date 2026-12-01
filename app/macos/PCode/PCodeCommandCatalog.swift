@@ -302,6 +302,9 @@ struct PCodeCommandCatalog: Equatable, Sendable {
         PCodeCommand(
             "/switch", "Search sessions by title and conversation, or give a session's ID",
             aliases: ["/resume", "/attach"], freeArguments: true, group: "Session", handling: .native),
+        PCodeCommand(
+            "/fork", "Fork this session into a new parallel session (with a prompt, runs in background)",
+            freeArguments: true, group: "Session", handling: .native),
         PCodeCommand("/restart", "Restart this session's host on the pcode installed now, continuing a running turn", group: "Session", handling: .native),
         PCodeCommand(
             "/show-thinking", "Show the model's thinking in the transcript: on / off; bare toggles",
@@ -319,7 +322,7 @@ struct PCodeCommandCatalog: Equatable, Sendable {
     /// anyway, the router answers them (mostly with a toast saying why) rather
     /// than sending them to the host.
     static let hiddenCommands: Set<String> = [
-        "/bind", "/unbind", "/fork", "/stop", "/detach", "/paste-image",
+        "/bind", "/unbind", "/stop", "/detach", "/paste-image",
         "/show-activity", "/show-tasks", "/autohide-tasks", "/show-edits", "/show-commands",
         "/theme", "/syntax", "/theme-preview", "/redraw",
     ]

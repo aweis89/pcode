@@ -916,14 +916,16 @@ class SavedSession(SessionJournal):
         *,
         fork_if_open: bool = False,
         fork: bool = False,
+        fork_turn: str | None = None,
     ):
         """Open a session; `fork_if_open` continues a copy of one open elsewhere.
 
         `fork` always continues a copy, leaving the original as it was.
+        With `fork_turn`, the copy selects that turn ID as its active branch tip.
         """
         path = resolve_session(selector, root, workspace)
         if fork:
-            session = cls.fork(path)
+            session = cls.fork(path, turn_id=fork_turn)
             session.fork_requested = True
             return session
         try:
@@ -934,7 +936,7 @@ class SavedSession(SessionJournal):
         return cls.fork(path)
 
     @classmethod
-    def fork(cls, source: Path):
+    def fork(cls, source: Path, *, turn_id: str | None = None):
         """Copy a session, which another process may be writing, to continue it separately.
 
         Nothing here takes the source's lock or writes to its directory. The
@@ -990,6 +992,14 @@ class SavedSession(SessionJournal):
             raise
         session.forked_from = source.name
         try:
+            if turn_id is not None:
+                try:
+                    session.tree.path(turn_id)
+                except ValueError as error:
+                    raise SessionError(
+                        f"Unknown turn {turn_id!r} in session {source.name}."
+                    ) from error
+                session.append("tree_selected", node_id=turn_id, sync=True)
             # Written last: until the manifest exists, listings skip the copy.
             session.save_info()
         except BaseException:

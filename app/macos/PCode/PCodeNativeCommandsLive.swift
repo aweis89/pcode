@@ -118,6 +118,17 @@ extension PCodeNativeCommands {
                 return toast("Started a session; send the prompt there.")
             }
             _ = composer.submit(prompt)
+        case .forkSession(let prompt):
+            guard let workspace, let pane else { return }
+            guard let target = workspace.forkTarget(for: pane) else {
+                return toast("Nothing to fork yet: send a message first.")
+            }
+            let text = prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            _ = workspace.forkSession(PCodeForkRequest(
+                target: target,
+                prompt: text,
+                switchToFork: text.isEmpty
+            ))
         case .restartHost:
             _ = session.requestRelaunch(isManual: true)
         case .btw:

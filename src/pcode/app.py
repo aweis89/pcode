@@ -4193,6 +4193,11 @@ def main() -> None:
         help="With --continue: always continue a copy, leaving the original session unchanged",
     )
     parser.add_argument(
+        "--fork-turn",
+        metavar="TURN",
+        help="With --fork: start the fork from this turn ID instead of the active tip",
+    )
+    parser.add_argument(
         "--session-dir", type=Path, help="Override the private session storage directory"
     )
     parser.add_argument(
@@ -4718,6 +4723,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
             no_worktree=args.no_worktree,
             sandbox=True if args.sandbox else (False if args.no_sandbox else None),
             fork=args.fork,
+            fork_turn=args.fork_turn,
         )
         launch = HostLaunch(identity, process, log)
     app = PreviewApp(
@@ -4885,6 +4891,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parser.error("--continue cannot be combined with --no-save or --theme-preview")
     if args.fork and not args.resume:
         parser.error("--fork needs --continue")
+    if args.fork_turn and not args.fork:
+        parser.error("--fork-turn needs --fork")
     if args.fork and args.attach is not None:
         parser.error("--fork cannot be combined with --attach")
     if args.spawn_only is not None:
@@ -5013,6 +5021,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 args.workspace or Path.cwd(),
                 fork_if_open=True,
                 fork=args.fork,
+                fork_turn=args.fork_turn,
             )
             try:
                 if args.model and args.model != saved.info.model:

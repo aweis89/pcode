@@ -146,3 +146,41 @@ def test_failure_is_one_json_error_line(monkeypatch, capsys, tmp_path):
     code, reply = run(monkeypatch, capsys, "-C", str(tmp_path / "missing"))
     assert code == 1
     assert "not an existing directory" in reply["error"]
+
+
+def test_fork_with_turn_forwards_fork_worktree_and_turn(monkeypatch, capsys, tmp_path, host_dir):
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    identity = saved.info.id
+    saved.close()
+    with fake_spawn() as spawn:
+        code, reply = run(
+            monkeypatch,
+            capsys,
+            "-c",
+            identity,
+            "--fork",
+            "--worktree",
+            "--fork-turn",
+            "turn-1",
+            "--session-dir",
+            str(root),
+        )
+    assert code == 0 and reply["existing"] is False
+    kwargs = spawn.call_args.kwargs
+    assert kwargs["resume"] == identity
+    assert kwargs["fork"] is True
+    assert kwargs["worktree"] is True
+    assert kwargs["fork_turn"] == "turn-1"
+
+
+def test_fork_turn_requires_fork(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pcode", "--host", "--spawn-only", "-c", "s1", "--fork-turn", "t1"],
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 2
+    assert "--fork-turn needs --fork" in capsys.readouterr().err

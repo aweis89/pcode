@@ -43,6 +43,22 @@ enum PCodeConversationTreePopup {
             navigateTree: { [weak pane] nodeID, edit, completion in
                 PCodeHostControlRPC.navigateTree(
                     nodeID: nodeID, edit: edit, sessionID: pane?.sessionID, hostID: pane?.controlHostID, completion: completion)
+            },
+            forkFromTurn: { [weak pane] nodeID, turnNumber, promptExcerpt in
+                guard let pane,
+                      let workspace = PCodeWorkspaceController.existing?.workspace,
+                      let target = workspace.forkTarget(
+                          for: pane,
+                          turnID: nodeID,
+                          turnNumber: turnNumber,
+                          turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt
+                      )
+                else { return }
+                dismiss()
+                // Present after the tree sheet dismisses so the Fork sheet attaches cleanly.
+                DispatchQueue.main.async {
+                    workspace.presentForkSheet(target)
+                }
             }
         )
     }
@@ -513,6 +529,23 @@ struct PCodeConversationTreeView: View {
 
                     Spacer(minLength: 4)
 
+                    if let forkFromTurn = actions.forkFromTurn, !row.node.isSyntheticLive, isHovered {
+                        Button {
+                            forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
+                        } label: {
+                            Image(systemName: "rectangle.on.rectangle")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 16)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.primary.opacity(0.08))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Fork into a new parallel session from this turn…")
+                    }
+
                     if row.isActiveHead {
                         headBadge
                     } else if isInViewport {
@@ -608,6 +641,11 @@ struct PCodeConversationTreeView: View {
                                 triggerNavigate(nodeID: row.id, edit: false)
                             }
                         }
+                        if let forkFromTurn = actions.forkFromTurn {
+                            rowActionButton("Fork session", icon: "rectangle.on.rectangle") {
+                                forkFromTurn(row.id, row.turnNumber, row.node.promptExcerpt)
+                            }
+                        }
                     }
                     .padding(.top, 2)
                 }
@@ -669,6 +707,11 @@ struct PCodeConversationTreeView: View {
                     triggerNavigate(nodeID: row.id, edit: false)
                 }
                 .disabled(!canMutate)
+            }
+            if let forkFromTurn = actions.forkFromTurn, !row.node.isSyntheticLive {
+                Button("Fork into new session from here…") {
+                    forkFromTurn(row.id, row.turnNumber, row.node.promptExcerpt)
+                }
             }
             Divider()
             if !row.node.prompt.isEmpty {
@@ -759,6 +802,17 @@ struct PCodeConversationTreeView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .disabled(!canMutate)
+                }
+
+                if let forkFromTurn = actions.forkFromTurn, !node.isSyntheticLive {
+                    Button {
+                        forkFromTurn(node.id, nil, node.promptExcerpt)
+                    } label: {
+                        Label("Fork session…", systemImage: "rectangle.on.rectangle")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
 
                 Spacer(minLength: 4)
