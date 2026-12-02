@@ -64,6 +64,8 @@ enum PCodeSidebarGrouping {
     struct Candidate<ID: Hashable> {
         let id: ID
         let key: String
+        let sessionID: String?
+        let forkedFrom: String?
         let isDraft: Bool
         let isStarred: Bool
         let activity: PCodeSessionPane.Activity
@@ -76,11 +78,54 @@ enum PCodeSidebarGrouping {
         let runningSince: Date?
         /// Most recent response or creation date (newest-first order in `Inactive`).
         let recencyDate: Date?
+
+        init(
+            id: ID,
+            key: String,
+            sessionID: String? = nil,
+            forkedFrom: String? = nil,
+            isDraft: Bool,
+            isStarred: Bool,
+            activity: PCodeSessionPane.Activity,
+            isUnread: Bool,
+            waitingSince: Date?,
+            finishedAt: Date?,
+            runningSince: Date?,
+            recencyDate: Date?
+        ) {
+            self.id = id
+            self.key = key
+            self.sessionID = sessionID
+            self.forkedFrom = forkedFrom
+            self.isDraft = isDraft
+            self.isStarred = isStarred
+            self.activity = activity
+            self.isUnread = isUnread
+            self.waitingSince = waitingSince
+            self.finishedAt = finishedAt
+            self.runningSince = runningSince
+            self.recencyDate = recencyDate
+        }
     }
 
     struct Section<ID: Hashable>: Equatable {
         let kind: PCodeSidebarSectionKind
         let ids: [ID]
+    }
+
+    /// Family-grouped status section where forked parents and descendants always travel together
+    /// to their highest-priority section while preserving accurate active counts and member tiers.
+    struct FamilySection<ID: Hashable>: Equatable {
+        let kind: PCodeSidebarSectionKind
+        /// Member IDs grouped contiguously by family (families sorted by queue/recency priority,
+        /// and members within each family ordered by individual urgency).
+        let ids: [ID]
+        /// Count of members whose own status matches `kind` (for section header badges).
+        let activeCount: Int
+        /// Members whose own status is `.needsYou` or `.running` (kept expanded in active sections).
+        let activeIDs: Set<ID>
+        /// Per-member urgency tier (`0` waiting, `1` failed/unread/sticky, `2` running, `3` starred, `4` idle).
+        let memberTiers: [ID: Int]
     }
 
     /// Return a sticky pin when selecting a row that is currently in `Needs you`; nil otherwise.
@@ -105,42 +150,198 @@ enum PCodeSidebarGrouping {
         return nil
     }
 
-    /// Partition and sort a folder's rows into non-empty conveyor-belt sections:
+    private struct ClassifiedCandidate {
+        let offset: Int
+        let section: PCodeSidebarSectionKind
+        let isWaiting: Bool
+        let needsYouDate: Date?
+        let runningDate: Date?
+        let isStarred: Bool
+        let recencyDate: Date?
+        let memberTier: Int
+    }
+
+    /// Partition and sort a folder's rows into non-empty conveyor-belt sections, keeping fork
+    /// families together so parent/child relationships stay clear as either side changes state:
     /// 1. `drafts`: blank new panes (preserves input order)
-    /// 2. `needsYou`: waiting first, then failed/unread/sticky, oldest arrival first (FIFO queue)
-    /// 3. `running`: actively running turns, oldest start first
-    /// 4. `inactive`: starred first, then everything else newest first
-    static func sections<ID: Hashable>(
+    /// 2. `needsYou`: families with any waiting/failed/unread/sticky member (waiting first, FIFO)
+    /// 3. `running`: families with any running member (oldest start first)
+    /// 4. `inactive`: remaining families (starred first, then newest activity across the family)
+    static func familySections<ID: Hashable>(
         _ candidates: [Candidate<ID>],
         sticky: PCodeSidebarStickyRow? = nil
-    ) -> [Section<ID>] {
-        var drafts: [(id: ID, offset: Int)] = []
-        var needsYou: [(id: ID, isWaiting: Bool, date: Date?, offset: Int)] = []
-        var running: [(id: ID, date: Date?, offset: Int)] = []
-        var inactive: [(id: ID, isStarred: Bool, date: Date?, offset: Int)] = []
+    ) -> [FamilySection<ID>] {
+        guard !candidates.isEmpty else { return [] }
 
-        for (offset, candidate) in candidates.enumerated() {
+        let classified: [ClassifiedCandidate] = candidates.enumerated().map { offset, candidate in
             if candidate.isDraft {
-                drafts.append((candidate.id, offset))
-                continue
+                return ClassifiedCandidate(
+                    offset: offset, section: .drafts, isWaiting: false,
+                    needsYouDate: nil, runningDate: nil, isStarred: false,
+                    recencyDate: nil, memberTier: -1
+                )
             }
             if candidate.activity == .waiting {
-                needsYou.append((candidate.id, true, candidate.waitingSince ?? candidate.finishedAt, offset))
-                continue
+                return ClassifiedCandidate(
+                    offset: offset, section: .needsYou, isWaiting: true,
+                    needsYouDate: candidate.waitingSince ?? candidate.finishedAt,
+                    runningDate: nil, isStarred: candidate.isStarred,
+                    recencyDate: candidate.recencyDate, memberTier: 0
+                )
             }
             if candidate.activity == .running {
-                running.append((candidate.id, candidate.runningSince ?? candidate.recencyDate, offset))
-                continue
+                return ClassifiedCandidate(
+                    offset: offset, section: .running, isWaiting: false,
+                    needsYouDate: nil,
+                    runningDate: candidate.runningSince ?? candidate.recencyDate,
+                    isStarred: candidate.isStarred,
+                    recencyDate: candidate.recencyDate, memberTier: 2
+                )
             }
             if let sticky, candidate.key == sticky.key {
-                needsYou.append((candidate.id, sticky.wasWaiting, sticky.arrivedAt ?? candidate.finishedAt, offset))
-                continue
+                return ClassifiedCandidate(
+                    offset: offset, section: .needsYou, isWaiting: sticky.wasWaiting,
+                    needsYouDate: sticky.arrivedAt ?? candidate.finishedAt,
+                    runningDate: nil, isStarred: candidate.isStarred,
+                    recencyDate: candidate.recencyDate,
+                    memberTier: sticky.wasWaiting ? 0 : 1
+                )
             }
             if candidate.activity == .failed || candidate.isUnread {
-                needsYou.append((candidate.id, false, candidate.finishedAt, offset))
+                return ClassifiedCandidate(
+                    offset: offset, section: .needsYou, isWaiting: false,
+                    needsYouDate: candidate.finishedAt,
+                    runningDate: nil, isStarred: candidate.isStarred,
+                    recencyDate: candidate.recencyDate, memberTier: 1
+                )
+            }
+            return ClassifiedCandidate(
+                offset: offset, section: .inactive, isWaiting: false,
+                needsYouDate: nil, runningDate: nil, isStarred: candidate.isStarred,
+                recencyDate: candidate.recencyDate,
+                memberTier: candidate.isStarred ? 3 : 4
+            )
+        }
+
+        // Link non-draft candidates into cycle-free fork families.
+        var indexBySessionID: [String: Int] = [:]
+        for (idx, candidate) in candidates.enumerated() where !candidate.isDraft {
+            if let sid = candidate.sessionID, !sid.isEmpty, indexBySessionID[sid] == nil {
+                indexBySessionID[sid] = idx
+            }
+        }
+        var parentIndex: [Int?] = Array(repeating: nil, count: candidates.count)
+        for (idx, candidate) in candidates.enumerated() where !candidate.isDraft {
+            guard let parentSID = candidate.forkedFrom, !parentSID.isEmpty,
+                  let pIdx = indexBySessionID[parentSID],
+                  pIdx != idx
+            else { continue }
+            parentIndex[idx] = pIdx
+        }
+        var visitState = Array(repeating: 0, count: candidates.count) // 0 unvisited, 1 visiting, 2 done
+        for idx in candidates.indices where visitState[idx] == 0 {
+            var path: [Int] = []
+            var pathIndex: [Int: Int] = [:]
+            var cur: Int? = idx
+            while let node = cur {
+                if visitState[node] == 2 { break }
+                if pathIndex[node] != nil {
+                    if let backEdge = path.last {
+                        parentIndex[backEdge] = nil
+                    }
+                    break
+                }
+                pathIndex[node] = path.count
+                path.append(node)
+                visitState[node] = 1
+                cur = parentIndex[node]
+            }
+            for node in path {
+                visitState[node] = 2
+            }
+        }
+
+        func rootIndex(of idx: Int) -> Int {
+            var cur = idx
+            while let p = parentIndex[cur] {
+                cur = p
+            }
+            return cur
+        }
+
+        var familyOrder: [Int] = []
+        var familyMembers: [Int: [Int]] = [:]
+        for idx in candidates.indices {
+            let root = rootIndex(of: idx)
+            if familyMembers[root] == nil {
+                familyOrder.append(root)
+            }
+            familyMembers[root, default: []].append(idx)
+        }
+
+        func compareMembers(_ lhsIdx: Int, _ rhsIdx: Int) -> Bool {
+            let lhs = classified[lhsIdx]
+            let rhs = classified[rhsIdx]
+            if lhs.memberTier != rhs.memberTier { return lhs.memberTier < rhs.memberTier }
+            switch lhs.memberTier {
+            case 0, 1:
+                switch (lhs.needsYouDate, rhs.needsYouDate) {
+                case (let a?, let b?) where a != b: return a < b
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return lhs.offset < rhs.offset
+                }
+            case 2:
+                switch (lhs.runningDate, rhs.runningDate) {
+                case (let a?, let b?) where a != b: return a < b
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return lhs.offset < rhs.offset
+                }
+            case 3, 4:
+                switch (lhs.recencyDate, rhs.recencyDate) {
+                case (let a?, let b?) where a != b: return a > b
+                case (.some, nil): return true
+                case (nil, .some): return false
+                default: return lhs.offset < rhs.offset
+                }
+            default:
+                return lhs.offset < rhs.offset
+            }
+        }
+
+        var drafts: [(members: [Int], offset: Int)] = []
+        var needsYou: [(members: [Int], isWaiting: Bool, date: Date?, offset: Int)] = []
+        var running: [(members: [Int], date: Date?, offset: Int)] = []
+        var inactive: [(members: [Int], isStarred: Bool, date: Date?, offset: Int)] = []
+
+        for root in familyOrder {
+            let members = (familyMembers[root] ?? [root]).sorted(by: compareMembers)
+            if classified[root].section == .drafts {
+                drafts.append((members, classified[root].offset))
                 continue
             }
-            inactive.append((candidate.id, candidate.isStarred, candidate.recencyDate, offset))
+            let needsMembers = members.filter { classified[$0].section == .needsYou }
+            if !needsMembers.isEmpty {
+                let waitingMembers = needsMembers.filter { classified[$0].isWaiting }
+                let hasWaiting = !waitingMembers.isEmpty
+                let keyMembers = hasWaiting ? waitingMembers : needsMembers
+                let earliestDate = keyMembers.compactMap { classified[$0].needsYouDate }.min()
+                let minOffset = keyMembers.map { classified[$0].offset }.min() ?? root
+                needsYou.append((members, hasWaiting, earliestDate, minOffset))
+                continue
+            }
+            let runningMembers = members.filter { classified[$0].section == .running }
+            if !runningMembers.isEmpty {
+                let earliestDate = runningMembers.compactMap { classified[$0].runningDate }.min()
+                let minOffset = runningMembers.map { classified[$0].offset }.min() ?? root
+                running.append((members, earliestDate, minOffset))
+                continue
+            }
+            let hasStarred = members.contains { classified[$0].isStarred }
+            let latestDate = members.compactMap { classified[$0].recencyDate }.max()
+            let minOffset = members.map { classified[$0].offset }.min() ?? root
+            inactive.append((members, hasStarred, latestDate, minOffset))
         }
 
         needsYou.sort { lhs, rhs in
@@ -172,12 +373,50 @@ enum PCodeSidebarGrouping {
             }
         }
 
-        var result: [Section<ID>] = []
-        if !drafts.isEmpty { result.append(Section(kind: .drafts, ids: drafts.map(\.id))) }
-        if !needsYou.isEmpty { result.append(Section(kind: .needsYou, ids: needsYou.map(\.id))) }
-        if !running.isEmpty { result.append(Section(kind: .running, ids: running.map(\.id))) }
-        if !inactive.isEmpty { result.append(Section(kind: .inactive, ids: inactive.map(\.id))) }
+        func makeSection(kind: PCodeSidebarSectionKind, groups: [[Int]]) -> FamilySection<ID> {
+            var ids: [ID] = []
+            var activeCount = 0
+            var activeIDs: Set<ID> = []
+            var memberTiers: [ID: Int] = [:]
+            for members in groups {
+                for idx in members {
+                    let id = candidates[idx].id
+                    let info = classified[idx]
+                    ids.append(id)
+                    if info.section == kind { activeCount += 1 }
+                    if info.section == .needsYou || info.section == .running {
+                        activeIDs.insert(id)
+                    }
+                    memberTiers[id] = info.memberTier
+                }
+            }
+            return FamilySection(
+                kind: kind,
+                ids: ids,
+                activeCount: activeCount,
+                activeIDs: activeIDs,
+                memberTiers: memberTiers
+            )
+        }
+
+        var result: [FamilySection<ID>] = []
+        if !drafts.isEmpty { result.append(makeSection(kind: .drafts, groups: drafts.map(\.members))) }
+        if !needsYou.isEmpty { result.append(makeSection(kind: .needsYou, groups: needsYou.map(\.members))) }
+        if !running.isEmpty { result.append(makeSection(kind: .running, groups: running.map(\.members))) }
+        if !inactive.isEmpty { result.append(makeSection(kind: .inactive, groups: inactive.map(\.members))) }
         return result
+    }
+
+    /// Partition and sort a folder's rows into non-empty conveyor-belt sections:
+    /// 1. `drafts`: blank new panes (preserves input order)
+    /// 2. `needsYou`: waiting first, then failed/unread/sticky, oldest arrival first (FIFO queue)
+    /// 3. `running`: actively running turns, oldest start first
+    /// 4. `inactive`: starred first, then everything else newest first
+    static func sections<ID: Hashable>(
+        _ candidates: [Candidate<ID>],
+        sticky: PCodeSidebarStickyRow? = nil
+    ) -> [Section<ID>] {
+        familySections(candidates, sticky: sticky).map { Section(kind: $0.kind, ids: $0.ids) }
     }
 
     /// Quiet folders (no `Needs you` and no `Running` rows) show no section headers so
@@ -186,24 +425,8 @@ enum PCodeSidebarGrouping {
         sections.contains { $0.kind == .needsYou || $0.kind == .running }
     }
 
-    /// Fork-tree priority tier for a row within its status section.
-    /// In `Needs you`, waiting (or sticky-waiting) rows take tier 0 above unread/failed (tier 1)
-    /// so an urgent waiting fork is never nested or hidden under an unread/failed parent.
-    /// In `Idle`, starred rows take tier 0 above unstarred (tier 1).
-    static func forkTier(
-        in section: PCodeSidebarSectionKind,
-        isStarred: Bool,
-        activity: PCodeSessionPane.Activity,
-        isStickyWaiting: Bool
-    ) -> Int {
-        switch section {
-        case .needsYou:
-            return (activity == .waiting || isStickyWaiting) ? 0 : 1
-        case .inactive:
-            return isStarred ? 0 : 1
-        case .drafts, .running:
-            return 0
-        }
+    static func shouldShowSectionHeaders<ID>(for sections: [FamilySection<ID>]) -> Bool {
+        sections.contains { $0.kind == .needsYou || $0.kind == .running }
     }
 }
 
@@ -273,11 +496,13 @@ struct PCodeSidebarActivityTracker: Equatable {
 enum PCodeSidebarFolderItem: Identifiable {
     case header(section: PCodeSidebarSectionKind, count: Int, isFirst: Bool)
     case row(PCodeSidebarForkTree.Entry, section: PCodeSidebarSectionKind? = nil)
+    case quietForksToggle(PCodeSidebarForkTree.QuietToggle, section: PCodeSidebarSectionKind)
 
     var id: String {
         switch self {
         case .header(let section, _, _): return "section-\(section.rawValue)"
         case .row(let entry, _): return entry.id
+        case .quietForksToggle(let toggle, _): return "quiet-forks-\(toggle.parentSessionID)"
         }
     }
 
@@ -287,6 +512,7 @@ enum PCodeSidebarFolderItem: Identifiable {
         switch self {
         case .header(let section, _, _): return "section-\(section.rawValue)"
         case .row(let entry, _): return entry.row.key
+        case .quietForksToggle(let toggle, _): return "quiet-forks-\(toggle.parentSessionID)"
         }
     }
 
@@ -580,25 +806,41 @@ final class PCodeSidebarFolderTransitionState: ObservableObject {
         snapshots.reserveCapacity(items.count)
 
         for (index, item) in items.enumerated() {
-            guard case .row(let entry, let section) = item else { continue }
-            let key: String
-            if seenKeys.insert(entry.row.key).inserted {
-                key = entry.row.key
-            } else if seenKeys.insert(entry.id).inserted {
-                key = entry.id
-            } else {
-                let fallback = "\(entry.id)#dup\(index)"
-                seenKeys.insert(fallback)
-                key = fallback
+            switch item {
+            case .header:
+                continue
+            case .row(let entry, let section):
+                let key: String
+                if seenKeys.insert(entry.row.key).inserted {
+                    key = entry.row.key
+                } else if seenKeys.insert(entry.id).inserted {
+                    key = entry.id
+                } else {
+                    let fallback = "\(entry.id)#dup\(index)"
+                    seenKeys.insert(fallback)
+                    key = fallback
+                }
+                let paneID: UUID?
+                if case .pane(let pane) = entry.row {
+                    paneID = pane.id
+                } else {
+                    paneID = nil
+                }
+                stableKeyByItemIndex[index] = key
+                snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: key, section: section, paneID: paneID))
+            case .quietForksToggle(_, let section):
+                let rawKey = item.orderKey
+                let key: String
+                if seenKeys.insert(rawKey).inserted {
+                    key = rawKey
+                } else {
+                    let fallback = "\(rawKey)#dup\(index)"
+                    seenKeys.insert(fallback)
+                    key = fallback
+                }
+                stableKeyByItemIndex[index] = key
+                snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: key, section: section, paneID: nil))
             }
-            let paneID: UUID?
-            if case .pane(let pane) = entry.row {
-                paneID = pane.id
-            } else {
-                paneID = nil
-            }
-            stableKeyByItemIndex[index] = key
-            snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: key, section: section, paneID: paneID))
         }
 
         let resolved = planner.resolve(snapshots, reduceMotion: reduceMotion)
@@ -606,7 +848,7 @@ final class PCodeSidebarFolderTransitionState: ObservableObject {
             switch item {
             case .header:
                 return RenderItem(id: item.id, item: item, arrivalDirection: .neutral)
-            case .row:
+            case .row, .quietForksToggle:
                 let key = stableKeyByItemIndex[index] ?? item.id
                 let plan = resolved[key]
                 return RenderItem(
