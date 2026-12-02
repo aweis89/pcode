@@ -359,4 +359,385 @@ struct PCodeConversationTreeTests {
         #expect(searched[0].incomingLaneTone == nil)
         #expect(searched[0].outgoingLaneTone == nil)
     }
+
+    @Test func siblingInfoTracksMainBranchesSkipsAsidesAndTargetsBranchTips() {
+        let data = Self.jsonl([
+            ["kind": "turn_started", "run_id": "t1", "parent_id": NSNull(), "prompt": "Root"],
+            ["kind": "turn_completed", "run_id": "t1"],
+            // Branch A: t2a -> cmpA -> t3a
+            ["kind": "turn_started", "run_id": "t2a", "parent_id": "t1", "prompt": "Branch A1"],
+            ["kind": "turn_completed", "run_id": "t2a"],
+            ["kind": "compaction_checkpoint", "node_id": "cmpA", "parent_id": "t2a", "focus": "", "before": 10000, "after": 2000],
+            ["kind": "turn_started", "run_id": "t3a", "parent_id": "cmpA", "prompt": "Branch A2"],
+            ["kind": "turn_completed", "run_id": "t3a"],
+            // /btw aside off t1 (must not count as a sibling branch)
+            ["kind": "turn_started", "run_id": "s1", "parent_id": "t1", "prompt": "Side?", "side": ["thread": "x"]],
+            ["kind": "turn_completed", "run_id": "s1"],
+            // Branch B: t2b (active)
+            ["kind": "tree_selected", "node_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2b", "parent_id": "t1", "prompt": "Branch B1"],
+            ["kind": "turn_completed", "run_id": "t2b"],
+            // Branch C: t2c -> t3c
+            ["kind": "tree_selected", "node_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2c", "parent_id": "t1", "prompt": "Branch C1"],
+            ["kind": "turn_completed", "run_id": "t2c"],
+            ["kind": "turn_started", "run_id": "t3c", "parent_id": "t2c", "prompt": "Branch C2"],
+            ["kind": "turn_completed", "run_id": "t3c"],
+            // Select Branch B as active
+            ["kind": "tree_selected", "node_id": "t2b"],
+        ])
+
+        let tree = PCodeConversationTree.parse(journalData: data)
+        #expect(tree.siblingInfo(for: "t1") == nil)
+        #expect(tree.siblingInfo(for: "s1") == nil)
+
+        let infoB = tree.siblingInfo(for: "t2b")
+        #expect(infoB == PCodeTurnSiblingInfo(
+            index: 1,
+            count: 3,
+            previousTargetID: "t3a",
+            nextTargetID: "t3c"))
+
+        let infoA = tree.siblingInfo(for: "t2a")
+        #expect(infoA == PCodeTurnSiblingInfo(
+            index: 0,
+            count: 3,
+            previousTargetID: nil,
+            nextTargetID: "t2b"))
+
+        let activeSiblings = tree.activeTurnSiblingInfoByID()
+        #expect(Array(activeSiblings.keys) == ["t2b"])
+        #expect(activeSiblings["t2b"] == infoB)
+    }
+
+    @Test func primaryActionDefaultsToEditAndForkOnActiveAndContinueOnInactive() {
+        let data = Self.jsonl([
+            ["kind": "turn_started", "run_id": "t1", "parent_id": NSNull(), "prompt": "First prompt"],
+            ["kind": "turn_completed", "run_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2a", "parent_id": "t1", "prompt": "Inactive branch"],
+            ["kind": "turn_completed", "run_id": "t2a"],
+            ["kind": "tree_selected", "node_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2b", "parent_id": "t1", "prompt": "Active branch"],
+            ["kind": "turn_completed", "run_id": "t2b"],
+            ["kind": "compaction_checkpoint", "node_id": "cmp1", "parent_id": "t2b", "focus": "", "before": 20000, "after": 4000],
+        ])
+
+        let tree = PCodeConversationTree.parse(journalData: data)
+        let rows = tree.flattenedRows()
+        let rowT1 = rows.first { $0.id == "t1" }!
+        let rowT2a = rows.first { $0.id == "t2a" }!
+        let rowT2b = rows.first { $0.id == "t2b" }!
+        let rowCmp = rows.first { $0.id == "cmp1" }!
+
+        #expect(PCodeConversationTreePrimaryAction.forRow(rowT1) == .editAndFork(nodeID: "t1"))
+        #expect(PCodeConversationTreePrimaryAction.forRow(rowT2b) == .editAndFork(nodeID: "t2b"))
+        #expect(PCodeConversationTreePrimaryAction.forRow(rowT2a) == .continueFromHere(nodeID: "t2a"))
+        #expect(PCodeConversationTreePrimaryAction.forRow(rowCmp) == .jump(nodeID: "cmp1"))
+    }
+
+    @Test @MainActor func promptHoverActionsAndSiblingBranchSwitcher() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let row = PCodePromptRowView()
+        row.pasteboard = pasteboard
+        let attr = NSAttributedString(string: "Refactor the parser")
+
+        var edited = false
+        var switchedTo: String?
+
+        let baseHeight = row.configure(
+            attributedText: attr,
+            isSidePrompt: false,
+            style: .band,
+            width: 600,
+            theme: theme,
+            selectedRange: nil,
+            promptText: "Refactor the parser",
+            turnActions: PCodeTurnRowActions(
+                turnID: "t2",
+                promptText: "Refactor the parser",
+                isActiveHead: true,
+                isBusy: false,
+                onEditAndFork: { edited = true },
+                onBranchFromHere: {},
+                onBuildMoreMenu: { NSMenu() }))
+
+        #expect(!row.isBranchSwitcherVisible)
+        #expect(!row.isActionBarVisible)
+        row.setHovered(true)
+        #expect(row.isActionBarVisible)
+        #expect(!row.editButton.isHidden && row.editButton.isEnabled)
+        #expect(!row.copyButton.isHidden)
+        #expect(!row.moreButton.isHidden)
+
+        row.editButton.performClick(nil)
+        #expect(edited)
+        row.copyButton.performClick(nil)
+        #expect(pasteboard.string(forType: .string) == "Refactor the parser")
+
+        let branchedHeight = row.configure(
+            attributedText: attr,
+            isSidePrompt: false,
+            style: .band,
+            width: 600,
+            theme: theme,
+            selectedRange: nil,
+            promptText: "Refactor the parser",
+            turnActions: PCodeTurnRowActions(
+                turnID: "t2",
+                promptText: "Refactor the parser",
+                isActiveHead: true,
+                isBusy: false,
+                onEditAndFork: { edited = true },
+                onBranchFromHere: {},
+                onBuildMoreMenu: { NSMenu() }),
+            siblingActions: PCodePromptSiblingActions(
+                info: PCodeTurnSiblingInfo(index: 1, count: 3, previousTargetID: "t2a-tip", nextTargetID: "t2c-tip"),
+                isBusy: false,
+                onSelectTarget: { switchedTo = $0 }))
+
+        #expect(branchedHeight == baseHeight + PCodePromptRowView.siblingBarGap + PCodePromptRowView.siblingBarHeight)
+        #expect(row.isBranchSwitcherVisible)
+        #expect(row.branchCountLabel.stringValue == "2/3")
+        #expect(row.previousBranchButton.isEnabled)
+        #expect(row.nextBranchButton.isEnabled)
+
+        row.previousBranchButton.performClick(nil)
+        #expect(switchedTo == "t2a-tip")
+        row.nextBranchButton.performClick(nil)
+        #expect(switchedTo == "t2c-tip")
+
+        // Busy state disables mutating controls with an explanatory tooltip.
+        _ = row.configure(
+            attributedText: attr,
+            isSidePrompt: false,
+            style: .band,
+            width: 600,
+            theme: theme,
+            selectedRange: nil,
+            promptText: "Refactor the parser",
+            turnActions: PCodeTurnRowActions(
+                turnID: "t2",
+                promptText: "Refactor the parser",
+                isActiveHead: true,
+                isBusy: true,
+                onEditAndFork: { edited = true },
+                onBranchFromHere: {},
+                onBuildMoreMenu: { NSMenu() }),
+            siblingActions: PCodePromptSiblingActions(
+                info: PCodeTurnSiblingInfo(index: 1, count: 3, previousTargetID: "t2a-tip", nextTargetID: "t2c-tip"),
+                isBusy: true,
+                onSelectTarget: { switchedTo = $0 }))
+        #expect(!row.editButton.isEnabled)
+        #expect(!row.previousBranchButton.isEnabled)
+        #expect(!row.nextBranchButton.isEnabled)
+        #expect(row.editButton.toolTip?.localizedCaseInsensitiveContains("cancel") == true)
+    }
+
+    @Test @MainActor func answerActionClusterAndContextMenuWireTreeActions() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 500)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+
+        var editedTurn: String?
+        var branchedTurn: String?
+        var forkedTurn: String?
+        var shownInTree: String?
+        doc.onEditAndForkTurn = { editedTurn = $0 }
+        doc.onBranchFromTurn = { branchedTurn = $0 }
+        doc.onForkSessionFromTurn = { turnID, _, _ in forkedTurn = turnID }
+        doc.onShowTurnInTree = { shownInTree = $0 }
+
+        doc.reloadHistory {
+            doc.beginStreamingTurn(prompt: "First prompt", isSide: false, turnID: "t1", forcePin: false, reveal: false)
+            doc.beginStreamingMessage(id: "m1")
+            doc.appendStreamingDelta("First answer.", reveal: false)
+            doc.finishStreamingTurn(status: .complete, reveal: false)
+
+            doc.beginStreamingTurn(prompt: "Second prompt", isSide: false, turnID: "t2", forcePin: false, reveal: false)
+            doc.beginStreamingMessage(id: "m2")
+            doc.appendStreamingDelta("Second answer.", reveal: false)
+            doc.finishStreamingTurn(status: .complete, reveal: false)
+        }
+        doc.applyTreeSnapshot(PCodeTranscriptTreeSnapshot(
+            activePromptTurnIDs: ["t1", "t2"],
+            activeHeadTurnID: "t2",
+            siblingInfoByTurnID: [:],
+            turnNumberByID: ["t1": 1, "t2": 2],
+            isBusy: false))
+
+        let proseRows = doc.subviews
+            .compactMap { $0 as? PCodeProseRowView }
+            .sorted { $0.frame.minY < $1.frame.minY }
+        #expect(proseRows.count == 2)
+
+        // Turn 1 (non-HEAD) shows Copy, Branch from here, and ⋯.
+        let firstAnswer = proseRows[0]
+        #expect(!firstAnswer.copyButton.isHidden)
+        #expect(!firstAnswer.branchButton.isHidden && firstAnswer.branchButton.isEnabled)
+        #expect(!firstAnswer.moreButton.isHidden)
+        firstAnswer.branchButton.performClick(nil)
+        #expect(branchedTurn == "t1")
+
+        // Turn 2 (HEAD) shows Copy and ⋯, and omits redundant Branch from here.
+        let headAnswer = proseRows[1]
+        #expect(!headAnswer.copyButton.isHidden)
+        #expect(headAnswer.branchButton.isHidden)
+        #expect(!headAnswer.moreButton.isHidden)
+
+        // Overflow menu carries the long-tail items and triggers actions.
+        let moreMenu = try #require(doc.buildTurnMoreMenu(
+            turnID: "t1",
+            promptText: "First prompt",
+            answerMarkdown: "First answer.",
+            isPromptRow: false))
+        let titles = moreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(titles == [
+            "Edit & Fork Prompt",
+            "Branch from Here",
+            "Fork into New Session…",
+            "Copy Answer as Markdown",
+            "Copy Prompt",
+            "Show in Tree",
+        ])
+
+        doc.editAndForkTurnFromMenu(moreMenu.items.first { $0.title == "Edit & Fork Prompt" })
+        #expect(editedTurn == "t1")
+        doc.forkSessionFromTurnFromMenu(moreMenu.items.first { $0.title == "Fork into New Session…" })
+        #expect(forkedTurn == "t1")
+        doc.showTurnInTreeFromMenu(moreMenu.items.first { $0.title == "Show in Tree" })
+        #expect(shownInTree == "t1")
+
+        // Busy state disables mutating buttons and context-menu items.
+        doc.applyTreeSnapshot(PCodeTranscriptTreeSnapshot(
+            activePromptTurnIDs: ["t1", "t2"],
+            activeHeadTurnID: "t2",
+            siblingInfoByTurnID: [:],
+            turnNumberByID: ["t1": 1, "t2": 2],
+            isBusy: true))
+        #expect(!firstAnswer.branchButton.isEnabled)
+
+        let firstPoint = CGPoint(x: firstAnswer.frame.minX + 12, y: firstAnswer.frame.midY)
+        let event = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: doc.convert(firstPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1))
+        let contextMenu = try #require(doc.menu(for: event))
+        let editMenuItem = try #require(contextMenu.items.first { $0.title == "Edit & Fork Prompt" })
+        let branchMenuItem = try #require(contextMenu.items.first { $0.title == "Branch from Here" })
+        let forkMenuItem = try #require(contextMenu.items.first { $0.title == "Fork into New Session…" })
+        #expect(!doc.validateUserInterfaceItem(editMenuItem))
+        #expect(!doc.validateUserInterfaceItem(branchMenuItem))
+        #expect(doc.validateUserInterfaceItem(forkMenuItem))
+    }
+
+    @Test @MainActor func reconcileAndOwningTurnSkipSideSteeringShellAndUntaggedTurns() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+
+        // Turn 1 (untagged live) + mid-turn steering + answer
+        doc.beginStreamingTurn(prompt: "Main 1", isSide: false, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingTurn(prompt: "Steer mid-turn", isSide: false, turnID: nil, forcePin: false, reveal: false, isMainTurn: false)
+        doc.beginStreamingMessage(id: "m1")
+        doc.appendStreamingDelta("Main 1 answer.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        // /btw side turn (must not steal a main turn ID or inherit Main 1's ID)
+        doc.beginStreamingTurn(prompt: "Quick side?", isSide: true, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingMessage(id: "s1")
+        doc.appendStreamingDelta("Side answer.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        // !command shell row outside turns
+        doc.beginStreamingTurn(prompt: "!ls", isSide: false, turnID: nil, forcePin: false, reveal: false, isMainTurn: false)
+        doc.beginStreamingMessage(id: "sh1")
+        doc.appendStreamingDelta("Shell output.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        // Turn 2 (main) + Turn 3 (still untagged live turn)
+        doc.beginStreamingTurn(prompt: "Main 2", isSide: false, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingMessage(id: "m2")
+        doc.appendStreamingDelta("Main 2 answer.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        doc.beginStreamingTurn(prompt: "Live 3", isSide: false, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingMessage(id: "m3")
+        doc.appendStreamingDelta("Live 3 streaming.", reveal: false)
+        doc.finishStreamingMessage(reveal: false)
+
+        // Reconcile only the 2 settled main turn IDs: steering, /btw, and !ls must not steal them.
+        doc.reconcilePromptTurnIDs(["uuid-1", "uuid-2"])
+
+        let indexOf: (String) -> Int = { snippet in
+            doc.items.firstIndex { $0.plainText.contains(snippet) }!
+        }
+
+        // Main 1 and its post-steering answer belong to uuid-1; steering prompt itself is not a turn root.
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 1"))?.turnID == "uuid-1")
+        #expect(doc.owningTurn(forItemAt: indexOf("Steer mid-turn")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 1 answer."))?.turnID == "uuid-1")
+
+        // Side turn and !command rows must not inherit uuid-1.
+        #expect(doc.owningTurn(forItemAt: indexOf("Quick side?")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Side answer.")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("!ls")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Shell output.")) == nil)
+
+        // Main 2 got uuid-2 (not shifted by steering/side/!ls).
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 2"))?.turnID == "uuid-2")
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 2 answer."))?.turnID == "uuid-2")
+
+        // Live 3 is untagged and must not inherit uuid-2.
+        #expect(doc.owningTurn(forItemAt: indexOf("Live 3")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Live 3 streaming.")) == nil)
+    }
+
+    @Test @MainActor func unhoveredPromptActionBarDoesNotStealClicksAndStaysWithinBounds() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let row = PCodePromptRowView()
+        let h = row.configure(
+            attributedText: NSAttributedString(string: "Prompt text"),
+            isSidePrompt: false,
+            style: .band,
+            width: 500,
+            theme: theme,
+            selectedRange: nil,
+            promptText: "Prompt text",
+            turnActions: PCodeTurnRowActions(
+                turnID: "t1",
+                promptText: "Prompt text",
+                isActiveHead: true,
+                isBusy: false,
+                onEditAndFork: {},
+                onBranchFromHere: {},
+                onBuildMoreMenu: { NSMenu() }),
+            siblingActions: PCodePromptSiblingActions(
+                info: PCodeTurnSiblingInfo(index: 1, count: 2, previousTargetID: "t1a", nextTargetID: nil),
+                isBusy: false,
+                onSelectTarget: { _ in }))
+        row.frame = CGRect(x: 0, y: 0, width: 500, height: h)
+
+        let editRect = row.convert(row.editButton.bounds, from: row.editButton)
+        let editCenter = CGPoint(x: editRect.midX, y: editRect.midY)
+        // Action bar must fit cleanly inside row bounds (no vertical overflow).
+        #expect(editRect.maxY <= row.bounds.maxY)
+        // While unhovered (alpha == 0), hitTest must NOT return the invisible button.
+        #expect(!(row.hitTest(editCenter) is NSButton))
+        // Once hovered, hitTest reaches the button.
+        row.setHovered(true)
+        #expect(row.hitTest(editCenter) === row.editButton)
+    }
 }

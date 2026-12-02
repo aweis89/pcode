@@ -980,7 +980,12 @@ final class PCodeTranscriptEventReducer {
             activeShellModeCallID = nil
             settleActiveThinking(in: doc, reveal: reveal)
             streamedTextInCurrentMessage = false
-            doc.beginStreamingTurn(prompt: text, isSide: false, forcePin: false, reveal: reveal)
+            doc.beginStreamingTurn(
+                prompt: text,
+                isSide: false,
+                forcePin: false,
+                reveal: reveal,
+                isMainTurn: false)
 
         case .shellResult(let command, let output, let failed, let elapsedSeconds):
             let key: String

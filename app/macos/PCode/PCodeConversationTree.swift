@@ -136,6 +136,29 @@ struct PCodeConversationTreeRow: Identifiable, Equatable, Sendable {
     let isCollapsed: Bool
 }
 
+/// Sibling-branch metadata for a main conversation turn that shares its `parentID` with
+/// at least one other main turn (e.g. after editing & forking a prompt or branching).
+struct PCodeTurnSiblingInfo: Equatable, Sendable {
+    /// Zero-based index of this turn among its main-turn siblings (in insertion order).
+    let index: Int
+    /// Total number of main-turn siblings (`>= 2`).
+    let count: Int
+    /// Preferred branch-tip node ID to navigate to when stepping to the previous sibling (`nil` at index 0).
+    let previousTargetID: String?
+    /// Preferred branch-tip node ID to navigate to when stepping to the next sibling (`nil` at last index).
+    let nextTargetID: String?
+}
+
+/// Compact per-session tree state projected into `PCodeTranscriptDocumentView` for inline
+/// branch switchers, turn hover actions, and busy-state disabling.
+struct PCodeTranscriptTreeSnapshot: Equatable, Sendable {
+    var activePromptTurnIDs: [String] = []
+    var activeHeadTurnID: String? = nil
+    var siblingInfoByTurnID: [String: PCodeTurnSiblingInfo] = [:]
+    var turnNumberByID: [String: Int] = [:]
+    var isBusy: Bool = false
+}
+
 /// Pure value-type conversation tree reconstructed by folding `transcript.jsonl` records.
 struct PCodeConversationTree: Equatable, Sendable {
     private(set) var nodesByID: [String: PCodeConversationTurnNode] = [:]
@@ -178,6 +201,86 @@ struct PCodeConversationTree: Equatable, Sendable {
         for id in insertionOrder {
             guard let node = nodesByID[id] else { continue }
             map[node.parentID, default: []].append(node)
+        }
+        return map
+    }
+
+    /// Non-side main turns sharing the same `parentID` as `nodeID`, in insertion order.
+    func mainTurnSiblings(of nodeID: String) -> [PCodeConversationTurnNode] {
+        guard let node = nodesByID[nodeID], node.kind == .turn, !node.isSide else { return [] }
+        let children = childrenByParent()
+        return (children[node.parentID] ?? []).filter { $0.kind == .turn && !$0.isSide }
+    }
+
+    /// Follow the latest non-side child chain from `nodeID` down to a branch tip (cycle-safe),
+    /// so switching to an alternate sibling opens its full branch instead of truncating at the fork.
+    func preferredBranchTip(from nodeID: String) -> String {
+        preferredBranchTip(from: nodeID, children: childrenByParent())
+    }
+
+    private func preferredBranchTip(
+        from nodeID: String,
+        children: [String?: [PCodeConversationTurnNode]]
+    ) -> String {
+        var current = nodeID
+        var visited: Set<String> = [current]
+        while let kids = children[current],
+              let next = kids.last(where: { !$0.isSide }),
+              visited.insert(next.id).inserted
+        {
+            current = next.id
+        }
+        return current
+    }
+
+    /// Sibling-branch switcher metadata for `nodeID`, or `nil` if it has no alternate main-turn siblings.
+    func siblingInfo(for nodeID: String) -> PCodeTurnSiblingInfo? {
+        guard let node = nodesByID[nodeID], node.kind == .turn, !node.isSide else { return nil }
+        let children = childrenByParent()
+        return siblingInfo(for: node, children: children)
+    }
+
+    private func siblingInfo(
+        for node: PCodeConversationTurnNode,
+        children: [String?: [PCodeConversationTurnNode]]
+    ) -> PCodeTurnSiblingInfo? {
+        guard node.kind == .turn, !node.isSide else { return nil }
+        let siblings = (children[node.parentID] ?? []).filter { $0.kind == .turn && !$0.isSide }
+        guard siblings.count > 1,
+              let index = siblings.firstIndex(where: { $0.id == node.id })
+        else { return nil }
+        let prevTarget = index > 0
+            ? preferredBranchTip(from: siblings[index - 1].id, children: children)
+            : nil
+        let nextTarget = (index + 1) < siblings.count
+            ? preferredBranchTip(from: siblings[index + 1].id, children: children)
+            : nil
+        return PCodeTurnSiblingInfo(
+            index: index,
+            count: siblings.count,
+            previousTargetID: prevTarget,
+            nextTargetID: nextTarget)
+    }
+
+    /// Sibling-branch metadata for every turn on `activePath()` that has alternate branches.
+    func activeTurnSiblingInfoByID() -> [String: PCodeTurnSiblingInfo] {
+        guard !nodesByID.isEmpty else { return [:] }
+        let children = childrenByParent()
+        var map: [String: PCodeTurnSiblingInfo] = [:]
+        for id in activePath() {
+            guard let node = nodesByID[id],
+                  let info = siblingInfo(for: node, children: children)
+            else { continue }
+            map[id] = info
+        }
+        return map
+    }
+
+    /// 1-based depth along `activePath()` for each active node (matching `PCodeConversationTreeRow.turnNumber`).
+    func activeTurnNumberByID() -> [String: Int] {
+        var map: [String: Int] = [:]
+        for (offset, id) in activePath().enumerated() {
+            map[id] = offset + 1
         }
         return map
     }
@@ -787,10 +890,15 @@ final class PCodeConversationTreeStore: ObservableObject {
     @Published var visibleTurnID: String?
     /// True while the host reports an active/running turn (mutating tree actions are disabled).
     @Published private(set) var isBusy: Bool = false
+    /// True while a transcript-initiated `navigate_tree` RPC is in flight (prevents duplicate submissions).
+    var isNavigatingTree: Bool = false
 
     /// Called whenever the active branch's non-compaction turn IDs update, so the native
     /// transcript can backfill `turnID` on live-streamed prompt rows.
     var onActivePromptTurnIDsChanged: (([String]) -> Void)?
+    /// Called whenever tree topology or busy state updates, so the native transcript stays
+    /// synced with sibling branch badges, HEAD state, and disabled states.
+    var onTreeSnapshotChanged: ((PCodeTranscriptTreeSnapshot) -> Void)?
 
     @Published private(set) var sessionID: String?
     private var reloadGeneration: UInt64 = 0
@@ -815,6 +923,7 @@ final class PCodeConversationTreeStore: ObservableObject {
         sessionID = normalized
         tree = PCodeConversationTree()
         visibleTurnID = nil
+        notifyTreeStateChanged()
         reloadFromDisk(sessionID: normalized)
     }
 
@@ -824,17 +933,38 @@ final class PCodeConversationTreeStore: ObservableObject {
         activeLiveTurnID = nil
         tree = PCodeConversationTree()
         visibleTurnID = nil
+        notifyTreeStateChanged()
     }
 
-    private func notifyActivePromptTurnIDs() {
-        guard let onActivePromptTurnIDsChanged else { return }
-        let ids = tree.activePath().filter { id in
+    func currentTranscriptSnapshot() -> PCodeTranscriptTreeSnapshot {
+        let path = tree.activePath()
+        let activePromptIDs = path.filter { id in
             guard let node = tree.nodesByID[id] else { return false }
             return node.kind != .compaction && !node.isSyntheticLive
         }
-        if !ids.isEmpty {
-            onActivePromptTurnIDsChanged(ids)
+        let headTurnID: String?
+        if let activeID = tree.activeID,
+           let headNode = tree.nodesByID[activeID],
+           !headNode.isSyntheticLive
+        {
+            headTurnID = activeID
+        } else {
+            headTurnID = activePromptIDs.last
         }
+        return PCodeTranscriptTreeSnapshot(
+            activePromptTurnIDs: activePromptIDs,
+            activeHeadTurnID: headTurnID,
+            siblingInfoByTurnID: tree.activeTurnSiblingInfoByID(),
+            turnNumberByID: tree.activeTurnNumberByID(),
+            isBusy: isBusy)
+    }
+
+    private func notifyTreeStateChanged() {
+        let snapshot = currentTranscriptSnapshot()
+        if !snapshot.activePromptTurnIDs.isEmpty {
+            onActivePromptTurnIDsChanged?(snapshot.activePromptTurnIDs)
+        }
+        onTreeSnapshotChanged?(snapshot)
     }
 
     func reloadFromDisk(sessionID overrideID: String? = nil) {
@@ -882,7 +1012,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 if next != self.tree {
                     self.tree = next
                 }
-                self.notifyActivePromptTurnIDs()
+                self.notifyTreeStateChanged()
             }
         }
     }
@@ -904,8 +1034,9 @@ final class PCodeConversationTreeStore: ObservableObject {
             }
 
         case .sessionState(let delta):
-            if let busy = delta.busy {
+            if let busy = delta.busy, isBusy != busy {
                 isBusy = busy
+                notifyTreeStateChanged()
             }
 
         case .history(let events):
@@ -961,6 +1092,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                     }
                 }
                 tree = fallback
+                notifyTreeStateChanged()
             }
 
         case .turnStarted(let prompt, let isSide, let runID):
@@ -975,6 +1107,7 @@ final class PCodeConversationTreeStore: ObservableObject {
             var next = tree
             next.upsertLiveTurn(id: id, parentID: next.activeID, prompt: prompt, isSide: isSide)
             tree = next
+            notifyTreeStateChanged()
 
         case .message(let markdown):
             guard let id = activeLiveTurnID ?? tree.activeID else { return }
@@ -1017,6 +1150,8 @@ final class PCodeConversationTreeStore: ObservableObject {
             }
             if !isReplayingHistory, let sid = sessionID, !sid.isEmpty {
                 reloadFromDisk(sessionID: sid)
+            } else {
+                notifyTreeStateChanged()
             }
 
         default:
