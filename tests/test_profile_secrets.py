@@ -188,37 +188,20 @@ def test_add_and_remove_remote_servers():
     assert mcp.configured_servers() == {}
 
 
-def _defs(count: int, description: str = "Echo a value"):
-    from pydantic_ai.tools import ToolDefinition
-
-    schema = {"type": "object", "properties": {"value": {"type": "string"}}}
-    return [
-        ToolDefinition(name=f"t{i}", parameters_json_schema=schema, description=description)
-        for i in range(count)
-    ]
-
-
-@pytest.mark.parametrize(
-    ("deferral_mode", "size", "deferred"),
-    [
-        (None, 3, False),  # Can't withhold schemas, small server: direct.
-        (None, 400, True),  # ...but a large one is still searched.
-        ("standalone", 3, True),  # Withholds schemas: deferral is free.
-    ],
-)
-def test_auto_direct_depends_on_the_model_and_the_server_size(deferral_mode, size, deferred):
-    import asyncio
-
-    toolset = mcp._auto_deferred()(SimpleNamespace())
-    ctx = SimpleNamespace(model=SimpleNamespace(tool_deferral_mode=deferral_mode))
-    marked = asyncio.run(toolset.prepare_func(ctx, _defs(size)))
-    assert all(td.defer_loading == deferred for td in marked)
-
-
-def test_auto_direct_follows_a_fallback_chains_first_model():
+def test_withholds_schemas_follows_a_fallback_chains_first_model():
     inner = SimpleNamespace(tool_deferral_mode="standalone")
     chain = SimpleNamespace(models=[inner, SimpleNamespace(tool_deferral_mode=None)])
     assert mcp._withholds_schemas(SimpleNamespace(wrapped=chain))
+    assert not mcp._withholds_schemas(SimpleNamespace(tool_deferral_mode=None))
+
+
+def test_has_proxied_servers_ignores_direct_only_configs():
+    write_servers({})
+    assert not mcp.has_proxied_servers()
+    write_servers({"fetch": {"command": "echo", "direct": True}})
+    assert not mcp.has_proxied_servers()
+    write_servers({"fetch": {"command": "echo", "direct": True}, "docs": {"command": "echo"}})
+    assert mcp.has_proxied_servers()
 
 
 def _cli(*args, stdin: str = ""):
@@ -331,13 +314,6 @@ def test_mcp_status_prints_the_url_as_written(two_profiles, monkeypatch):
     result = _cli("mcp-status", "--profile", WORK)
     assert "s3cr3t-value" not in result.stdout + result.stderr
     assert json.loads(result.stdout)["servers"][0]["url"].endswith("${SVC_KEY}")
-
-
-def test_auto_deferred_survives_per_run_copies():
-    from dataclasses import replace
-
-    toolset = mcp._auto_deferred()(SimpleNamespace())
-    assert replace(toolset, wrapped=SimpleNamespace()).prepare_func is not None
 
 
 def test_settings_cli_explicit_visibility_and_flag_like_text(two_profiles):

@@ -51,6 +51,8 @@ LABELS = {
     "stop_command": "Stop command",
     "write_plan": "Write plan",
     "search_tools": "Find tools",
+    "mcp_search": "Search MCP",
+    "mcp_call": "MCP",
     "load_capability": "Load capability",
     "search_pcode_docs": "Search pcode docs",
     "read_pcode_docs": "Read pcode docs",
@@ -437,6 +439,22 @@ def target(name: str, args: dict, source: str = "") -> str:
         if not isinstance(queries, list):
             return "queries unavailable"
         return ", ".join(argument(item) for item in queries if isinstance(item, str))
+    if name == "mcp_search":
+        server = args.get("server")
+        query = args.get("query")
+        server_str = argument(server) if isinstance(server, str) and server.strip() else ""
+        query_str = argument(query) if isinstance(query, str) and query.strip() else ""
+        if server_str and query_str:
+            return f"{server_str}: {query_str}"
+        return server_str or query_str or "all enabled"
+    if name == "mcp_call":
+        server = args.get("server")
+        tool = args.get("tool")
+        server_str = argument(server) if isinstance(server, str) and server.strip() else ""
+        tool_str = argument(tool) if isinstance(tool, str) and tool.strip() else ""
+        if server_str and tool_str:
+            return f"{server_str}/{tool_str}"
+        return server_str or tool_str or "call"
     if name == "load_capability":
         capability_id = args.get("id")
         return argument(capability_id) if isinstance(capability_id, str) else "capability"

@@ -41,7 +41,7 @@ from pcode.images import ImageGate
 from pcode.isolated_delegation import MAX_DELEGATION_DEPTH, WorkspaceSubAgents
 from pcode.job_notices import JobNotices
 from pcode.jobs import isolated_registry
-from pcode.mcp import configured_servers
+from pcode.mcp import configured_servers, has_proxied_servers
 from pcode.mcp_notice import MCPServers
 from pcode.output_limits import ModelOutputLimits
 from pcode.pcode_docs import PcodeDocs
@@ -542,7 +542,7 @@ def create_coder(
         capabilities.append(strict_tools)
     # Ahead of the worker copy below, so a delegate that inherits MCP tools also
     # learns which servers they come from.
-    capabilities.append(MCPServers(instruct=has_mcp_servers()))
+    capabilities.append(MCPServers(instruct=has_mcp_servers(), proxy=has_proxied_servers()))
     if cache_notices := _cache_notices():
         capabilities.append(cache_notices)
 

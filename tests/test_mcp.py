@@ -382,14 +382,27 @@ for line in sys.stdin:
 
 
 def local_search_model(stream_function):
-    """Exercise the local `search_tools` fallback.
-
-    FunctionModel claims every native tool by default, including the server-side tool
-    search it cannot actually run; an empty set keeps discovery on our side.
-    """
+    """A model without wire-level tool deferral (`claude:`, `google:`, `antigravity:`)."""
     return FunctionModel(
         stream_function=stream_function,
         profile=ModelProfile(supported_native_tools=frozenset()),
+    )
+
+
+def native_deferral_model(stream_function):
+    """A model with wire-level tool deferral (`anthropic:`, `openai:` Responses, Codex)."""
+
+    class DeferringFunctionModel(FunctionModel):
+        @property
+        def supported_tool_deferral_modes(self):
+            return frozenset({"standalone"})
+
+    return DeferringFunctionModel(
+        stream_function=stream_function,
+        profile=ModelProfile(
+            supported_native_tools=frozenset(),
+            tool_deferral_mode="standalone",
+        ),
     )
 
 
@@ -442,24 +455,24 @@ def test_real_stdio_tools_only_on_enabled_turns(stdio_server):
 
 
 def test_tools_are_deferred_until_searched(stdio_server):
-    """Default servers cost one search call instead of every schema, and stay callable."""
+    """On wire-deferring models, default servers withhold schemas behind native tool search."""
     servers = configured_servers()
-    servers["local"]["direct"] = False  # Always searched, whatever the model.
+    servers["local"]["direct"] = False
     servers["local"]["env"] = {"PCODE_TEST_MCP_SPARE_TOOLS": "8"}
     write_config(servers)
     requests = []
 
     async def model(messages, info):
-        names = {tool.name for tool in info.function_tools}
-        requests.append(names)
-        if "mcp_local_echo" not in names:
+        deferred = {t.name for t in info.function_tools if t.defer_loading}
+        revealed = set(info.model_request_parameters.revealed_tool_names)
+        requests.append((deferred, revealed))
+        if "mcp_local_echo" not in revealed:
             yield {
                 0: DeltaToolCall(
                     name="search_tools", json_args='{"queries":["echo"]}', tool_call_id="search-1"
                 )
             }
         elif len(requests) == 2:
-            # `search_tools` stays offered after discovery, so call the tool only once.
             yield {
                 0: DeltaToolCall(
                     name="mcp_local_echo", json_args='{"value":"mcp-result"}', tool_call_id="echo-1"
@@ -468,15 +481,16 @@ def test_tools_are_deferred_until_searched(stdio_server):
         else:
             yield "done"
 
-    runtime = AgentRuntime(Agent(local_search_model(model)))
+    runtime = AgentRuntime(Agent(native_deferral_model(model)))
 
     async def run():
         await runtime.mcp.enable("local")
         async for _ in runtime.stream("hello"):
             pass
-        # None of the nine tools is offered until the model searches for one.
-        assert requests[0] == {"search_tools"}
-        assert "mcp_local_echo" in requests[1]
+        # All nine tools start deferred and unrevealed until searched.
+        assert len(requests[0][0]) == 9 and "mcp_local_echo" in requests[0][0]
+        assert requests[0][1] == set()
+        assert "mcp_local_echo" in requests[1][1]
         assert "mcp-result" in str(runtime.history)
         assert_processes_closed(stdio_server)
 
@@ -488,14 +502,14 @@ def test_a_provider_that_rejects_hidden_schemas_keeps_the_session_working(stdio_
     from pydantic_ai.exceptions import ModelHTTPError
 
     servers = configured_servers()
-    servers["local"]["direct"] = False  # Always searched, whatever the model.
+    servers["local"]["direct"] = False
     write_config(servers)
     requests = []
     notices = []
 
     async def model(messages, info):
-        names = {tool.name for tool in info.function_tools}
-        requests.append(names)
+        by_name = {t.name: t for t in info.function_tools}
+        requests.append(by_name)
         if len(requests) == 1:
             raise ModelHTTPError(
                 400,
@@ -506,7 +520,7 @@ def test_a_provider_that_rejects_hidden_schemas_keeps_the_session_working(stdio_
                     "param": "tools.tool_search",
                 },
             )
-        if "mcp_local_echo" in names and not isinstance(messages[-1].parts[0], ToolReturnPart):
+        if "mcp_local_echo" in by_name and not isinstance(messages[-1].parts[0], ToolReturnPart):
             yield {
                 0: DeltaToolCall(
                     name="mcp_local_echo", json_args='{"value":"mcp-result"}', tool_call_id="echo-1"
@@ -515,7 +529,7 @@ def test_a_provider_that_rejects_hidden_schemas_keeps_the_session_working(stdio_
         else:
             yield "done"
 
-    runtime = AgentRuntime(Agent(local_search_model(model)))
+    runtime = AgentRuntime(Agent(native_deferral_model(model)))
     runtime.retry_notice = notices.append
     # Nothing to gain from resending the identical request: the repair must stand alone.
     runtime.retry_attempts = 0
@@ -524,33 +538,34 @@ def test_a_provider_that_rejects_hidden_schemas_keeps_the_session_working(stdio_
         await runtime.mcp.enable("local")
         async for _ in runtime.stream("hello"):
             pass
-        # The rejected request hid the tool behind search; the retry declares it.
-        assert requests[0] == {"search_tools"}
-        assert "mcp_local_echo" in requests[1]
+        # The rejected request hid the tool behind defer_loading; the retry declares it directly.
+        assert requests[0]["mcp_local_echo"].defer_loading is True
+        assert requests[1]["mcp_local_echo"].defer_loading is False
         assert "mcp-result" in str(runtime.history)
         assert notices and "local" in notices[0]
         # And the next turn keeps the server, without deferring again.
         async for _ in runtime.stream("again"):
             pass
-        assert "mcp_local_echo" in requests[-1]
+        assert requests[-1]["mcp_local_echo"].defer_loading is False
         assert len(notices) == 1
         assert_processes_closed(stdio_server)
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("direct", [False, True])
-def test_worker_inherits_real_stdio_tools_and_discovery(tmp_path, stdio_server, direct):
+@pytest.mark.parametrize("mode", ["direct", "native_defer", "proxy"])
+def test_worker_inherits_real_stdio_tools_and_discovery(tmp_path, stdio_server, mode):
     from pcode.agent import create_agent
 
     servers = configured_servers()
-    servers["local"]["direct"] = direct
+    servers["local"]["direct"] = mode == "direct"
     write_config(servers)
     child_calls = 0
 
     async def model(messages, info):
         nonlocal child_calls
-        names = {tool.name for tool in info.function_tools}
+        by_name = {tool.name: tool for tool in info.function_tools}
+        names = set(by_name)
         results = [
             part
             for message in messages
@@ -570,8 +585,28 @@ def test_worker_inherits_real_stdio_tools_and_discovery(tmp_path, stdio_server, 
                 yield "Done"
             return
         child_calls += 1
-        if not direct and child_calls == 1:
+        if mode == "proxy":
             assert "mcp_local_echo" not in names
+            assert {"mcp_search", "mcp_call"} <= names
+            if child_calls == 1:
+                yield {
+                    0: DeltaToolCall(
+                        name="mcp_search", json_args='{"query":"echo","server":"local"}'
+                    )
+                }
+            elif child_calls == 2:
+                yield {
+                    0: DeltaToolCall(
+                        name="mcp_call",
+                        json_args='{"server":"local","tool":"echo","arguments":{"value":"REMOTE_RESULT"}}',
+                    )
+                }
+            else:
+                assert "REMOTE_RESULT" in str(results[-1].content)
+                yield "REMOTE_RESULT"
+            return
+        if mode == "native_defer" and child_calls == 1:
+            assert by_name["mcp_local_echo"].defer_loading is True
             yield {0: DeltaToolCall(name="search_tools", json_args='{"queries":["echo"]}')}
         elif not results or results[-1].tool_name == "search_tools":
             assert "mcp_local_echo" in names
@@ -582,16 +617,19 @@ def test_worker_inherits_real_stdio_tools_and_discovery(tmp_path, stdio_server, 
 
     agent = create_agent("test", tmp_path)
     runtime = AgentRuntime(agent)
+    test_model = (
+        native_deferral_model(model) if mode == "native_defer" else local_search_model(model)
+    )
 
     async def run():
         await runtime.mcp.enable("local")
-        with agent.override(model=local_search_model(model)):
+        with agent.override(model=test_model):
             async for _ in runtime.stream("Delegate"):
                 pass
         assert_processes_closed(stdio_server)
 
     asyncio.run(run())
-    assert child_calls == (2 if direct else 3)
+    assert child_calls == (2 if mode == "direct" else 3)
 
 
 def test_direct_server_tools_skip_search(stdio_server):
@@ -723,6 +761,9 @@ def test_cancel_during_mcp_work(stdio_server, phase):
 
 def test_a_server_that_cannot_connect_costs_only_its_own_tools(stdio_server):
     """One broken server must not fail the turn and take every other tool with it."""
+    servers = configured_servers()
+    servers["unused"]["direct"] = True  # Direct servers list tools at turn start.
+    write_config(servers)
     requests = []
 
     async def model(messages, info):

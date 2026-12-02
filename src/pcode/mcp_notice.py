@@ -22,9 +22,10 @@ TAG = "<mcp-servers>"
 
 INSTRUCTIONS = (
     f"Enabled MCP servers are listed in the latest {TAG} message; without one, none "
-    "are enabled. Their tools are named mcp_<server>_<tool>, and any not in your tool "
-    "list can be found with tool search. Before concluding that an integration or data "
-    "source is unavailable, check that list and search for the matching server's tools."
+    "are enabled. Use any direct mcp_<server>_<tool> tools in your tool list, or "
+    "discover and invoke others through `mcp_search` + `mcp_call` (or tool search "
+    "when available). Before concluding that an integration or data source is "
+    "unavailable, check that list and search for the matching server's tools."
 )
 
 # Set per turn by the runtime. A context variable rather than a capability
@@ -81,10 +82,12 @@ def render(servers, unavailable: Mapping[str, str] | None = None) -> str:
 class MCPServers(AbstractCapability):
     """The fixed instruction, plus the enabled-server list whenever it changes."""
 
-    def __init__(self, *, instruct: bool) -> None:
-        # Named so /status can attribute the instruction.
+    def __init__(self, *, instruct: bool, proxy: bool = False) -> None:
+        # Named so /status can attribute the instruction and `LiveServers` can
+        # keep `mcp_search`/`mcp_call` declared from turn 1 when configured.
         self.id = "mcp_servers"
         self.instruct = instruct
+        self.proxy = proxy
 
     def get_instructions(self):
         return INSTRUCTIONS if self.instruct else None
