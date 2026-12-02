@@ -176,16 +176,38 @@ enum PCodeForkWorkspaceProbe {
 /// Pure layout engine that nests forked sessions directly beneath their parent inside a folder section.
 ///
 /// Nesting rules:
-/// - Preserves top-level root order (drafts, starred, open, hosted, recent).
-/// - A child nests beneath its parent when the parent is present in the folder, would not form a cycle,
-///   and sits in the same or higher priority tier (`tier(parent) <= tier(child)`). That way, a live
-///   open fork of a closed recent session stays visible in the open section (marked with a branch icon)
-///   rather than sinking into Recent, and starring a fork floats it to the starred section.
+/// - Parents and children present in the same folder always stay together as one family (never split
+///   across status sections or classic tiers); a family floats to its highest-priority member.
+/// - In active status sections (`Needs you`, `Running`), `foldQuietBranches` keeps active/selected
+///   paths expanded while tucking quiet/idle siblings behind a collapse pill or inline disclosure row.
 /// - Visual indentation caps at `maxVisualDepth` (2) so titles stay readable in narrow sidebars.
+/// - Tree connector lines always align at or to the right of their parent's title start
+///   (`railX(parentDepth) >= rowTitleInset`), keeping the left status gutter completely clean.
 enum PCodeSidebarForkTree {
     static let maxVisualDepth = 2
-    /// How far each nesting level indents a row.
-    static let indentPerLevel: CGFloat = 14
+    /// Horizontal indentation per nesting level (measured from parent title start to child title start).
+    static let indentPerLevel: CGFloat = 16
+    /// Leading inner padding of a nested row's highlight pill so its text aligns with `titleX(depth)`.
+    static let nestedPillLeadingPadding: CGFloat = 5
+    /// Horizontal offset from a parent row's title start to its vertical trunk line.
+    /// Non-negative so connector lines sit underneath the parent and never enter the status gutter.
+    static let trunkOffsetFromParentTitle: CGFloat = 3
+
+    /// X coordinate where a row's title starts at `depth` (`0` = root).
+    static func titleX(forDepth depth: Int) -> CGFloat {
+        PCodeSidebarLayout.rowTitleInset + CGFloat(max(0, depth)) * indentPerLevel
+    }
+
+    /// X coordinate of the vertical trunk line connecting a parent at `parentDepth` to its children.
+    static func railX(forParentDepth parentDepth: Int) -> CGFloat {
+        titleX(forDepth: parentDepth) + trunkOffsetFromParentTitle
+    }
+
+    /// X coordinate where a nested row's selection/hover pill starts (`0` for root rows).
+    static func pillLeadingX(forDepth depth: Int) -> CGFloat {
+        guard depth > 0 else { return 0 }
+        return titleX(forDepth: depth) - nestedPillLeadingPadding
+    }
 
     struct Item<ID: Hashable> {
         let id: ID
@@ -193,39 +215,114 @@ enum PCodeSidebarForkTree {
         let forkedFrom: String?
         let tier: Int
         let title: String
+        /// Whether this row is active/urgent or selected (always stays visible when folding quiet forks).
+        var isActive: Bool = false
+    }
+
+    /// Inline tree-connected disclosure button shown after a parent's active children when some
+    /// siblings are active and others are idle/quiet in an active status section.
+    struct QuietToggle: Equatable {
+        let parentSessionID: String
+        let hiddenDirectCount: Int
+        let hiddenTotalCount: Int
+        let depth: Int
+        let isFirstSibling: Bool
+        let isLastSibling: Bool
+        let ancestorHasMoreSiblings: [Bool]
+    }
+
+    /// Collapse/expand pill state rendered on a parent row's trailing controls.
+    enum CollapseControl: Equatable {
+        /// No toggle pill on this row (no children, or all children are active and cannot be folded).
+        case none
+        /// Standard manual collapse toggle in Idle / Classic mode (toggles `collapsedForkParents`).
+        case manual(count: Int, isCollapsed: Bool)
+        /// Active-section quiet-forks toggle (toggles `expandedActiveForkParents`).
+        case activeQuiet(count: Int, isExpanded: Bool)
     }
 
     struct LaidOut<ID: Hashable>: Equatable {
         let id: ID
         let depth: Int
         let isFork: Bool
+        let isFirstSibling: Bool
+        let isLastSibling: Bool
+        let ancestorHasMoreSiblings: [Bool]
         let directChildCount: Int
         let totalDescendantCount: Int
         let isCollapsed: Bool
+        let collapseControl: CollapseControl
         let parentTitle: String?
 
         var isNested: Bool { depth > 0 }
+    }
+
+    enum Node<ID: Hashable>: Equatable {
+        case item(LaidOut<ID>)
+        case quietToggle(QuietToggle)
     }
 
     struct Entry: Identifiable {
         let row: PCodeSidebarRow
         let depth: Int
         let isFork: Bool
+        let isFirstSibling: Bool
+        let isLastSibling: Bool
+        let ancestorHasMoreSiblings: [Bool]
         let directChildCount: Int
         let totalDescendantCount: Int
         let isCollapsed: Bool
+        let collapseControl: CollapseControl
         let parentTitle: String?
+
+        init(
+            row: PCodeSidebarRow,
+            depth: Int,
+            isFork: Bool,
+            isFirstSibling: Bool = true,
+            isLastSibling: Bool = true,
+            ancestorHasMoreSiblings: [Bool] = [],
+            directChildCount: Int,
+            totalDescendantCount: Int,
+            isCollapsed: Bool,
+            collapseControl: CollapseControl? = nil,
+            parentTitle: String?
+        ) {
+            self.row = row
+            self.depth = depth
+            self.isFork = isFork
+            self.isFirstSibling = isFirstSibling
+            self.isLastSibling = isLastSibling
+            self.ancestorHasMoreSiblings = ancestorHasMoreSiblings
+            self.directChildCount = directChildCount
+            self.totalDescendantCount = totalDescendantCount
+            self.isCollapsed = isCollapsed
+            if let collapseControl {
+                self.collapseControl = collapseControl
+            } else if directChildCount > 0 {
+                self.collapseControl = .manual(
+                    count: isCollapsed ? totalDescendantCount : directChildCount,
+                    isCollapsed: isCollapsed
+                )
+            } else {
+                self.collapseControl = .none
+            }
+            self.parentTitle = parentTitle
+        }
 
         var id: String { row.id }
         var isNested: Bool { depth > 0 }
     }
 
-    /// Pure generic layout over sidebar items (directly unit-testable without constructing panes).
-    static func layout<ID: Hashable>(
+    /// Pure generic layout returning both laid-out rows and any inline quiet-forks toggles.
+    static func layoutNodes<ID: Hashable>(
         items: [Item<ID>],
         collapsedParents: Set<String> = [],
-        externalParentTitles: [String: String] = [:]
-    ) -> [LaidOut<ID>] {
+        expandedActiveParents: Set<String> = [],
+        foldQuietBranches: Bool = false,
+        externalParentTitles: [String: String] = [:],
+        preserveRootOrder: Bool = false
+    ) -> [Node<ID>] {
         guard !items.isEmpty else { return [] }
 
         var indexBySessionID: [String: Int] = [:]
@@ -239,13 +336,12 @@ enum PCodeSidebarForkTree {
             }
         }
 
-        // Resolve parent index for each item, rejecting missing parents, lower-priority parents, and cycles.
+        // Resolve parent index for each item in this folder (families always stay together).
         var parentIndex: [Int?] = Array(repeating: nil, count: items.count)
         for (idx, item) in items.enumerated() {
             guard let parentSID = item.forkedFrom, !parentSID.isEmpty,
                   let pIdx = indexBySessionID[parentSID],
-                  pIdx != idx,
-                  items[pIdx].tier <= item.tier
+                  pIdx != idx
             else { continue }
             parentIndex[idx] = pIdx
         }
@@ -273,51 +369,297 @@ enum PCodeSidebarForkTree {
             }
         }
 
-        // Precompute total descendant counts for collapsed badges.
+        // Precompute subtree metrics: total descendants, best tier, earliest input offset, and activity.
         var descendantCounts = Array(repeating: 0, count: items.count)
-        func countDescendants(_ idx: Int) -> Int {
+        var effectiveTier = items.map(\.tier)
+        var earliestOffset = Array(items.indices)
+        var hasActiveInSubtree = items.map(\.isActive)
+
+        func analyze(_ idx: Int) {
             let direct = children[idx] ?? []
             var total = 0
+            var bestTier = items[idx].tier
+            var firstOffset = idx
+            var active = items[idx].isActive
             for child in direct {
-                total += 1 + countDescendants(child)
+                analyze(child)
+                total += 1 + descendantCounts[child]
+                if effectiveTier[child] < bestTier { bestTier = effectiveTier[child] }
+                if earliestOffset[child] < firstOffset { firstOffset = earliestOffset[child] }
+                if hasActiveInSubtree[child] { active = true }
             }
             descendantCounts[idx] = total
-            return total
+            effectiveTier[idx] = bestTier
+            earliestOffset[idx] = firstOffset
+            hasActiveInSubtree[idx] = active
         }
         for root in roots {
-            _ = countDescendants(root)
+            analyze(root)
         }
 
-        var result: [LaidOut<ID>] = []
+        // Sort roots and sibling subtrees so higher-priority families and children surface first.
+        if preserveRootOrder {
+            roots.sort { lhs, rhs in
+                if earliestOffset[lhs] != earliestOffset[rhs] {
+                    return earliestOffset[lhs] < earliestOffset[rhs]
+                }
+                return lhs < rhs
+            }
+        } else {
+            roots.sort { lhs, rhs in
+                if effectiveTier[lhs] != effectiveTier[rhs] {
+                    return effectiveTier[lhs] < effectiveTier[rhs]
+                }
+                if earliestOffset[lhs] != earliestOffset[rhs] {
+                    return earliestOffset[lhs] < earliestOffset[rhs]
+                }
+                return lhs < rhs
+            }
+        }
+
+        for parent in children.keys {
+            children[parent]?.sort { lhs, rhs in
+                if effectiveTier[lhs] != effectiveTier[rhs] {
+                    return effectiveTier[lhs] < effectiveTier[rhs]
+                }
+                if earliestOffset[lhs] != earliestOffset[rhs] {
+                    return earliestOffset[lhs] < earliestOffset[rhs]
+                }
+                return lhs < rhs
+            }
+        }
+
+        var result: [Node<ID>] = []
         result.reserveCapacity(items.count)
 
-        func visit(_ idx: Int, logicalDepth: Int) {
+        func visit(
+            _ idx: Int,
+            logicalDepth: Int,
+            isFirst: Bool,
+            isLast: Bool,
+            ancestorRails: [Bool],
+            activeFolding: Bool
+        ) {
             let item = items[idx]
             let direct = children[idx] ?? []
             let sid = item.sessionID
-            let collapsed = !direct.isEmpty && (sid.map(collapsedParents.contains) ?? false)
             let visualDepth = min(logicalDepth, maxVisualDepth)
+            let clampedRails: [Bool] = visualDepth <= 1
+                ? []
+                : Array(ancestorRails.prefix(visualDepth - 1))
+            let clampedAncestorHasMore = logicalDepth > maxVisualDepth
+                && ancestorRails.dropFirst(maxVisualDepth - 1).contains(true)
+
+            let childrenToVisit: [(index: Int, childActiveFolding: Bool)]
+            let collapseControl: CollapseControl
+            let isCollapsed: Bool
+            var trailingQuietToggle: (sid: String, directCount: Int, totalCount: Int)? = nil
+
+            if direct.isEmpty {
+                childrenToVisit = []
+                collapseControl = .none
+                isCollapsed = false
+            } else if activeFolding {
+                let activeChildren = direct.filter { hasActiveInSubtree[$0] }
+                let quietChildren = direct.filter { !hasActiveInSubtree[$0] }
+                if quietChildren.isEmpty {
+                    childrenToVisit = activeChildren.map { ($0, true) }
+                    collapseControl = .none
+                    isCollapsed = false
+                } else {
+                    let quietTotal = quietChildren.reduce(0) { $0 + 1 + descendantCounts[$1] }
+                    let expandedQuiet = sid.map(expandedActiveParents.contains) ?? false
+                    if activeChildren.isEmpty {
+                        collapseControl = .activeQuiet(count: quietTotal, isExpanded: expandedQuiet)
+                        isCollapsed = !expandedQuiet
+                        childrenToVisit = expandedQuiet ? quietChildren.map { ($0, false) } : []
+                    } else if expandedQuiet {
+                        collapseControl = .activeQuiet(count: direct.count, isExpanded: true)
+                        isCollapsed = false
+                        childrenToVisit = activeChildren.map { ($0, true) }
+                            + quietChildren.map { ($0, false) }
+                    } else {
+                        collapseControl = .none
+                        isCollapsed = false
+                        childrenToVisit = activeChildren.map { ($0, true) }
+                        if let sid, !sid.isEmpty {
+                            trailingQuietToggle = (sid, quietChildren.count, quietTotal)
+                        }
+                    }
+                }
+            } else {
+                let manualCollapsed = sid.map(collapsedParents.contains) ?? false
+                isCollapsed = manualCollapsed
+                collapseControl = .manual(
+                    count: manualCollapsed ? descendantCounts[idx] : direct.count,
+                    isCollapsed: manualCollapsed
+                )
+                childrenToVisit = manualCollapsed ? [] : direct.map { ($0, false) }
+            }
+
+            let hasVisibleBelow = !childrenToVisit.isEmpty || trailingQuietToggle != nil
+            let visualIsFirst = logicalDepth > maxVisualDepth ? false : isFirst
+            let visualIsLast: Bool
+            if logicalDepth == 0 {
+                visualIsLast = isLast
+            } else if logicalDepth >= maxVisualDepth && hasVisibleBelow {
+                // At max visual depth, children share this trunk line, so keep it continuing downward.
+                visualIsLast = false
+            } else {
+                visualIsLast = isLast && !clampedAncestorHasMore
+            }
+
             let parentTitle = item.forkedFrom.flatMap { titleBySessionID[$0] }
-            result.append(LaidOut(
+            result.append(.item(LaidOut(
                 id: item.id,
                 depth: visualDepth,
                 isFork: item.forkedFrom != nil && !(item.forkedFrom?.isEmpty ?? true),
+                isFirstSibling: visualIsFirst,
+                isLastSibling: visualIsLast,
+                ancestorHasMoreSiblings: clampedRails,
                 directChildCount: direct.count,
                 totalDescendantCount: descendantCounts[idx],
-                isCollapsed: collapsed,
+                isCollapsed: isCollapsed,
+                collapseControl: collapseControl,
                 parentTitle: parentTitle
-            ))
-            guard !collapsed else { return }
-            for childIdx in direct {
-                visit(childIdx, logicalDepth: logicalDepth + 1)
+            )))
+
+            let nextRails = logicalDepth == 0 ? [] : (ancestorRails + [!isLast])
+            let hasToggle = trailingQuietToggle != nil
+            for (offset, child) in childrenToVisit.enumerated() {
+                visit(
+                    child.index,
+                    logicalDepth: logicalDepth + 1,
+                    isFirst: offset == 0,
+                    isLast: !hasToggle && offset == childrenToVisit.count - 1,
+                    ancestorRails: nextRails,
+                    activeFolding: child.childActiveFolding
+                )
+            }
+
+            if let toggle = trailingQuietToggle {
+                let childLogicalDepth = logicalDepth + 1
+                let toggleVisualDepth = min(childLogicalDepth, maxVisualDepth)
+                let toggleRails: [Bool] = toggleVisualDepth <= 1
+                    ? []
+                    : Array(nextRails.prefix(toggleVisualDepth - 1))
+                let toggleClampedAncestorHasMore = childLogicalDepth > maxVisualDepth
+                    && nextRails.dropFirst(maxVisualDepth - 1).contains(true)
+                result.append(.quietToggle(QuietToggle(
+                    parentSessionID: toggle.sid,
+                    hiddenDirectCount: toggle.directCount,
+                    hiddenTotalCount: toggle.totalCount,
+                    depth: toggleVisualDepth,
+                    isFirstSibling: false,
+                    isLastSibling: !toggleClampedAncestorHasMore,
+                    ancestorHasMoreSiblings: toggleRails
+                )))
             }
         }
 
-        for rootIdx in roots {
-            visit(rootIdx, logicalDepth: 0)
+        for (rootOffset, rootIdx) in roots.enumerated() {
+            visit(
+                rootIdx,
+                logicalDepth: 0,
+                isFirst: rootOffset == 0,
+                isLast: rootOffset == roots.count - 1,
+                ancestorRails: [],
+                activeFolding: foldQuietBranches
+            )
         }
 
         return result
+    }
+
+    /// Pure generic layout over sidebar items returning laid-out rows (omits quiet toggles).
+    static func layout<ID: Hashable>(
+        items: [Item<ID>],
+        collapsedParents: Set<String> = [],
+        externalParentTitles: [String: String] = [:]
+    ) -> [LaidOut<ID>] {
+        layoutNodes(
+            items: items,
+            collapsedParents: collapsedParents,
+            externalParentTitles: externalParentTitles
+        ).compactMap { node in
+            if case .item(let laidOut) = node { return laidOut }
+            return nil
+        }
+    }
+}
+
+// MARK: - Sidebar Fork Guide Rail
+
+/// Subtle parent-aligned tree connector rails drawn underneath a parent session's title
+/// (never in the left status gutter) to visually connect nested forks.
+struct PCodeSidebarForkRail: View {
+    let depth: Int
+    let isFirstSibling: Bool
+    let isLastSibling: Bool
+    let ancestorHasMoreSiblings: [Bool]
+    /// Vertical offset from the row's top edge to the horizontal branch arm (clamped to row center).
+    var elbowOffsetY: CGFloat = 12.5
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// Vertical overhang above/below the row bounds to seamlessly bridge the 2pt VStack row spacing.
+    static let verticalBridge: CGFloat = 2
+
+    var body: some View {
+        let totalWidth = PCodeSidebarForkTree.pillLeadingX(forDepth: depth)
+        Canvas { context, size in
+            let stroke = Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.17)
+            let style = StrokeStyle(lineWidth: 1.0, lineCap: .round, lineJoin: .round)
+            let pad = Self.verticalBridge
+            let rowHeight = max(0, size.height - pad * 2)
+            let elbowY = pad + min(rowHeight * 0.5, elbowOffsetY)
+            let radius: CGFloat = 4.5
+
+            // Continuous vertical lines for ancestor levels that still have siblings below.
+            for (level, hasMore) in ancestorHasMoreSiblings.enumerated() where hasMore {
+                let x = PCodeSidebarForkTree.railX(forParentDepth: level)
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: 0))
+                line.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(line, with: .color(stroke), style: style)
+            }
+
+            // Current level trunk + smooth rounded elbow pointing into this row's pill.
+            let x = PCodeSidebarForkTree.railX(forParentDepth: depth - 1)
+            let endX = totalWidth - 2.0
+            // First child leaves a subtle 1pt gap below the parent row; subsequent siblings bridge cleanly.
+            let topY: CGFloat = isFirstSibling ? 1.0 : 0.0
+            let curveRadius = min(radius, max(0, endX - x), max(0, elbowY - topY))
+
+            if isLastSibling {
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: topY))
+                path.addLine(to: CGPoint(x: x, y: elbowY - curveRadius))
+                path.addQuadCurve(
+                    to: CGPoint(x: x + curveRadius, y: elbowY),
+                    control: CGPoint(x: x, y: elbowY)
+                )
+                path.addLine(to: CGPoint(x: endX, y: elbowY))
+                context.stroke(path, with: .color(stroke), style: style)
+            } else {
+                var vertical = Path()
+                vertical.move(to: CGPoint(x: x, y: topY))
+                vertical.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(vertical, with: .color(stroke), style: style)
+
+                var branch = Path()
+                branch.move(to: CGPoint(x: x, y: max(topY, elbowY - curveRadius)))
+                branch.addQuadCurve(
+                    to: CGPoint(x: x + curveRadius, y: elbowY),
+                    control: CGPoint(x: x, y: elbowY)
+                )
+                branch.addLine(to: CGPoint(x: endX, y: elbowY))
+                context.stroke(branch, with: .color(stroke), style: style)
+            }
+        }
+        .frame(width: totalWidth)
+        .padding(.vertical, -Self.verticalBridge)
+        .allowsHitTesting(false)
     }
 }
 

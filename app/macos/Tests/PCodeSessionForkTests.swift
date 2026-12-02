@@ -12,15 +12,39 @@ struct PCodeSessionForkTests {
         sessionID: String? = nil,
         forkedFrom: String? = nil,
         tier: Int = 1,
-        title: String? = nil
+        title: String? = nil,
+        isActive: Bool = false
     ) -> PCodeSidebarForkTree.Item<String> {
         PCodeSidebarForkTree.Item(
             id: id,
             sessionID: sessionID ?? id,
             forkedFrom: forkedFrom,
             tier: tier,
-            title: title ?? "Title \(id)"
+            title: title ?? "Title \(id)",
+            isActive: isActive
         )
+    }
+
+    @Test func railGeometryNeverEntersLeftStatusGutterAndAlignsUnderParent() {
+        let rootTitleX = PCodeSidebarForkTree.titleX(forDepth: 0)
+        #expect(rootTitleX == PCodeSidebarLayout.rowTitleInset)
+
+        // Level-0 trunk sits strictly at or right of root title (never inside 0..<rowTitleInset gutter)
+        // and to the left of depth-1's highlight pill.
+        let rail0 = PCodeSidebarForkTree.railX(forParentDepth: 0)
+        let pill1 = PCodeSidebarForkTree.pillLeadingX(forDepth: 1)
+        let title1 = PCodeSidebarForkTree.titleX(forDepth: 1)
+        #expect(rail0 >= rootTitleX)
+        #expect(rail0 < pill1)
+        #expect(pill1 + PCodeSidebarForkTree.nestedPillLeadingPadding == title1)
+
+        // Level-1 trunk sits strictly at or right of depth-1's title and left of depth-2's pill.
+        let rail1 = PCodeSidebarForkTree.railX(forParentDepth: 1)
+        let pill2 = PCodeSidebarForkTree.pillLeadingX(forDepth: 2)
+        let title2 = PCodeSidebarForkTree.titleX(forDepth: 2)
+        #expect(rail1 >= title1)
+        #expect(rail1 < pill2)
+        #expect(pill2 + PCodeSidebarForkTree.nestedPillLeadingPadding == title2)
     }
 
     @Test func flatListWithNoForksPreservesOrder() {
@@ -46,32 +70,66 @@ struct PCodeSessionForkTests {
 
         #expect(out[1].depth == 1)
         #expect(out[1].isFork)
+        #expect(out[1].isFirstSibling)
+        #expect(!out[1].isLastSibling)
+        #expect(out[1].ancestorHasMoreSiblings.isEmpty)
         #expect(out[1].parentTitle == "Parent One")
 
         #expect(out[2].depth == 1)
         #expect(out[2].isFork)
+        #expect(!out[2].isFirstSibling)
+        #expect(out[2].isLastSibling)
         #expect(out[2].parentTitle == "Parent One")
 
         #expect(out[3].depth == 0)
         #expect(!out[3].isFork)
     }
 
-    @Test func multiLevelForksCapVisualDepth() {
+    @Test func multiLevelForksCapVisualDepthAndTrackContinuationRails() {
         let items = [
             Self.item("root"),
             Self.item("c1", forkedFrom: "root"),
             Self.item("c2", forkedFrom: "root"),
             Self.item("g1", forkedFrom: "c1"),
             Self.item("gg1", forkedFrom: "g1"),
+            Self.item("g2", forkedFrom: "c1"),
         ]
         let out = PCodeSidebarForkTree.layout(items: items)
-        #expect(out.map(\.id) == ["root", "c1", "g1", "gg1", "c2"])
-        #expect(out[0].totalDescendantCount == 4)
+        #expect(out.map(\.id) == ["root", "c1", "g1", "gg1", "g2", "c2"])
+        #expect(out[0].totalDescendantCount == 5)
         #expect(out[1].depth == 1)
+        #expect(!out[1].isLastSibling)
+        // Grandchild g1 has sibling g2 below and level-0 continuation rail for c2.
         #expect(out[2].depth == 2)
-        // Great-grandchild caps at maxVisualDepth (2).
+        #expect(out[2].isFirstSibling)
+        #expect(!out[2].isLastSibling)
+        #expect(out[2].ancestorHasMoreSiblings == [true])
+        // Great-grandchild gg1 caps at maxVisualDepth (2), connects smoothly from g1, and keeps
+        // level-1 trunk continuing because g1 still has sibling g2 below.
         #expect(out[3].depth == PCodeSidebarForkTree.maxVisualDepth)
-        #expect(out[4].depth == 1)
+        #expect(!out[3].isFirstSibling)
+        #expect(!out[3].isLastSibling)
+        #expect(out[3].ancestorHasMoreSiblings == [true])
+        // g2 terminates level-1 trunk while level-0 rail still continues to c2.
+        #expect(out[4].depth == 2)
+        #expect(!out[4].isFirstSibling)
+        #expect(out[4].isLastSibling)
+        #expect(out[4].ancestorHasMoreSiblings == [true])
+        // c2 terminates level-0 trunk.
+        #expect(out[5].depth == 1)
+        #expect(out[5].isLastSibling)
+
+        // When g1 is the last child of c1 with a clamped child gg1, g1 keeps the trunk open for gg1
+        // and gg1 terminates it.
+        let tailClamp = PCodeSidebarForkTree.layout(items: [
+            Self.item("root"),
+            Self.item("c1", forkedFrom: "root"),
+            Self.item("g1", forkedFrom: "c1"),
+            Self.item("gg1", forkedFrom: "g1"),
+        ])
+        #expect(tailClamp.map(\.id) == ["root", "c1", "g1", "gg1"])
+        #expect(!tailClamp[2].isLastSibling)
+        #expect(tailClamp[3].isLastSibling)
     }
 
     @Test func collapsingParentHidesDescendantsAndCountsThem() {
@@ -86,19 +144,22 @@ struct PCodeSessionForkTests {
         #expect(out[0].isCollapsed)
         #expect(out[0].directChildCount == 1)
         #expect(out[0].totalDescendantCount == 2)
+        #expect(out[0].collapseControl == .manual(count: 2, isCollapsed: true))
     }
 
-    @Test func tierRulesKeepHigherPriorityForksFromSinking() {
-        // Open fork (tier 1) of a closed recent parent (tier 2) stays top-level with branch indicator.
+    @Test func familiesStayTogetherAndPromoteParentToHighestPriorityTier() {
+        // Open fork (tier 1) of a closed recent parent (tier 2) promotes the family together.
         let openFromRecent = [
             Self.item("openFork", forkedFrom: "recentParent", tier: 1),
+            Self.item("otherOpen", tier: 1),
             Self.item("recentParent", tier: 2, title: "Old Session"),
         ]
         let out1 = PCodeSidebarForkTree.layout(items: openFromRecent)
-        #expect(out1.map(\.id) == ["openFork", "recentParent"])
+        #expect(out1.map(\.id) == ["recentParent", "openFork", "otherOpen"])
         #expect(out1[0].depth == 0)
-        #expect(out1[0].isFork)
-        #expect(out1[0].parentTitle == "Old Session")
+        #expect(out1[1].depth == 1)
+        #expect(out1[1].isFork)
+        #expect(out1[1].parentTitle == "Old Session")
 
         // Unstarred fork (tier 1) of a starred parent (tier 0) nests under the starred parent.
         let unstarredFromStarred = [
@@ -109,15 +170,119 @@ struct PCodeSessionForkTests {
         #expect(out2.map(\.id) == ["starredParent", "openFork"])
         #expect(out2[1].depth == 1)
 
-        // Starred fork (tier 0) of an unstarred parent (tier 1) stays in the starred section.
+        // Starred fork (tier 0) of an unstarred parent (tier 1) floats the family into the starred band.
         let starredFromUnstarred = [
             Self.item("starredFork", forkedFrom: "unstarredParent", tier: 0),
+            Self.item("otherOpen", tier: 1),
             Self.item("unstarredParent", tier: 1),
         ]
         let out3 = PCodeSidebarForkTree.layout(items: starredFromUnstarred)
-        #expect(out3.map(\.id) == ["starredFork", "unstarredParent"])
+        #expect(out3.map(\.id) == ["unstarredParent", "starredFork", "otherOpen"])
         #expect(out3[0].depth == 0)
-        #expect(out3[0].isFork)
+        #expect(out3[1].depth == 1)
+        #expect(out3[1].isFork)
+    }
+
+    @Test func activeSectionFoldingTucksQuietForksBehindPillOrInlineToggle() {
+        // Case 1: Active parent with only quiet children -> tucked behind parent's pill (no extra row).
+        let activeParentItems = [
+            Self.item("p", isActive: true),
+            Self.item("c1", forkedFrom: "p", isActive: false),
+            Self.item("g1", forkedFrom: "c1", isActive: false),
+        ]
+        let folded1 = PCodeSidebarForkTree.layoutNodes(
+            items: activeParentItems,
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        #expect(folded1.count == 1)
+        if case .item(let pEntry) = folded1[0] {
+            #expect(pEntry.id == "p")
+            #expect(pEntry.isCollapsed)
+            #expect(pEntry.collapseControl == .activeQuiet(count: 2, isExpanded: false))
+        } else {
+            Issue.record("Expected parent item")
+        }
+
+        // Expanding "p" reveals both c1 and its grandchild g1 cleanly without re-folding g1.
+        let expanded1 = PCodeSidebarForkTree.layoutNodes(
+            items: activeParentItems,
+            expandedActiveParents: ["p"],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        let expanded1IDs = expanded1.compactMap { node -> String? in
+            if case .item(let entry) = node { return entry.id }
+            return nil
+        }
+        #expect(expanded1IDs == ["p", "c1", "g1"])
+        if case .item(let pEntry) = expanded1[0] {
+            #expect(!pEntry.isCollapsed)
+            #expect(pEntry.collapseControl == .activeQuiet(count: 2, isExpanded: true))
+        }
+
+        // Case 2: Mixed children (c1 active, c2 + g2 quiet) -> c1 visible + inline quiet toggle row.
+        let mixedItems = [
+            Self.item("p", isActive: false),
+            Self.item("c1", forkedFrom: "p", tier: 0, isActive: true),
+            Self.item("c2", forkedFrom: "p", tier: 4, isActive: false),
+            Self.item("g2", forkedFrom: "c2", tier: 4, isActive: false),
+        ]
+        let mixedFolded = PCodeSidebarForkTree.layoutNodes(
+            items: mixedItems,
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        #expect(mixedFolded.count == 3)
+        if case .item(let pEntry) = mixedFolded[0],
+           case .item(let c1Entry) = mixedFolded[1],
+           case .quietToggle(let toggle) = mixedFolded[2] {
+            #expect(pEntry.id == "p")
+            #expect(pEntry.collapseControl == .none)
+            #expect(c1Entry.id == "c1")
+            #expect(c1Entry.depth == 1)
+            #expect(c1Entry.isFirstSibling)
+            #expect(!c1Entry.isLastSibling) // trunk continues into quiet toggle below
+            #expect(toggle.parentSessionID == "p")
+            #expect(toggle.hiddenDirectCount == 1)
+            #expect(toggle.hiddenTotalCount == 2)
+            #expect(toggle.depth == 1)
+            #expect(!toggle.isFirstSibling)
+            #expect(toggle.isLastSibling)
+        } else {
+            Issue.record("Expected [parent, active child, quiet toggle]")
+        }
+
+        // Expanding "p" replaces the inline toggle with c2 + g2 and shows the hide pill on "p".
+        let mixedExpanded = PCodeSidebarForkTree.layoutNodes(
+            items: mixedItems,
+            expandedActiveParents: ["p"],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        let mixedExpandedIDs = mixedExpanded.compactMap { node -> String? in
+            if case .item(let entry) = node { return entry.id }
+            return nil
+        }
+        #expect(mixedExpandedIDs == ["p", "c1", "c2", "g2"])
+        if case .item(let pEntry) = mixedExpanded[0] {
+            #expect(pEntry.collapseControl == .activeQuiet(count: 2, isExpanded: true))
+        }
+
+        // Case 3: All children active -> no collapse pill and no quiet toggle.
+        let allActive = PCodeSidebarForkTree.layoutNodes(
+            items: [
+                Self.item("p", isActive: false),
+                Self.item("c1", forkedFrom: "p", isActive: true),
+            ],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        #expect(allActive.count == 2)
+        if case .item(let pEntry) = allActive[0], case .item(let c1Entry) = allActive[1] {
+            #expect(pEntry.collapseControl == .none)
+            #expect(c1Entry.isFirstSibling && c1Entry.isLastSibling)
+        }
     }
 
     @Test func missingParentUsesExternalTitleAndCyclesDoNotHang() {

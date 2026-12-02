@@ -929,6 +929,8 @@ struct PCodeSidebarTests {
 
     private func makeGroupCandidate(
         _ id: String,
+        sessionID: String? = nil,
+        forkedFrom: String? = nil,
         isDraft: Bool = false,
         isStarred: Bool = false,
         activity: PCodeSessionPane.Activity = .idle,
@@ -941,6 +943,8 @@ struct PCodeSidebarTests {
         PCodeSidebarGrouping.Candidate(
             id: id,
             key: "s:\(id)",
+            sessionID: sessionID ?? id,
+            forkedFrom: forkedFrom,
             isDraft: isDraft,
             isStarred: isStarred,
             activity: activity,
@@ -1171,51 +1175,143 @@ struct PCodeSidebarTests {
         ])
     }
 
-    @Test func statusGroupingForkTiersKeepWaitingForkAboveCollapsedUnreadParent() {
-        // Inside Needs you, a waiting fork gets tier 0 while its unread/failed parent gets tier 1,
-        // so the urgent fork stays at root depth and is never hidden even if the parent is collapsed.
-        let parentTier = PCodeSidebarGrouping.forkTier(
-            in: .needsYou, isStarred: false, activity: .failed, isStickyWaiting: false)
-        let waitingForkTier = PCodeSidebarGrouping.forkTier(
-            in: .needsYou, isStarred: false, activity: .waiting, isStickyWaiting: false)
-        let unreadForkTier = PCodeSidebarGrouping.forkTier(
-            in: .needsYou, isStarred: false, activity: .idle, isStickyWaiting: false)
-        #expect(waitingForkTier < parentTier)
-        #expect(parentTier == unreadForkTier)
+    @Test func familyStatusGroupingMovesParentAndChildrenTogetherWithAccurateCounts() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+        let t4 = Date(timeIntervalSince1970: 400)
 
-        let laidOutNeedsYou = PCodeSidebarForkTree.layout(
-            items: [
-                .init(id: "wait-fork", sessionID: "wait-fork", forkedFrom: "parent", tier: waitingForkTier, title: "Waiting fork"),
-                .init(id: "parent", sessionID: "parent", forkedFrom: nil, tier: parentTier, title: "Parent"),
-                .init(id: "unread-fork", sessionID: "unread-fork", forkedFrom: "parent", tier: unreadForkTier, title: "Unread fork"),
-            ],
-            collapsedParents: ["parent"],
-            externalParentTitles: ["parent": "Parent"]
-        )
-        #expect(laidOutNeedsYou.map(\.id) == ["wait-fork", "parent"])
-        #expect(laidOutNeedsYou[0].depth == 0)
-        #expect(laidOutNeedsYou[0].isFork)
-        #expect(laidOutNeedsYou[0].parentTitle == "Parent")
+        // Family A: idle parent `pA` with a waiting child `cA-wait`, a running child `cA-run`,
+        // and an idle child `cA-idle`. Whole family moves to Needs you; activeCount counts ONLY
+        // `cA-wait` (1), not the idle parent or running/idle siblings.
+        // Family B: running parent `pB` with an idle child `cB-idle`. Whole family moves to Running;
+        // activeCount counts ONLY `pB` (1).
+        // Family C: unstarred idle parent `pC` (old t1) with a starred idle child `cC-star` (t4).
+        // Whole family stays in Idle and floats above plain idle `plain` (t3) because a member is starred.
+        let candidates = [
+            makeGroupCandidate("plain", recencyDate: t3),
+            makeGroupCandidate("pC", recencyDate: t1),
+            makeGroupCandidate("cC-star", forkedFrom: "pC", isStarred: true, recencyDate: t4),
+            makeGroupCandidate("pB", activity: .running, runningSince: t2, recencyDate: t2),
+            makeGroupCandidate("cB-idle", forkedFrom: "pB", recencyDate: t1),
+            makeGroupCandidate("pA", recencyDate: t1),
+            makeGroupCandidate("cA-idle", forkedFrom: "pA", recencyDate: t1),
+            makeGroupCandidate("cA-run", forkedFrom: "pA", activity: .running, runningSince: t3),
+            makeGroupCandidate("cA-wait", forkedFrom: "pA", activity: .waiting, waitingSince: t1),
+            makeGroupCandidate("solo-wait", activity: .waiting, waitingSince: t2),
+        ]
 
-        // Inside Idle, starred fork floats above unstarred parent while unstarred fork nests under starred parent.
-        let starredTier = PCodeSidebarGrouping.forkTier(
-            in: .inactive, isStarred: true, activity: .idle, isStickyWaiting: false)
-        let unstarredTier = PCodeSidebarGrouping.forkTier(
-            in: .inactive, isStarred: false, activity: .idle, isStickyWaiting: false)
-        #expect(starredTier < unstarredTier)
-        let laidOutIdle = PCodeSidebarForkTree.layout(
-            items: [
-                .init(id: "star-fork", sessionID: "star-fork", forkedFrom: "plain-parent", tier: starredTier, title: "Starred fork"),
-                .init(id: "star-parent", sessionID: "star-parent", forkedFrom: nil, tier: starredTier, title: "Starred parent"),
-                .init(id: "plain-parent", sessionID: "plain-parent", forkedFrom: nil, tier: unstarredTier, title: "Plain parent"),
-                .init(id: "plain-fork", sessionID: "plain-fork", forkedFrom: "star-parent", tier: unstarredTier, title: "Plain fork"),
-            ],
-            collapsedParents: [],
-            externalParentTitles: ["plain-parent": "Plain parent", "star-parent": "Starred parent"]
+        let sections = PCodeSidebarGrouping.familySections(candidates)
+        #expect(sections.map(\.kind) == [.needsYou, .running, .inactive])
+
+        // Needs you: Family A (waiting at t1) comes before solo-wait (waiting at t2).
+        // Active count is 2 (cA-wait + solo-wait), NOT 5.
+        let needs = sections[0]
+        #expect(needs.activeCount == 2)
+        #expect(needs.activeIDs == ["cA-wait", "cA-run", "solo-wait"])
+
+        // Laying out Needs you with quiet folding keeps pA -> cA-wait, cA-run visible and tucks cA-idle!
+        let needsNodes = PCodeSidebarForkTree.layoutNodes(
+            items: needs.ids.map { id in
+                let cand = candidates.first { $0.id == id }!
+                return PCodeSidebarForkTree.Item(
+                    id: id,
+                    sessionID: cand.sessionID,
+                    forkedFrom: cand.forkedFrom,
+                    tier: needs.memberTiers[id] ?? 4,
+                    title: id,
+                    isActive: needs.activeIDs.contains(id)
+                )
+            },
+            foldQuietBranches: true,
+            preserveRootOrder: true
         )
-        #expect(laidOutIdle.map(\.id) == ["star-fork", "star-parent", "plain-fork", "plain-parent"])
-        #expect(laidOutIdle[0].depth == 0)
-        #expect(laidOutIdle[2].depth == 1)
+        #expect(needsNodes.count == 5)
+        if case .item(let r0) = needsNodes[0],
+           case .item(let r1) = needsNodes[1],
+           case .item(let r2) = needsNodes[2],
+           case .quietToggle(let toggle) = needsNodes[3],
+           case .item(let r4) = needsNodes[4] {
+            #expect([r0.id, r1.id, r2.id, r4.id] == ["pA", "cA-wait", "cA-run", "solo-wait"])
+            #expect(r0.depth == 0)
+            #expect(r1.depth == 1 && r1.isFirstSibling && !r1.isLastSibling)
+            #expect(r2.depth == 1 && !r2.isFirstSibling && !r2.isLastSibling)
+            #expect(toggle.parentSessionID == "pA" && toggle.hiddenTotalCount == 1 && toggle.isLastSibling)
+            #expect(r4.depth == 0)
+        } else {
+            Issue.record("Unexpected layout nodes in Needs you: \(needsNodes)")
+        }
+
+        // Running: Family B (pB + cB-idle), activeCount = 1; folding tucks cB-idle behind pB's pill.
+        let running = sections[1]
+        #expect(running.activeCount == 1)
+        #expect(running.activeIDs == ["pB"])
+        let runningNodes = PCodeSidebarForkTree.layoutNodes(
+            items: running.ids.map { id in
+                let cand = candidates.first { $0.id == id }!
+                return PCodeSidebarForkTree.Item(
+                    id: id, sessionID: cand.sessionID, forkedFrom: cand.forkedFrom,
+                    tier: running.memberTiers[id] ?? 4, title: id,
+                    isActive: running.activeIDs.contains(id)
+                )
+            },
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        #expect(runningNodes.count == 1)
+        if case .item(let pB) = runningNodes[0] {
+            #expect(pB.id == "pB")
+            #expect(pB.collapseControl == .activeQuiet(count: 1, isExpanded: false))
+        }
+
+        // Idle: Family C floats above `plain` because child `cC-star` is starred, and stays nested.
+        let idle = sections[2]
+        let idleRows = PCodeSidebarForkTree.layoutNodes(
+            items: idle.ids.map { id in
+                let cand = candidates.first { $0.id == id }!
+                return PCodeSidebarForkTree.Item(
+                    id: id, sessionID: cand.sessionID, forkedFrom: cand.forkedFrom,
+                    tier: idle.memberTiers[id] ?? 4, title: id
+                )
+            },
+            preserveRootOrder: true
+        ).compactMap { node -> PCodeSidebarForkTree.LaidOut<String>? in
+            if case .item(let laid) = node { return laid }
+            return nil
+        }
+        #expect(idleRows.map(\.id) == ["pC", "cC-star", "plain"])
+        #expect(idleRows[0].depth == 0)
+        #expect(idleRows[1].depth == 1)
+    }
+
+    @Test func familyStickyPinKeepsChildAndParentPinnedTogetherUntilDeselected() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let sticky = PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:child",
+            isDraft: false,
+            activity: .idle,
+            isUnread: true,
+            waitingSince: nil,
+            finishedAt: t2
+        )
+        let candidates = [
+            makeGroupCandidate("parent", recencyDate: t1),
+            makeGroupCandidate("child", forkedFrom: "parent", isUnread: false, finishedAt: t2, recencyDate: t2),
+            makeGroupCandidate("other-unread", isUnread: true, finishedAt: t1),
+        ]
+
+        // While reading `child` after dwell clears unread, the whole family stays pinned in Needs you.
+        let pinned = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
+        #expect(pinned.map(\.kind) == [.needsYou])
+        #expect(Set(pinned[0].ids) == ["other-unread", "parent", "child"])
+        #expect(pinned[0].activeCount == 2)
+
+        // Clearing sticky moves both `parent` and `child` down to Idle together.
+        let released = PCodeSidebarGrouping.familySections(candidates, sticky: nil)
+        #expect(released.map(\.kind) == [.needsYou, .inactive])
+        #expect(released[0].ids == ["other-unread"])
+        #expect(Set(released[1].ids) == ["parent", "child"])
     }
 
     @Test func transitionPlannerKeepsIdentityForInPlaceSectionChangeAndRelocatesAcrossRows() {
@@ -1532,15 +1628,26 @@ struct PCodeSidebarTests {
             totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
         )
         let folderState = PCodeSidebarFolderTransitionState()
+        let toggle = PCodeSidebarForkTree.QuietToggle(
+            parentSessionID: "dup-1",
+            hiddenDirectCount: 2,
+            hiddenTotalCount: 2,
+            depth: 1,
+            isFirstSibling: false,
+            isLastSibling: true,
+            ancestorHasMoreSiblings: []
+        )
         let mixed = folderState.resolve([
             .header(section: .needsYou, count: 1, isFirst: true),
             .row(e1a, section: .needsYou),
+            .quietForksToggle(toggle, section: .needsYou),
             .header(section: .inactive, count: 2, isFirst: false),
             .row(e1b, section: .inactive),
             .row(e2, section: .inactive),
         ])
         #expect(Set(mixed.map(\.id)).count == mixed.count)
         #expect(mixed[0].id == "section-needsYou")
-        #expect(mixed[2].id == "section-inactive")
+        #expect(mixed[2].id == "quiet-forks-dup-1")
+        #expect(mixed[3].id == "section-inactive")
     }
 }
