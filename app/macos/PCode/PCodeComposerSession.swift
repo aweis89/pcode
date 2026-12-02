@@ -695,6 +695,7 @@ final class PCodeComposerSession: ObservableObject {
         var next = state
         next.busy = false
         next.promptState = ""
+        next.mcp?.clearTransientBusy()
         setState(next)
         resolveApproval(false)
         if let successor {
@@ -995,7 +996,7 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         if let client, connection == .attached {
-            if case .submit(let text, _) = item, state.startupPending || !state.busy {
+            if case .submit(let text, _) = item, state.startupPending || !state.hasActiveTurn {
                 // It starts a turn rather than joining one, but the host lists it as
                 // pending (tagged with the send mode, so usually "steering") until its
                 // agent is up or its loop picks it up. Show it as the message it is, the
@@ -1146,6 +1147,12 @@ final class PCodeComposerSession: ObservableObject {
     func enableAllMCP() {
         guard let client, connection == .attached else { return }
         client.notify("enable_all_mcp", [])
+    }
+
+    /// Cancel only in-flight MCP work without interrupting any running model turn.
+    func cancelMCP() {
+        guard let client, connection == .attached else { return }
+        client.notify("cancel_mcp", [])
     }
 
     /// Toggle the filesystem/credential sandbox for this session only.

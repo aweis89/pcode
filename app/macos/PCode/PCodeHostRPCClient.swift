@@ -410,6 +410,8 @@ struct PCodeMCPState: Equatable {
     }
 
     var available: Bool = true
+    var locked: Bool = false
+    var canEditDefaults: Bool = true
     var configPath: String = ""
     var configError: String = ""
     var busy: Bool = false
@@ -430,19 +432,29 @@ struct PCodeMCPState: Equatable {
     }
 
     var needsSignInServers: [PCodeMCPServerState] {
-        servers.filter(\.needsSignIn)
+        servers.filter { $0.needsSignIn && !$0.enabling }
     }
 
     var errorServers: [PCodeMCPServerState] {
-        servers.filter(\.hasError)
+        servers.filter { $0.hasError && !$0.enabling }
     }
 
     var issueCount: Int {
-        servers.filter(\.hasIssue).count
+        servers.filter { $0.hasIssue && !$0.enabling }.count
     }
 
     var hasOffConfiguredServers: Bool {
         servers.contains { $0.configured && !$0.enabled }
+    }
+
+    /// Clear transient in-flight flags when the host disconnects so the pill/popover stop spinning.
+    mutating func clearTransientBusy() {
+        busy = false
+        enablingDefaults = false
+        status = ""
+        for idx in servers.indices {
+            servers[idx].enabling = false
+        }
     }
 
     var tone: Tone {
@@ -517,6 +529,8 @@ struct PCodeMCPState: Equatable {
         let servers = rawServers.compactMap(PCodeMCPServerState.decode)
         return PCodeMCPState(
             available: (dict["available"] as? Bool) ?? true,
+            locked: (dict["locked"] as? Bool) ?? false,
+            canEditDefaults: (dict["can_edit_defaults"] as? Bool) ?? true,
             configPath: (dict["config_path"] as? String) ?? "",
             configError: (dict["config_error"] as? String) ?? "",
             busy: (dict["busy"] as? Bool) ?? false,
@@ -619,9 +633,8 @@ struct PCodeHostClientState: Equatable {
     }
 
     /// True while the host is busy solely because default-on MCP servers are connecting
-    /// in the background with no prompt running or queued. Keeps the main activity strip,
-    /// blank-pane state, unread badge, and stop button calm while the MCP pill shows its own
-    /// compact connecting indicator.
+    /// in the background with no prompt running or queued. Keeps the main activity strip
+    /// and stop button calm while the MCP pill shows its own compact connecting indicator.
     var isOnlyEnablingMCPDefaults: Bool {
         busy
             && !startupPending
@@ -630,9 +643,27 @@ struct PCodeHostClientState: Equatable {
             && (mcp?.enablingDefaults == true || status == "Enabling default MCP servers…")
     }
 
-    /// Whether a turn or user-initiated action (not quiet default-on MCP startup) is active.
+    /// True while the host is busy solely because of MCP work (default startup or popover
+    /// enable/sign-in/logout) with no model turn running or prompt queued. Used by
+    /// blank-pane and sidebar unread tracking so toggling/signing into MCP never exits a
+    /// blank draft or marks the session unread.
+    var isOnlyMCPWork: Bool {
+        busy
+            && !startupPending
+            && promptState != "running"
+            && queuedPrompts.isEmpty
+            && (mcp?.busy == true || status == "Enabling default MCP servers…")
+    }
+
+    /// Whether a turn or user-initiated action (not quiet default-on MCP startup) is active
+    /// for the composer strip and stop button.
     var hasActiveWork: Bool {
         (busy && !isOnlyEnablingMCPDefaults) || promptState == "running"
+    }
+
+    /// Whether a model turn or non-MCP work is active (for blank-pane and sidebar status).
+    var hasActiveTurn: Bool {
+        (busy && !isOnlyMCPWork) || promptState == "running"
     }
 
     /// The turn status the strip shows, as `PreviewApp.native_composer_payload` words it,
@@ -661,9 +692,11 @@ struct PCodeHostClientState: Equatable {
     var pendingCounts: (steering: Int, queued: Int) {
         guard busy else { return (0, 0) }
         var typed = queuedModes.filter { ["queue", "steering", "interrupt", "shell"].contains($0) }
-        // While starting, the first message (in whatever mode) is the one about to run,
-        // not one in line.
-        if startupPending, !typed.isEmpty { typed.removeFirst() }
+        // While starting or waiting on MCP before turn 1, the first message (in whatever
+        // mode) is the one about to run, not one in line behind an active turn.
+        if (startupPending || (promptState != "running" && mcp?.busy == true)), !typed.isEmpty {
+            typed.removeFirst()
+        }
         let steering = typed.filter { $0 == "steering" }.count
         return (steering, typed.count - steering)
     }

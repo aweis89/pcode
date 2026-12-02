@@ -1286,6 +1286,8 @@ private struct PCodeMCPPopover: View {
     let colorScheme: ColorScheme
 
     private var mcp: PCodeMCPState { session.mcpState }
+    private var isConnected: Bool { session.connection == .attached }
+    private var canControlSession: Bool { isConnected && mcp.available && !mcp.busy }
 
     private var headerIconColor: Color {
         switch mcp.tone {
@@ -1316,9 +1318,10 @@ private struct PCodeMCPPopover: View {
                             .controlSize(.mini)
                             .scaleEffect(0.75)
                         if !mcp.enablingDefaults {
-                            Button("Cancel") { session.cancel() }
+                            Button("Cancel") { session.cancelMCP() }
                                 .buttonStyle(.bordered)
                                 .controlSize(.mini)
+                                .disabled(!isConnected)
                         }
                     }
                 } else {
@@ -1365,8 +1368,16 @@ private struct PCodeMCPPopover: View {
             Divider()
 
             HStack(spacing: 8) {
-                if !mcp.available {
+                if mcp.locked {
+                    Text("MCP disabled by remote profile")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else if !mcp.available {
                     Text("Requires a live model")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else if !isConnected {
+                    Text("Reconnecting to session…")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 } else if mcp.hasOffConfiguredServers {
@@ -1465,14 +1476,14 @@ private struct PCodeMCPPopover: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-                    .disabled(mcp.busy || !mcp.available)
+                    .disabled(!canControlSession)
                 } else if !server.enabled && server.hasError {
                     Button("Retry") {
                         session.setMCPEnabled(server.name, enabled: true)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-                    .disabled(mcp.busy || !mcp.available)
+                    .disabled(!canControlSession)
                 } else {
                     Toggle("", isOn: Binding(
                         get: { server.enabled },
@@ -1481,12 +1492,15 @@ private struct PCodeMCPPopover: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
-                    .disabled(mcp.busy || !mcp.available)
+                    .disabled(!canControlSession)
                 }
 
-                if server.configured || server.oauth || (server.enabled && server.hasError) {
+                let canToggleDefault = server.configured && mcp.canEditDefaults
+                let canRetryConnection = server.configured && server.enabled && server.hasError
+                let canLogout = server.oauth && mcp.canEditDefaults
+                if canToggleDefault || canRetryConnection || canLogout {
                     Menu {
-                        if server.configured {
+                        if canToggleDefault {
                             Button {
                                 session.setMCPDefault(server.name, enabled: !server.defaultOn)
                             } label: {
@@ -1494,19 +1508,22 @@ private struct PCodeMCPPopover: View {
                                     server.defaultOn ? "Don't start by default" : "Start on by default",
                                     systemImage: server.defaultOn ? "checkmark.circle.fill" : "circle")
                             }
+                            .disabled(!isConnected)
                         }
-                        if server.enabled && server.hasError {
+                        if canRetryConnection {
                             Button("Retry connection") {
                                 session.setMCPEnabled(server.name, enabled: true)
                             }
-                            .disabled(mcp.busy || !mcp.available)
+                            .disabled(!canControlSession)
                         }
-                        if server.oauth {
-                            Divider()
+                        if canLogout {
+                            if canToggleDefault || canRetryConnection {
+                                Divider()
+                            }
                             Button("Sign Out & Disable", role: .destructive) {
                                 session.logoutMCP(server.name)
                             }
-                            .disabled(mcp.busy || !mcp.available)
+                            .disabled(!canControlSession)
                         }
                     } label: {
                         Image(systemName: "ellipsis")

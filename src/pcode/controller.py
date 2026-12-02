@@ -173,6 +173,7 @@ INTENTS = frozenset(
         "set_mcp_default",
         "mcp_logout",
         "enable_all_mcp",
+        "cancel_mcp",
         "set_browser_pane",
         "adjust_effort",
         "stop_jobs",
@@ -761,6 +762,7 @@ class SessionController:
         # conversation starts (startup, /new, resume).
         self.mcp_defaults_requested = False
         # Per-session MCP status details for Pcode.app's native indicator and popover.
+        self._mcp_enabling_defaults = False
         self._mcp_enabling_names: set[str] = set()
         self._mcp_needs_sign_in: set[str] = set()
         self._mcp_errors: dict[str, str] = {}
@@ -1108,11 +1110,13 @@ class SessionController:
         return sandbox.status_dict(self.workspace, mcp_state=getattr(self.runtime, "mcp", None))
 
     def _clear_mcp_ui_state(self) -> None:
+        self._mcp_enabling_defaults = False
         self._mcp_enabling_names.clear()
         self._mcp_needs_sign_in.clear()
         self._mcp_errors.clear()
 
     def _mcp_state(self) -> dict:
+        from pcode import remote_profile
         from pcode.mcp import (
             active_profile_id,
             config_path,
@@ -1121,6 +1125,8 @@ class SessionController:
             profile_defaults,
         )
 
+        profile = remote_profile.active()
+        remote_locked = profile is not None and not profile.mcp
         state = getattr(self.runtime, "mcp", None)
         enabled_map = getattr(state, "enabled", None) or {}
         unavailable_map = getattr(state, "unavailable", None) or {}
@@ -1165,11 +1171,13 @@ class SessionController:
                 }
             )
         return {
-            "available": state is not None,
+            "available": state is not None and not remote_locked,
+            "locked": remote_locked,
+            "can_edit_defaults": profile is None,
             "config_path": path,
             "config_error": config_error,
             "busy": self.mcp_task is not None,
-            "enabling_defaults": self.mcp_enabling == "defaults",
+            "enabling_defaults": self._mcp_enabling_defaults,
             "status": self.mcp_status,
             "servers": servers,
         }
@@ -2510,6 +2518,7 @@ class SessionController:
         cancelled: str,
         names: tuple[str, ...] | list[str] = (),
         quiet: bool = False,
+        enabling_defaults: bool = False,
     ) -> None:
         """Run MCP work outside the model loop; queued prompts wait for it.
 
@@ -2521,6 +2530,7 @@ class SessionController:
         self.mcp_idle.clear()
         self.mcp_enabling = name
         self.mcp_status = status
+        self._mcp_enabling_defaults = enabling_defaults
         self._mcp_enabling_names = set(names)
         beside_turn = self.turn_running()
 
@@ -2548,6 +2558,7 @@ class SessionController:
                     self.activity.status = ""
                 self.mcp_enabling = None
                 self.mcp_status = ""
+                self._mcp_enabling_defaults = False
                 self._mcp_enabling_names.clear()
                 self.steering_before_mcp = None
                 self.mcp_idle.set()
@@ -2563,6 +2574,11 @@ class SessionController:
         if not beside_turn:
             self.activity.status = status
         self.activity.busy = True
+
+    def cancel_mcp(self) -> None:
+        """Cancel only the in-flight MCP task without interrupting any running model turn."""
+        if self.mcp_task is not None and not self.mcp_task.done():
+            self.mcp_task.cancel()
 
     def hold_later_steering(self) -> None:
         if self.steering_before_mcp is None:
@@ -2580,7 +2596,6 @@ class SessionController:
                 f"Enabling MCP '{name}'. OAuth sign-in happens now if needed; "
                 f"{self.cancels()} No model request is made."
             )
-        self._mcp_needs_sign_in.discard(name)
         self._mcp_errors.pop(name, None)
         self.start_mcp_task(
             name,
@@ -2608,7 +2623,6 @@ class SessionController:
                 f"{self.cancels()} No model request is made."
             )
         for name in names:
-            self._mcp_needs_sign_in.discard(name)
             self._mcp_errors.pop(name, None)
         self.start_mcp_task(
             ", ".join(names),
@@ -2678,6 +2692,7 @@ class SessionController:
             status="Enabling default MCP servers…",
             cancelled="Default MCP enable cancelled; remaining servers stay off.",
             names=names,
+            enabling_defaults=True,
         )
 
     def start_mcp_logout(self, name: str, *, quiet: bool = False) -> None:
@@ -3079,7 +3094,7 @@ class SessionController:
         # messages wait for MCP work, so an enable + prompt submitted in one
         # input batch authenticates first. A running turn sees the change from
         # its next model request.
-        if self.mcp_enabling:
+        if self.mcp_task is not None:
             raise ValueError("Another MCP change is still in progress. Wait for it, then retry.")
         if state is None:
             raise ValueError("MCP requires a live model. Start pcode with -m PROVIDER:MODEL.")
@@ -3138,12 +3153,23 @@ class SessionController:
 
     def set_mcp_enabled(self, name: str, enabled: bool) -> None:
         """Enable or disable one MCP server from Pcode.app's popover without scrollback noise."""
+        from pcode import remote_profile
+
+        name = name.strip()
+        if not name:
+            self.view.session_changed()
+            return
+        profile = remote_profile.active()
+        if enabled and profile is not None and not profile.mcp:
+            self.activity.flash("MCP is disabled in this remote session.")
+            self.view.session_changed()
+            return
         state = getattr(self.runtime, "mcp", None)
         if state is None:
             self.activity.flash("MCP requires a live model.")
             self.view.session_changed()
             return
-        if self.mcp_enabling:
+        if self.mcp_task is not None:
             self.activity.flash("Another MCP change is still in progress.")
             self.view.session_changed()
             return
@@ -3168,8 +3194,17 @@ class SessionController:
 
     def set_mcp_default(self, name: str, enabled: bool) -> None:
         """Persist a server's default-on state from Pcode.app's native popover."""
+        from pcode import remote_profile
         from pcode.mcp import save_default
 
+        name = name.strip()
+        if not name:
+            self.view.session_changed()
+            return
+        if remote_profile.active() is not None:
+            self.activity.flash("MCP defaults cannot be changed in a remote session.")
+            self.view.session_changed()
+            return
         try:
             save_default(name, enabled)
         except Exception as error:
@@ -3178,12 +3213,22 @@ class SessionController:
 
     def mcp_logout_ui(self, name: str) -> None:
         """Sign out and disable an OAuth MCP server from Pcode.app's native popover."""
+        from pcode import remote_profile
+
+        name = name.strip()
+        if not name:
+            self.view.session_changed()
+            return
+        if remote_profile.active() is not None:
+            self.activity.flash("MCP sign-ins cannot be changed in a remote session.")
+            self.view.session_changed()
+            return
         state = getattr(self.runtime, "mcp", None)
         if state is None:
             self.activity.flash("MCP requires a live model.")
             self.view.session_changed()
             return
-        if self.mcp_enabling:
+        if self.mcp_task is not None:
             self.activity.flash("Another MCP change is still in progress.")
             self.view.session_changed()
             return
@@ -3191,12 +3236,19 @@ class SessionController:
 
     def enable_all_mcp_ui(self) -> None:
         """Enable every configured MCP server from Pcode.app's native popover."""
+        from pcode import remote_profile
+
+        profile = remote_profile.active()
+        if profile is not None and not profile.mcp:
+            self.activity.flash("MCP is disabled in this remote session.")
+            self.view.session_changed()
+            return
         state = getattr(self.runtime, "mcp", None)
         if state is None:
             self.activity.flash("MCP requires a live model.")
             self.view.session_changed()
             return
-        if self.mcp_enabling:
+        if self.mcp_task is not None:
             self.activity.flash("Another MCP change is still in progress.")
             self.view.session_changed()
             return
@@ -3286,14 +3338,27 @@ class SessionController:
         """Says when an MCP change reaches a turn already running."""
         return ", from the running turn's next model request" if self.turn_running() else ""
 
+    def _store_mcp_error(self, name: str, message: str) -> None:
+        """Store an error for a configured or enabled server without leaking unknown RPC names."""
+        from pcode.mcp import configured_servers
+
+        state = getattr(self.runtime, "mcp", None)
+        enabled = getattr(state, "enabled", None) or {}
+        try:
+            configured = configured_servers()
+        except ValueError:
+            configured = {}
+        if name in configured or name in enabled:
+            self._mcp_errors[name] = message
+        self._mcp_needs_sign_in.discard(name)
+
     def report_mcp_error(self, name: str, error: Exception) -> None:
         """Keep MCP setup tracebacks even though no model turn was started."""
         from pcode.diagnostics import error_report
         from pcode.mcp import error_message
 
         message = error_message(error)
-        self._mcp_errors[name] = message
-        self._mcp_needs_sign_in.discard(name)
+        self._store_mcp_error(name, message)
         self.view.error(f"MCP '{name}' remains off: {message}")
         saved = getattr(self.runtime, "session", None)
         path = saved.record_error(error, run_id=f"mcp:{name}") if saved else None
@@ -3309,8 +3374,7 @@ class SessionController:
         from pcode.mcp import error_message
 
         message = error_message(error)
-        self._mcp_errors[name] = message
-        self._mcp_needs_sign_in.discard(name)
+        self._store_mcp_error(name, message)
         saved = getattr(self.runtime, "session", None)
         if saved is not None:
             saved.record_error(error, run_id=f"mcp:{name}")

@@ -169,14 +169,18 @@ struct PCodeComposerTests {
         #expect(earlyState.isOnlyEnablingMCPDefaults)
         #expect(!earlyState.hasActiveWork)
 
-        // A prompt queued behind default MCP startup surfaces the wait phase.
+        // A prompt queued behind default MCP startup surfaces the wait phase,
+        // without double-counting the opening prompt as a "1 steering" badge.
         state.queuedPrompts = ["hello"]
         state.queuedModes = ["steering"]
         #expect(!state.isOnlyEnablingMCPDefaults)
+        #expect(state.hasActiveTurn)
         status = state.composerStatus(sendMode: "steering", sendModeOnce: false)
         #expect(status.busy && status.phase == "Enabling default MCP servers")
+        #expect(status.steeringPending == 0 && status.queued == 0)
 
-        // Interactive enable (non-default) surfaces its status even without a queued prompt.
+        // Interactive enable (non-default) surfaces its status on the composer strip
+        // while keeping hasActiveTurn false so blank-pane and unread stay calm.
         state.queuedPrompts = []
         state.queuedModes = []
         state.status = "Enabling MCP 'datadog' — complete browser sign-in if prompted…"
@@ -185,6 +189,9 @@ struct PCodeComposerTests {
             enablingDefaults: false,
             status: "Enabling MCP 'datadog' — complete browser sign-in if prompted…")
         #expect(!state.isOnlyEnablingMCPDefaults)
+        #expect(state.isOnlyMCPWork)
+        #expect(state.hasActiveWork)
+        #expect(!state.hasActiveTurn)
         status = state.composerStatus(sendMode: "steering", sendModeOnce: false)
         #expect(status.busy && status.phase == "Enabling MCP 'datadog' — complete browser sign-in if prompted")
     }

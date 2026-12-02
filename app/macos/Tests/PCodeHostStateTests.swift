@@ -1166,6 +1166,36 @@ struct PCodeHostStateTests {
         // Empty config hides the indicator entirely.
         let empty = PCodeMCPState()
         #expect(empty.shouldShowIndicator == false)
+
+        // Broken mcp.json surfaces error tone even with no servers.
+        let broken = PCodeMCPState.decode([
+            "available": false,
+            "locked": true,
+            "can_edit_defaults": false,
+            "config_path": "/Users/test/.config/pcode/mcp.json",
+            "config_error": "Cannot read MCP configuration (expected JSON)",
+            "busy": true,
+            "enabling_defaults": false,
+            "status": "Enabling…",
+            "servers": [
+                ["name": "a", "enabling": true, "needs_sign_in": true],
+            ],
+        ])!
+        #expect(broken.shouldShowIndicator == true)
+        #expect(broken.locked == true)
+        #expect(broken.canEditDefaults == false)
+        #expect(broken.tone == .error)
+        #expect(broken.pillLabel == "MCP · error")
+        // While a server is actively enabling, it does not double-count as needing sign-in.
+        #expect(broken.needsSignInServers.isEmpty)
+
+        // Disconnecting clears transient busy/enabling flags so the pill stops spinning.
+        var disconnected = broken
+        disconnected.clearTransientBusy()
+        #expect(disconnected.busy == false)
+        #expect(disconnected.status == "")
+        #expect(disconnected.servers[0].enabling == false)
+        #expect(disconnected.needsSignInServers.count == 1)
     }
 
     @Test func decodesDelegateToolStartedWorkerStatusMetadataChildTextAndChildPlan() {

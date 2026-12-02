@@ -528,6 +528,9 @@ class RemoteController:
     def enable_all_mcp(self) -> None:
         self.peer.notify("enable_all_mcp")
 
+    def cancel_mcp(self) -> None:
+        self.peer.notify("cancel_mcp")
+
     def adjust_effort(self, direction: int) -> None:
         self.peer.notify("adjust_effort", direction)
 
