@@ -76,10 +76,12 @@ def setup(owner: str | None, ask=input) -> int:
 
 
 def listen(workspace: Path, *, ttl: str, model: str | None) -> int:
+    from pcode.preferences import set_project_root
     from pcode.profiles import apply_profile_env
     from pcode.worktree import main_checkout
 
     workspace = workspace.resolve()
+    set_project_root(workspace)
     apply_profile_env(workspace)
     preferences = load_preferences()
     owner = preferences.get("email_owner")

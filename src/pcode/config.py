@@ -29,6 +29,7 @@ from pcode.preferences import (
     read_preferences,
     update_preferences,
     valid_preferences,
+    valid_profile_preferences,
 )
 
 USAGE = "config [list | diff | path | get KEY | set KEY VALUE | unset KEY | reset | project ...]"
@@ -93,20 +94,20 @@ def _profile_label() -> str:
     return profile.name if profile is not None and not profile.is_default else "profile"
 
 
-def _valid_profile_data(path: Path | None) -> dict[str, str]:
+def _valid_profile_data(path: Path | None) -> dict[str, str | None]:
     if path is None:
         return {}
-    return {
-        k: v
-        for k, v in valid_preferences(read_preferences(path)).items()
-        if k in PROFILE_SCOPED_SETTINGS
-    }
+    return valid_profile_preferences(read_preferences(path))
 
 
 def _effective_data() -> dict:
     """User, profile, and project files read strictly, so a broken one is reported."""
     data = valid_preferences(read_preferences())
-    data.update(_valid_profile_data(profile_preferences_path()))
+    for key, value in _valid_profile_data(profile_preferences_path()).items():
+        if value is None:
+            data.pop(key, None)
+        else:
+            data[key] = value
     project = project_preferences_path()
     if project is not None:
         valid_project = valid_preferences(read_preferences(project))
@@ -121,21 +122,27 @@ def _reset(path: Path | None, label: str, *, include_profile: bool = False) -> s
     # reset must clear them too even though they live outside SETTINGS.
     target = path or preferences_path()
     known = set(SETTINGS) | {MODEL_EFFORTS_KEY}
-    removed = set(read_preferences(target)) & known
-    if removed:
-        update_preferences({}, remove=tuple(sorted(removed)), path=target)
+    global_removed = set(read_preferences(target)) & known
+    if global_removed:
+        update_preferences({}, remove=tuple(sorted(global_removed)), path=target)
+    profile_removed: set[str] = set()
     if include_profile:
         profile_path = profile_preferences_path()
         if profile_path is not None and profile_path.exists():
             profile_removed = set(read_preferences(profile_path)) & PROFILE_SCOPED_SETTINGS
             if profile_removed:
                 update_preferences({}, remove=tuple(sorted(profile_removed)), path=profile_path)
-                removed |= profile_removed
-    ordered = sorted(removed)
+    ordered = sorted(global_removed | profile_removed)
     if not ordered:
         return f"No {label} defaults to reset."
+    if profile_removed and global_removed:
+        scope = f"{label} and profile ({_profile_label()})"
+    elif profile_removed:
+        scope = f"profile ({_profile_label()})"
+    else:
+        scope = label
     notice = "".join(f" {_RESET_NOTICE[key]}." for key in ordered if key in _RESET_NOTICE)
-    return f"Reset {label} defaults: {', '.join(ordered)}. Applies on next launch.{notice}"
+    return f"Reset {scope} defaults: {', '.join(ordered)}. Applies on next launch.{notice}"
 
 
 def _diff() -> str:
@@ -239,14 +246,20 @@ def configure(arguments: Sequence[str]) -> str:
     if action == "unset" and len(args) == 2:
         key = args[1]
         setting = _setting(key)
-        update_preferences({}, remove=(key,))
-        if key in PROFILE_SCOPED_SETTINGS and profile_preferences_path() is not None:
+        profile_path = profile_preferences_path()
+        if key in PROFILE_SCOPED_SETTINGS and profile_path is not None:
+            had_override = profile_path.exists() and key in read_preferences(profile_path)
+            if had_override:
+                update_preferences({}, remove=(key,))
             fallback = _effective(_effective_data(), key)
             shown = fallback if fallback is not None else "null (offline preview)"
+            if not had_override:
+                return f"No profile default ({_profile_label()}) for {key}; inheriting {shown}."
             return (
                 f"Removed profile default ({_profile_label()}): {key} = {shown}. "
                 "Applies on next launch."
             )
+        update_preferences({}, remove=(key,))
         value = setting.default if setting.default is not None else "null (offline preview)"
         return f"Reset global default: {key} = {value}. Applies on next launch."
     if action == "reset" and len(args) == 1:

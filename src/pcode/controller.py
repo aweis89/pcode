@@ -3144,18 +3144,18 @@ class SessionController:
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 
-    def persist_defaults(self, **updates: str) -> bool:
+    def persist_defaults(self, **updates: str | None) -> bool:
         try:
             save_preferences(**updates)
         except OSError, ValueError:
             self.view.warning("Could not save defaults; this selection applies only here.")
             return False
-        if updates.get("model"):
+        if model := updates.get("model"):
             from pcode.preferences import record_recent_provider
 
             # Best effort: it only orders the /model list, recently used first.
             with suppress(OSError, ValueError):
-                record_recent_provider(updates["model"])
+                record_recent_provider(model)
         return True
 
     def forget_defaults(self, *keys: str) -> bool:
@@ -3504,7 +3504,12 @@ class SessionController:
         saved = ""
         if save:
             if name is None:
-                stored = self.forget_defaults(SETTING)
+                from pcode.preferences import load_user_preferences, profile_preferences_path
+
+                if profile_preferences_path() is not None and SETTING in load_user_preferences():
+                    stored = self.persist_defaults(**{SETTING: None})
+                else:
+                    stored = self.forget_defaults(SETTING)
             else:
                 stored = self.persist_defaults(**{SETTING: name})
             if stored:

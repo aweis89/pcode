@@ -34,6 +34,7 @@ from pcode.preferences import (
     project_preferences_path,
     read_preferences,
     valid_preferences,
+    valid_profile_preferences,
 )
 from pcode.prefix_keys import PrefixKeys
 
@@ -211,7 +212,9 @@ class ConfigBrowser:
         def detail_title():
             if not self.editing:
                 return "Details"
-            return f"Edit {self.matches[self.selected]} · {self.scope}"
+            key = self.matches[self.selected]
+            _, scope_name = self._scope_store(key)
+            return f"Edit {key} · {scope_name}"
 
         # Edit controls open at the top of the details, so the list beside or
         # above keeps its place and the outer layout never moves.
@@ -291,25 +294,32 @@ class ConfigBrowser:
                 rendered.stylize("bold", 0, len(text.partition("\n")[0]))
             self.detail.set([rendered])
 
+    def _scope_store(self, key: str) -> tuple[dict, str]:
+        if self.scope == "project":
+            return self.project, "project"
+        if self.profile_path is not None and key in PROFILE_SCOPED_SETTINGS:
+            return self.profile, "profile"
+        return self.user, "user"
+
     def reload(self) -> None:
         self.project_path = project_preferences_path()
         self.profile_path = profile_preferences_path()
         self.user = read_preferences()
-        self.profile = (
-            {
-                k: v
-                for k, v in read_preferences(self.profile_path).items()
-                if k in PROFILE_SCOPED_SETTINGS
-            }
-            if self.profile_path is not None
-            else {}
-        )
-        self.valid_profile = valid_preferences(self.profile)
+        raw_profile = read_preferences(self.profile_path) if self.profile_path is not None else {}
+        self.profile = {k: v for k, v in raw_profile.items() if k in PROFILE_SCOPED_SETTINGS}
+        self.valid_profile = valid_profile_preferences(raw_profile)
         self.project = read_preferences(self.project_path) if self.project_path is not None else {}
         valid_project = valid_preferences(self.project)
         blocked = blocked_project_keys(valid_project)
         self.valid_project = {k: v for k, v in valid_project.items() if k not in blocked}
-        self.data = valid_preferences(self.user) | self.valid_profile | self.valid_project
+        merged = valid_preferences(self.user)
+        for key, value in self.valid_profile.items():
+            if value is None:
+                merged.pop(key, None)
+            else:
+                merged[key] = value
+        merged.update(self.valid_project)
+        self.data = merged
 
     def filter(self, buffer=None) -> None:
         terms = self.search.text.casefold().split()
@@ -381,14 +391,10 @@ class ConfigBrowser:
             )
         key = self.matches[self.selected]
         setting = SETTINGS[key]
-        scope = self.project if self.scope == "project" else self.user
+        scope, scope_name = self._scope_store(key)
         value, source = self.effective(key)
-        if self.scope == "user" and key in self.profile:
-            override = _display(self.profile[key])
-            override_label = "Profile override"
-        else:
-            override = _display(scope[key]) if key in scope else "none (inherited)"
-            override_label = f"{self.scope.capitalize()} override"
+        override = _display(scope[key]) if key in scope else "none (inherited)"
+        override_label = f"{scope_name.capitalize()} override"
         timing = (
             "immediately (layout setting)"
             if key in config.IMMEDIATE_SETTINGS
@@ -433,7 +439,7 @@ class ConfigBrowser:
     def begin_edit(self) -> None:
         key = self.matches[self.selected]
         setting = SETTINGS[key]
-        scope = self.project if self.scope == "project" else self.user
+        scope, _ = self._scope_store(key)
         current = scope.get(key, self.effective(key)[0])
         self.editing = True
         self.message = "Enter saves; Escape cancels."

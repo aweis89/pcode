@@ -2749,6 +2749,12 @@ class PreviewApp:
                 self.previous_session = previous.runtime.session_id or None
             previous.close()
         self.controller = controller
+        if controller.workspace is not None:
+            from pcode.preferences import set_project_root
+            from pcode.profiles import apply_profile_env
+
+            set_project_root(controller.workspace)
+            apply_profile_env(controller.workspace)
         if isinstance(previous, SessionController):
             # Only now, while this terminal reads `running` from the new one:
             # the loop running this command ends once it has finished.
@@ -4866,9 +4872,14 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 raise
             args.attach = None
     if entry is not None:
+        from pcode.preferences import set_project_root
+        from pcode.profiles import apply_profile_env
+
         fallback_resume = entry.session_id if args.resume and entry.session_id else None
         launch = HostLaunch.running(entry, resume=fallback_resume)
         model, workspace = entry.model, Path(entry.workspace)
+        set_project_root(workspace)
+        apply_profile_env(workspace)
     else:
         from pcode.preferences import rejected_project_keys, set_project_root
         from pcode.profiles import apply_profile_env
@@ -5205,11 +5216,10 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     # Pcode.app's editor-only panes are the exception: always hosted, they pick
     # a model with /model in the host's preview.
     from pcode.dock import editor_only_requested
-    from pcode.profiles import resolve_profile
 
-    launch_profile = resolve_profile(args.workspace or Path.cwd()).profile.id
+    launch_workspace = args.workspace or Path.cwd()
     has_model = bool(
-        args.model or args.resume or load_preferences(profile_id=launch_profile).get("model")
+        args.model or args.resume or load_preferences(workspace=launch_workspace).get("model")
     )
     hosted = (
         args.attach is not None

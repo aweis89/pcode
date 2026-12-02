@@ -1947,6 +1947,11 @@ async def _serve(args: argparse.Namespace) -> dict | None:
     )
     write_entry(entry)
     set_project_root(workspace)
+    from pcode.profiles import apply_profile_env
+
+    # Apply the initial workspace's profile before worktree setup scripts run so
+    # a host spawned from another profile does not leak the parent's env.
+    apply_profile_env(workspace)
     # The terminal that started this host asked already; nobody is here to ask.
     prompt_trust(workspace, ask=None)
     saved = None
@@ -1996,8 +2001,6 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         entry.workspace = str(workspace)
         write_entry(entry, touch=saved is None)
         move_into(workspace)
-        from pcode.profiles import apply_profile_env
-
         apply_profile_env(workspace)
 
         host = SessionHost(entry)

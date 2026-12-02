@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -295,9 +296,20 @@ def resolve_profile(
     return ResolvedProfile(profile=cfg.default, source="default")
 
 
+_SAFE_PROFILE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}\Z")
+
+
+def is_valid_profile_id(profile_id: str) -> bool:
+    """Whether `profile_id` is a single safe directory name under `profiles/`."""
+    return bool(_SAFE_PROFILE_ID.fullmatch(profile_id.strip()))
+
+
 def profile_dir(profile_id: str) -> Path:
     """Per-profile credential directory under `<config_dir>/profiles/<id>/`."""
-    return config_dir() / "profiles" / profile_id.strip().lower()
+    cleaned = profile_id.strip()
+    if not is_valid_profile_id(cleaned):
+        raise ValueError(f"Invalid profile id: {profile_id!r}")
+    return config_dir() / "profiles" / cleaned.lower()
 
 
 def ensure_private_dir(path: Path) -> None:

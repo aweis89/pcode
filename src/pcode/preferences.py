@@ -1035,12 +1035,25 @@ def preferences_path() -> Path:
     return config_dir() / "preferences.json"
 
 
-def _effective_profile_id(profile_id: str | None = None) -> str:
-    from pcode.profiles import DEFAULT_PROFILE_ID, PROFILE_ID_ENV, active_profile_id
+def _effective_profile_id(profile_id: str | None = None, *, workspace: Path | None = None) -> str:
+    from pcode.profiles import (
+        DEFAULT_PROFILE_ID,
+        PROFILE_ID_ENV,
+        active_profile_id,
+        is_valid_profile_id,
+    )
 
     if profile_id is not None:
-        return profile_id.strip().upper() or DEFAULT_PROFILE_ID
-    if os.environ.get(PROFILE_ID_ENV, "").strip():
+        cleaned = profile_id.strip().upper()
+        if cleaned and is_valid_profile_id(cleaned):
+            return cleaned
+        return DEFAULT_PROFILE_ID
+    if workspace is not None:
+        from pcode.profiles import resolve_profile
+
+        return resolve_profile(workspace).profile.id
+    env_id = os.environ.get(PROFILE_ID_ENV, "").strip()
+    if env_id and is_valid_profile_id(env_id):
         return active_profile_id()
     if _project_root is not None:
         from pcode.profiles import resolve_profile
@@ -1049,31 +1062,37 @@ def _effective_profile_id(profile_id: str | None = None) -> str:
     return DEFAULT_PROFILE_ID
 
 
-def profile_preferences_path(profile_id: str | None = None) -> Path | None:
+def profile_preferences_path(
+    profile_id: str | None = None, *, workspace: Path | None = None
+) -> Path | None:
     """The active non-default profile's preferences file, or None for Default."""
     from pcode.profiles import DEFAULT_PROFILE_ID, profile_dir
 
-    pid = _effective_profile_id(profile_id)
+    pid = _effective_profile_id(profile_id, workspace=workspace)
     if pid == DEFAULT_PROFILE_ID:
         return None
     return profile_dir(pid) / "preferences.json"
 
 
-def project_preferences_path() -> Path | None:
+def project_preferences_path(workspace: Path | None = None) -> Path | None:
     """The workspace's overlay file, or None before the CLI has named a workspace."""
-    return _project_root / PROJECT_PREFERENCES if _project_root is not None else None
+    root = workspace.resolve() if workspace is not None else _project_root
+    return root / PROJECT_PREFERENCES if root is not None else None
 
 
-def _read_valid(path: Path | None) -> dict[str, str]:
+def _read_json_dict(path: Path | None) -> dict:
     if path is None:
         return {}
     try:
         data = json.loads(path.read_text())
     except OSError, ValueError:
         return {}
-    if not isinstance(data, dict):
-        return {}
-    return valid_preferences(data)
+    return data if isinstance(data, dict) else {}
+
+
+def _read_valid(path: Path | None) -> dict[str, str]:
+    data = _read_json_dict(path)
+    return valid_preferences(data) if data else {}
 
 
 def valid_preferences(data: dict) -> dict[str, str]:
@@ -1091,37 +1110,58 @@ def valid_preferences(data: dict) -> dict[str, str]:
     return result
 
 
+def valid_profile_preferences(data: dict) -> dict[str, str | None]:
+    """Valid profile-scoped overrides, including JSON `null` to clear a global fallback."""
+    result: dict[str, str | None] = {
+        k: v for k, v in valid_preferences(data).items() if k in PROFILE_SCOPED_SETTINGS
+    }
+    for key in PROFILE_SCOPED_SETTINGS:
+        if key in data and data[key] is None and SETTINGS[key].default is None:
+            result[key] = None
+    return result
+
+
 def load_user_preferences() -> dict[str, str]:
     """Valid user-level preferences only, without the workspace overlay."""
     return _read_valid(preferences_path())
 
 
-def load_profile_preferences(profile_id: str | None = None) -> dict[str, str]:
+def load_profile_preferences(
+    profile_id: str | None = None, *, workspace: Path | None = None
+) -> dict[str, str | None]:
     """Valid profile-scoped overrides for the active non-default profile."""
-    path = profile_preferences_path(profile_id)
+    path = profile_preferences_path(profile_id, workspace=workspace)
     if path is None:
         return {}
-    return {k: v for k, v in _read_valid(path).items() if k in PROFILE_SCOPED_SETTINGS}
+    data = _read_json_dict(path)
+    return valid_profile_preferences(data) if data else {}
 
 
-def blocked_project_keys(keys) -> frozenset[str]:
+def blocked_project_keys(keys, *, workspace: Path | None = None) -> frozenset[str]:
     """Project preference keys ignored in the current workspace."""
-    if _project_root is not None and (TRUSTED_PROJECT_ONLY & set(keys)):
+    root = workspace.resolve() if workspace is not None else _project_root
+    if root is not None and (TRUSTED_PROJECT_ONLY & set(keys)):
         from pcode.trust import is_folder_trusted
 
-        if not is_folder_trusted(_project_root):
+        if not is_folder_trusted(root):
             return USER_ONLY | TRUSTED_PROJECT_ONLY
     return USER_ONLY
 
 
-def load_preferences(*, profile_id: str | None = None) -> dict[str, str]:
+def load_preferences(
+    *, profile_id: str | None = None, workspace: Path | None = None
+) -> dict[str, str]:
     """User defaults, overlaid with the active profile and `.pcode/preferences.json`."""
     merged = load_user_preferences()
-    merged.update(load_profile_preferences(profile_id))
-    project = _read_valid(project_preferences_path())
+    for key, value in load_profile_preferences(profile_id, workspace=workspace).items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    project = _read_valid(project_preferences_path(workspace))
     if not project:
         return merged
-    blocked = blocked_project_keys(project)
+    blocked = blocked_project_keys(project, workspace=workspace)
     for key, value in project.items():
         if key not in blocked:
             merged[key] = value
@@ -1177,13 +1217,21 @@ def read_preferences(path: Path | None = None) -> dict:
     return data
 
 
-def save_preferences(**updates: str) -> None:
+def save_preferences(**updates: str | None) -> None:
     update_preferences(updates)
 
 
 def _write_preferences_file(
-    path: Path, updates: dict[str, str], *, remove: tuple[str, ...] = (), private: bool = False
+    path: Path,
+    updates: dict[str, str | None],
+    *,
+    remove: tuple[str, ...] = (),
+    private: bool = False,
 ) -> None:
+    if not private:
+        from pcode.profiles import _points_into_profiles_dir
+
+        private = _points_into_profiles_dir(str(path))
     if private:
         from pcode.profiles import ensure_private_dir
 
@@ -1202,7 +1250,7 @@ def _write_preferences_file(
 
 
 def update_preferences(
-    updates: dict[str, str], *, remove: tuple[str, ...] = (), path: Path | None = None
+    updates: dict[str, str | None], *, remove: tuple[str, ...] = (), path: Path | None = None
 ) -> None:
     if path is not None:
         _write_preferences_file(path, updates, remove=remove)

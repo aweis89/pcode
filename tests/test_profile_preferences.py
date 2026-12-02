@@ -260,6 +260,13 @@ def test_config_cli_and_browser_reflect_profile_overrides(tmp_path: Path):
 
     browser = ConfigBrowser(save=config.configure)
     assert browser.effective("model") == ("google-cloud:gemini-4-neon", "profile")
+    # Pressing Enter to edit prefills Calendly's override, not Default's global model.
+    browser.selected = browser.matches.index("model")
+    assert "Profile override" in browser.details()
+    assert "google-cloud:gemini-4-neon" in browser.details()
+    browser.begin_edit()
+    assert browser.value.text == "google-cloud:gemini-4-neon"
+    browser.end_edit()
 
     # Unsetting removes only Calendly's override and falls back to Default's global model.
     unset_msg = config.configure(["unset", "model"])
@@ -267,11 +274,141 @@ def test_config_cli_and_browser_reflect_profile_overrides(tmp_path: Path):
     assert "antigravity:gemini-4-neon" in unset_msg
     assert config.configure(["get", "model"]) == "antigravity:gemini-4-neon"
 
-    # Re-set in Calendly, then reset clears Calendly's override as well.
+    # Unsetting again when no profile override exists reports that it is inheriting.
+    noop_msg = config.configure(["unset", "model"])
+    assert "No profile default (Calendly)" in noop_msg
+    browser.reload()
+    browser.selected = browser.matches.index("model")
+    assert "Profile override" in browser.details()
+    assert "none (inherited)" in browser.details()
+
+    # Re-set in Calendly, then reset clears Calendly's override with 0o600 lock permissions.
     config.configure(["set", "model", "google-cloud:gemini-4-neon"])
+    work_lock = Path(str(preferences.profile_preferences_path()) + ".lock")
+    work_lock.unlink(missing_ok=True)
     reset_msg = config.configure(["reset"])
     assert "model" in reset_msg
+    assert "Calendly" in reset_msg
     assert config.configure(["get", "model"]) == "null"
+    assert stat.S_IMODE(work_lock.stat().st_mode) == 0o600
+
+
+def test_load_preferences_workspace_isolates_project_overlay_and_trust(
+    tmp_path: Path, shipped_folder_trust
+):
+    work_dir, _, default_dir = _setup_profiles(tmp_path)
+    profiles.apply_profile_env(default_dir)
+    preferences.save_preferences(model="antigravity:gemini-4-neon")
+    profiles.apply_profile_env(work_dir)
+    preferences.save_preferences(model="google-cloud:gemini-4-neon")
+
+    # Caller's active _project_root is trusted Calendly repo with a project model override.
+    (work_dir / ".pcode").mkdir()
+    (work_dir / ".pcode" / "preferences.json").write_text(
+        json.dumps({"model": "claude:claude-opus-5-5"})
+    )
+    set_trust(work_dir, True)
+    preferences.set_project_root(work_dir)
+
+    # Reading for Default workspace must NOT inherit Calendly's project override or profile.
+    assert preferences.load_preferences(workspace=default_dir)["model"] == (
+        "antigravity:gemini-4-neon"
+    )
+
+    # Reading for Default workspace DOES apply Default's own trusted project overlay.
+    (default_dir / ".pcode").mkdir()
+    (default_dir / ".pcode" / "preferences.json").write_text(
+        json.dumps({"model": "openai-codex:gpt-5"})
+    )
+    assert preferences.load_preferences(workspace=default_dir)["model"] == (
+        "antigravity:gemini-4-neon"
+    )
+    set_trust(default_dir, True)
+    assert preferences.load_preferences(workspace=default_dir)["model"] == "openai-codex:gpt-5"
+
+
+def test_advisor_off_save_in_profile_shadows_global_advisor_without_changing_default(
+    tmp_path: Path,
+):
+    import asyncio
+
+    from pcode.advisor import AdvisorChoice, saved_advisor
+
+    work_dir, _, default_dir = _setup_profiles(tmp_path)
+    profiles.apply_profile_env(default_dir)
+    preferences.save_preferences(advisor_model="anthropic:claude-fable-5-2")
+    assert saved_advisor() == "anthropic:claude-fable-5-2"
+
+    profiles.apply_profile_env(work_dir)
+    assert saved_advisor() == "anthropic:claude-fable-5-2"
+
+    controller = SessionController(view=Mock(), activity=Mock())
+    controller.workspace = work_dir
+    controller.model = "google-cloud:gemini-4-neon"
+    controller.advisor = AdvisorChoice(name="anthropic:claude-fable-5-2", chosen=False)
+    asyncio.run(controller.set_advisor("off --save"))
+
+    # Calendly now starts with no advisor, while Default keeps its saved advisor.
+    assert saved_advisor() is None
+    assert config.configure(["get", "advisor_model"]) == "null"
+    profiles.apply_profile_env(default_dir)
+    assert saved_advisor() == "anthropic:claude-fable-5-2"
+
+
+def test_malformed_profile_id_is_rejected_and_ignored_from_env(tmp_path: Path, monkeypatch):
+    import pytest
+
+    with pytest.raises(ValueError, match="Invalid profile id"):
+        profiles.profile_dir("../escape")
+    with pytest.raises(ValueError, match="Invalid profile id"):
+        profiles.profile_dir("/tmp/escape")
+
+    monkeypatch.setenv("PCODE_PROFILE_ID", "../escape")
+    assert preferences.profile_preferences_path() is None
+
+
+def test_hosted_attach_and_has_model_resolve_target_profile(tmp_path: Path, monkeypatch):
+    from pcode import app as pcode_app
+
+    work_dir, _, default_dir = _setup_profiles(tmp_path)
+    # Only Calendly has a default model; Default has none.
+    profiles.apply_profile_env(work_dir)
+    preferences.save_preferences(model="google-cloud:gemini-4-neon")
+    profiles.apply_profile_env(default_dir)
+    preferences.save_preferences(session_host="on")
+
+    # Launching with -C work_dir from Default env sees Calendly's model for `has_model`.
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("sys.argv", ["pcode", "-C", str(work_dir), "--no-worktree"])
+    with patch("pcode.app._run_hosted") as run_hosted:
+        pcode_app.main()
+    assert run_hosted.called
+
+    # Attaching to a Calendly host from Default env switches the terminal's profile to Calendly.
+    entry = SimpleNamespace(
+        id="h1",
+        session_id="s1",
+        model="google-cloud:gemini-4-neon",
+        workspace=str(work_dir),
+    )
+    args = argparse.Namespace(
+        attach="h1",
+        resume=None,
+        workspace=default_dir,
+        theme="dark",
+        session_dir=None,
+        prompt=None,
+    )
+    with (
+        patch("pcode.app._pick_host", return_value=entry),
+        patch("pcode.remote.HostLaunch.running", return_value=Mock()),
+        patch("pcode.app.PreviewApp") as preview_app,
+    ):
+        preview_app.return_value.hosted = False
+        pcode_app._run_hosted(args)
+    assert profiles.active_profile_id() == WORK_ID
+    assert preferences.project_preferences_path() == work_dir / ".pcode" / "preferences.json"
 
 
 def test_cli_main_uses_workspace_profile_model_and_config(tmp_path: Path, monkeypatch, capsys):
