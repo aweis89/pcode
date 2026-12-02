@@ -665,6 +665,7 @@ private struct PCodeBoardCardView: View {
 struct PCodeSidebarBacklogSection: View {
     @ObservedObject var workspace: PCodeWorkspace
     let projectPath: String
+    @ObservedObject private var experimental = PCodeExperimental.shared
 
     @State private var hoveredTaskID: String?
 
@@ -682,7 +683,7 @@ struct PCodeSidebarBacklogSection: View {
     }
 
     var body: some View {
-        if !pendingTasks.isEmpty {
+        if experimental.enabled, !pendingTasks.isEmpty {
             let collapsed = workspace.collapsedBacklogFolders.contains(projectPath)
             let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
@@ -839,8 +840,9 @@ struct PCodeSidebarBacklogSection: View {
 
 // MARK: - App Menu Integration
 
-/// Installs `Task Board` (`⌥⌘B`) in View and `New Task…` (`⌘⇧T`) in File.
-final class PCodeBoardMenu: NSObject {
+/// Installs `Task Board` (`⌥⌘B`) in View and `New Task…` (`⌘⇧T`) in File, both hidden
+/// and inert unless `PCodeExperimental` is on.
+final class PCodeBoardMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeBoardMenu()
 
     static let boardTitle = "Task Board"
@@ -864,6 +866,12 @@ final class PCodeBoardMenu: NSObject {
         item.keyEquivalentModifierMask = [.command, .option]
         item.target = self
         viewMenu.insertItem(item, at: 0)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let enabled = MainActor.assumeIsolated { PCodeExperimental.shared.enabled }
+        menuItem.isHidden = !enabled
+        return enabled
     }
 
     @objc private func toggleBoard(_ sender: Any?) {

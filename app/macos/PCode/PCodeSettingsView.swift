@@ -85,6 +85,7 @@ struct PCodeSettingsView: View {
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
+    @ObservedObject private var experimental = PCodeExperimental.shared
 
     /// The tab shown last, so Settings reopens where it was left.
     @AppStorage("PCodeSettingsTab") private var selectedTab = "general"
@@ -246,6 +247,21 @@ struct PCodeSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+
+                settingRow("Experimental") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(
+                            "Show unfinished features",
+                            isOn: Binding(get: { experimental.enabled }, set: { experimental.set($0) })
+                        )
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        Text("Currently the Task Board (⌥⌘B). Same as `pcode config set experimental on`.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
 
             Divider()
@@ -269,6 +285,7 @@ struct PCodeSettingsView: View {
         .frame(width: 480)
         .onAppear {
             sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
+            experimental.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()
                 allFamilies = discovered.all

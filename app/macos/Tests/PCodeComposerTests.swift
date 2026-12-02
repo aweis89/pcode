@@ -228,6 +228,12 @@ struct PCodeComposerTests {
         #expect(PCodeNativeComposer.enabled(environment: ["PCODE_NATIVE_COMPOSER": "1"], preferences: [:]))
     }
 
+    @Test func experimentalFlag() {
+        #expect(!PCodeExperimental.enabled(preferences: [:]))  // Off by default.
+        #expect(!PCodeExperimental.enabled(preferences: ["experimental": "off"]))
+        #expect(PCodeExperimental.enabled(preferences: ["experimental": "on"]))
+    }
+
     @Test func preferencesPathFollowsPcode() {
         #expect(PCodePreferences.url(environment: ["PCODE_CONFIG_DIR": "/c"]).path == "/c/preferences.json")
         #expect(PCodePreferences.url(environment: ["XDG_CONFIG_HOME": "/x"]).path == "/x/pcode/preferences.json")

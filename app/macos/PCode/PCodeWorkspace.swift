@@ -5727,6 +5727,7 @@ struct PCodeWorkspaceView: View {
     @State private var projectSettingsGroup: PCodeProjectGroup?
     @State private var sidebarUnmountWork: DispatchWorkItem?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
+    @ObservedObject private var experimental = PCodeExperimental.shared
     private static let sidebarAnimationDuration: TimeInterval = 0.2
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
@@ -5935,10 +5936,12 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("p", modifiers: [.command, .option])
                 Button("") { workspace.toggleUsagePopover() }
                     .keyboardShortcut("u", modifiers: [.command, .shift])
-                Button("") { workspace.toggleBoard() }
-                    .keyboardShortcut("b", modifiers: [.command, .option])
-                Button("") { workspace.openQuickAddTask() }
-                    .keyboardShortcut("t", modifiers: [.command, .shift])
+                if experimental.enabled {
+                    Button("") { workspace.toggleBoard() }
+                        .keyboardShortcut("b", modifiers: [.command, .option])
+                    Button("") { workspace.openQuickAddTask() }
+                        .keyboardShortcut("t", modifiers: [.command, .shift])
+                }
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -6046,11 +6049,13 @@ struct PCodeWorkspaceView: View {
                 .help("Open or add project… (⌘⇧N)")
             Button { workspace.newSession() } label: { Image(systemName: "square.and.pencil") }
                 .help("New session in current project (⌘N)")
-            Button { workspace.toggleBoard() } label: {
-                Image(systemName: "rectangle.3.group")
-                    .foregroundStyle(workspace.showingBoard ? Color.accentColor : Color.primary)
+            if experimental.enabled {
+                Button { workspace.toggleBoard() } label: {
+                    Image(systemName: "rectangle.3.group")
+                        .foregroundStyle(workspace.showingBoard ? Color.accentColor : Color.primary)
+                }
+                .help("Toggle Task Board (⌥⌘B)")
             }
-            .help("Toggle Task Board (⌥⌘B)")
             Button { workspace.openBrowserFromToolbar() } label: { Image(systemName: "globe") }
                 .help("Open browser (⌥⌘4)")
             Button { workspace.toggleSidebarAutoHide() } label: {
@@ -6231,8 +6236,10 @@ struct PCodeWorkspaceView: View {
 
     @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
-        Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
-        Button("Open Task Board") { workspace.openBoard(for: group.path) }
+        if experimental.enabled {
+            Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
+            Button("Open Task Board") { workspace.openBoard(for: group.path) }
+        }
         Button("Project Settings…") { projectSettingsGroup = group }
         if workspace.folderHeights[group.path] != nil {
             Button("Reset Section Height") { workspace.resetFolderHeight(for: group.path) }

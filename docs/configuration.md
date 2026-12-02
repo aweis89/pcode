@@ -356,6 +356,12 @@ Settings for [`pcode --email-listen`](email.md). All of them are user-only: a re
 | `profile` | `off` | `off`, `resources`, `cpu`, `memory` (capture each session's resource use; see [profiling](https://github.com/aweis89/pcode/blob/master/dev/profiling.md)) |
 | `stall_log` | `on` | `on`, `off` (when the editor stops responding for roughly 150 ms or more, append what was running to `~/.local/state/pcode/stalls.jsonl`) |
 
+### Experimental
+
+| Key | Built-in default | Values |
+| --- | --- | --- |
+| `experimental` | `off` | `on`, `off` (show features that aren't finished yet; in Pcode.app this is currently the Task Board, also toggled in Settings > General) |
+
 ## Code highlighting styles
 
 Each palette gets its own setting: `syntax_dark` applies whenever the resolved
