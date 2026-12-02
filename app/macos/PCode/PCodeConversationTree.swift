@@ -890,6 +890,8 @@ final class PCodeConversationTreeStore: ObservableObject {
     @Published var visibleTurnID: String?
     /// True while the host reports an active/running turn (mutating tree actions are disabled).
     @Published private(set) var isBusy: Bool = false
+    /// True while a transcript-initiated `navigate_tree` RPC is in flight (prevents duplicate submissions).
+    var isNavigatingTree: Bool = false
 
     /// Called whenever the active branch's non-compaction turn IDs update, so the native
     /// transcript can backfill `turnID` on live-streamed prompt rows.

@@ -300,6 +300,11 @@ final class PCodeBlockActionButton: NSButton {
 
 private final class PCodeFlippedContainerView: NSView {
     override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0.01 else { return nil }
+        return super.hitTest(point)
+    }
 }
 
 /// Position of a settled, collapsed tool row inside a run of consecutive settled tool rows.
@@ -762,20 +767,26 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         let hasActionBar = !orderedActionButtons.isEmpty
         actionBarView.isHidden = !hasActionBar
 
-        var pillWidth: CGFloat = 0
-        let pillHeight = Self.actionButtonHeight + Self.actionPillInsetY * 2
-        if hasActionBar {
+        func layoutActionButtons(insetY: CGFloat) -> (width: CGFloat, height: CGFloat) {
             var x = Self.actionPillInsetX
             for (idx, btn) in orderedActionButtons.enumerated() {
                 if idx > 0 { x += Self.actionButtonGap }
                 btn.frame = CGRect(
                     x: x,
-                    y: Self.actionPillInsetY,
+                    y: insetY,
                     width: Self.actionButtonWidth,
                     height: Self.actionButtonHeight)
                 x += Self.actionButtonWidth
             }
-            pillWidth = x + Self.actionPillInsetX
+            return (x + Self.actionPillInsetX, Self.actionButtonHeight + insetY * 2)
+        }
+
+        var pillWidth: CGFloat = 0
+        var pillHeight: CGFloat = 0
+        if hasActionBar {
+            let initial = layoutActionButtons(insetY: Self.actionPillInsetY)
+            pillWidth = initial.width
+            pillHeight = initial.height
         } else {
             actionBarView.frame = .zero
         }
@@ -825,18 +836,18 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
 
             needsOpaqueActionBackdrop = false
             if hasActionBar {
-                let actionY = footerY + floor((Self.siblingBarHeight - pillHeight) * 0.5)
+                let compact = layoutActionButtons(insetY: 0)
                 let actionX: CGFloat
                 switch style {
                 case .rightPill:
-                    actionX = max(0, switcherX - pillWidth - 6)
+                    actionX = max(0, switcherX - compact.width - 6)
                 case .band, .bar:
-                    let trailing = contentMaxX - pillWidth
-                    actionX = trailing >= switcherX + switcherW + 6 ? trailing : min(width - pillWidth, switcherX + switcherW + 6)
+                    let trailing = contentMaxX - compact.width
+                    actionX = trailing >= switcherX + switcherW + 6 ? trailing : min(width - compact.width, switcherX + switcherW + 6)
                 case .leftWash:
-                    actionX = min(max(0, width - pillWidth), switcherX + switcherW + 6)
+                    actionX = min(max(0, width - compact.width), switcherX + switcherW + 6)
                 }
-                actionBarView.frame = CGRect(x: actionX, y: actionY, width: pillWidth, height: pillHeight)
+                actionBarView.frame = CGRect(x: actionX, y: footerY, width: compact.width, height: compact.height)
             }
             return promptHeight + Self.siblingBarGap + Self.siblingBarHeight
         }
@@ -846,13 +857,14 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
 
         if hasActionBar {
             let isSingleLine = textView.frame.height <= 28
-            let centeredY = floor((promptHeight - pillHeight) * 0.5)
             switch style {
             case .rightPill:
                 let outsideX = surfaceRect.minX - pillWidth - 6
                 if outsideX >= 0 {
                     needsOpaqueActionBackdrop = false
-                    actionBarView.frame = CGRect(x: outsideX, y: max(0, centeredY), width: pillWidth, height: pillHeight)
+                    let compact = layoutActionButtons(insetY: 0)
+                    let y = max(0, min(promptHeight - compact.height, floor((promptHeight - compact.height) * 0.5)))
+                    actionBarView.frame = CGRect(x: surfaceRect.minX - compact.width - 6, y: y, width: compact.width, height: compact.height)
                 } else {
                     needsOpaqueActionBackdrop = true
                     let x = max(0, surfaceRect.maxX - pillWidth - 4)
@@ -862,7 +874,9 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
                 let outsideX = surfaceRect.maxX + 6
                 if outsideX + pillWidth <= width {
                     needsOpaqueActionBackdrop = false
-                    actionBarView.frame = CGRect(x: outsideX, y: max(0, centeredY), width: pillWidth, height: pillHeight)
+                    let compact = layoutActionButtons(insetY: 0)
+                    let y = max(0, min(promptHeight - compact.height, floor((promptHeight - compact.height) * 0.5)))
+                    actionBarView.frame = CGRect(x: outsideX, y: y, width: compact.width, height: compact.height)
                 } else {
                     needsOpaqueActionBackdrop = true
                     let x = max(0, surfaceRect.maxX - pillWidth - 4)
@@ -870,16 +884,19 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
                 }
             case .band:
                 let x = max(contentMinX, contentMaxX - pillWidth)
-                let y = isSingleLine ? max(0, centeredY) : 6
                 let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
                 needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
-                actionBarView.frame = CGRect(x: x, y: y, width: pillWidth, height: pillHeight)
+                let size = needsOpaqueActionBackdrop ? (width: pillWidth, height: pillHeight) : layoutActionButtons(insetY: 0)
+                let y = isSingleLine ? max(0, min(promptHeight - size.height, floor((promptHeight - size.height) * 0.5))) : 6
+                actionBarView.frame = CGRect(x: max(contentMinX, contentMaxX - size.width), y: y, width: size.width, height: size.height)
             case .bar:
                 let x = max(contentMinX, contentMaxX - pillWidth)
-                let y = isSingleLine ? max(0, centeredY) : 2
                 let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
                 needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
-                actionBarView.frame = CGRect(x: x, y: y, width: pillWidth, height: pillHeight)
+                let size = needsOpaqueActionBackdrop ? (width: pillWidth, height: pillHeight) : layoutActionButtons(insetY: 0)
+                let maxY = max(0, promptHeight - size.height)
+                let y = isSingleLine ? max(0, min(maxY, floor((promptHeight - size.height) * 0.5))) : min(2, maxY)
+                actionBarView.frame = CGRect(x: max(contentMinX, contentMaxX - size.width), y: y, width: size.width, height: size.height)
             }
         }
 
@@ -947,9 +964,27 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         applyActionAppearance()
         defer {
             isMoreMenuOpen = false
+            syncHoverAfterModalMenu()
             applyActionAppearance()
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
+    private func syncHoverAfterModalMenu() {
+        guard let window else {
+            isRowHovered = false
+            hoveredButton = nil
+            return
+        }
+        let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        isRowHovered = bounds.contains(localPt)
+        if !isRowHovered {
+            hoveredButton = nil
+        } else {
+            hoveredButton = visibleInteractiveButtons().first { btn in
+                convert(btn.bounds, from: btn).contains(localPt)
+            }
+        }
     }
 
     @objc private func previousBranchPressed() {
@@ -1204,7 +1239,8 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton {
             hoveredButton = btn
         }
-        setButtonHovered(true)
+        isButtonHovered = true
+        applyButtonAppearance()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1213,7 +1249,8 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         {
             hoveredButton = nil
         }
-        setButtonHovered(hoveredButton != nil)
+        isButtonHovered = (hoveredButton != nil)
+        applyButtonAppearance()
     }
 
     func resetForTranscriptReuse() {
@@ -1480,9 +1517,23 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         applyButtonAppearance()
         defer {
             isMoreMenuOpen = false
+            syncHoverAfterModalMenu()
             applyButtonAppearance()
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
+    private func syncHoverAfterModalMenu() {
+        guard let window else {
+            isRowHovered = false
+            isButtonHovered = false
+            hoveredButton = nil
+            return
+        }
+        let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        isRowHovered = bounds.contains(localPt)
+        hoveredButton = visibleAnswerButtons.first { $0.frame.contains(localPt) }
+        isButtonHovered = (hoveredButton != nil)
     }
 
     @objc private func copyQuotePressed() {
@@ -1621,7 +1672,8 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
         if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton {
             hoveredButton = btn
         }
-        setButtonHovered(true)
+        isButtonHovered = true
+        applyButtonAppearance()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1630,7 +1682,8 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
         {
             hoveredButton = nil
         }
-        setButtonHovered(hoveredButton != nil)
+        isButtonHovered = (hoveredButton != nil)
+        applyButtonAppearance()
     }
 
     func resetForTranscriptReuse() {
@@ -1750,9 +1803,23 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
         applyButtonAppearance()
         defer {
             isMoreMenuOpen = false
+            syncHoverAfterModalMenu()
             applyButtonAppearance()
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
+    private func syncHoverAfterModalMenu() {
+        guard let window else {
+            isRowHovered = false
+            isButtonHovered = false
+            hoveredButton = nil
+            return
+        }
+        let localPt = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        isRowHovered = bounds.contains(localPt)
+        hoveredButton = visibleButtons.first { $0.frame.contains(localPt) }
+        isButtonHovered = (hoveredButton != nil)
     }
 }
 

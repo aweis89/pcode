@@ -640,4 +640,104 @@ struct PCodeConversationTreeTests {
         #expect(!doc.validateUserInterfaceItem(branchMenuItem))
         #expect(doc.validateUserInterfaceItem(forkMenuItem))
     }
+
+    @Test @MainActor func reconcileAndOwningTurnSkipSideSteeringShellAndUntaggedTurns() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 400)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+
+        // Turn 1 (untagged live) + mid-turn steering + answer
+        doc.beginStreamingTurn(prompt: "Main 1", isSide: false, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingTurn(prompt: "Steer mid-turn", isSide: false, turnID: nil, forcePin: false, reveal: false, isMainTurn: false)
+        doc.beginStreamingMessage(id: "m1")
+        doc.appendStreamingDelta("Main 1 answer.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        // /btw side turn (must not steal a main turn ID or inherit Main 1's ID)
+        doc.beginStreamingTurn(prompt: "Quick side?", isSide: true, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingMessage(id: "s1")
+        doc.appendStreamingDelta("Side answer.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        // !command shell row outside turns
+        doc.beginStreamingTurn(prompt: "!ls", isSide: false, turnID: nil, forcePin: false, reveal: false, isMainTurn: false)
+        doc.beginStreamingMessage(id: "sh1")
+        doc.appendStreamingDelta("Shell output.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        // Turn 2 (main) + Turn 3 (still untagged live turn)
+        doc.beginStreamingTurn(prompt: "Main 2", isSide: false, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingMessage(id: "m2")
+        doc.appendStreamingDelta("Main 2 answer.", reveal: false)
+        doc.finishStreamingTurn(status: .complete, reveal: false)
+
+        doc.beginStreamingTurn(prompt: "Live 3", isSide: false, turnID: nil, forcePin: false, reveal: false)
+        doc.beginStreamingMessage(id: "m3")
+        doc.appendStreamingDelta("Live 3 streaming.", reveal: false)
+        doc.finishStreamingMessage(reveal: false)
+
+        // Reconcile only the 2 settled main turn IDs: steering, /btw, and !ls must not steal them.
+        doc.reconcilePromptTurnIDs(["uuid-1", "uuid-2"])
+
+        let indexOf: (String) -> Int = { snippet in
+            doc.items.firstIndex { $0.plainText.contains(snippet) }!
+        }
+
+        // Main 1 and its post-steering answer belong to uuid-1; steering prompt itself is not a turn root.
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 1"))?.turnID == "uuid-1")
+        #expect(doc.owningTurn(forItemAt: indexOf("Steer mid-turn")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 1 answer."))?.turnID == "uuid-1")
+
+        // Side turn and !command rows must not inherit uuid-1.
+        #expect(doc.owningTurn(forItemAt: indexOf("Quick side?")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Side answer.")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("!ls")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Shell output.")) == nil)
+
+        // Main 2 got uuid-2 (not shifted by steering/side/!ls).
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 2"))?.turnID == "uuid-2")
+        #expect(doc.owningTurn(forItemAt: indexOf("Main 2 answer."))?.turnID == "uuid-2")
+
+        // Live 3 is untagged and must not inherit uuid-2.
+        #expect(doc.owningTurn(forItemAt: indexOf("Live 3")) == nil)
+        #expect(doc.owningTurn(forItemAt: indexOf("Live 3 streaming.")) == nil)
+    }
+
+    @Test @MainActor func unhoveredPromptActionBarDoesNotStealClicksAndStaysWithinBounds() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let row = PCodePromptRowView()
+        let h = row.configure(
+            attributedText: NSAttributedString(string: "Prompt text"),
+            isSidePrompt: false,
+            style: .band,
+            width: 500,
+            theme: theme,
+            selectedRange: nil,
+            promptText: "Prompt text",
+            turnActions: PCodeTurnRowActions(
+                turnID: "t1",
+                promptText: "Prompt text",
+                isActiveHead: true,
+                isBusy: false,
+                onEditAndFork: {},
+                onBranchFromHere: {},
+                onBuildMoreMenu: { NSMenu() }),
+            siblingActions: PCodePromptSiblingActions(
+                info: PCodeTurnSiblingInfo(index: 1, count: 2, previousTargetID: "t1a", nextTargetID: nil),
+                isBusy: false,
+                onSelectTarget: { _ in }))
+        row.frame = CGRect(x: 0, y: 0, width: 500, height: h)
+
+        let editRect = row.convert(row.editButton.bounds, from: row.editButton)
+        let editCenter = CGPoint(x: editRect.midX, y: editRect.midY)
+        // Action bar must fit cleanly inside row bounds (no vertical overflow).
+        #expect(editRect.maxY <= row.bounds.maxY)
+        // While unhovered (alpha == 0), hitTest must NOT return the invisible button.
+        #expect(!(row.hitTest(editCenter) is NSButton))
+        // Once hovered, hitTest reaches the button.
+        row.setHovered(true)
+        #expect(row.hitTest(editCenter) === row.editButton)
+    }
 }

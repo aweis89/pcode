@@ -145,6 +145,7 @@ struct PCodeConversationTreeView: View {
     @State private var includeCompactions: Bool = true
     @State private var collapsedBranchRoots: Set<String> = []
     @State private var selectedNodeID: String?
+    @State private var scrollToSelectedRequest: Int = 0
     @State private var hoveredRowID: String?
     @State private var isNavigating: Bool = false
     @State private var statusBanner: String?
@@ -212,6 +213,8 @@ struct PCodeConversationTreeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .focusable()
+        .focusEffectDisabled()
         .onChange(of: store.sessionID) { _, _ in
             searchText = ""
             selectedNodeID = nil
@@ -247,9 +250,12 @@ struct PCodeConversationTreeView: View {
                                 .foregroundStyle(.secondary.opacity(0.75))
                                 .allowsHitTesting(false)
                         }
-                        TextField("", text: $searchText)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11.5))
+                        PCodeTreeSearchField(
+                            text: $searchText,
+                            onMove: { delta in moveSelection(delta: delta) },
+                            onSubmit: { triggerSelectedPrimaryAction() }
+                        )
+                        .frame(height: 15)
                     }
                     if !searchText.isEmpty {
                         Button {
@@ -451,8 +457,8 @@ struct PCodeConversationTreeView: View {
                     proxy.scrollTo(newID, anchor: .center)
                 }
             }
-            .onChange(of: selectedNodeID) { _, newID in
-                guard let newID else { return }
+            .onChange(of: scrollToSelectedRequest) { _, _ in
+                guard let newID = selectedNodeID else { return }
                 withAnimation(.easeInOut(duration: 0.12)) {
                     proxy.scrollTo(newID, anchor: .center)
                 }
@@ -1324,6 +1330,7 @@ struct PCodeConversationTreeView: View {
         } else {
             self.selectedNodeID = delta >= 0 ? currentRows.first?.id : currentRows.last?.id
         }
+        scrollToSelectedRequest &+= 1
     }
 
     private func triggerSelectedPrimaryAction() -> Bool {
@@ -1398,6 +1405,67 @@ struct PCodeConversationTreeView: View {
                 selectedNodeID = nil
             case .failure(let error):
                 statusBanner = error.localizedDescription
+            }
+        }
+    }
+}
+
+/// AppKit-backed filter input for `PCodeConversationTreeView` that forwards ↑/↓ and Return
+/// to the tree selection while typing in the search field.
+private struct PCodeTreeSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let onMove: (Int) -> Void
+    let onSubmit: () -> Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.font = NSFont.systemFont(ofSize: 11.5)
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.delegate = context.coordinator
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text {
+            nsView.stringValue = text
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: PCodeTreeSearchField
+
+        init(_ parent: PCodeTreeSearchField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            if parent.text != field.stringValue {
+                parent.text = field.stringValue
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            switch commandSelector {
+            case #selector(NSResponder.moveUp(_:)):
+                parent.onMove(-1)
+                return true
+            case #selector(NSResponder.moveDown(_:)):
+                parent.onMove(1)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                return parent.onSubmit()
+            default:
+                return false
             }
         }
     }

@@ -363,7 +363,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
         PCodeTranscriptItem(
             id: entry.id,
             payload: .prompt(label: "", text: entry.text, isSide: false),
-            spacingAfter: 12)
+            spacingAfter: 12,
+            isMainTurnPrompt: false)
     }
 
     /// The echoed text of a host event that draws a user row, if any.
@@ -1086,12 +1087,16 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         let navigateFromTranscript: (_ nodeID: String, _ edit: Bool, _ focusComposer: Bool) -> Void = { nodeID, edit, focusComposer in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                guard !pane.treeStore.isNavigatingTree, !pane.treeStore.isBusy else { return }
+                pane.treeStore.isNavigatingTree = true
                 PCodeHostControlRPC.navigateTree(
                     nodeID: nodeID,
                     edit: edit,
                     sessionID: pane.sessionID,
                     hostID: pane.controlHostID
-                ) { result in
+                ) { [weak pane] result in
+                    guard let pane else { return }
+                    pane.treeStore.isNavigatingTree = false
                     switch result {
                     case .success(let draft):
                         if edit, !draft.isEmpty {
@@ -1110,7 +1115,11 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                             }
                         }
                     case .failure(let error):
-                        pane.composer?.showToast(error.localizedDescription)
+                        if let composer = pane.composer {
+                            composer.showToast(error.localizedDescription)
+                        } else {
+                            NSSound.beep()
+                        }
                     }
                 }
             }
@@ -1157,16 +1166,17 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 docView?.revealItem(callID: callID) ?? false
             }
             MainActor.assumeIsolated {
-                pane.treeStore.onActivePromptTurnIDsChanged = { ids in
-                    docView?.reconcilePromptTurnIDs(ids)
-                }
+                pane.treeStore.onActivePromptTurnIDsChanged = nil
                 pane.treeStore.onTreeSnapshotChanged = { snapshot in
                     docView?.applyTreeSnapshot(snapshot)
                 }
                 if let sid = sessionID, !sid.isEmpty {
                     pane.treeStore.setSessionID(sid)
                 }
-                docView?.applyTreeSnapshot(pane.treeStore.currentTranscriptSnapshot())
+                let snapshot = pane.treeStore.currentTranscriptSnapshot()
+                if docView?.treeSnapshot != snapshot {
+                    docView?.applyTreeSnapshot(snapshot)
+                }
             }
         }
         scrollView.composerHasSelection = {

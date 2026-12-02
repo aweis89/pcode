@@ -198,6 +198,9 @@ struct PCodeTranscriptItem: Identifiable {
     let depth: Int
     /// Optional conversation turn ID (`run_id`) anchoring prompt rows to `PCodeConversationTree`.
     let turnID: String?
+    /// True for main conversation turn prompts (eligible for `reconcilePromptTurnIDs`);
+    /// false for side prompts, steering/`!command` prompts, and local pre-attach stand-ins.
+    let isMainTurnPrompt: Bool
 
     var kind: Kind {
         switch payload {
@@ -286,7 +289,8 @@ struct PCodeTranscriptItem: Identifiable {
         spacingAfter: CGFloat = 8,
         revision: UInt64 = 0,
         depth: Int = 0,
-        turnID: String? = nil
+        turnID: String? = nil,
+        isMainTurnPrompt: Bool = true
     ) {
         self.id = id
         self.payload = payload
@@ -294,6 +298,11 @@ struct PCodeTranscriptItem: Identifiable {
         self.revision = revision
         self.depth = max(0, depth)
         self.turnID = turnID
+        if case .prompt(_, _, let isSide) = payload {
+            self.isMainTurnPrompt = isMainTurnPrompt && !isSide
+        } else {
+            self.isMainTurnPrompt = false
+        }
     }
 
     /// Convenience initializer used by unit tests and simple synthetic items.
@@ -371,6 +380,7 @@ struct PCodeTranscriptItem: Identifiable {
         }
         self.depth = 0
         self.turnID = nil
+        self.isMainTurnPrompt = (kind == .prompt && !isSidePrompt)
     }
 
     func withSpacingAfter(_ spacing: CGFloat) -> PCodeTranscriptItem {
@@ -380,7 +390,8 @@ struct PCodeTranscriptItem: Identifiable {
             spacingAfter: spacing,
             revision: revision,
             depth: depth,
-            turnID: turnID)
+            turnID: turnID,
+            isMainTurnPrompt: isMainTurnPrompt)
     }
 
     /// Flatten `PCodePeekTurn`s into virtualized transcript items, parsing Markdown messages
@@ -483,7 +494,8 @@ struct PCodeTranscriptItem: Identifiable {
                     result.append(PCodeTranscriptItem(
                         id: "turn-\(turn.id)-steer-\(blockID)",
                         payload: .prompt(label: "", text: text, isSide: false),
-                        spacingAfter: 12))
+                        spacingAfter: 12,
+                        isMainTurnPrompt: false))
 
                 case .tool(let call):
                     result.append(PCodeTranscriptItem(
@@ -1236,14 +1248,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    /// Backfill `turnID` on untagged `.prompt` items (from live RPC `turn_started` calls)
+    /// Backfill `turnID` on untagged main `.prompt` items (from live RPC `turn_started` calls)
     /// using the authoritative root-to-active prompt turn IDs from `transcript.jsonl`.
     func reconcilePromptTurnIDs(_ activePromptTurnIDs: [String]) {
-        guard !activePromptTurnIDs.isEmpty else { return }
+        if reconcilePromptTurnIDsCore(activePromptTurnIDs) {
+            invalidateTurnActionRowStates()
+        }
+    }
+
+    @discardableResult
+    private func reconcilePromptTurnIDsCore(_ activePromptTurnIDs: [String]) -> Bool {
+        guard !activePromptTurnIDs.isEmpty else { return false }
         var promptOrder = 0
         var changed = false
         for i in rawItems.indices {
-            guard rawItems[i].kind == .prompt else { continue }
+            guard rawItems[i].isMainTurnPrompt else { continue }
             defer { promptOrder += 1 }
             if rawItems[i].turnID == nil, promptOrder < activePromptTurnIDs.count {
                 let it = rawItems[i]
@@ -1253,13 +1272,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     spacingAfter: it.spacingAfter,
                     revision: it.revision,
                     depth: it.depth,
-                    turnID: activePromptTurnIDs[promptOrder])
+                    turnID: activePromptTurnIDs[promptOrder],
+                    isMainTurnPrompt: true)
                 changed = true
             }
         }
         var displayPromptOrder = 0
         for i in items.indices {
-            guard items[i].kind == .prompt else { continue }
+            guard items[i].isMainTurnPrompt else { continue }
             defer { displayPromptOrder += 1 }
             if items[i].turnID == nil, displayPromptOrder < activePromptTurnIDs.count {
                 let it = items[i]
@@ -1269,26 +1289,25 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     spacingAfter: it.spacingAfter,
                     revision: it.revision,
                     depth: it.depth,
-                    turnID: activePromptTurnIDs[displayPromptOrder])
+                    turnID: activePromptTurnIDs[displayPromptOrder],
+                    isMainTurnPrompt: true)
                 changed = true
             }
         }
         if changed {
             rebuildItemIndexMap()
-            invalidateTurnActionRowStates()
             updateVisibleTurnIfNeeded()
         }
+        return changed
     }
 
     /// Apply the latest conversation tree snapshot (sibling branches, HEAD turn, busy state)
-    /// and refresh mounted prompt and answer-action rows.
+    /// and refresh mounted prompt and answer-action rows once.
     func applyTreeSnapshot(_ snapshot: PCodeTranscriptTreeSnapshot) {
-        let changed = treeSnapshot != snapshot
+        let snapshotChanged = treeSnapshot != snapshot
         treeSnapshot = snapshot
-        if !snapshot.activePromptTurnIDs.isEmpty {
-            reconcilePromptTurnIDs(snapshot.activePromptTurnIDs)
-        }
-        if changed {
+        let reconciled = reconcilePromptTurnIDsCore(snapshot.activePromptTurnIDs)
+        if snapshotChanged || reconciled {
             invalidateTurnActionRowStates()
         }
     }
@@ -1322,18 +1341,37 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     /// Resolve the conversation turn owning `items[index]`, if it belongs to a main turn with a `turnID`.
+    /// Walks backward to the nearest prompt so side turns (`/btw`), `!command` shell rows, and
+    /// untagged in-flight turns never inherit an earlier turn's ID.
     func owningTurn(forItemAt index: Int) -> (turnID: String, promptText: String, isPromptRow: Bool)? {
         guard items.indices.contains(index) else { return nil }
         if case .prompt(_, let text, let isSide) = items[index].payload {
-            guard !isSide, let tid = items[index].turnID, !tid.isEmpty else { return nil }
+            guard !isSide, items[index].isMainTurnPrompt, let tid = items[index].turnID, !tid.isEmpty else {
+                return nil
+            }
             return (tid, text, true)
         }
-        for entry in taggedTurnIndices.reversed() where entry.index <= index {
-            guard items.indices.contains(entry.index),
-                  case .prompt(_, let text, let isSide) = items[entry.index].payload,
-                  !isSide
-            else { continue }
-            return (entry.turnID, text, false)
+        var cursor = index - 1
+        while cursor >= 0 {
+            let item = items[cursor]
+            if case .prompt(_, let text, let isSide) = item.payload {
+                if isSide {
+                    return nil
+                }
+                if !item.isMainTurnPrompt {
+                    // `!command` runs outside a turn; mid-turn steering continues the enclosing turn.
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
+                        return nil
+                    }
+                    cursor -= 1
+                    continue
+                }
+                guard let tid = item.turnID, !tid.isEmpty else {
+                    return nil
+                }
+                return (tid, text, false)
+            }
+            cursor -= 1
         }
         return nil
     }
@@ -2384,7 +2422,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         isSide: Bool = false,
         turnID: String? = nil,
         forcePin: Bool = true,
-        reveal: Bool = true
+        reveal: Bool = true,
+        isMainTurn: Bool = true
     ) {
         finishStreamingMessage(reveal: reveal)
         lastTurnAnswer = nil
@@ -2393,7 +2432,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             id: "stream-turn-\(streamingTurnCounter)-prompt",
             payload: .prompt(label: isSide ? "/btw" : "", text: prompt, isSide: isSide),
             spacingAfter: 12,
-            turnID: turnID)
+            turnID: turnID,
+            isMainTurnPrompt: isMainTurn && !isSide)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
