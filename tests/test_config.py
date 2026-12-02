@@ -51,6 +51,7 @@ def test_defaults_and_path_do_not_create_files():
         "native_composer": "on",
         "experimental": "off",
         "session_host_idle_minutes": "0",
+        "spare_host": "on",
         "email_owner": None,
         "email_mcp": "off",
         "email_turn_minutes": "30",
