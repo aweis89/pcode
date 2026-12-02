@@ -204,6 +204,8 @@ def isolated_preferences(monkeypatch, tmp_path, request):
     monkeypatch.delenv("PCODE_PROFILE_DIR", raising=False)
     # A clean release build would otherwise ask PyPI from every startup test.
     monkeypatch.setenv("PCODE_NO_UPDATE_CHECK", "1")
+    # Every spawned host would otherwise leave a warmed-up spare running behind it.
+    monkeypatch.setenv("PCODE_SPARE_HOST", "0")
     # skill_dirs defaults to ~/.agents/skills, so a developer's own skills would
     # otherwise register as commands in every app the suite builds.
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
