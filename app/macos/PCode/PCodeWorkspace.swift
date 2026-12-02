@@ -926,15 +926,21 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// surface, `pcodeTranscriptScrollView`), so a live peek scrolls this pane's.
     weak var transcriptScrollView: PCodeTranscriptScrollView? {
         didSet {
-            guard let document = transcriptScrollView?.transcriptDocumentView else { return }
+            guard let scrollView = transcriptScrollView else { return }
             // Set from `makeNSView` and view updates: publish after them, not inside.
-            let publish: (Bool) -> Void = { [weak self] shown in
+            // A transcript this pane has since replaced is ignored.
+            let publish: (Bool) -> Void = { [weak self, weak scrollView] shown in
                 DispatchQueue.main.async {
-                    if self?.showsThinking != shown { self?.showsThinking = shown }
+                    guard let self, let scrollView, self.transcriptScrollView === scrollView,
+                          self.showsThinking != shown else { return }
+                    self.showsThinking = shown
                 }
             }
-            publish(document.showThinking)
-            document.onShowThinkingChange = publish
+            MainActor.assumeIsolated {
+                let document = scrollView.transcriptDocumentView
+                publish(document.showThinking)
+                document.onShowThinkingChange = publish
+            }
         }
     }
     /// The native transcript's thinking visibility, published for the composer's toggle.
