@@ -3703,7 +3703,9 @@ final class PCodeWorkspace: ObservableObject {
             dismissDirectoryPicker()
         } else if peek.isShowing {
             peek.dismiss()
-        } else if sessionSearchActive {
+        } else if sessionSearchActive && !focusIsTextInput {
+            // Session search isn't modal: while a terminal or text field has the
+            // keyboard, Escape and ⌘W stay theirs.
             endSessionSearch()
         } else {
             return false
@@ -3711,12 +3713,28 @@ final class PCodeWorkspace: ObservableObject {
         return true
     }
 
+    /// Whether the keyboard is in a terminal or an editable text view (composer,
+    /// browser address bar...), which use Escape themselves.
+    @MainActor
+    private var focusIsTextInput: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        if let text = responder as? NSTextView, text.isEditable { return true }
+        var view = responder as? NSView
+        while let current = view {
+            if current is Ghostty.SurfaceView { return true }
+            view = current.superview
+        }
+        return false
+    }
+
     /// Whether a bare Escape belongs to whatever has the keyboard rather than to
     /// `dismissTopmostPopup()`: a sheet, a native picker or overlay terminal with
     /// the keyboard, or a popup whose own Escape clears its query before closing.
     @MainActor
     func escapeHandledByFocusedPopup(in window: NSWindow?) -> Bool {
-        window?.attachedSheet != nil
+        // These sit above the picker and Peek, so they close first.
+        if usagePopoverShown || showingQuickAddTask { return window?.attachedSheet != nil }
+        return window?.attachedSheet != nil
             || showingDirectoryPicker
             || peek.isShowing
             || (sessionSearchActive && sessionSearch.fieldFocused)
@@ -3733,7 +3751,8 @@ final class PCodeWorkspace: ObservableObject {
            diff.onOpenFocusedInEditor?() == true {
             return
         }
-        guard !showingDirectoryPicker, let pane = selectedPane,
+        guard !showingDirectoryPicker, !showingQuickAddTask, !usagePopoverShown,
+              let pane = selectedPane,
               PCodeExternalEditor.openDirectory(path: pane.directory)
         else {
             NSSound.beep()
@@ -8420,8 +8439,12 @@ private struct PCodeProjectLauncher: View {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
-        // Bare Escape
+        // Bare Escape (the usage card or quick-add above the picker closes first,
+        // in the window's monitor)
         if flags.isEmpty && event.keyCode == 53 {
+            if workspace.usagePopoverShown || workspace.showingQuickAddTask {
+                return event
+            }
             if !query.isEmpty {
                 query = ""
                 searchFocused = true

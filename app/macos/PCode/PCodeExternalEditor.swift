@@ -480,7 +480,13 @@ enum PCodeExternalEditor {
     /// (VS Code, Cursor, Zed, Sublime, JetBrains...), otherwise in Finder.
     @discardableResult
     static func openDirectory(path: String) -> Bool {
-        openDirectory(
+        var isDir: ObjCBool = false
+        let expanded = (path as NSString).expandingTildeInPath
+        // An editor would "open" a missing folder as an empty window and report success.
+        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        return openDirectory(
             path: path,
             editorEnv: preferredEditorCommand(),
             executableResolver: { resolveExecutable($0) },
