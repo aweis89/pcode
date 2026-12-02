@@ -220,13 +220,16 @@ versions) exactly as a local session would. One session crashing or hanging
 does not affect the others. Switching to a session mid-turn picks the turn up
 where it is, streaming text and running commands included.
 
-To make new sessions open faster, pcode keeps one spare host waiting in the
+To make new sessions open faster, pcode keeps a spare host waiting in the
 background with its libraries already loaded (about a second of startup). The
 next session takes it over, with the environment, directory, and arguments that
 session would have started with, and another spare starts behind it. A spare
-holds no credentials while it waits, and once pcode's code changes it exits
-rather than run the old version. It costs one idle process (roughly 150 MB);
-`spare_host off` turns it off.
+holds no credentials while it waits. It is never handed a session once pcode
+or its installed packages have changed since it started, and it exits within
+a minute of such a change, or after 12 hours unused. There is one spare per
+pcode install (each worktree's virtual environment counts), each roughly
+150 MB; `spare_host off` turns them off. A session whose environment sets
+`PYTHON*` variables always starts a fresh process.
 
 While the terminal waits on a host (starting up, connecting, finishing a slash
 command, or loading the `/resume` list), a `◈` spinner row above the editor

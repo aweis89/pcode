@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from pcode import spare_host
-from pcode.host_protocol import code_fingerprint, list_hosts
+from pcode.host_protocol import list_hosts
 from pcode.remote import spawn_host
 
 
@@ -53,14 +53,19 @@ def _job(**overrides) -> dict:
         "cwd": "/",
         "log": "/dev/null",
         "python": sys.executable,
-        "code": code_fingerprint(),
+        "code": spare_host._fingerprint(),
     }
     return {**job, **overrides}
 
 
-def test_refuses_a_claim_it_cannot_serve_faithfully():
-    code = code_fingerprint()
+def test_refuses_a_claim_it_cannot_serve_faithfully(tmp_path):
+    code = spare_host._fingerprint()
     assert spare_host._refusal(_job(), code) == ""
+    assert spare_host._refusal(_job(cwd=str(tmp_path / "gone")), code) == "no such directory"
+    assert spare_host._refusal(_job(log=str(tmp_path / "gone" / "x.log")), code) == (
+        "cannot write the log"
+    )
+    assert spare_host._refusal(_job(blocked="SIGINT"), code) == "malformed"
     assert spare_host._refusal(_job(code="older"), code) == "stale"
     assert spare_host._refusal(_job(), "older") == "stale"
     assert spare_host._refusal(_job(python="/other/python"), code) == "another interpreter"
@@ -76,6 +81,27 @@ def test_off_means_no_claim_and_no_spare(host_dir, monkeypatch):
     spare_host.start(host_dir)
     assert not spare_host._started
     assert spare_host.claim([], {}, host_dir, host_dir / "x.log", host_dir) is None
+
+
+def test_python_variables_keep_a_claimer_away_from_spares(host_dir, monkeypatch):
+    """A running interpreter cannot take on PYTHONPATH and the like."""
+    monkeypatch.setenv("PYTHONPATH", "/somewhere")
+    spare_host.start(host_dir)
+    assert not spare_host._started
+    claimed = spare_host.claim([], {"PYTHONPATH": "/x"}, host_dir, host_dir / "x.log", host_dir)
+    assert claimed is None
+
+
+def test_an_adopted_host_is_signalled_only_while_it_runs():
+    import subprocess
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    adopted = spare_host.AdoptedProcess(child.pid)
+    assert adopted.poll() is None
+    adopted.terminate()
+    child.wait(10)  # Reaped here, as its real parent would.
+    assert adopted.wait(5) == -1
+    adopted.kill()  # Gone: nothing is signalled.
 
 
 def test_a_new_session_takes_the_waiting_spare_with_its_own_environment(host_dir, tmp_path):
@@ -113,6 +139,7 @@ def test_an_abandoned_claim_ends_the_spare_rather_than_running_the_session(host_
         # The claimer gives up here, without its go-ahead.
     assert spare.wait(10) == 0
     assert not sock.exists()
+    assert not (host_dir / "abcd1234.json").exists()
 
 
 def test_a_refused_claim_leaves_the_spare_waiting(host_dir):
