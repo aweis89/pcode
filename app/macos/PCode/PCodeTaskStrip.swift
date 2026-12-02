@@ -159,6 +159,8 @@ enum PCodePlanProgress {
 /// The strip's compact plan pill: progress bar (or checkmark when complete) and count,
 /// with the active step in the hover tooltip. Clicking opens the plan in the Session Inspector.
 struct PCodeTaskStripSummary: View {
+    static let activeTextMaxWidth: CGFloat = 220
+
     let items: [PCodePlanItem]
     /// Nil in a pane that isn't interactive (a peek): the pill is then just a label.
     var onOpen: (() -> Void)?
@@ -185,12 +187,13 @@ struct PCodeTaskStripSummary: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 if !complete, let activeText = PCodePlanProgress.current(items) {
-                    Text("· \(activeText)")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 220, alignment: .leading)
+                    PCodeCappedWidthLayout(maxWidth: Self.activeTextMaxWidth) {
+                        Text("· \(activeText)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
             }
             .padding(.horizontal, 7)
@@ -217,6 +220,28 @@ struct PCodeTaskStripSummary: View {
         let count = PCodePlanProgress.count(items)
         let base = "Plan, \(count.completed) of \(count.total) steps completed"
         return PCodePlanProgress.headline(items).map { "\(base), \($0)" } ?? base
+    }
+}
+
+/// Caps a single child's width at `maxWidth` without stretching shorter content to fill it.
+/// Plain `.frame(maxWidth:)` expands up to `maxWidth` when given extra room in a priority
+/// `HStack`, which leaves empty trailing padding inside a right-anchored pill.
+struct PCodeCappedWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let clampedWidth = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        return child.sizeThatFits(ProposedViewSize(width: clampedWidth, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.midY),
+            anchor: .leading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 

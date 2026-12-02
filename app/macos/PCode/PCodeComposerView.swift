@@ -1055,6 +1055,9 @@ private struct PCodeTurnFailureNotice: View {
 /// Quiet, frameless live-activity row above the native composer card. Its height is always
 /// reserved; it has content only while the session is busy, has an active plan, has
 /// queued/steering/background work, or a cache note.
+///
+/// The task summary pill sits anchored to the trailing edge (after any transient activity
+/// badges) so spinner, phase, and elapsed-clock updates on the left never shift it horizontally.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWindowOnScreen) private var onScreen
@@ -1102,12 +1105,6 @@ private struct PCodeNativeActivityStrip: View {
                 .layoutPriority(1)
             }
 
-            if !tasks.isEmpty {
-                PCodeTaskStripSummary(items: tasks, onOpen: onOpenPlan)
-                    .allowsHitTesting(onOpenPlan != nil)
-                    .layoutPriority(0.5)
-            }
-
             if !status.cacheNote.isEmpty {
                 Text(status.cacheNote)
                     .font(.system(size: 10.5, weight: .medium))
@@ -1118,7 +1115,7 @@ private struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty {
+            if !activityBadges.isEmpty || !tasks.isEmpty {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -1130,7 +1127,13 @@ private struct PCodeNativeActivityStrip: View {
                             .padding(.vertical, 1.5)
                             .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
                     }
+
+                    if !tasks.isEmpty {
+                        PCodeTaskStripSummary(items: tasks, onOpen: onOpenPlan)
+                            .allowsHitTesting(onOpenPlan != nil)
+                    }
                 }
+                .layoutPriority(0.5)
             }
         }
         .frame(height: PCodeDock.statusStripHeight)

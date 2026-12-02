@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -624,6 +625,26 @@ struct PCodeComposerTests {
         #expect(PCodeTaskStripSummary.tooltip(running) == "1/3 · Doing b · Show plan (⇧⌘K)")
         #expect(PCodeTaskStripSummary.tooltip(waiting) == "Plan 1/2 · Show plan (⇧⌘K)")
         #expect(PCodeTaskStripSummary.tooltip(done) == "2/3 · Plan complete · Show plan (⇧⌘K)")
+    }
+
+    @Test @MainActor func taskStripSummaryHugsShortTextAndCapsLongText() {
+        let shortItems = [step("a", "completed"), step("b", "in_progress", active: "Build")]
+        let longText = String(repeating: "very long active step description ", count: 6)
+        let longItems = [step("a", "completed"), step("b", "in_progress", active: longText)]
+
+        let shortController = NSHostingController(rootView: PCodeTaskStripSummary(items: shortItems))
+        let longController = NSHostingController(rootView: PCodeTaskStripSummary(items: longItems))
+
+        let shortWidth = shortController.sizeThatFits(in: CGSize(width: 600, height: 24)).width
+        let longWidth = longController.sizeThatFits(in: CGSize(width: 600, height: 24)).width
+        let narrowWidth = longController.sizeThatFits(in: CGSize(width: 140, height: 24)).width
+
+        // Short active text hugs tightly instead of stretching to the 220pt cap.
+        #expect(shortWidth < 160)
+        // Long active text grows beyond short text, caps at activeTextMaxWidth + pill chrome, and shrinks when narrow.
+        #expect(longWidth > shortWidth)
+        #expect(longWidth <= PCodeTaskStripSummary.activeTextMaxWidth + 100)
+        #expect(narrowWidth <= 140.5)
     }
 
     @Test func planKeepsTheCurrentStepInView() {
