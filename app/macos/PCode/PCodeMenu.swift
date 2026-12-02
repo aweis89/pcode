@@ -92,6 +92,7 @@ enum PCodeMenu {
             if let viewMenu = submenu(named: "View", in: menu) {
                 removeItems(in: viewMenu, actions: viewWorkspaceRemovedActions)
                 PCodeBoardMenu.shared.installInViewMenu(viewMenu)
+                PCodeSidebarSortMenu.shared.install(in: viewMenu)
             }
 
             if let windowMenu = submenu(named: "Window", in: menu) {
