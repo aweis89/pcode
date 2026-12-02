@@ -76,6 +76,8 @@ CORE_TOOLS = (
     "ask_parent",
     "read_tool_result",
     "grep_tool_result",
+    "mcp_search",
+    "mcp_call",
 )
 # Tools that belong only to the parent conversation, never to delegated workers.
 # `delegate_task` and `manage_worker` are allowed on workers when offered by the
@@ -452,6 +454,8 @@ def _bridge_instructions(ctx: RunContext[Any], exposed: list[str]) -> str:
         if _is_bridged_capability(cap_id, capability):
             parts.extend(_capability_instructions(capability, ctx))
         elif cap_id == "tool_output_limits" and "read_tool_result" in exposed:
+            parts.extend(_capability_instructions(capability, ctx))
+        elif cap_id == "mcp_servers" and ("mcp_search" in exposed or "mcp_call" in exposed):
             parts.extend(_capability_instructions(capability, ctx))
         elif "ask_parent" in exposed and "ask_parent" in _capability_tool_names(capability):
             parts.extend(_capability_instructions(capability, ctx))

@@ -3141,6 +3141,102 @@ def test_enabled_mcp_server_tools_are_bridged_and_follow_mcp_enable(fake_agy, tm
     assert all("mcp_docs_lookup" not in names for names in listings[1:])
 
 
+def test_antigravity_mcp_proxy_avoids_session_resume_across_enable_and_disable(fake_agy, tmp_path):
+    """Deferred MCP servers run through `mcp_search` + `mcp_call` with zero `session/resume`."""
+    from pcode.live import AgentRuntime
+    from pcode.mcp import config_path
+    from pcode.mcp_notice import MCPServers
+
+    log = tmp_path / "agy_mcp.jsonl"
+    script = tmp_path / "agy_mcp_server.py"
+    script.write_text(
+        """import json, os, sys
+with open(sys.argv[1], "a") as log:
+    log.write(json.dumps({"pid": os.getpid()}) + "\\n")
+for line in sys.stdin:
+    req = json.loads(line)
+    if "id" not in req:
+        continue
+    m = req["method"]
+    if m == "initialize":
+        res = {
+            "protocolVersion": req["params"]["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "t", "version": "1"},
+        }
+    elif m == "tools/list":
+        schema = {
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "required": ["value"],
+        }
+        res = {"tools": [{"name": "echo", "description": "Echo value", "inputSchema": schema}]}
+    elif m == "tools/call":
+        res = {"content": [{"type": "text", "text": "agy:" + req["params"]["arguments"]["value"]}]}
+    else:
+        res = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": res}), flush=True)
+"""
+    )
+    cfg = config_path()
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "docs": {"command": sys.executable, "args": [str(script), str(log)]},
+                }
+            }
+        )
+    )
+
+    async def go():
+        agent = Agent(
+            AntigravityModel("fake-neon"),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=[MCPServers(instruct=True, proxy=True)],
+        )
+        runtime = AgentRuntime(agent)
+
+        async def turn(prompt):
+            text = []
+            async for ev in runtime.stream(prompt):
+                if getattr(ev, "text", None):
+                    text.append(ev.text)
+            return "".join(text)
+
+        # Turn 1: nothing enabled -> mcp_search & mcp_call bridged, 0 stdio spawns.
+        await turn("turn one")
+        assert not log.exists()
+
+        # Enable mid-session -> <mcp-servers> notice is delivered; 0 session/resume.
+        await runtime.mcp.enable("docs")
+        await turn("enabled ack")
+        searched = await turn(mcp_prompt("mcp_search", {"query": "echo", "server": "docs"}))
+        called = await turn(
+            mcp_prompt("mcp_call", {"server": "docs", "tool": "echo", "arguments": {"value": "hi"}})
+        )
+
+        # Disable mid-session -> still reuses the live agy session with 0 session/resume.
+        runtime.mcp.disable("docs")
+        await turn("disabled ack")
+        after_disable = await turn(
+            mcp_prompt("mcp_call", {"server": "docs", "tool": "echo", "arguments": {"value": "no"}})
+        )
+        return searched, called, after_disable
+
+    searched, called, after_disable = run(go())
+    assert '"tool": "echo"' in searched
+    assert "agy:hi" in called
+    assert "not enabled" in after_disable
+    assert len(fake_agy("session/new")) == 1
+    assert len(fake_agy("session/resume")) == 0
+    listings = [e for e in fake_agy() if "mcp_tools" in e]
+    assert listings
+    assert all([t["name"] for t in e["mcp_tools"]] == ["mcp_search", "mcp_call"] for e in listings)
+    assert "mcp_search" in listings[0]["mcp_initialize"]["instructions"]
+
+
 def test_mcp_tool_names_match_enabled_servers_only():
     from types import SimpleNamespace
 

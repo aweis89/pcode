@@ -281,12 +281,20 @@ reorder, so a plan rebuilt from them can show steps in the wrong order.
 `src/pcode/mcp.py` uses Pydantic AI 2.43.0's `MCPToolset` and FastMCP's
 `StdioTransport`; `src/pcode/live.py` supplies only enabled toolsets per run.
 Unless a server sets `"direct": true`, `build_toolset` marks its tools
-`defer_loading=True` (via `defer_loading()`, inside the prefix) so Pydantic AI's
-auto-injected `ToolSearch` reveals them through `search_tools`. `FunctionModel`
-claims **every** native tool by default, including server-side tool search it
-cannot run, so a test that expects the local `search_tools` fallback must pass
-`profile=ModelProfile(supported_native_tools=frozenset())`; otherwise the tools
-are withheld with no discovery surface at all. Use `mcp.mcp_transport()` rather
+`defer_loading=True` (via `defer_loading()`, inside the prefix). On providers
+with wire-level deferral (`tool_deferral_mode` set: Anthropic, OpenAI Responses,
+Codex), Pydantic AI's `ToolSearch` reveals them in place. On providers without
+wire deferral (`claude:`, `google:`, `google-cloud:`, `antigravity:`,
+`openai-chat:`), `LiveServers` routes deferred servers through two permanent
+proxy tools in `src/pcode/mcp_proxy.py` (`mcp_search` and `mcp_call`) so `[tools]`
+never changes across discovery or `/mcp enable`/`disable`, and `IsolatedServer`
+serves cached catalogs lazily (memory + `~/.local/state/pcode/mcp-catalog/`) so
+unused servers do not connect on every turn. `FunctionModel` claims **every**
+native tool by default (and leaves `tool_deferral_mode=None`), so a test
+exercising native `ToolSearch` must pass a `FunctionModel` subclass with
+`supported_tool_deferral_modes = frozenset({"standalone"})` and
+`profile=ModelProfile(supported_native_tools=frozenset(), tool_deferral_mode="standalone")`;
+otherwise deferred servers route through the `mcp_search` + `mcp_call` proxy. Use `mcp.mcp_transport()` rather
 than walking `.wrapped` by hand, since the wrapper chain now varies per server.
 `MCPState.enable()` is async: for OAuth it enters/exits the prefixed MCP toolset
 before publishing it as enabled. `MCPToolset.__aenter__` initializes the remote

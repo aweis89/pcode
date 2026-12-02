@@ -185,20 +185,23 @@ remove one. A secret such as an OAuth client secret can live in the profile's
 
 ## Tool search (`direct`)
 
-By default the model does not see every enabled server's tools up front. It gets
-a tool search instead and looks up the tools it needs, so a server with fifty
-tools costs one search rather than fifty tool definitions in every request.
-Where the provider has no built-in tool search, pcode supplies its own, shown as
-**Find tools**.
+By default the model does not see every enabled server's tools up front, so a
+server with fifty tools does not add fifty tool definitions to every request.
 
-On `claude:` and Gemini models, a found tool is new text ahead of the whole
-conversation, so the request after a search misses the prompt cache. There pcode
-sends a small server's tools up front instead (about 2,000 tokens of schemas or
-less), which costs less than that one miss. Large servers are still searched,
-and on Anthropic and OpenAI API models every server is.
+- **Anthropic, OpenAI, and Codex APIs:** pcode uses the provider's native
+  deferred loading and tool search (shown as **Find tools** when run locally).
+  Hidden tools sit behind a deferral flag from turn 1 and unlock in place, so
+  discovering a tool never breaks the prompt cache.
+- **`claude:`, `google:`, `google-cloud:`, and `antigravity:`:** these routes
+  have no wire-level deferral, so pcode routes deferred servers through two
+  permanent tools: **`mcp_search`** (shown as **Search MCP**) returns matching
+  tool names, descriptions, and JSON input schemas in the tool result, and
+  **`mcp_call`** validates arguments against that schema and calls the server.
+  Because those two declarations never change, neither tool discovery nor
+  `/mcp enable` / `/mcp disable` mid-session breaks the prompt cache or forces
+  Antigravity to resume its session.
 
-Set `"direct": true` to always send a server's tools up front, or
-`"direct": false` to always wait for a search:
+Set `"direct": true` to always send a server's tools up front:
 
 ```json
 {
@@ -213,20 +216,21 @@ Set `"direct": true` to always send a server's tools up front, or
 ```
 
 That suits small servers whose one or two tools you expect every turn, since it
-saves the search. The setting is per server, so direct and searched servers can
-be enabled together.
+saves the search round-trip. The setting is per server, so direct and searched
+servers can be enabled together.
 
-If a provider rejects a request that uses its tool search, pcode says so, sends
-every tool up front for the rest of the session, and retries the turn. The tools
-keep working at their full prompt cost.
+If a provider rejects a request that uses native tool search, pcode says so,
+sends every tool up front for the rest of the session, and retries the turn.
+The tools keep working at their full prompt cost.
 
 ## What the model is told
 
-So the model knows to search for hidden tools, pcode tells it which servers are
-enabled. The list is sent at the start of a conversation with servers enabled and
-again whenever it changes (after `/mcp enable` or `/mcp disable`, or when
-compaction drops it). Turning the last server off tells the model none are
-enabled. Delegated workers and side questions (`/btw`) see the same list.
+So the model knows which servers are available to search, pcode tells it which
+servers are enabled. The list is sent at the start of a conversation with
+servers enabled and again whenever it changes (after `/mcp enable` or
+`/mcp disable`, or when compaction drops it). Turning the last server off tells
+the model none are enabled. Delegated workers and side questions (`/btw`) see
+the same list.
 
 ```text
 <mcp-servers>
@@ -236,12 +240,11 @@ Enabled MCP servers (replaces any earlier list):
 </mcp-servers>
 ```
 
-Changing the list does not invalidate the prompt cache, but enabling the first
-server whose tools are searched does, because it adds the search tool. On
-`claude:` and Gemini models each search that finds new tools does too, since a
-found tool's definition is sent for the first time ahead of the cached
-conversation. That is why small servers go [direct](#tool-search-direct) there
-by default.
+Changing this list appends a message to the end of history and does not
+invalidate the prompt cache. On `claude:`, `google:`, `google-cloud:`, and
+`antigravity:`, when `mcp.json` configures any non-direct server, `mcp_search`
+and `mcp_call` are declared from turn 1 so enabling, searching, or disabling
+servers mid-session never alters the tool list.
 
 The name is often enough. Add a `description` when it is not:
 
@@ -271,13 +274,17 @@ editing it, disable and enable the server again.
 - `/mcp enable-all` enables every configured server that is not already on, one
   at a time, opening a browser for any OAuth sign-in. A server that fails stays
   off and the rest still enable.
-- OAuth servers connect during `/mcp enable` to sign in; other servers first
-  connect on the next turn. A server that accepts the connection without
+- OAuth servers connect during `/mcp enable` to sign in and warm their cached
+  tool list; other servers connect lazily only when their tool list needs to be
+  fetched or a tool is called. A server that accepts the connection without
   credentials and only rejects tool calls enables silently, and its first
   authentication error appears mid-turn.
-- Enabled servers connect at the start of each turn (or, if enabled during one,
-  at its next request) and close after it, even on failure or cancellation. Local server processes do not keep running between
-  turns.
+- Tool catalogs are cached per profile under
+  `~/.local/state/pcode/mcp-catalog/` (owner-only, with no credentials stored),
+  so enabled servers do not start or handshake on turns that never use them.
+  Once a server connects during a turn, that connection is reused for the rest
+  of the turn and closed when it ends, even on failure or cancellation. Local
+  server processes do not keep running between turns.
 - A server that fails to connect costs only its own tools. The turn goes ahead,
   pcode prints a warning naming it (details go to the session's `errors.log`),
   and the model is told it failed to connect this turn. It stays enabled and is
@@ -286,9 +293,10 @@ editing it, disable and enable the server again.
   `$XDG_STATE_HOME` if set), not the terminal. When a `uvx` or `npx` server fails to start, look there first: a
   failed package download shows up in it. If a proxy blocks the package index,
   `"args": ["--offline", ...]` makes `uvx` run the copy it already cached.
-- `/mcp disable NAME` removes its tools from later requests, including the rest
-  of a running turn. To reload a server after changing its configuration or
-  environment, disable and enable it again.
+- `/mcp disable NAME` removes its tools from later requests (including the rest
+  of a running turn) and clears its cached tool catalog. To reload a server
+  after changing its configuration, environment, or tool list, disable and
+  enable it again.
 - `/new`, resumed conversations, and restarts start with **all servers off**
   except those marked `"enabled": true`. Which servers are on is saved only when
   you add `--save` to `/mcp enable` or `/mcp disable`.
