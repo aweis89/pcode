@@ -990,6 +990,21 @@ TRUSTED_PROJECT_ONLY = frozenset(
 
 PROJECT_PREFERENCES = Path(".pcode") / "preferences.json"
 
+# Settings that name a provider or `provider:model`. Profiles carry separate
+# logins, API keys, and cloud projects, so changing them in one profile must not
+# steer another profile's new sessions or /model picker to a provider it may not
+# have configured. Default stores them in the global `preferences.json`; every
+# other profile keeps its own overrides in `<config_dir>/profiles/<id>/preferences.json`.
+PROFILE_SCOPED_SETTINGS = frozenset(
+    {
+        "model",
+        "model_providers",
+        "advisor_model",
+        "subagent_models",
+        "manager_worker_model",
+    }
+)
+
 # The launch workspace, fixed once by the CLI so every later load_preferences()
 # call sees the same overlay. Not the current directory: `-C` and worktrees
 # make those differ, and the worktree carries the same committed file anyway.
@@ -1018,6 +1033,30 @@ def config_dir() -> Path:
 
 def preferences_path() -> Path:
     return config_dir() / "preferences.json"
+
+
+def _effective_profile_id(profile_id: str | None = None) -> str:
+    from pcode.profiles import DEFAULT_PROFILE_ID, PROFILE_ID_ENV, active_profile_id
+
+    if profile_id is not None:
+        return profile_id.strip().upper() or DEFAULT_PROFILE_ID
+    if os.environ.get(PROFILE_ID_ENV, "").strip():
+        return active_profile_id()
+    if _project_root is not None:
+        from pcode.profiles import resolve_profile
+
+        return resolve_profile(_project_root).profile.id
+    return DEFAULT_PROFILE_ID
+
+
+def profile_preferences_path(profile_id: str | None = None) -> Path | None:
+    """The active non-default profile's preferences file, or None for Default."""
+    from pcode.profiles import DEFAULT_PROFILE_ID, profile_dir
+
+    pid = _effective_profile_id(profile_id)
+    if pid == DEFAULT_PROFILE_ID:
+        return None
+    return profile_dir(pid) / "preferences.json"
 
 
 def project_preferences_path() -> Path | None:
@@ -1057,6 +1096,14 @@ def load_user_preferences() -> dict[str, str]:
     return _read_valid(preferences_path())
 
 
+def load_profile_preferences(profile_id: str | None = None) -> dict[str, str]:
+    """Valid profile-scoped overrides for the active non-default profile."""
+    path = profile_preferences_path(profile_id)
+    if path is None:
+        return {}
+    return {k: v for k, v in _read_valid(path).items() if k in PROFILE_SCOPED_SETTINGS}
+
+
 def blocked_project_keys(keys) -> frozenset[str]:
     """Project preference keys ignored in the current workspace."""
     if _project_root is not None and (TRUSTED_PROJECT_ONLY & set(keys)):
@@ -1067,9 +1114,10 @@ def blocked_project_keys(keys) -> frozenset[str]:
     return USER_ONLY
 
 
-def load_preferences() -> dict[str, str]:
-    """User defaults with the workspace's `.pcode/preferences.json` layered on top."""
+def load_preferences(*, profile_id: str | None = None) -> dict[str, str]:
+    """User defaults, overlaid with the active profile and `.pcode/preferences.json`."""
     merged = load_user_preferences()
+    merged.update(load_profile_preferences(profile_id))
     project = _read_valid(project_preferences_path())
     if not project:
         return merged
@@ -1133,18 +1181,44 @@ def save_preferences(**updates: str) -> None:
     update_preferences(updates)
 
 
-def update_preferences(
-    updates: dict[str, str], *, remove: tuple[str, ...] = (), path: Path | None = None
+def _write_preferences_file(
+    path: Path, updates: dict[str, str], *, remove: tuple[str, ...] = (), private: bool = False
 ) -> None:
-    path = path or preferences_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if private:
+        from pcode.profiles import ensure_private_dir
+
+        ensure_private_dir(path.parent)
+        lock = FileLock(str(path) + ".lock", mode=0o600, timeout=5)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(path) + ".lock", timeout=5)
     # Serialize read/modify/write across terminals, including legacy shortcuts.
-    with FileLock(str(path) + ".lock", timeout=5):
+    with lock:
         data = read_preferences(path)
         for key in remove:
             data.pop(key, None)
         data.update(updates)
         write_json(path, data)
+
+
+def update_preferences(
+    updates: dict[str, str], *, remove: tuple[str, ...] = (), path: Path | None = None
+) -> None:
+    if path is not None:
+        _write_preferences_file(path, updates, remove=remove)
+        return
+    profile_path = profile_preferences_path()
+    if profile_path is None:
+        _write_preferences_file(preferences_path(), updates, remove=remove)
+        return
+    profile_updates = {k: v for k, v in updates.items() if k in PROFILE_SCOPED_SETTINGS}
+    global_updates = {k: v for k, v in updates.items() if k not in PROFILE_SCOPED_SETTINGS}
+    profile_remove = tuple(k for k in remove if k in PROFILE_SCOPED_SETTINGS)
+    global_remove = tuple(k for k in remove if k not in PROFILE_SCOPED_SETTINGS)
+    if profile_updates or (profile_remove and profile_path.exists()):
+        _write_preferences_file(profile_path, profile_updates, remove=profile_remove, private=True)
+    if global_updates or global_remove:
+        _write_preferences_file(preferences_path(), global_updates, remove=global_remove)
 
 
 def write_json(path: Path, data: dict) -> None:
@@ -1218,10 +1292,11 @@ def save_model_effort(model: str, effort: str) -> None:
 RECENT_PROVIDERS_KEY = "recent_providers"
 
 
-def recent_providers() -> list[str]:
+def recent_providers(*, profile_id: str | None = None) -> list[str]:
     """Providers of the models picked as the default, most recent first."""
+    path = profile_preferences_path(profile_id) or preferences_path()
     try:
-        data = json.loads(preferences_path().read_text())
+        data = json.loads(path.read_text())
     except OSError, ValueError:
         return []
     stored = data.get(RECENT_PROVIDERS_KEY) if isinstance(data, dict) else None
@@ -1230,16 +1305,24 @@ def recent_providers() -> list[str]:
     return [name for name in stored if isinstance(name, str)]
 
 
-def record_recent_provider(model: str) -> None:
+def record_recent_provider(model: str, *, profile_id: str | None = None) -> None:
     """Move `model`'s provider to the front of `recent_providers`."""
     from pcode.accounts import base_provider
 
     provider = base_provider(model) or model.partition(":")[0]
     if not provider or provider == "chain":
         return
-    with FileLock(str(preferences_path()) + ".lock", timeout=5):
-        path = preferences_path()
+    profile_path = profile_preferences_path(profile_id)
+    path = profile_path or preferences_path()
+    if profile_path is not None:
+        from pcode.profiles import ensure_private_dir
+
+        ensure_private_dir(path.parent)
+        lock = FileLock(str(path) + ".lock", mode=0o600, timeout=5)
+    else:
         path.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(str(path) + ".lock", timeout=5)
+    with lock:
         data = read_preferences(path)
         stored = data.get(RECENT_PROVIDERS_KEY)
         stored = stored if isinstance(stored, list) else []

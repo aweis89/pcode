@@ -226,7 +226,11 @@ async def _resume_session_host(
                 "saved history."
             )
 
-        model = info.model or load_preferences().get("model")
+        from pcode.profiles import resolve_profile
+
+        model = info.model or load_preferences(
+            profile_id=resolve_profile(workspace).profile.id
+        ).get("model")
         if not model:
             raise ToolFailed(
                 f"Session {info.id} has no model recorded and no default model is set."

@@ -76,8 +76,11 @@ def setup(owner: str | None, ask=input) -> int:
 
 
 def listen(workspace: Path, *, ttl: str, model: str | None) -> int:
+    from pcode.profiles import apply_profile_env
     from pcode.worktree import main_checkout
 
+    workspace = workspace.resolve()
+    apply_profile_env(workspace)
     preferences = load_preferences()
     owner = preferences.get("email_owner")
     if not owner:
@@ -85,7 +88,6 @@ def listen(workspace: Path, *, ttl: str, model: str | None) -> int:
     model = model or preferences.get("model")
     if not model:
         raise SetupError("Email sessions need a model: pass -m or set a default with /model.")
-    workspace = workspace.resolve()
     if main_checkout(workspace) is None:
         raise SetupError(f"{workspace} is not in a git repository; email sessions need worktrees.")
     seconds = parse_duration(ttl)

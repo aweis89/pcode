@@ -4871,6 +4871,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
         model, workspace = entry.model, Path(entry.workspace)
     else:
         from pcode.preferences import rejected_project_keys, set_project_root
+        from pcode.profiles import apply_profile_env
         from pcode.project_trust import prompt_trust
         from pcode.sessions import SessionError, read_info, resolve_session
 
@@ -4886,6 +4887,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
         if not workspace.is_dir():
             raise SessionError(f"Workspace {workspace} is not an existing directory.")
         set_project_root(workspace)
+        apply_profile_env(workspace)
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "
@@ -5035,6 +5037,9 @@ def _tidy_stopped_host(app) -> None:
 
 def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     if args.command == "config":
+        from pcode.profiles import apply_profile_env
+
+        apply_profile_env(args.workspace or Path.cwd())
         try:
             print(configure(args.arguments))
         except (OSError, ValueError) as error:
@@ -5200,8 +5205,12 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     # Pcode.app's editor-only panes are the exception: always hosted, they pick
     # a model with /model in the host's preview.
     from pcode.dock import editor_only_requested
+    from pcode.profiles import resolve_profile
 
-    has_model = bool(args.model or args.resume or load_preferences().get("model"))
+    launch_profile = resolve_profile(args.workspace or Path.cwd()).profile.id
+    has_model = bool(
+        args.model or args.resume or load_preferences(profile_id=launch_profile).get("model")
+    )
     hosted = (
         args.attach is not None
         or (args.host is True and (has_model or editor_only_requested()))
@@ -5255,8 +5264,6 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 saved = None  # Already closed; the `finally` below must not close it again.
                 raise
             args.model = saved.info.model
-        if not args.resume and not args.model:
-            args.model = load_preferences().get("model")
         workspace = args.workspace or Path.cwd()
         if args.sandbox:
             from pcode import sandbox
@@ -5275,6 +5282,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
         set_project_root(workspace)
         apply_profile_env(workspace)
+        if not args.resume and not args.model:
+            args.model = load_preferences().get("model")
         if rejected := rejected_project_keys():
             print(
                 f"pcode: ignoring user-only settings in .pcode/preferences.json: "

@@ -26,9 +26,11 @@ from pcode.popup_ui import (
     popup_style,
 )
 from pcode.preferences import (
+    PROFILE_SCOPED_SETTINGS,
     SETTINGS,
     USER_ONLY,
     blocked_project_keys,
+    profile_preferences_path,
     project_preferences_path,
     read_preferences,
     valid_preferences,
@@ -291,12 +293,23 @@ class ConfigBrowser:
 
     def reload(self) -> None:
         self.project_path = project_preferences_path()
+        self.profile_path = profile_preferences_path()
         self.user = read_preferences()
+        self.profile = (
+            {
+                k: v
+                for k, v in read_preferences(self.profile_path).items()
+                if k in PROFILE_SCOPED_SETTINGS
+            }
+            if self.profile_path is not None
+            else {}
+        )
+        self.valid_profile = valid_preferences(self.profile)
         self.project = read_preferences(self.project_path) if self.project_path is not None else {}
         valid_project = valid_preferences(self.project)
         blocked = blocked_project_keys(valid_project)
         self.valid_project = {k: v for k, v in valid_project.items() if k not in blocked}
-        self.data = valid_preferences(self.user) | self.valid_project
+        self.data = valid_preferences(self.user) | self.valid_profile | self.valid_project
 
     def filter(self, buffer=None) -> None:
         terms = self.search.text.casefold().split()
@@ -318,6 +331,7 @@ class ConfigBrowser:
             and (
                 not self.changed_only
                 or key in (self.project if self.scope == "project" else self.user)
+                or (self.scope == "user" and key in self.profile)
             )
             and all(
                 fuzzy_match(term, f"{key} {SETTINGS[key].description}".casefold()) for term in terms
@@ -329,7 +343,13 @@ class ConfigBrowser:
     def effective(self, key: str) -> tuple[str | None, str]:
         value = config._effective(self.data, key)
         source = (
-            "project" if key in self.valid_project else "user" if key in self.data else "default"
+            "project"
+            if key in self.valid_project
+            else "profile"
+            if key in self.valid_profile
+            else "user"
+            if key in self.data
+            else "default"
         )
         return value, source
 
@@ -363,7 +383,12 @@ class ConfigBrowser:
         setting = SETTINGS[key]
         scope = self.project if self.scope == "project" else self.user
         value, source = self.effective(key)
-        override = _display(scope[key]) if key in scope else "none (inherited)"
+        if self.scope == "user" and key in self.profile:
+            override = _display(self.profile[key])
+            override_label = "Profile override"
+        else:
+            override = _display(scope[key]) if key in scope else "none (inherited)"
+            override_label = f"{self.scope.capitalize()} override"
         timing = (
             "immediately (layout setting)"
             if key in config.IMMEDIATE_SETTINGS
@@ -375,7 +400,7 @@ class ConfigBrowser:
             "",
             _field("Saved effective", f"{_display(value)} (from {source})"),
             _field("Default", _display(setting.default)),
-            _field(f"{self.scope.capitalize()} override", override),
+            _field(override_label, override),
             _field("Applies", timing),
         ]
         if setting.choices and (setting.positive_integer or setting.whole_number):

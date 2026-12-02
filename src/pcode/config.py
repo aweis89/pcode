@@ -16,12 +16,15 @@ from pathlib import Path
 
 from pcode.preferences import (
     MODEL_EFFORTS_KEY,
+    PROFILE_SCOPED_SETTINGS,
     SETTINGS,
     USER_ONLY,
     Setting,
+    _effective_profile_id,
     blocked_project_keys,
     canonical,
     preferences_path,
+    profile_preferences_path,
     project_preferences_path,
     read_preferences,
     update_preferences,
@@ -81,9 +84,29 @@ def _effective(data: dict, key: str) -> str | None:
     return setting.default
 
 
+def _profile_label() -> str:
+    from pcode.profiles import active_profile_name, load_profiles
+
+    if name := active_profile_name():
+        return name
+    profile = load_profiles().profile(_effective_profile_id())
+    return profile.name if profile is not None and not profile.is_default else "profile"
+
+
+def _valid_profile_data(path: Path | None) -> dict[str, str]:
+    if path is None:
+        return {}
+    return {
+        k: v
+        for k, v in valid_preferences(read_preferences(path)).items()
+        if k in PROFILE_SCOPED_SETTINGS
+    }
+
+
 def _effective_data() -> dict:
-    """Both files read strictly, so a broken one is reported instead of hidden."""
+    """User, profile, and project files read strictly, so a broken one is reported."""
     data = valid_preferences(read_preferences())
+    data.update(_valid_profile_data(profile_preferences_path()))
     project = project_preferences_path()
     if project is not None:
         valid_project = valid_preferences(read_preferences(project))
@@ -92,17 +115,27 @@ def _effective_data() -> dict:
     return data
 
 
-def _reset(path: Path | None, label: str) -> str:
+def _reset(path: Path | None, label: str, *, include_profile: bool = False) -> str:
     """Drop every known setting, leaving unrecognized keys the file may carry."""
     # Per-model efforts are a setting in every sense a user cares about, so a
     # reset must clear them too even though they live outside SETTINGS.
+    target = path or preferences_path()
     known = set(SETTINGS) | {MODEL_EFFORTS_KEY}
-    removed = sorted(set(read_preferences(path)) & known)
-    if not removed:
+    removed = set(read_preferences(target)) & known
+    if removed:
+        update_preferences({}, remove=tuple(sorted(removed)), path=target)
+    if include_profile:
+        profile_path = profile_preferences_path()
+        if profile_path is not None and profile_path.exists():
+            profile_removed = set(read_preferences(profile_path)) & PROFILE_SCOPED_SETTINGS
+            if profile_removed:
+                update_preferences({}, remove=tuple(sorted(profile_removed)), path=profile_path)
+                removed |= profile_removed
+    ordered = sorted(removed)
+    if not ordered:
         return f"No {label} defaults to reset."
-    update_preferences({}, remove=tuple(removed), path=path)
-    notice = "".join(f" {_RESET_NOTICE[key]}." for key in removed if key in _RESET_NOTICE)
-    return f"Reset {label} defaults: {', '.join(removed)}. Applies on next launch.{notice}"
+    notice = "".join(f" {_RESET_NOTICE[key]}." for key in ordered if key in _RESET_NOTICE)
+    return f"Reset {label} defaults: {', '.join(ordered)}. Applies on next launch.{notice}"
 
 
 def _diff() -> str:
@@ -112,6 +145,7 @@ def _diff() -> str:
     invalid one: both leave the effective value where `list` shows it.
     """
     user = read_preferences()
+    profile = _valid_profile_data(profile_preferences_path())
     project_path = project_preferences_path()
     project = valid_preferences(read_preferences(project_path)) if project_path is not None else {}
     blocked = blocked_project_keys(project)
@@ -121,7 +155,12 @@ def _diff() -> str:
         value = _effective(data, key)
         if value == setting.default:
             continue
-        source = "project" if key in project and key not in blocked else "user"
+        if key in project and key not in blocked:
+            source = "project"
+        elif key in profile:
+            source = "profile"
+        else:
+            source = "user"
         default = "unset" if setting.default is None else setting.default
         lines.append(f"{key} = {value} (default {default}, from {source})")
     efforts = user.get(MODEL_EFFORTS_KEY)
@@ -191,15 +230,27 @@ def configure(arguments: Sequence[str]) -> str:
         value = canonical(key, value)
         _setting(key).validate(key, value)
         update_preferences({key: value})
+        if key in PROFILE_SCOPED_SETTINGS and profile_preferences_path() is not None:
+            return (
+                f"Saved profile default ({_profile_label()}): {key} = {value}. "
+                "Applies on next launch."
+            )
         return f"Saved global default: {key} = {value}. Applies on next launch."
     if action == "unset" and len(args) == 2:
         key = args[1]
         setting = _setting(key)
         update_preferences({}, remove=(key,))
+        if key in PROFILE_SCOPED_SETTINGS and profile_preferences_path() is not None:
+            fallback = _effective(_effective_data(), key)
+            shown = fallback if fallback is not None else "null (offline preview)"
+            return (
+                f"Removed profile default ({_profile_label()}): {key} = {shown}. "
+                "Applies on next launch."
+            )
         value = setting.default if setting.default is not None else "null (offline preview)"
         return f"Reset global default: {key} = {value}. Applies on next launch."
     if action == "reset" and len(args) == 1:
-        return _reset(None, "global")
+        return _reset(None, "global", include_profile=True)
     raise ValueError(f"Usage: {USAGE}")
 
 

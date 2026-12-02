@@ -150,6 +150,14 @@ pcode credentials. Set them in Pcode.app (**Settings > Profiles > Environment
 - pcode sees a change from `/env` right away. Shell commands see it from the
   next session.
 
+Model and provider choices (`model`, `model_providers`, `advisor_model`,
+`subagent_models`, `manager_worker_model`, and the `/model` picker's recently
+used provider order) are also saved per profile in
+`~/.config/pcode/profiles/<id>/preferences.json` for non-default profiles.
+Switching providers in one profile does not change the default model or provider
+order for Default or other profiles. A profile with no saved model falls back to
+the global default in `preferences.json`.
+
 ## Per-repository overrides
 
 A workspace's `.pcode/preferences.json` is layered over the user file at launch,

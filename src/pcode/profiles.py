@@ -261,6 +261,8 @@ def resolve_profile(
 ) -> ResolvedProfile:
     """Resolve the active profile for `workspace` (defaults to cwd)."""
     cfg = load_profiles() if config is None else config
+    if not cfg.project_overrides and not any(p.directories for p in cfg.profiles):
+        return ResolvedProfile(profile=cfg.default, source="default")
     target = Path(workspace) if workspace is not None else Path.cwd()
     candidates = _candidate_paths(target)
 

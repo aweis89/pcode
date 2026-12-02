@@ -51,6 +51,7 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
     from pcode.app import _resumed_workspace, _running_host
     from pcode.host_protocol import socket_path
     from pcode.preferences import load_preferences, rejected_project_keys, set_project_root
+    from pcode.profiles import apply_profile_env
     from pcode.project_trust import is_trusted, project_code, prompt_trust, trust, trust_key
     from pcode.remote import app_host_id, spawn_host
     from pcode.sessions import SessionError, read_info, resolve_session
@@ -79,6 +80,7 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
     if not workspace.is_dir():
         raise SessionError(f"Workspace {workspace} is not an existing directory.")
     set_project_root(workspace)
+    apply_profile_env(workspace)
     if rejected := rejected_project_keys():
         print(
             f"pcode: ignoring user-only settings in .pcode/preferences.json: "
