@@ -200,12 +200,18 @@ def test_spawn_for_app_resolves_workspace_profile_even_from_other_profile_env(tm
         return ("host-1", SimpleNamespace(pid=1234), tmp_path / "host.log")
 
     # Currently in Calendly env, spawning a new session in Default must pick Default's model.
-    with patch("pcode.remote.spawn_host", side_effect=fake_spawn_host):
+    with (
+        patch("pcode.remote.spawn_host", side_effect=fake_spawn_host),
+        patch("pcode.host_protocol.socket_path", return_value=Path("/tmp/host-1.sock")),
+    ):
         app_spawn.spawn_for_app(make_args(default_dir))
     assert spawned_models[-1] == "antigravity:gemini-4-neon"
 
     # Now in Default env, spawning a new session in Calendly must pick Calendly's model.
-    with patch("pcode.remote.spawn_host", side_effect=fake_spawn_host):
+    with (
+        patch("pcode.remote.spawn_host", side_effect=fake_spawn_host),
+        patch("pcode.host_protocol.socket_path", return_value=Path("/tmp/host-1.sock")),
+    ):
         app_spawn.spawn_for_app(make_args(work_dir))
     assert spawned_models[-1] == "google-cloud:gemini-4-neon"
 
