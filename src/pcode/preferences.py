@@ -464,6 +464,13 @@ SETTINGS = {
         description="Stop a background session idle this long with no terminal; "
         "0 stops it as soon as it is idle, off never",
     ),
+    # Read by `pcode.spare_host`; PCODE_SPARE_HOST=0 also turns it off.
+    "spare_host": Setting(
+        "on",
+        ("on", "off"),
+        description="Keep one session host started and warmed up in the background, "
+        "so a new session opens without waiting for its imports",
+    ),
     # `pcode --email-listen` (pcode.email_remote). All user-only: a repository
     # must not choose who controls it by email or loosen the limits.
     "email_owner": Setting(

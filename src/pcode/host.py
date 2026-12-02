@@ -2168,6 +2168,11 @@ def _ignore_signal(signum, frame) -> None:
 def main(argv: list[str] | None = None) -> None:
     import faulthandler
 
+    from pcode import spare_host
+
+    if (sys.argv[1:] if argv is None else argv) == [spare_host.SPARE_FLAG]:
+        spare_host.serve()  # Returns once it has run the session it was handed, if any.
+        return
     args = _parser().parse_args(argv)
     # `kill -USR1 PID` writes every thread's stack to the log, for a host that hangs.
     faulthandler.register(signal.SIGUSR1)

@@ -24,6 +24,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from pcode import spare_host
 from pcode.aside import Aside, Asides, apply_state
 from pcode.commands import Command, CommandRegistry
 from pcode.controller import (
@@ -674,7 +675,7 @@ def spawn_host(
     profile: RemoteProfile | None = None,
     identity: str | None = None,
     carry: dict | None = None,
-) -> tuple[str, subprocess.Popen, Path]:
+) -> tuple[str, subprocess.Popen | spare_host.AdoptedProcess, Path]:
     """Start a host from this process, so it inherits this terminal's environment.
 
     With a remote `profile` it inherits only the allowlisted part of it, always
@@ -682,6 +683,10 @@ def spawn_host(
     what the process it replaces mid-turn hands over (`SessionHost.take_over`):
     `{"continue": bool, "messages": [[text, mode], ...]}`, passed in a private
     file rather than on its command line, where `ps` would show the messages.
+
+    Without a profile, a waiting spare host (`pcode.spare_host`) takes the
+    session when it can, saving the new process its imports; either way the
+    next spare starts in the background.
     """
     directory = directory or host_dir()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -734,6 +739,11 @@ def spawn_host(
         "PCODE_HOST_LOG": str(log),
         "PCODE_HOST_DIR": str(directory),
     }
+    if profile is None:
+        adopted = spare_host.claim(argv[3:], env, workspace, log, directory)
+        spare_host.start(directory)
+        if adopted is not None:
+            return identity, adopted, log
     try:
         fd = os.open(log, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "ab") as output:

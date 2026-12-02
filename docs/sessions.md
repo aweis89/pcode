@@ -220,6 +220,14 @@ versions) exactly as a local session would. One session crashing or hanging
 does not affect the others. Switching to a session mid-turn picks the turn up
 where it is, streaming text and running commands included.
 
+To make new sessions open faster, pcode keeps one spare host waiting in the
+background with its libraries already loaded (about a second of startup). The
+next session takes it over, with the environment, directory, and arguments that
+session would have started with, and another spare starts behind it. A spare
+holds no credentials while it waits, and once pcode's code changes it exits
+rather than run the old version. It costs one idle process (roughly 150 MB);
+`spare_host off` turns it off.
+
 While the terminal waits on a host (starting up, connecting, finishing a slash
 command, or loading the `/resume` list), a `◈` spinner row above the editor
 names the wait and counts the seconds. Waits under a quarter of a second show
