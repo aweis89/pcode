@@ -924,4 +924,297 @@ struct PCodeSidebarTests {
         #expect(PCodeFolderOrdering.dropEdge(locationY: 95, sectionHeight: 100) == .after)
         #expect(PCodeFolderOrdering.dropEdge(locationY: 10, sectionHeight: 0) == .before)
     }
+
+    // MARK: - Conveyor-belt status grouping
+
+    private func makeGroupCandidate(
+        _ id: String,
+        isDraft: Bool = false,
+        isStarred: Bool = false,
+        activity: PCodeSessionPane.Activity = .idle,
+        isUnread: Bool = false,
+        waitingSince: Date? = nil,
+        finishedAt: Date? = nil,
+        runningSince: Date? = nil,
+        recencyDate: Date? = nil
+    ) -> PCodeSidebarGrouping.Candidate<String> {
+        PCodeSidebarGrouping.Candidate(
+            id: id,
+            key: "s:\(id)",
+            isDraft: isDraft,
+            isStarred: isStarred,
+            activity: activity,
+            isUnread: isUnread,
+            waitingSince: waitingSince,
+            finishedAt: finishedAt,
+            runningSince: runningSince,
+            recencyDate: recencyDate
+        )
+    }
+
+    @Test func statusGroupingOrdersConveyorBeltSectionsAndQueues() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+        let t4 = Date(timeIntervalSince1970: 400)
+
+        let candidates = [
+            makeGroupCandidate("old-idle", recencyDate: t1),
+            makeGroupCandidate("run-late", activity: .running, runningSince: t3),
+            makeGroupCandidate("unread-new", isUnread: true, finishedAt: t4),
+            makeGroupCandidate("star-old", isStarred: true, recencyDate: t1),
+            makeGroupCandidate("wait-late", activity: .waiting, waitingSince: t2),
+            makeGroupCandidate("draft", isDraft: true),
+            makeGroupCandidate("failed-mid", activity: .failed, finishedAt: t2),
+            makeGroupCandidate("run-early", activity: .running, runningSince: t1),
+            makeGroupCandidate("star-new", isStarred: true, recencyDate: t3),
+            makeGroupCandidate("wait-early", activity: .waiting, waitingSince: t1),
+            makeGroupCandidate("unread-old", isUnread: true, finishedAt: t1),
+            makeGroupCandidate("new-idle", recencyDate: t4),
+            makeGroupCandidate("unread-nodate", isUnread: true, finishedAt: nil),
+        ]
+
+        let sections = PCodeSidebarGrouping.sections(candidates)
+        #expect(sections == [
+            .init(kind: .drafts, ids: ["draft"]),
+            .init(kind: .needsYou, ids: ["wait-early", "wait-late", "unread-old", "failed-mid", "unread-new", "unread-nodate"]),
+            .init(kind: .running, ids: ["run-early", "run-late"]),
+            .init(kind: .inactive, ids: ["star-new", "star-old", "new-idle", "old-idle"]),
+        ])
+        #expect(PCodeSidebarGrouping.shouldShowSectionHeaders(for: sections))
+    }
+
+    @Test func statusGroupingKeepsSelectedStickyRowUntilDeselectedOrRunning() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+
+        // Selecting an unread row pins it in `Needs you` with its arrival time.
+        let sticky = PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:mid",
+            isDraft: false,
+            activity: .idle,
+            isUnread: true,
+            waitingSince: nil,
+            finishedAt: t2
+        )
+        #expect(sticky == PCodeSidebarStickyRow(key: "s:mid", wasWaiting: false, arrivedAt: t2))
+
+        // After dwell marks "mid" read, it stays in the exact same slot inside Needs you.
+        let whileReading = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("early", isUnread: true, finishedAt: t1),
+            makeGroupCandidate("mid", isUnread: false, finishedAt: t2, recencyDate: t2),
+            makeGroupCandidate("late", isUnread: true, finishedAt: t3),
+            makeGroupCandidate("idle", recencyDate: t1),
+        ], sticky: sticky)
+        #expect(whileReading == [
+            .init(kind: .needsYou, ids: ["early", "mid", "late"]),
+            .init(kind: .inactive, ids: ["idle"]),
+        ])
+
+        // Once the user selects another row (sticky clears), "mid" drops to top of Inactive.
+        let afterDeselect = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("early", isUnread: true, finishedAt: t1),
+            makeGroupCandidate("mid", isUnread: false, finishedAt: t2, recencyDate: t2),
+            makeGroupCandidate("late", isUnread: true, finishedAt: t3),
+            makeGroupCandidate("idle", recencyDate: t1),
+        ], sticky: nil)
+        #expect(afterDeselect == [
+            .init(kind: .needsYou, ids: ["early", "late"]),
+            .init(kind: .inactive, ids: ["mid", "idle"]),
+        ])
+
+        // Sending a follow-up prompt transitions "mid" straight to Running even before sticky clears.
+        let afterPrompt = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("early", isUnread: true, finishedAt: t1),
+            makeGroupCandidate("mid", activity: .running, isUnread: false, runningSince: t3),
+            makeGroupCandidate("late", isUnread: true, finishedAt: t3),
+        ], sticky: sticky)
+        #expect(afterPrompt == [
+            .init(kind: .needsYou, ids: ["early", "late"]),
+            .init(kind: .running, ids: ["mid"]),
+        ])
+    }
+
+    @Test func statusGroupingStickyWaitingRowKeepsPriorityIfCancelled() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let sticky = PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:wait",
+            isDraft: false,
+            activity: .waiting,
+            isUnread: false,
+            waitingSince: t2,
+            finishedAt: t1
+        )
+        #expect(sticky == PCodeSidebarStickyRow(key: "s:wait", wasWaiting: true, arrivedAt: t2))
+
+        // If waiting cancels to idle while still selected, it stays ahead of unread rows until deselected.
+        let sections = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("unread", isUnread: true, finishedAt: t1),
+            makeGroupCandidate("wait", activity: .idle, isUnread: false, finishedAt: t1),
+        ], sticky: sticky)
+        #expect(sections == [
+            .init(kind: .needsYou, ids: ["wait", "unread"]),
+        ])
+
+        // Running, draft, and idle-read rows never produce a sticky pin.
+        #expect(PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:r", isDraft: false, activity: .running, isUnread: true, waitingSince: nil, finishedAt: t1
+        ) == nil)
+        #expect(PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:d", isDraft: true, activity: .waiting, isUnread: true, waitingSince: t1, finishedAt: t1
+        ) == nil)
+        #expect(PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:i", isDraft: false, activity: .idle, isUnread: false, waitingSince: nil, finishedAt: t1
+        ) == nil)
+    }
+
+    @Test func statusGroupingHidesSectionHeadersForQuietFolders() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let quiet = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("draft", isDraft: true),
+            makeGroupCandidate("star", isStarred: true, recencyDate: t1),
+            makeGroupCandidate("recent", recencyDate: t2),
+        ])
+        #expect(quiet == [
+            .init(kind: .drafts, ids: ["draft"]),
+            .init(kind: .inactive, ids: ["star", "recent"]),
+        ])
+        #expect(!PCodeSidebarGrouping.shouldShowSectionHeaders(for: quiet))
+
+        let runningOnly = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("run", activity: .running, runningSince: t1),
+            makeGroupCandidate("recent", recencyDate: t2),
+        ])
+        #expect(PCodeSidebarGrouping.shouldShowSectionHeaders(for: runningOnly))
+    }
+
+    @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+        let t3 = Date(timeIntervalSince1970: 300)
+        var tracker = PCodeSidebarActivityTracker()
+
+        // First sighting records start times.
+        tracker.sync(activities: [
+            (key: "s:a", activity: .running, fallbackDate: t1),
+            (key: "p:pane1", activity: .running, fallbackDate: t2),
+        ], now: t2)
+        #expect(tracker.runningSince["s:a"] == t1)
+        #expect(tracker.runningSince["p:pane1"] == t2)
+
+        // Heartbeats with newer fallback dates do not overwrite recorded start times.
+        tracker.sync(activities: [
+            (key: "s:a", activity: .running, fallbackDate: t3),
+            (key: "p:pane1", activity: .waiting, fallbackDate: t3),
+        ], now: t3)
+        #expect(tracker.runningSince["s:a"] == t1)
+        #expect(tracker.runningSince["p:pane1"] == t2, "mid-turn waiting preserves original running start time")
+        #expect(tracker.waitingSince["p:pane1"] == t3)
+
+        // Remapping pane key -> session key preserves both timestamps.
+        tracker.remap(from: "p:pane1", to: "s:b")
+        #expect(tracker.runningSince["p:pane1"] == nil)
+        #expect(tracker.runningSince["s:b"] == t2)
+        #expect(tracker.waitingSince["s:b"] == t3)
+
+        // Resuming from waiting clears waitingSince while keeping runningSince.
+        tracker.record(key: "s:b", activity: .running, at: t3)
+        #expect(tracker.waitingSince["s:b"] == nil)
+        #expect(tracker.runningSince["s:b"] == t2)
+
+        // Finishing clears tracked start times.
+        tracker.record(key: "s:b", activity: .idle, at: t3)
+        #expect(tracker.runningSince["s:b"] == nil)
+
+        // Direct .waiting without prior runningSince does not fabricate a runningSince entry,
+        // and sync prunes keys that become idle/failed or disappear.
+        tracker.sync(activities: [
+            (key: "s:a", activity: .idle, fallbackDate: t3),
+            (key: "s:w", activity: .waiting, fallbackDate: nil),
+        ], now: t3)
+        #expect(tracker.runningSince["s:a"] == nil)
+        #expect(tracker.runningSince["s:w"] == nil)
+        #expect(tracker.waitingSince["s:w"] == t3)
+
+        tracker.sync(activities: [], now: t3)
+        #expect(tracker.runningSince.isEmpty)
+        #expect(tracker.waitingSince.isEmpty)
+    }
+
+    @Test func statusGroupingStickyFailedAndRunningUnreadEdgeCases() {
+        let t1 = Date(timeIntervalSince1970: 100)
+        let t2 = Date(timeIntervalSince1970: 200)
+
+        // Selecting a failed row pins it in Needs you; after Clear Error (idle, read) it stays pinned until deselect.
+        let failedSticky = PCodeSidebarGrouping.sticky(
+            forSelectedKey: "s:err",
+            isDraft: false,
+            activity: .failed,
+            isUnread: false,
+            waitingSince: nil,
+            finishedAt: t1
+        )
+        #expect(failedSticky == PCodeSidebarStickyRow(key: "s:err", wasWaiting: false, arrivedAt: t1))
+
+        let afterClear = PCodeSidebarGrouping.sections([
+            makeGroupCandidate("err", activity: .idle, isUnread: false, finishedAt: t1, recencyDate: t1),
+            makeGroupCandidate("unread", isUnread: true, finishedAt: t2),
+            // A running row that also carries an unread flag stays in Running until its turn completes.
+            makeGroupCandidate("run-unread", activity: .running, isUnread: true, runningSince: t2),
+        ], sticky: failedSticky)
+        #expect(afterClear == [
+            .init(kind: .needsYou, ids: ["err", "unread"]),
+            .init(kind: .running, ids: ["run-unread"]),
+        ])
+    }
+
+    @Test func statusGroupingForkTiersKeepWaitingForkAboveCollapsedUnreadParent() {
+        // Inside Needs you, a waiting fork gets tier 0 while its unread/failed parent gets tier 1,
+        // so the urgent fork stays at root depth and is never hidden even if the parent is collapsed.
+        let parentTier = PCodeSidebarGrouping.forkTier(
+            in: .needsYou, isStarred: false, activity: .failed, isStickyWaiting: false)
+        let waitingForkTier = PCodeSidebarGrouping.forkTier(
+            in: .needsYou, isStarred: false, activity: .waiting, isStickyWaiting: false)
+        let unreadForkTier = PCodeSidebarGrouping.forkTier(
+            in: .needsYou, isStarred: false, activity: .idle, isStickyWaiting: false)
+        #expect(waitingForkTier < parentTier)
+        #expect(parentTier == unreadForkTier)
+
+        let laidOutNeedsYou = PCodeSidebarForkTree.layout(
+            items: [
+                .init(id: "wait-fork", sessionID: "wait-fork", forkedFrom: "parent", tier: waitingForkTier, title: "Waiting fork"),
+                .init(id: "parent", sessionID: "parent", forkedFrom: nil, tier: parentTier, title: "Parent"),
+                .init(id: "unread-fork", sessionID: "unread-fork", forkedFrom: "parent", tier: unreadForkTier, title: "Unread fork"),
+            ],
+            collapsedParents: ["parent"],
+            externalParentTitles: ["parent": "Parent"]
+        )
+        #expect(laidOutNeedsYou.map(\.id) == ["wait-fork", "parent"])
+        #expect(laidOutNeedsYou[0].depth == 0)
+        #expect(laidOutNeedsYou[0].isFork)
+        #expect(laidOutNeedsYou[0].parentTitle == "Parent")
+
+        // Inside Idle, starred fork floats above unstarred parent while unstarred fork nests under starred parent.
+        let starredTier = PCodeSidebarGrouping.forkTier(
+            in: .inactive, isStarred: true, activity: .idle, isStickyWaiting: false)
+        let unstarredTier = PCodeSidebarGrouping.forkTier(
+            in: .inactive, isStarred: false, activity: .idle, isStickyWaiting: false)
+        #expect(starredTier < unstarredTier)
+        let laidOutIdle = PCodeSidebarForkTree.layout(
+            items: [
+                .init(id: "star-fork", sessionID: "star-fork", forkedFrom: "plain-parent", tier: starredTier, title: "Starred fork"),
+                .init(id: "star-parent", sessionID: "star-parent", forkedFrom: nil, tier: starredTier, title: "Starred parent"),
+                .init(id: "plain-parent", sessionID: "plain-parent", forkedFrom: nil, tier: unstarredTier, title: "Plain parent"),
+                .init(id: "plain-fork", sessionID: "plain-fork", forkedFrom: "star-parent", tier: unstarredTier, title: "Plain fork"),
+            ],
+            collapsedParents: [],
+            externalParentTitles: ["plain-parent": "Plain parent", "star-parent": "Starred parent"]
+        )
+        #expect(laidOutIdle.map(\.id) == ["star-fork", "star-parent", "plain-fork", "plain-parent"])
+        #expect(laidOutIdle[0].depth == 0)
+        #expect(laidOutIdle[2].depth == 1)
+    }
 }

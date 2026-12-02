@@ -319,12 +319,14 @@ struct PCodeUnreadFilterToggle: View {
                     .font(.system(size: 11, weight: .medium))
                 Text("Unread")
                     .font(.system(size: 11, weight: .medium))
+                    .fixedSize()
                 PCodeUnreadCountPill(count: count, prominent: isOn)
             }
             .foregroundStyle(isOn ? Color.white : (enabled ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.85)))
             .padding(.leading, 7)
             .padding(.trailing, count > 0 ? 4 : 8)
             .frame(height: 22)
+            .fixedSize()
             .background(
                 Capsule().fill(
                     isOn
@@ -382,14 +384,16 @@ struct PCodeUnreadEmptyState: View {
 
 // MARK: - Menu
 
-/// The app menu's Next/Previous Unread items. They target this object rather than the
-/// responder chain, so they work whichever view has the keyboard.
+/// The app menu's Next/Previous Unread and Mark as Unread/Read items. They target this
+/// object rather than the responder chain, so they work whichever view has the keyboard.
 final class PCodeUnreadMenu: NSObject, NSMenuItemValidation {
     static let shared = PCodeUnreadMenu()
     static let nextTitle = "Next Unread"
     static let previousTitle = "Previous Unread"
+    static let markUnreadTitle = "Mark as Unread"
+    static let markReadTitle = "Mark as Read"
 
-    /// Add the two items to the Window menu, once.
+    /// Add the unread navigation and toggle items to the Window menu, once.
     func install(in windowMenu: NSMenu) {
         guard !windowMenu.items.contains(where: { $0.action == #selector(nextUnread(_:)) }) else { return }
         // ⌃⌘U and ⌃⌘⇧U: free in the app's menus and in Ghostty's default bindings.
@@ -400,9 +404,15 @@ final class PCodeUnreadMenu: NSObject, NSMenuItemValidation {
             title: Self.previousTitle, action: #selector(previousUnread(_:)), keyEquivalent: "u")
         previous.keyEquivalentModifierMask = [.command, .control, .shift]
         previous.target = self
+        // ⌥⌘U: free in the app's menus and in Ghostty's default bindings.
+        let toggleUnread = NSMenuItem(
+            title: Self.markUnreadTitle, action: #selector(toggleUnread(_:)), keyEquivalent: "u")
+        toggleUnread.keyEquivalentModifierMask = [.command, .option]
+        toggleUnread.target = self
         windowMenu.addItem(.separator())
         windowMenu.addItem(next)
         windowMenu.addItem(previous)
+        windowMenu.addItem(toggleUnread)
     }
 
     private var workspace: PCodeWorkspace? { PCodeWorkspaceController.existing?.workspace }
@@ -415,7 +425,27 @@ final class PCodeUnreadMenu: NSObject, NSMenuItemValidation {
         workspace?.selectUnread(forward: false)
     }
 
+    @objc func toggleUnread(_ sender: Any?) {
+        workspace?.toggleSelectedUnread()
+    }
+
+    static func toggleTitle(isUnread: Bool) -> String {
+        isUnread ? markReadTitle : markUnreadTitle
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        workspace != nil
+        guard let workspace else { return false }
+        if menuItem.action == #selector(toggleUnread(_:)) {
+            guard workspace.window?.isKeyWindow == true,
+                  workspace.canToggleSelectedUnread,
+                  let pane = workspace.selectedPane
+            else {
+                menuItem.title = Self.markUnreadTitle
+                return false
+            }
+            menuItem.title = Self.toggleTitle(isUnread: pane.unseen)
+            return true
+        }
+        return true
     }
 }

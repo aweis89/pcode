@@ -328,6 +328,19 @@ struct PCodeMenuTests {
         }
         #expect(titles.contains("Services"))
 
+        // Unread navigation + Mark as Unread (⌥⌘U) in Window, and Group Sessions by Status in View.
+        let toggleUnread = try #require(Self.item(withAction: "toggleUnread:", in: menu))
+        #expect(toggleUnread.title == PCodeUnreadMenu.markUnreadTitle)
+        #expect(toggleUnread.keyEquivalent == "u")
+        #expect(toggleUnread.keyEquivalentModifierMask == [.command, .option])
+
+        let groupByStatus = try #require(Self.item(withAction: "toggleGroupByStatus:", in: menu))
+        #expect(groupByStatus.title == PCodeSidebarSortMenu.title)
+        #expect(PCodeUnreadMenu.toggleTitle(isUnread: false) == PCodeUnreadMenu.markUnreadTitle)
+        #expect(PCodeUnreadMenu.toggleTitle(isUnread: true) == PCodeUnreadMenu.markReadTitle)
+        #expect(PCodeSidebarSortMenu.menuState(for: .byStatus) == .on)
+        #expect(PCodeSidebarSortMenu.menuState(for: .classic) == .off)
+
         // No leading, trailing, or consecutive separators anywhere.
         Self.assertCleanSeparators(in: menu)
     }
@@ -379,6 +392,8 @@ struct PCodeMenuTests {
         let titles = Set(Self.allTitles(in: menu))
         #expect(titles.contains("Select Split"))
         #expect(titles.contains("Resize Split"))
+        #expect(Self.item(withAction: "toggleUnread:", in: menu) == nil)
+        #expect(Self.item(withAction: "toggleGroupByStatus:", in: menu) == nil)
 
         Self.assertCleanSeparators(in: menu)
     }
