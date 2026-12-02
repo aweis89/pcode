@@ -392,6 +392,36 @@ class _Client:
         self.host.controller.set_sandbox_default(bool(enabled))
         self.host.push_state()
 
+    def set_mcp_enabled(self, name: str, enabled: bool) -> None:
+        profile = remote_profile.active()
+        if enabled and profile is not None and not profile.mcp:
+            raise PermissionError("MCP is disabled in a remote session.")
+        self.host.controller.set_mcp_enabled(str(name), bool(enabled))
+        self.host.push_state()
+
+    def set_mcp_default(self, name: str, enabled: bool) -> None:
+        if remote_profile.active() is not None:
+            raise PermissionError("MCP defaults cannot be changed in a remote session.")
+        self.host.controller.set_mcp_default(str(name), bool(enabled))
+        self.host.push_state()
+
+    def mcp_logout(self, name: str) -> None:
+        if remote_profile.active() is not None:
+            raise PermissionError("MCP sign-ins cannot be changed in a remote session.")
+        self.host.controller.mcp_logout_ui(str(name))
+        self.host.push_state()
+
+    def enable_all_mcp(self) -> None:
+        profile = remote_profile.active()
+        if profile is not None and not profile.mcp:
+            raise PermissionError("MCP is disabled in a remote session.")
+        self.host.controller.enable_all_mcp_ui()
+        self.host.push_state()
+
+    def cancel_mcp(self) -> None:
+        self.host.controller.cancel_mcp()
+        self.host.push_state()
+
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
         result = await self.host.controller.set_browser_pane(bool(enabled))
         self.host.push_state()

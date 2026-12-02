@@ -1214,6 +1214,19 @@ class PreviewApp:
 
         return sandbox.is_enabled()
 
+    def _mcp_enabled_count(self) -> int:
+        if self.hosted:
+            info = getattr(self.controller, "state", {}).get("mcp")
+            if not isinstance(info, dict):
+                return 0
+            servers = info.get("servers")
+            if not isinstance(servers, list):
+                return 0
+            return sum(1 for item in servers if isinstance(item, dict) and item.get("enabled"))
+        mcp = getattr(self.runtime, "mcp", None)
+        enabled = getattr(mcp, "enabled", None)
+        return len(enabled) if isinstance(enabled, dict) else 0
+
     def _folder_untrusted(self) -> bool:
         if self.hosted:
             info = getattr(self.controller, "state", {}).get("trust")
@@ -3446,6 +3459,8 @@ class PreviewApp:
             segments = [("mode", f"{self.next_send_mode}{once}")]
         if self._sandbox_enabled():
             segments.extend([("sep", " · "), ("activity", "sandbox")])
+        if not native_header and (mcp_count := self._mcp_enabled_count()):
+            segments.extend([("sep", " · "), ("activity", f"mcp {mcp_count}")])
         if self._folder_untrusted():
             segments.extend([("sep", " · "), ("untrusted", "untrusted")])
         if self._startup_pending:

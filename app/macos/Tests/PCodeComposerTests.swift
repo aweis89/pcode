@@ -150,6 +150,52 @@ struct PCodeComposerTests {
         #expect(state.pendingCounts == (0, 1))
     }
 
+    @Test func backgroundMCPDefaultEnableStaysCalmUntilAPromptWaits() {
+        var state = PCodeHostClientState()
+        state.busy = true
+        state.status = "Enabling default MCP servers…"
+        state.mcp = PCodeMCPState(busy: true, enablingDefaults: true, status: "Enabling default MCP servers…")
+
+        // Idle pane opening or returning to a session: no turn spinner flash or blank-pane exit.
+        #expect(state.isOnlyEnablingMCPDefaults)
+        #expect(!state.hasActiveWork)
+        var status = state.composerStatus(sendMode: "steering", sendModeOnce: false)
+        #expect(!status.busy && status.phase == "")
+
+        // Even before `session_state["mcp"]` arrives, the status string alone keeps it calm.
+        var earlyState = PCodeHostClientState()
+        earlyState.busy = true
+        earlyState.status = "Enabling default MCP servers…"
+        #expect(earlyState.isOnlyEnablingMCPDefaults)
+        #expect(!earlyState.hasActiveWork)
+
+        // A prompt queued behind default MCP startup surfaces the wait phase,
+        // without double-counting the opening prompt as a "1 steering" badge.
+        state.queuedPrompts = ["hello"]
+        state.queuedModes = ["steering"]
+        #expect(!state.isOnlyEnablingMCPDefaults)
+        #expect(state.hasActiveTurn)
+        status = state.composerStatus(sendMode: "steering", sendModeOnce: false)
+        #expect(status.busy && status.phase == "Enabling default MCP servers")
+        #expect(status.steeringPending == 0 && status.queued == 0)
+
+        // Interactive enable (non-default) surfaces its status on the composer strip
+        // while keeping hasActiveTurn false so blank-pane and unread stay calm.
+        state.queuedPrompts = []
+        state.queuedModes = []
+        state.status = "Enabling MCP 'datadog' — complete browser sign-in if prompted…"
+        state.mcp = PCodeMCPState(
+            busy: true,
+            enablingDefaults: false,
+            status: "Enabling MCP 'datadog' — complete browser sign-in if prompted…")
+        #expect(!state.isOnlyEnablingMCPDefaults)
+        #expect(state.isOnlyMCPWork)
+        #expect(state.hasActiveWork)
+        #expect(!state.hasActiveTurn)
+        status = state.composerStatus(sendMode: "steering", sendModeOnce: false)
+        #expect(status.busy && status.phase == "Enabling MCP 'datadog' — complete browser sign-in if prompted")
+    }
+
     @Test func pendingBubblesSkipMessagesAStandInAlreadyShows() {
         let pending = [
             PCodePendingPrompt(id: "q:a#0", text: "a", mode: .queued),

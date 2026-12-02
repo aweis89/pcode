@@ -423,6 +423,7 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
     @State private var effortPopoverShown = false
+    @State private var mcpPopoverShown = false
 
     /// An `800pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
@@ -472,6 +473,7 @@ struct PCodeNativeSessionPaneContent: View {
         return status.busy
             || status.starting
             || !session.state.plan.isEmpty
+            || session.mcpState.shouldShowIndicator
             || !status.cacheNote.isEmpty
             || status.steeringPending > 0
             || status.queued > 0
@@ -545,6 +547,11 @@ struct PCodeNativeSessionPaneContent: View {
                         status: session.composerStatus,
                         startedAt: session.phaseStartedAt,
                         tasks: session.state.plan,
+                        mcp: session.mcpState,
+                        mcpPopoverShown: $mcpPopoverShown,
+                        interactive: interactive,
+                        session: session,
+                        colorScheme: colorScheme,
                         onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
                         .padding(.horizontal, 6)
                         .accessibilityHidden(!showsActivityStrip)
@@ -582,6 +589,9 @@ struct PCodeNativeSessionPaneContent: View {
             .animation(.easeOut(duration: 0.15), value: session.toast)
             .animation(.easeOut(duration: 0.14), value: isFocused)
             .animation(.easeOut(duration: 0.14), value: draftMode)
+            .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
+                if !visible { mcpPopoverShown = false }
+            }
         }
     }
 
@@ -947,7 +957,7 @@ struct PCodeNativeSessionPaneContent: View {
             .buttonStyle(.plain)
             .disabled(!interactive)
             .help("Send (Enter)")
-        } else if session.isBusy {
+        } else if session.isBusy && !session.state.isOnlyEnablingMCPDefaults {
             Button {
                 session.cancel()
                 session.focus()
@@ -1053,17 +1063,19 @@ private struct PCodeTurnFailureNotice: View {
 }
 
 /// Quiet, frameless live-activity row above the native composer card. Its height is always
-/// reserved; it has content only while the session is busy, has an active plan, has
-/// queued/steering/background work, or a cache note.
-///
-/// The task summary pill sits anchored to the trailing edge (after any transient activity
-/// badges) so spinner, phase, and elapsed-clock updates on the left never shift it horizontally.
+/// reserved; it holds turn activity on the left and stable trailing pills (plan progress and
+/// MCP status) anchored to the right so spinner and elapsed-clock updates never shift them.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     let status: PCodeComposerStatus
     let startedAt: Date?
     var tasks: [PCodePlanItem] = []
+    var mcp: PCodeMCPState = PCodeMCPState()
+    @Binding var mcpPopoverShown: Bool
+    var interactive: Bool = true
+    let session: PCodeComposerSession
+    let colorScheme: ColorScheme
     /// Opens the plan in the Session Inspector; nil where the strip is only a picture.
     var onOpenPlan: (() -> Void)? = nil
 
@@ -1115,7 +1127,7 @@ private struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || !tasks.isEmpty {
+            if !activityBadges.isEmpty || !tasks.isEmpty || mcp.shouldShowIndicator {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -1132,6 +1144,16 @@ private struct PCodeNativeActivityStrip: View {
                         PCodeTaskStripSummary(items: tasks, onOpen: onOpenPlan)
                             .allowsHitTesting(onOpenPlan != nil)
                     }
+
+                    if mcp.shouldShowIndicator {
+                        PCodeMCPStripPill(
+                            mcp: mcp,
+                            interactive: interactive,
+                            popoverShown: $mcpPopoverShown,
+                            session: session,
+                            colorScheme: colorScheme)
+                            .layoutPriority(0.8)
+                    }
                 }
                 .layoutPriority(0.5)
             }
@@ -1147,6 +1169,409 @@ private struct PCodeNativeActivityStrip: View {
                 .font(.system(size: 11, weight: .regular).monospacedDigit())
                 .foregroundStyle(.secondary.opacity(0.75))
                 .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+}
+
+/// Compact MCP indicator pill anchored on the trailing edge of the status strip above the
+/// composer. Shows live server count or connecting/alert state without printing into the
+/// transcript, and opens `PCodeMCPPopover` on click.
+private struct PCodeMCPStripPill: View {
+    let mcp: PCodeMCPState
+    let interactive: Bool
+    @Binding var popoverShown: Bool
+    let session: PCodeComposerSession
+    let colorScheme: ColorScheme
+
+    @State private var hovered = false
+
+    private var accentTint: Color? {
+        switch mcp.tone {
+        case .error: return .red
+        case .warning: return .orange
+        case .inactive, .connecting, .active: return nil
+        }
+    }
+
+    private var fillColor: Color {
+        if let accentTint {
+            return accentTint.opacity(hovered ? 0.18 : 0.12)
+        }
+        if mcp.tone == .inactive {
+            return Color.primary.opacity(hovered ? 0.09 : 0.045)
+        }
+        return Color.primary.opacity(hovered ? 0.10 : 0.06)
+    }
+
+    private var textColor: Color {
+        if let accentTint { return accentTint.opacity(0.95) }
+        return mcp.tone == .inactive ? .secondary.opacity(0.82) : .secondary
+    }
+
+    @ViewBuilder
+    private var indicatorDot: some View {
+        if mcp.busy {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.55)
+                .frame(width: 9, height: 9)
+                .accessibilityHidden(true)
+        } else {
+            switch mcp.tone {
+            case .active:
+                Circle()
+                    .fill(Color.green.opacity(0.85))
+                    .frame(width: 5.5, height: 5.5)
+            case .warning:
+                Circle()
+                    .fill(Color.orange.opacity(0.92))
+                    .frame(width: 5.5, height: 5.5)
+            case .error:
+                Circle()
+                    .fill(Color.red.opacity(0.9))
+                    .frame(width: 5.5, height: 5.5)
+            case .connecting:
+                Circle()
+                    .fill(Color.accentColor.opacity(0.85))
+                    .frame(width: 5.5, height: 5.5)
+            case .inactive:
+                Circle()
+                    .strokeBorder(Color.secondary.opacity(0.55), lineWidth: 1)
+                    .frame(width: 5.5, height: 5.5)
+            }
+        }
+    }
+
+    private var pillLabel: some View {
+        HStack(spacing: 5) {
+            indicatorDot
+            Text(mcp.pillLabel)
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 1.5)
+        .background(Capsule(style: .continuous).fill(fillColor))
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(accentTint?.opacity(0.32) ?? .clear, lineWidth: 0.5))
+        .contentShape(Capsule())
+    }
+
+    var body: some View {
+        if interactive {
+            Button { popoverShown.toggle() } label: { pillLabel }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 }
+                .help(mcp.tooltipText)
+                .accessibilityLabel(mcp.accessibilityLabel)
+                .accessibilityHint("Shows MCP servers and per-session controls")
+                .popover(isPresented: $popoverShown, arrowEdge: .top) {
+                    PCodeMCPPopover(session: session, colorScheme: colorScheme)
+                }
+        } else {
+            pillLabel
+                .help(mcp.tooltipText)
+                .accessibilityLabel(mcp.accessibilityLabel)
+        }
+    }
+}
+
+/// Popover anchored to the status strip's MCP pill: live per-session server toggles,
+/// sign-in/error actions, default-on preferences, and quick access to `mcp.json`.
+private struct PCodeMCPPopover: View {
+    @ObservedObject var session: PCodeComposerSession
+    let colorScheme: ColorScheme
+
+    private var mcp: PCodeMCPState { session.mcpState }
+    private var isConnected: Bool { session.connection == .attached }
+    private var canControlSession: Bool { isConnected && mcp.available && !mcp.busy }
+
+    private var headerIconColor: Color {
+        switch mcp.tone {
+        case .active: return .green
+        case .warning: return .orange
+        case .error: return .red
+        case .connecting: return .accentColor
+        case .inactive: return .secondary
+        }
+    }
+
+    private var activeBadgeColor: Color {
+        mcp.enabledCount > 0 ? .green : .secondary
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "puzzlepiece.extension")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(headerIconColor)
+                Text("MCP Servers")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 8)
+                if mcp.busy {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                        if !mcp.enablingDefaults {
+                            Button("Cancel") { session.cancelMCP() }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                                .disabled(!isConnected)
+                        }
+                    }
+                } else {
+                    Text(mcp.enabledCount > 0 ? "\(mcp.enabledCount) active" : "None active")
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .foregroundStyle(activeBadgeColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(activeBadgeColor.opacity(mcp.enabledCount > 0 ? 0.14 : 0.08)))
+                }
+            }
+
+            if !mcp.configError.isEmpty {
+                Text(mcp.configError)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if mcp.busy, !mcp.status.isEmpty {
+                Text(mcp.status)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !mcp.servers.isEmpty {
+                Divider()
+
+                Group {
+                    if mcp.servers.count > 6 {
+                        ScrollView {
+                            serverList
+                        }
+                        .frame(maxHeight: 260)
+                    } else {
+                        serverList
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack(spacing: 8) {
+                if mcp.locked {
+                    Text("MCP disabled by remote profile")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else if !mcp.available {
+                    Text("Requires a live model")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else if !isConnected {
+                    Text("Reconnecting to session…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else if mcp.hasOffConfiguredServers {
+                    Button("Enable All") { session.enableAllMCP() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .disabled(mcp.busy)
+                } else if session.composerStatus.busy {
+                    Text("Changes apply on next model request")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if !mcp.configPath.isEmpty {
+                    Button("Open mcp.json") { openConfig(mcp.configPath) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .help(mcp.configPath)
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 330)
+        .environment(\.colorScheme, colorScheme)
+    }
+
+    private var serverList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(mcp.servers) { server in
+                serverRow(server)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func serverRow(_ server: PCodeMCPServerState) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            serverDot(server)
+                .padding(.top, 5)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(server.name)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(server.enabled || server.hasIssue ? .primary : .secondary)
+                        .lineLimit(1)
+                    if server.defaultOn {
+                        Text(server.defaultSource == "profile" ? "profile default" : "default")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                    }
+                    if server.oauth {
+                        Text("OAuth")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                if server.hasError {
+                    Text(server.error)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(server.enabled ? Color.orange : Color.red)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(server.error)
+                } else if server.needsSignIn {
+                    Text("Needs browser sign-in")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                } else if !server.subtitle.isEmpty {
+                    Text(server.subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Spacer(minLength: 6)
+
+            HStack(spacing: 6) {
+                if server.enabling {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                        .frame(width: 28, height: 18)
+                } else if server.needsSignIn {
+                    Button("Sign In") {
+                        session.setMCPEnabled(server.name, enabled: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(!canControlSession)
+                } else if !server.enabled && server.hasError {
+                    Button("Retry") {
+                        session.setMCPEnabled(server.name, enabled: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(!canControlSession)
+                } else {
+                    Toggle("", isOn: Binding(
+                        get: { server.enabled },
+                        set: { session.setMCPEnabled(server.name, enabled: $0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .disabled(!canControlSession)
+                }
+
+                let canToggleDefault = server.configured && mcp.canEditDefaults
+                let canRetryConnection = server.configured && server.enabled && server.hasError
+                let canLogout = server.oauth && mcp.canEditDefaults
+                if canToggleDefault || canRetryConnection || canLogout {
+                    Menu {
+                        if canToggleDefault {
+                            Button {
+                                session.setMCPDefault(server.name, enabled: !server.defaultOn)
+                            } label: {
+                                Label(
+                                    server.defaultOn ? "Don't start by default" : "Start on by default",
+                                    systemImage: server.defaultOn ? "checkmark.circle.fill" : "circle")
+                            }
+                            .disabled(!isConnected)
+                        }
+                        if canRetryConnection {
+                            Button("Retry connection") {
+                                session.setMCPEnabled(server.name, enabled: true)
+                            }
+                            .disabled(!canControlSession)
+                        }
+                        if canLogout {
+                            if canToggleDefault || canRetryConnection {
+                                Divider()
+                            }
+                            Button("Sign Out & Disable", role: .destructive) {
+                                session.logoutMCP(server.name)
+                            }
+                            .disabled(!canControlSession)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Server options")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func serverDot(_ server: PCodeMCPServerState) -> some View {
+        if server.enabling {
+            Circle()
+                .fill(Color.accentColor.opacity(0.85))
+                .frame(width: 6, height: 6)
+        } else if server.enabled {
+            Circle()
+                .fill(server.hasError ? Color.orange.opacity(0.92) : Color.green.opacity(0.85))
+                .frame(width: 6, height: 6)
+        } else if server.hasError {
+            Circle()
+                .fill(Color.red.opacity(0.9))
+                .frame(width: 6, height: 6)
+        } else if server.needsSignIn {
+            Circle()
+                .fill(Color.orange.opacity(0.92))
+                .frame(width: 6, height: 6)
+        } else {
+            Circle()
+                .strokeBorder(Color.secondary.opacity(0.45), lineWidth: 1)
+                .frame(width: 6, height: 6)
+        }
+    }
+
+    private func openConfig(_ rawPath: String) {
+        let url = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            NSWorkspace.shared.open(url.deletingLastPathComponent())
         }
     }
 }

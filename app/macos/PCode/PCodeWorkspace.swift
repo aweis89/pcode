@@ -1239,7 +1239,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 if case .needsTrust = connection {
                     return ComposerSignal(activity: .waiting, failureReason: nil)
                 }
-                if state.busy || state.promptState == "running" {
+                if state.hasActiveTurn {
                     return ComposerSignal(activity: .running, failureReason: nil)
                 }
                 if case .failed(let message) = connection {
@@ -1286,7 +1286,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                     hasSessionID: hasSessionID,
                     hasSentInput: sent,
                     queuedCount: outboxCount + state.queuedPrompts.count,
-                    turnRunning: state.busy || state.promptState == "running",
+                    turnRunning: state.hasActiveTurn,
                     transcriptEmpty: !hasItems)
             }
             .removeDuplicates()

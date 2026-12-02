@@ -695,6 +695,7 @@ final class PCodeComposerSession: ObservableObject {
         var next = state
         next.busy = false
         next.promptState = ""
+        next.mcp?.clearTransientBusy()
         setState(next)
         resolveApproval(false)
         if let successor {
@@ -995,7 +996,7 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         if let client, connection == .attached {
-            if case .submit(let text, _) = item, state.startupPending || !state.busy {
+            if case .submit(let text, _) = item, state.startupPending || !state.hasActiveTurn {
                 // It starts a turn rather than joining one, but the host lists it as
                 // pending (tagged with the send mode, so usually "steering") until its
                 // agent is up or its loop picks it up. Show it as the message it is, the
@@ -1117,6 +1118,41 @@ final class PCodeComposerSession: ObservableObject {
     /// Current per-session sandbox state (live from the host once attached).
     var sandboxState: PCodeSandboxState {
         state.sandbox ?? initialSandbox
+    }
+
+    /// Current per-session MCP state (live from the host once attached).
+    var mcpState: PCodeMCPState {
+        state.mcp ?? PCodeMCPState()
+    }
+
+    /// Enable or disable one MCP server for this session without transcript clutter.
+    func setMCPEnabled(_ name: String, enabled: Bool) {
+        guard let client, connection == .attached else { return }
+        client.notify("set_mcp_enabled", [name, enabled])
+    }
+
+    /// Persist a server's default-on state for future sessions.
+    func setMCPDefault(_ name: String, enabled: Bool) {
+        guard let client, connection == .attached else { return }
+        client.notify("set_mcp_default", [name, enabled])
+    }
+
+    /// Sign out and disable an OAuth MCP server.
+    func logoutMCP(_ name: String) {
+        guard let client, connection == .attached else { return }
+        client.notify("mcp_logout", [name])
+    }
+
+    /// Enable every configured MCP server not already active in this session.
+    func enableAllMCP() {
+        guard let client, connection == .attached else { return }
+        client.notify("enable_all_mcp", [])
+    }
+
+    /// Cancel only in-flight MCP work without interrupting any running model turn.
+    func cancelMCP() {
+        guard let client, connection == .attached else { return }
+        client.notify("cancel_mcp", [])
     }
 
     /// Toggle the filesystem/credential sandbox for this session only.
