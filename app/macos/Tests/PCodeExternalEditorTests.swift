@@ -506,6 +506,7 @@ struct PCodeExternalEditorTests {
             fileStatus: { _ in .regularFile },
             isTextFile: { _ in true },
             editorOpener: { path, line in editorCalls.append((path, line)); return true },
+            directoryOpener: { _ in Issue.record("Not a directory"); return true },
             workspaceOpener: { workspaceCalls.append($0); return true },
             packageRevealer: { revealedCalls.append($0) }
         )
@@ -520,6 +521,7 @@ struct PCodeExternalEditorTests {
             fileStatus: { _ in .regularFile },
             isTextFile: { _ in false },
             editorOpener: { path, line in editorCalls.append((path, line)); return true },
+            directoryOpener: { _ in Issue.record("Not a directory"); return true },
             workspaceOpener: { workspaceCalls.append($0); return true },
             packageRevealer: { revealedCalls.append($0) }
         )
@@ -527,18 +529,21 @@ struct PCodeExternalEditorTests {
         #expect(editorCalls.isEmpty)
         #expect(workspaceCalls == [URL(fileURLWithPath: "/repo/shot.png")])
 
-        // Plain directory opens in Finder via NSWorkspace.
+        // Plain directory goes to the directory opener (editor or Finder).
         workspaceCalls.removeAll()
+        var directoryCalls: [String] = []
         let dirOpened = PCodeExternalEditor.open(
             fileURL: URL(string: "file:///repo/src")!,
             fileStatus: { _ in .directory },
             isTextFile: { _ in false },
             editorOpener: { _, _ in true },
+            directoryOpener: { directoryCalls.append($0); return true },
             workspaceOpener: { workspaceCalls.append($0); return true },
             packageRevealer: { revealedCalls.append($0) }
         )
         #expect(dirOpened)
-        #expect(workspaceCalls == [URL(fileURLWithPath: "/repo/src", isDirectory: true)])
+        #expect(directoryCalls == ["/repo/src"])
+        #expect(workspaceCalls.isEmpty)
 
         // macOS file package (.app/.pkg) is revealed in Finder rather than launched.
         workspaceCalls.removeAll()
@@ -547,6 +552,7 @@ struct PCodeExternalEditorTests {
             fileStatus: { _ in .package },
             isTextFile: { _ in false },
             editorOpener: { _, _ in true },
+            directoryOpener: { _ in true },
             workspaceOpener: { workspaceCalls.append($0); return true },
             packageRevealer: { revealedCalls.append($0) }
         )
@@ -560,6 +566,7 @@ struct PCodeExternalEditorTests {
             fileStatus: { _ in .missing },
             isTextFile: { _ in true },
             editorOpener: { _, _ in Issue.record("Should not open missing file"); return true },
+            directoryOpener: { _ in Issue.record("Should not open missing file"); return true },
             workspaceOpener: { _ in Issue.record("Should not open missing file"); return true },
             packageRevealer: { _ in Issue.record("Should not reveal missing file") }
         )
@@ -571,9 +578,59 @@ struct PCodeExternalEditorTests {
             fileStatus: { _ in .regularFile },
             isTextFile: { _ in true },
             editorOpener: { _, _ in false },
+            directoryOpener: { _ in false },
             workspaceOpener: { _ in false },
             packageRevealer: { _ in }
         )
         #expect(!failedOpen)
+    }
+
+    @Test func openDirectoryUsesProjectEditorsAndFallsBackToFinder() {
+        let resolver: (String) -> String? = { "/usr/local/bin/\(($0 as NSString).lastPathComponent)" }
+        var launched: [PCodeExternalEditor.LaunchSpec] = []
+        var finder: [URL] = []
+
+        for editor in ["code --wait", "zed", "subl", "idea", "/opt/bin/cursor"] {
+            launched.removeAll()
+            finder.removeAll()
+            let ok = PCodeExternalEditor.openDirectory(
+                path: "/repo",
+                editorEnv: editor,
+                executableResolver: resolver,
+                processLauncher: { launched.append($0) },
+                workspaceOpener: { finder.append($0); return true }
+            )
+            #expect(ok)
+            #expect(launched.count == 1, "\(editor)")
+            #expect(launched.first?.arguments.last == "/repo")
+            #expect(finder.isEmpty)
+        }
+
+        // Terminal editors, unknown commands, and no editor at all keep Finder.
+        for editor in ["nvim", "nano", "myeditor", nil] as [String?] {
+            launched.removeAll()
+            finder.removeAll()
+            PCodeExternalEditor.openDirectory(
+                path: "/repo",
+                editorEnv: editor,
+                executableResolver: resolver,
+                processLauncher: { launched.append($0) },
+                workspaceOpener: { finder.append($0); return true }
+            )
+            #expect(launched.isEmpty, "\(editor ?? "nil")")
+            #expect(finder == [URL(fileURLWithPath: "/repo", isDirectory: true)])
+        }
+
+        // A launch failure falls back to Finder.
+        finder.removeAll()
+        struct Boom: Error {}
+        PCodeExternalEditor.openDirectory(
+            path: "/repo",
+            editorEnv: "code",
+            executableResolver: resolver,
+            processLauncher: { _ in throw Boom() },
+            workspaceOpener: { finder.append($0); return true }
+        )
+        #expect(finder == [URL(fileURLWithPath: "/repo", isDirectory: true)])
     }
 }

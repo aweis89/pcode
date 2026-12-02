@@ -58,6 +58,14 @@ enum PCodeExternalEditor {
         "fleet",
     ]
 
+    /// GUI editors that open a directory as a project/workspace window, so a folder can go
+    /// to them instead of Finder. Anything else (an unknown command, a terminal editor)
+    /// keeps Finder for folders, since we can't tell what it would do with one.
+    private static let directoryEditors: Set<String> = gotoLineEditors
+        .union(colonLineEditors)
+        .union(dashLineFlagEditors)
+        .union(["bbedit"])
+
     private static let terminalOnlyEditors: Set<String> = [
         "nvim",
         "vim",
@@ -389,7 +397,7 @@ enum PCodeExternalEditor {
     }
 
     /// Opens a local `file://` URL (supporting `#L<n>`, `#L<n>-L<m>`, and `:line` suffixes).
-    /// Plain directories open in Finder, macOS file packages (`.app`, `.pkg`, etc.) are revealed
+    /// Plain directories open via `openDirectory(path:)`, macOS file packages (`.app`, `.pkg`, etc.) are revealed
     /// rather than executed, non-text files open with `NSWorkspace`, and text files open in the
     /// preferred GUI editor. Returns `false` if the URL is invalid, missing, or fails to open.
     @discardableResult
@@ -408,6 +416,7 @@ enum PCodeExternalEditor {
             },
             isTextFile: { isLikelyTextFile(atPath: $0) },
             editorOpener: { path, line in open(path: path, line: line) },
+            directoryOpener: { openDirectory(path: $0) },
             workspaceOpener: { NSWorkspace.shared.open($0) },
             packageRevealer: { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
         )
@@ -427,6 +436,7 @@ enum PCodeExternalEditor {
         fileStatus: (String) -> FileURLStatus,
         isTextFile: (String) -> Bool,
         editorOpener: (String, Int?) -> Bool,
+        directoryOpener: (String) -> Bool,
         workspaceOpener: (URL) -> Bool,
         packageRevealer: (URL) -> Void
     ) -> Bool {
@@ -440,7 +450,7 @@ enum PCodeExternalEditor {
             packageRevealer(URL(fileURLWithPath: target.path))
             return true
         case .directory:
-            return workspaceOpener(URL(fileURLWithPath: target.path, isDirectory: true))
+            return directoryOpener(target.path)
         case .regularFile:
             if isTextFile(target.path) {
                 return editorOpener(target.path, target.line)
@@ -459,19 +469,72 @@ enum PCodeExternalEditor {
             line: line,
             editorEnv: editorEnv,
             executableResolver: { resolveExecutable($0) },
-            processLauncher: { spec in
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: spec.executable)
-                process.arguments = spec.arguments
-                process.standardInput = FileHandle.nullDevice
-                process.standardOutput = FileHandle.nullDevice
-                process.standardError = FileHandle.nullDevice
-                try process.run()
-            },
+            processLauncher: launchDetached,
             workspaceOpener: { url in
                 NSWorkspace.shared.open(url)
             }
         )
+    }
+
+    /// Opens the folder `path` in the preferred editor when it opens folders as projects
+    /// (VS Code, Cursor, Zed, Sublime, JetBrains...), otherwise in Finder.
+    @discardableResult
+    static func openDirectory(path: String) -> Bool {
+        openDirectory(
+            path: path,
+            editorEnv: preferredEditorCommand(),
+            executableResolver: { resolveExecutable($0) },
+            processLauncher: launchDetached,
+            workspaceOpener: { NSWorkspace.shared.open($0) }
+        )
+    }
+
+    /// The launch for opening a folder, or nil when the editor isn't one known to take one.
+    static func directoryLaunchSpec(
+        path: String,
+        editorEnv: String?,
+        executableResolver: (String) -> String? = { resolveExecutable($0) }
+    ) -> LaunchSpec? {
+        guard let editorEnv,
+              let rawCommand = splitCommand(editorEnv).first,
+              directoryEditors.contains((rawCommand as NSString).lastPathComponent.lowercased())
+        else { return nil }
+        return launchSpec(path: path, line: nil, editorEnv: editorEnv, executableResolver: executableResolver)
+    }
+
+    /// Testable core implementation of `openDirectory(path:)`.
+    @discardableResult
+    static func openDirectory(
+        path: String,
+        editorEnv: String?,
+        executableResolver: (String) -> String?,
+        processLauncher: (LaunchSpec) throws -> Void,
+        workspaceOpener: (URL) -> Bool
+    ) -> Bool {
+        let expandedPath = (path as NSString).expandingTildeInPath
+        if let spec = directoryLaunchSpec(
+            path: expandedPath,
+            editorEnv: editorEnv,
+            executableResolver: executableResolver
+        ) {
+            do {
+                try processLauncher(spec)
+                return true
+            } catch {
+                // Fall back to Finder if launching the editor binary fails.
+            }
+        }
+        return workspaceOpener(URL(fileURLWithPath: expandedPath, isDirectory: true))
+    }
+
+    private static func launchDetached(_ spec: LaunchSpec) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: spec.executable)
+        process.arguments = spec.arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
     }
 
     /// Whether `path` should stay in the built-in editor rather than go to `open(path:)`:

@@ -3689,6 +3689,58 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Close the topmost window-level popup, for bare Escape and ⌘W. Popups that
+    /// own the keyboard (native pickers, overlay terminals) are the caller's to
+    /// check first. Returns false when none is open.
+    @MainActor
+    @discardableResult
+    func dismissTopmostPopup() -> Bool {
+        if usagePopoverShown {
+            usagePopoverShown = false
+        } else if showingQuickAddTask {
+            showingQuickAddTask = false
+        } else if showingDirectoryPicker {
+            dismissDirectoryPicker()
+        } else if peek.isShowing {
+            peek.dismiss()
+        } else if sessionSearchActive {
+            endSessionSearch()
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// Whether a bare Escape belongs to whatever has the keyboard rather than to
+    /// `dismissTopmostPopup()`: a sheet, a native picker or overlay terminal with
+    /// the keyboard, or a popup whose own Escape clears its query before closing.
+    @MainActor
+    func escapeHandledByFocusedPopup(in window: NSWindow?) -> Bool {
+        window?.attachedSheet != nil
+            || showingDirectoryPicker
+            || peek.isShowing
+            || (sessionSearchActive && sessionSearch.fieldFocused)
+            || PCode.keyboardPicker(in: window) != nil
+            || PCode.keyboardOverlay(in: window) != nil
+    }
+
+    /// ⌘O: the selected session's directory in the external editor (Finder when the
+    /// editor can't open folders). A focused diff keeps its own ⌘O, the file at the
+    /// focused line, since this shortcut can reach the window before that view does.
+    @MainActor
+    func openSelectedInEditor() {
+        if let diff = window?.firstResponder as? PCodeDiffDocumentView,
+           diff.onOpenFocusedInEditor?() == true {
+            return
+        }
+        guard !showingDirectoryPicker, let pane = selectedPane,
+              PCodeExternalEditor.openDirectory(path: pane.directory)
+        else {
+            NSSound.beep()
+            return
+        }
+    }
+
     func toggleCollapsed(_ path: String) {
         peek.clearHoverAndUnpinned()
         let normalized = Self.normalizePath(path)
@@ -6161,6 +6213,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("j", modifiers: .command)
                 Button("") { workspace.openDirectoryPicker() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("") { workspace.openSelectedInEditor() }
+                    .keyboardShortcut("o", modifiers: .command)
                 // Also File > Find Session…, whose key equivalent alone misses ⌘⇧O
                 // once the composer has the keyboard.
                 Button("") { workspace.beginSessionSearch() }
@@ -7901,7 +7955,8 @@ private final class PCodePickerKeyMonitor: ObservableObject {
 /// - `Tab` completes filesystem paths (and drills into a selected project's subdirectories).
 /// - `↩` starts a new session in the selected project.
 /// - `⌘↩` pins/adds the selected project to the sidebar without starting a session.
-/// - `⌘O` opens the macOS folder chooser (`NSOpenPanel`); folders can also be dropped onto the card.
+/// - `⌘O` opens the selected project in the external editor (`PCodeExternalEditor.openDirectory`).
+/// - Browse… opens the macOS folder chooser (`NSOpenPanel`); folders can also be dropped onto the card.
 private struct PCodeProjectLauncher: View {
     enum Mode {
         case inline
@@ -8084,7 +8139,7 @@ private struct PCodeProjectLauncher: View {
                     Text("No matching projects")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Text("Type a path like ~/p/app (Tab to complete) or press ⌘O to browse.")
+                    Text("Type a path like ~/p/app (Tab to complete) or click Browse….")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -8131,6 +8186,7 @@ private struct PCodeProjectLauncher: View {
                 } else {
                     Text("↩ session")
                     Text("⌘↩ pin")
+                    Text("⌘O editor")
                     Text("⇥ complete")
                     if mode == .overlay {
                         Text("esc close")
@@ -8142,12 +8198,11 @@ private struct PCodeProjectLauncher: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "folder")
-                        Text("Browse… (⌘O)")
+                        Text("Browse…")
                     }
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.primary)
-                .keyboardShortcut("o", modifiers: .command)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -8264,6 +8319,22 @@ private struct PCodeProjectLauncher: View {
         workspace.newSession(directory: item.path)
     }
 
+    private func openCandidateInEditor(_ item: PCodeDirectoryCandidate) {
+        var isDir: ObjCBool = false
+        let path = PCodeWorkspace.normalizePath(item.path)
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue,
+              PCodeExternalEditor.openDirectory(path: path)
+        else {
+            NSSound.beep()
+            return
+        }
+        if mode == .overlay {
+            workspace.dismissDirectoryPicker()
+        } else {
+            showStatus("Opened \(item.name) in editor")
+        }
+    }
+
     private func pinCandidate(_ item: PCodeDirectoryCandidate) {
         if workspace.addFolder(item.path) {
             showStatus("Pinned \(item.name) to sidebar")
@@ -8362,9 +8433,15 @@ private struct PCodeProjectLauncher: View {
             }
             return event
         }
-        // ⌘O -> browse via NSOpenPanel
+        // ⌘O -> open the selected project in the external editor
         if flags == .command && chars == "o" {
-            browseFromPicker()
+            let items = filteredCandidates
+            let idx = items.isEmpty ? 0 : min(selectedIndex, items.count - 1)
+            if items.indices.contains(idx) {
+                openCandidateInEditor(items[idx])
+            } else {
+                NSSound.beep()
+            }
             return nil
         }
         // Bare Up arrow or Ctrl+P
@@ -9137,12 +9214,16 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
         // editor, and shell drawer always scale together regardless of focus.
         fontSizeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, event.window === self.window else { return event }
-            if self.workspace.usagePopoverShown,
-               event.keyCode == 53,
+            // Bare Escape closes the topmost popup wherever the keyboard is, unless
+            // what has the keyboard handles Escape itself.
+            if event.keyCode == 53,
                event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
                (self.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
-                self.workspace.usagePopoverShown = false
-                return nil
+                let dismissed = MainActor.assumeIsolated {
+                    !self.workspace.escapeHandledByFocusedPopup(in: self.window)
+                        && self.workspace.dismissTopmostPopup()
+                }
+                if dismissed { return nil }
             }
             guard let action = PCodeFontSizeShortcut.match(event) else { return event }
             switch action {
@@ -9244,24 +9325,15 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
     /// ⌘W: a picker or popup with the keyboard closes itself; otherwise the
     /// focused shell, or the session (the docked editor stands for its session).
     @IBAction func close(_ sender: Any) {
-        if workspace.usagePopoverShown {
-            workspace.usagePopoverShown = false
-            return
-        }
-        if workspace.showingDirectoryPicker {
-            workspace.dismissDirectoryPicker()
-            return
-        }
-        if workspace.peek.isShowing {
-            workspace.peek.dismiss()
-            return
-        }
         if let picker = PCode.keyboardPicker(in: window) {
             picker.cancel()
             return
         }
         if let overlay = PCode.keyboardOverlay(in: window)?.surface {
             workspace.ghostty.requestClose(surface: overlay)
+            return
+        }
+        if MainActor.assumeIsolated({ workspace.dismissTopmostPopup() }) {
             return
         }
         if workspace.showingStandaloneBrowser && workspace.selectedPane == nil {
