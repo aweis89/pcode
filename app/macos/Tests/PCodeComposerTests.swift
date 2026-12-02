@@ -635,16 +635,20 @@ struct PCodeComposerTests {
         let shortController = NSHostingController(rootView: PCodeTaskStripSummary(items: shortItems))
         let longController = NSHostingController(rootView: PCodeTaskStripSummary(items: longItems))
 
-        let shortWidth = shortController.sizeThatFits(in: CGSize(width: 600, height: 24)).width
-        let longWidth = longController.sizeThatFits(in: CGSize(width: 600, height: 24)).width
-        let narrowWidth = longController.sizeThatFits(in: CGSize(width: 140, height: 24)).width
+        let shortSize = shortController.sizeThatFits(in: CGSize(width: 600, height: 24))
+        let longSize = longController.sizeThatFits(in: CGSize(width: 600, height: 24))
+        let narrowSize = longController.sizeThatFits(in: CGSize(width: 140, height: 24))
 
         // Short active text hugs tightly instead of stretching to the 220pt cap.
-        #expect(shortWidth < 160)
-        // Long active text grows beyond short text, caps at activeTextMaxWidth + pill chrome, and shrinks when narrow.
-        #expect(longWidth > shortWidth)
-        #expect(longWidth <= PCodeTaskStripSummary.activeTextMaxWidth + 100)
-        #expect(narrowWidth <= 140.5)
+        #expect(shortSize.width > 0 && shortSize.width < 160)
+        // Long active text fills up to the 220pt cap + pill chrome, and shrinks when narrow.
+        #expect(longSize.width > PCodeTaskStripSummary.activeTextMaxWidth)
+        #expect(longSize.width <= PCodeTaskStripSummary.activeTextMaxWidth + 100)
+        #expect(narrowSize.width > 0 && narrowSize.width < longSize.width)
+        #expect(narrowSize.width <= 140.5)
+        for size in [shortSize, longSize, narrowSize] {
+            #expect(size.height > 0 && size.height <= 24)
+        }
     }
 
     @Test func planKeepsTheCurrentStepInView() {

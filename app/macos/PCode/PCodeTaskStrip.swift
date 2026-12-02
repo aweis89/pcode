@@ -226,21 +226,23 @@ struct PCodeTaskStripSummary: View {
 /// Caps a single child's width at `maxWidth` without stretching shorter content to fill it.
 /// Plain `.frame(maxWidth:)` expands up to `maxWidth` when given extra room in a priority
 /// `HStack`, which leaves empty trailing padding inside a right-anchored pill.
-struct PCodeCappedWidthLayout: Layout {
+private struct PCodeCappedWidthLayout: Layout {
     let maxWidth: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first else { return .zero }
-        let clampedWidth = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        let cap = max(0, maxWidth)
+        let clampedWidth = proposal.width.map { min($0, cap) } ?? cap
         return child.sizeThatFits(ProposedViewSize(width: clampedWidth, height: proposal.height))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let child = subviews.first else { return }
+        let width = min(bounds.width, max(0, maxWidth))
         child.place(
             at: CGPoint(x: bounds.minX, y: bounds.midY),
             anchor: .leading,
-            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+            proposal: ProposedViewSize(width: width, height: bounds.height)
         )
     }
 }
