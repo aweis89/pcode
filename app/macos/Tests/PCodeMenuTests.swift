@@ -336,6 +336,10 @@ struct PCodeMenuTests {
 
         let groupByStatus = try #require(Self.item(withAction: "toggleGroupByStatus:", in: menu))
         #expect(groupByStatus.title == PCodeSidebarSortMenu.title)
+        #expect(PCodeUnreadMenu.toggleTitle(isUnread: false) == PCodeUnreadMenu.markUnreadTitle)
+        #expect(PCodeUnreadMenu.toggleTitle(isUnread: true) == PCodeUnreadMenu.markReadTitle)
+        #expect(PCodeSidebarSortMenu.menuState(for: .byStatus) == .on)
+        #expect(PCodeSidebarSortMenu.menuState(for: .classic) == .off)
 
         // No leading, trailing, or consecutive separators anywhere.
         Self.assertCleanSeparators(in: menu)

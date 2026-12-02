@@ -1004,6 +1004,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     private var dockReadySubscription: AnyCancellable?
     private var inputSubscription: AnyCancellable?
     private var progressSubscription: AnyCancellable?
+    private var browserPauseSubscription: AnyCancellable?
+    private var lastBrowserPaused = false
     private var readyFallbackWork: DispatchWorkItem?
     private var readySafetyWork: DispatchWorkItem?
 
@@ -1174,6 +1176,15 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 }
                 self.resolver.setHost(status)
                 self.resolve()
+            }
+        browserPauseSubscription = browserStore.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let paused = MainActor.assumeIsolated { self.browserStore.hasAnyTabPaused }
+                guard paused != self.lastBrowserPaused else { return }
+                self.lastBrowserPaused = paused
+                self.onActivityChange?()
             }
         if let composer {
             composer.onBrowserAction = { [weak self] action, params, completion in
@@ -2718,11 +2729,11 @@ final class PCodeWorkspace: ObservableObject {
         entries.reserveCapacity(panes.count + dormant.count + detachedHostStatuses.count)
         for pane in panes {
             let row = PCodeSidebarRow.pane(pane)
-            entries.append((row.key, activity(for: row), pane.lastResponseDate(saved: info(for: pane)) ?? pane.createdAt))
+            entries.append((row.key, activity(for: row), nil))
         }
         for info in dormant {
             let row = PCodeSidebarRow.dormant(info)
-            entries.append((row.key, activity(for: row), info.updatedDate ?? info.createdDate))
+            entries.append((row.key, activity(for: row), nil))
         }
         for (id, host) in detachedHostStatuses {
             let saved = historyByID[id]
@@ -2731,12 +2742,11 @@ final class PCodeWorkspace: ObservableObject {
                 info: saved,
                 isLockHeld: lockedRunningIDs.contains(id),
                 acknowledgedToken: acknowledgedFailures[id])
-            let fallback = host.updated > 0 ? Date(timeIntervalSince1970: host.updated) : saved?.updatedDate
+            let fallback = host.updated > 0 ? Date(timeIntervalSince1970: host.updated) : nil
             entries.append((PCodeUnread.key(sessionID: id, paneID: nil), res.activity, fallback))
         }
         for id in lockedRunningIDs where !openSessionIDs.contains(id) && detachedHostStatuses[id] == nil {
-            let saved = historyByID[id]
-            entries.append((PCodeUnread.key(sessionID: id, paneID: nil), .running, saved?.updatedDate))
+            entries.append((PCodeUnread.key(sessionID: id, paneID: nil), .running, nil))
         }
         activityTracker.sync(activities: entries)
         if let sticky = statusGroupSticky,
@@ -4609,11 +4619,6 @@ final class PCodeWorkspace: ObservableObject {
         activityTracker.record(key: initialKey, activity: activity(for: .pane(pane)))
         pane.onTurnStarted = { [weak self, weak pane] in
             guard let self, let pane else { return }
-            let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
-            self.activityTracker.record(key: key, activity: .running)
-            if self.statusGroupSticky?.key == key {
-                self.statusGroupSticky = nil
-            }
             self.clearAcknowledgedFailure(for: pane)
         }
         pane.onTurnFinished = { [weak self, weak pane] in
@@ -4623,7 +4628,10 @@ final class PCodeWorkspace: ObservableObject {
             } else {
                 self.markUnseen(pane)
                 // Watching it with something older unread: reading starts counting now.
-                if pane.id == self.selected { self.restartDwell() }
+                if pane.id == self.selected {
+                    self.pinSelectedIfInNeedsYou()
+                    self.restartDwell()
+                }
             }
             self.scheduleHistoryReload()
         }
@@ -4635,6 +4643,8 @@ final class PCodeWorkspace: ObservableObject {
                 self.activityTracker.record(key: key, activity: resolved)
                 if resolved == .running, self.statusGroupSticky?.key == key {
                     self.statusGroupSticky = nil
+                } else if pane.id == self.selected, resolved == .waiting || resolved == .failed {
+                    self.pinSelectedIfInNeedsYou()
                 }
             }
             // Folder headers always surface live running/waiting/failed dots (collapsed or expanded).
@@ -4701,13 +4711,20 @@ final class PCodeWorkspace: ObservableObject {
         }
         let oldKey = PCodeUnread.key(sessionID: old, paneID: pane.id)
         let newKey = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
-        activityTracker.remap(from: oldKey, to: newKey)
-        if let sticky = unreadFilterSticky, sticky == oldKey {
-            unreadFilterSticky = newKey
-        }
-        if let sticky = statusGroupSticky, sticky.key == oldKey {
-            statusGroupSticky = PCodeSidebarStickyRow(
-                key: newKey, wasWaiting: sticky.wasWaiting, arrivedAt: sticky.arrivedAt)
+        if old == nil {
+            // First session ID binding for a newly created pane (`p:<uuid> -> s:<id>`).
+            activityTracker.remap(from: oldKey, to: newKey)
+            if let sticky = unreadFilterSticky, sticky == oldKey {
+                unreadFilterSticky = newKey
+            }
+            if let sticky = statusGroupSticky, sticky.key == oldKey {
+                statusGroupSticky = PCodeSidebarStickyRow(
+                    key: newKey, wasWaiting: sticky.wasWaiting, arrivedAt: sticky.arrivedAt)
+            }
+        } else {
+            // Switching sessions in-place (`/resume`, `/new`): do not carry over old session pins.
+            if unreadFilterSticky == oldKey { unreadFilterSticky = nil }
+            if statusGroupSticky?.key == oldKey { statusGroupSticky = nil }
         }
         publishHistory()  // The open set changed without `panes` changing.
         // Recompute sidebar grouping/sorting even when `history` itself didn't change.
@@ -4724,6 +4741,26 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Pin the currently selected pane inside `Needs you` when it enters that section while
+    /// already selected (e.g. finished while unfocused, failed, or paused for approval), so
+    /// dwell-reading or clearing the error does not jump it out from under the cursor.
+    private func pinSelectedIfInNeedsYou() {
+        guard sidebarSortMode == .byStatus, let pane = selectedPane else { return }
+        let key = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
+        let row = PCodeSidebarRow.pane(pane)
+        guard let pin = PCodeSidebarGrouping.sticky(
+            forSelectedKey: key,
+            isDraft: pane.isBlank,
+            activity: activity(for: row),
+            isUnread: isUnread(row),
+            waitingSince: activityTracker.waitingSince[key],
+            finishedAt: responseDate(for: row)
+        ) else { return }
+        if statusGroupSticky?.key != key || (pin.wasWaiting && statusGroupSticky?.wasWaiting != true) {
+            statusGroupSticky = pin
+        }
+    }
+
     /// The window became key or came on screen: the session it shows starts being read.
     func selectedMaybeSeen() {
         // Back at a session that got a response meanwhile: mark where it starts,
@@ -4734,6 +4771,7 @@ final class PCodeWorkspace: ObservableObject {
             pane.newDividerPosition = position
             pane.shownTranscript?.transcriptDocumentView.showNewDivider(after: position, scroll: false)
         }
+        pinSelectedIfInNeedsYou()
         restartDwell()
     }
 
@@ -4793,6 +4831,11 @@ final class PCodeWorkspace: ObservableObject {
         if let sid = row.sessionID {
             peek.clearHover(sessionID: sid)
         }
+        // Explicit Mark as Read clears a sticky pin on this row so the user sees immediate
+        // feedback and ⌥⌘U toggles symmetrically; automatic dwell reading leaves sticky intact.
+        if !unread, statusGroupSticky?.key == row.key {
+            statusGroupSticky = nil
+        }
         if case .pane(let pane) = row {
             peek.clearHover(paneID: pane.id)
             if unread { markUnseen(pane) } else { markSeen(pane) }
@@ -4811,9 +4854,18 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Whether ⌥⌘U / Window > Mark as Unread can act on the selected session right now.
+    var canToggleSelectedUnread: Bool {
+        !showingDirectoryPicker
+            && !showingBoard
+            && !showingStandaloneBrowser
+            && window?.attachedSheet == nil
+            && selectedPane.map { !$0.isBlank } == true
+    }
+
     /// ⌥⌘U / Window > Mark as Unread (or Mark as Read): toggle the selected session's unread state.
     func toggleSelectedUnread() {
-        guard !showingDirectoryPicker, let pane = selectedPane, !pane.isBlank else { return }
+        guard canToggleSelectedUnread, let pane = selectedPane else { return }
         setUnread(!pane.unseen, row: .pane(pane))
     }
 
@@ -5076,8 +5128,15 @@ final class PCodeWorkspace: ObservableObject {
 
         for section in sections {
             let entries = layoutSubset(section.ids) { row in
-                guard section.kind == .inactive else { return 0 }
-                return row.sessionID.map(starred.contains) == true ? 0 : 1
+                let isStarred = row.sessionID.map(starred.contains) == true
+                let resolvedActivity = group.rowActivities[row.key] ?? activity(for: row)
+                let isStickyWaiting = statusGroupSticky?.key == row.key && statusGroupSticky?.wasWaiting == true
+                return PCodeSidebarGrouping.forkTier(
+                    in: section.kind,
+                    isStarred: isStarred,
+                    activity: resolvedActivity,
+                    isStickyWaiting: isStickyWaiting
+                )
             }
             if showHeaders, section.kind.title != nil {
                 result.append(.header(
@@ -6933,6 +6992,9 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: itemOrder)
+        .onChange(of: itemOrder) { _ in
+            workspace.peek.clearHoverAndUnpinned()
+        }
     }
 
     private func folderResizeDivider(currentHeight: CGFloat) -> some View {

@@ -185,6 +185,26 @@ enum PCodeSidebarGrouping {
     static func shouldShowSectionHeaders<ID>(for sections: [Section<ID>]) -> Bool {
         sections.contains { $0.kind == .needsYou || $0.kind == .running }
     }
+
+    /// Fork-tree priority tier for a row within its status section.
+    /// In `Needs you`, waiting (or sticky-waiting) rows take tier 0 above unread/failed (tier 1)
+    /// so an urgent waiting fork is never nested or hidden under an unread/failed parent.
+    /// In `Idle`, starred rows take tier 0 above unstarred (tier 1).
+    static func forkTier(
+        in section: PCodeSidebarSectionKind,
+        isStarred: Bool,
+        activity: PCodeSessionPane.Activity,
+        isStickyWaiting: Bool
+    ) -> Int {
+        switch section {
+        case .needsYou:
+            return (activity == .waiting || isStickyWaiting) ? 0 : 1
+        case .inactive:
+            return isStarred ? 0 : 1
+        case .drafts, .running:
+            return 0
+        }
+    }
 }
 
 /// Tracks when each sidebar row entered `.running` or `.waiting` so the conveyor-belt
@@ -386,12 +406,16 @@ final class PCodeSidebarSortMenu: NSObject, NSMenuItemValidation {
         workspace?.toggleSidebarSortMode()
     }
 
+    static func menuState(for mode: PCodeSidebarSortMode) -> NSControl.StateValue {
+        mode == .byStatus ? .on : .off
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let workspace else {
             menuItem.state = .off
             return false
         }
-        menuItem.state = workspace.sidebarSortMode == .byStatus ? .on : .off
+        menuItem.state = Self.menuState(for: workspace.sidebarSortMode)
         return true
     }
 }

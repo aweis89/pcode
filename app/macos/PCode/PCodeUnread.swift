@@ -429,14 +429,21 @@ final class PCodeUnreadMenu: NSObject, NSMenuItemValidation {
         workspace?.toggleSelectedUnread()
     }
 
+    static func toggleTitle(isUnread: Bool) -> String {
+        isUnread ? markReadTitle : markUnreadTitle
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let workspace else { return false }
         if menuItem.action == #selector(toggleUnread(_:)) {
-            guard let pane = workspace.selectedPane, !pane.isBlank else {
+            guard workspace.window?.isKeyWindow == true,
+                  workspace.canToggleSelectedUnread,
+                  let pane = workspace.selectedPane
+            else {
                 menuItem.title = Self.markUnreadTitle
                 return false
             }
-            menuItem.title = pane.unseen ? Self.markReadTitle : Self.markUnreadTitle
+            menuItem.title = Self.toggleTitle(isUnread: pane.unseen)
             return true
         }
         return true
