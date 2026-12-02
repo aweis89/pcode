@@ -223,6 +223,19 @@ enum PCodeTranscriptMarkdown {
         return NestedCodeSplitter.isUnclosedFence(code, lines: lines)
     }
 
+    /// Whether `markdown` ends in a top-level `CodeBlock` that later lines can still extend:
+    /// an indented (non-fenced) code block (which can even continue after a blank line) or an
+    /// unclosed fenced code block (including 1–3-space indented opening fences).
+    static func endsInContinuableTopLevelCodeBlock(_ markdown: String) -> Bool {
+        let document = Document(parsing: markdown, options: [])
+        guard let code = document.children.reversed().first as? CodeBlock else { return false }
+        let lines = splitMarkdownLines(markdown)
+        if !NestedCodeSplitter.isFenced(code, lines: lines) {
+            return true
+        }
+        return NestedCodeSplitter.isUnclosedFence(code, lines: lines)
+    }
+
     /// Append `codeBlock` as one `.codeBlock` item per <= `maxCodeLinesPerItem`-line chunk.
     fileprivate static func appendCodeBlock(
         _ codeBlock: CodeBlock,
