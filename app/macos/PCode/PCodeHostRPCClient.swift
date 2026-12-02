@@ -351,6 +351,181 @@ struct PCodeSandboxState: Equatable {
     }
 }
 
+/// One MCP server's live state in this session (`session_state["mcp"]["servers"]`).
+struct PCodeMCPServerState: Equatable, Identifiable {
+    let name: String
+    var enabled: Bool = false
+    var defaultOn: Bool = false
+    /// "global" (mcp.json) or "profile" (profile override).
+    var defaultSource: String = "global"
+    var transport: String = "http"
+    var url: String = ""
+    var description: String = ""
+    var oauth: Bool = false
+    var enabling: Bool = false
+    var needsSignIn: Bool = false
+    var error: String = ""
+    var configured: Bool = true
+
+    var id: String { name }
+    var hasError: Bool { !error.isEmpty }
+    var hasIssue: Bool { needsSignIn || hasError }
+
+    /// Short secondary subtitle for a server row in the popover.
+    var subtitle: String {
+        if !description.isEmpty { return description }
+        if transport == "stdio" { return "stdio (local command)" }
+        if !url.isEmpty, let host = URL(string: url)?.host, !host.isEmpty { return host }
+        return url.isEmpty ? transport : url
+    }
+
+    static func decode(_ raw: Any?) -> PCodeMCPServerState? {
+        guard let dict = raw as? [String: Any],
+              let name = dict["name"] as? String, !name.isEmpty
+        else { return nil }
+        return PCodeMCPServerState(
+            name: name,
+            enabled: (dict["enabled"] as? Bool) ?? false,
+            defaultOn: (dict["default_on"] as? Bool) ?? false,
+            defaultSource: (dict["default_source"] as? String) ?? "global",
+            transport: (dict["transport"] as? String) ?? "http",
+            url: (dict["url"] as? String) ?? "",
+            description: (dict["description"] as? String) ?? "",
+            oauth: (dict["oauth"] as? Bool) ?? false,
+            enabling: (dict["enabling"] as? Bool) ?? false,
+            needsSignIn: (dict["needs_sign_in"] as? Bool) ?? false,
+            error: (dict["error"] as? String) ?? "",
+            configured: (dict["configured"] as? Bool) ?? true)
+    }
+}
+
+/// Per-session MCP snapshot from `session_state["mcp"]`.
+struct PCodeMCPState: Equatable {
+    enum Tone: Equatable {
+        case inactive
+        case connecting
+        case active
+        case warning
+        case error
+    }
+
+    var available: Bool = true
+    var configPath: String = ""
+    var configError: String = ""
+    var busy: Bool = false
+    var enablingDefaults: Bool = false
+    var status: String = ""
+    var servers: [PCodeMCPServerState] = []
+
+    var shouldShowIndicator: Bool {
+        !servers.isEmpty || !configError.isEmpty
+    }
+
+    var enabledServers: [PCodeMCPServerState] {
+        servers.filter(\.enabled)
+    }
+
+    var enabledCount: Int {
+        enabledServers.count
+    }
+
+    var needsSignInServers: [PCodeMCPServerState] {
+        servers.filter(\.needsSignIn)
+    }
+
+    var errorServers: [PCodeMCPServerState] {
+        servers.filter(\.hasError)
+    }
+
+    var issueCount: Int {
+        servers.filter(\.hasIssue).count
+    }
+
+    var hasOffConfiguredServers: Bool {
+        servers.contains { $0.configured && !$0.enabled }
+    }
+
+    var tone: Tone {
+        if !configError.isEmpty || !errorServers.isEmpty { return .error }
+        if !needsSignInServers.isEmpty { return .warning }
+        if busy { return .connecting }
+        return enabledCount > 0 ? .active : .inactive
+    }
+
+    /// Compact pill text for the status strip above the composer.
+    var pillLabel: String {
+        if !configError.isEmpty { return "MCP · error" }
+        let signIn = needsSignInServers.count
+        let errors = errorServers.count
+        if errors > 0 {
+            let total = issueCount
+            let suffix = total == 1 ? "1 issue" : "\(total) issues"
+            return enabledCount > 0 ? "MCP \(enabledCount) · \(suffix)" : "MCP · \(suffix)"
+        }
+        if signIn > 0 {
+            let suffix = "\(signIn) sign-in"
+            return enabledCount > 0 ? "MCP \(enabledCount) · \(suffix)" : "MCP · \(suffix)"
+        }
+        if enabledCount > 0 { return "MCP \(enabledCount)" }
+        return "MCP"
+    }
+
+    var tooltipText: String {
+        if !configError.isEmpty {
+            return "MCP config error: \(configError) · Click to manage"
+        }
+        if busy, !status.isEmpty {
+            return "\(status) · Click to manage"
+        }
+        var parts: [String] = []
+        let enabledNames = enabledServers.map(\.name)
+        if !enabledNames.isEmpty {
+            parts.append("MCP active: \(enabledNames.joined(separator: ", "))")
+        } else if !servers.isEmpty {
+            parts.append("No MCP servers enabled (\(servers.count) configured)")
+        }
+        let signInNames = needsSignInServers.map(\.name)
+        if !signInNames.isEmpty {
+            parts.append("Needs sign-in: \(signInNames.joined(separator: ", "))")
+        }
+        let errorNames = errorServers.map(\.name)
+        if !errorNames.isEmpty {
+            parts.append("Error: \(errorNames.joined(separator: ", "))")
+        }
+        parts.append("Click to manage")
+        return parts.joined(separator: " · ")
+    }
+
+    var accessibilityLabel: String {
+        if !configError.isEmpty { return "MCP configuration error" }
+        if busy { return "MCP servers connecting" }
+        var pieces: [String] = []
+        if enabledCount > 0 {
+            pieces.append("\(enabledCount) MCP \(enabledCount == 1 ? "server" : "servers") enabled")
+        } else {
+            pieces.append("No MCP servers enabled")
+        }
+        if issueCount > 0 {
+            pieces.append("\(issueCount) \(issueCount == 1 ? "issue" : "issues")")
+        }
+        return pieces.joined(separator: ", ")
+    }
+
+    static func decode(_ raw: Any?) -> PCodeMCPState? {
+        guard let dict = raw as? [String: Any] else { return nil }
+        let rawServers = (dict["servers"] as? [Any]) ?? []
+        let servers = rawServers.compactMap(PCodeMCPServerState.decode)
+        return PCodeMCPState(
+            available: (dict["available"] as? Bool) ?? true,
+            configPath: (dict["config_path"] as? String) ?? "",
+            configError: (dict["config_error"] as? String) ?? "",
+            busy: (dict["busy"] as? Bool) ?? false,
+            enablingDefaults: (dict["enabling_defaults"] as? Bool) ?? false,
+            status: (dict["status"] as? String) ?? "",
+            servers: servers)
+    }
+}
+
 /// What a full client mirrors of the session: the `SESSION_FIELDS` the host sends as
 /// `state` deltas (and the welcome's `activity`), the scalar parts of `session_state`,
 /// the plan, and side-question counts. Raw `session_state` (the command catalog)
@@ -380,6 +555,7 @@ struct PCodeHostClientState: Equatable {
     var startupError = ""
     var thinkingMode = ""
     var sandbox: PCodeSandboxState? = nil
+    var mcp: PCodeMCPState? = nil
     var browserPaneEnabled = false
 
     var plan: [PCodePlanItem] = []
@@ -422,6 +598,9 @@ struct PCodeHostClientState: Equatable {
         if let decoded = PCodeSandboxState.decode(state["sandbox"]) {
             sandbox = decoded
         }
+        if let decodedMCP = PCodeMCPState.decode(state["mcp"]) {
+            mcp = decodedMCP
+        }
         if let paneEnabled = state["browser_pane"] as? Bool {
             browserPaneEnabled = paneEnabled
         }
@@ -439,12 +618,37 @@ struct PCodeHostClientState: Equatable {
         asidesReady = ready
     }
 
+    /// True while the host is busy solely because default-on MCP servers are connecting
+    /// in the background with no prompt running or queued. Keeps the main activity strip,
+    /// blank-pane state, unread badge, and stop button calm while the MCP pill shows its own
+    /// compact connecting indicator.
+    var isOnlyEnablingMCPDefaults: Bool {
+        busy
+            && !startupPending
+            && promptState != "running"
+            && queuedPrompts.isEmpty
+            && (mcp?.enablingDefaults == true || status == "Enabling default MCP servers…")
+    }
+
+    /// Whether a turn or user-initiated action (not quiet default-on MCP startup) is active.
+    var hasActiveWork: Bool {
+        (busy && !isOnlyEnablingMCPDefaults) || promptState == "running"
+    }
+
     /// The turn status the strip shows, as `PreviewApp.native_composer_payload` words it,
     /// short of what only the terminal editor tracks (tool rows, sub-agents).
     var phase: String {
         // Only once a message waits on it: an idle session that is still starting is idle.
         if startupPending { return busy ? PCodeComposerStatus.startupPhase : "" }
-        guard promptState == "running" else { return "" }
+        if promptState != "running" {
+            if busy, !isOnlyEnablingMCPDefaults, let mcp, mcp.busy {
+                let text = status.trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: "…", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                if !text.isEmpty { return text }
+            }
+            return ""
+        }
         if promptKind != "user", !prompt.isEmpty { return prompt }
         let text = status.trimmingCharacters(in: .whitespaces)
             .replacingOccurrences(of: "…", with: "")
@@ -468,7 +672,7 @@ struct PCodeHostClientState: Equatable {
     func composerStatus(sendMode: String, sendModeOnce: Bool) -> PCodeComposerStatus {
         let counts = pendingCounts
         return PCodeComposerStatus(
-            busy: busy || promptState == "running",
+            busy: hasActiveWork,
             phase: phase,
             sendMode: sendMode,
             sendModeOnce: sendModeOnce,

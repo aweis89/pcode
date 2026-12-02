@@ -1079,6 +1079,95 @@ struct PCodeHostStateTests {
         #expect(PCodeSandboxState.fromPreferences(["sandbox": "", "extensions_on": "sandbox"]).enabled == true)
     }
 
+    @Test func mcpStateDecodesAndSummarizesStripPill() {
+        var state = PCodeHostClientState()
+        #expect(state.mcp == nil)
+
+        state.applySession([
+            "model": "anthropic:claude-sonnet-4-6",
+            "mcp": [
+                "available": true,
+                "config_path": "/Users/test/.config/pcode/mcp.json",
+                "config_error": "",
+                "busy": false,
+                "enabling_defaults": false,
+                "status": "",
+                "servers": [
+                    [
+                        "name": "atlassian",
+                        "enabled": true,
+                        "default_on": true,
+                        "default_source": "global",
+                        "transport": "http",
+                        "url": "https://mcp.atlassian.com/v1/mcp",
+                        "description": "Jira & Confluence",
+                        "oauth": true,
+                        "enabling": false,
+                        "needs_sign_in": false,
+                        "error": "",
+                        "configured": true,
+                    ],
+                    [
+                        "name": "datadog",
+                        "enabled": true,
+                        "default_on": true,
+                        "default_source": "profile",
+                        "transport": "http",
+                        "url": "https://mcp.datadoghq.com/mcp",
+                        "description": "",
+                        "oauth": true,
+                        "enabling": false,
+                        "needs_sign_in": false,
+                        "error": "",
+                        "configured": true,
+                    ],
+                    [
+                        "name": "local",
+                        "enabled": false,
+                        "default_on": false,
+                        "default_source": "global",
+                        "transport": "stdio",
+                        "url": "",
+                        "description": "",
+                        "oauth": false,
+                        "enabling": false,
+                        "needs_sign_in": false,
+                        "error": "",
+                        "configured": true,
+                    ],
+                ],
+            ] as [String: Any],
+        ])
+
+        let mcp = state.mcp
+        #expect(mcp != nil)
+        #expect(mcp?.shouldShowIndicator == true)
+        #expect(mcp?.enabledCount == 2)
+        #expect(mcp?.tone == .active)
+        #expect(mcp?.pillLabel == "MCP 2")
+        #expect(mcp?.tooltipText.contains("atlassian, datadog") == true)
+        #expect(mcp?.servers[0].subtitle == "Jira & Confluence")
+        #expect(mcp?.servers[1].subtitle == "mcp.datadoghq.com")
+        #expect(mcp?.servers[2].subtitle == "stdio (local command)")
+
+        // Needs sign-in elevates to warning tone and concise label.
+        var warningMCP = mcp!
+        warningMCP.servers[1].enabled = false
+        warningMCP.servers[1].needsSignIn = true
+        #expect(warningMCP.tone == .warning)
+        #expect(warningMCP.pillLabel == "MCP 1 · 1 sign-in")
+
+        // Server error elevates to error tone.
+        var errorMCP = warningMCP
+        errorMCP.servers[2].error = "Command not found"
+        #expect(errorMCP.tone == .error)
+        #expect(errorMCP.pillLabel == "MCP 1 · 2 issues")
+
+        // Empty config hides the indicator entirely.
+        let empty = PCodeMCPState()
+        #expect(empty.shouldShowIndicator == false)
+    }
+
     @Test func decodesDelegateToolStartedWorkerStatusMetadataChildTextAndChildPlan() {
         let delegateArgs = #"{"model":"claude:sonnet","workspace_mode":"isolated","plan_step":"s2","task":"Check tests"}"#
         let delegateEvent = PCodeHostEventDecoder.decodeRuntimeEvent(

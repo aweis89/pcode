@@ -169,6 +169,10 @@ INTENTS = frozenset(
         "set_thinking",
         "set_sandbox",
         "set_sandbox_default",
+        "set_mcp_enabled",
+        "set_mcp_default",
+        "mcp_logout",
+        "enable_all_mcp",
         "set_browser_pane",
         "adjust_effort",
         "stop_jobs",
@@ -756,6 +760,10 @@ class SessionController:
         # Servers marked enabled in mcp.json, enabled without a browser after a
         # conversation starts (startup, /new, resume).
         self.mcp_defaults_requested = False
+        # Per-session MCP status details for Pcode.app's native indicator and popover.
+        self._mcp_enabling_names: set[str] = set()
+        self._mcp_needs_sign_in: set[str] = set()
+        self._mcp_errors: dict[str, str] = {}
         # The watched job's output tail, as last pinned in the live panel.
         self.pinned: CommandOutput | None = None
         # The slash commands the session handles; the terminal runs the rest.
@@ -1078,6 +1086,8 @@ class SessionController:
             "thinking_mode": self.activity.thinking_mode,
             # Per-session filesystem/credential sandbox state for Pcode.app's toolbar pill.
             "sandbox": self._sandbox_state(),
+            # Per-session MCP server state for Pcode.app's composer strip indicator and popover.
+            "mcp": self._mcp_state(),
             # Whether Pcode.app's embedded side-pane browser is enabled for agent control.
             "browser_pane": self._browser_pane_enabled(),
             # Folder trust state for the footer indicator and hosted terminals.
@@ -1096,6 +1106,73 @@ class SessionController:
         from pcode import sandbox
 
         return sandbox.status_dict(self.workspace, mcp_state=getattr(self.runtime, "mcp", None))
+
+    def _clear_mcp_ui_state(self) -> None:
+        self._mcp_enabling_names.clear()
+        self._mcp_needs_sign_in.clear()
+        self._mcp_errors.clear()
+
+    def _mcp_state(self) -> dict:
+        from pcode.mcp import (
+            active_profile_id,
+            config_path,
+            configured_servers,
+            default_state,
+            profile_defaults,
+        )
+
+        state = getattr(self.runtime, "mcp", None)
+        enabled_map = getattr(state, "enabled", None) or {}
+        unavailable_map = getattr(state, "unavailable", None) or {}
+        descriptions_map = getattr(state, "descriptions", None) or {}
+        path = str(config_path())
+        config_error = ""
+        try:
+            configured = configured_servers()
+        except ValueError as error:
+            configured = {}
+            config_error = str(error)
+        overrides = profile_defaults(active_profile_id())
+        enabling_names = set(self._mcp_enabling_names)
+        servers = []
+        for name in sorted(configured.keys() | enabled_map.keys()):
+            raw = configured.get(name)
+            is_dict = isinstance(raw, dict)
+            default_on, default_source = default_state(raw, name, overrides)
+            transport = "stdio" if (is_dict and "command" in raw) else "http"
+            url = raw.get("url") if (is_dict and isinstance(raw.get("url"), str)) else ""
+            raw_desc = raw.get("description") if is_dict else None
+            description = (
+                raw_desc
+                if isinstance(raw_desc, str) and raw_desc
+                else (descriptions_map.get(name) or "")
+            )
+            oauth = bool(is_dict and raw.get("auth") == "oauth")
+            servers.append(
+                {
+                    "name": name,
+                    "enabled": name in enabled_map,
+                    "default_on": default_on,
+                    "default_source": default_source,
+                    "transport": transport,
+                    "url": url,
+                    "description": description,
+                    "oauth": oauth,
+                    "enabling": name in enabling_names,
+                    "needs_sign_in": name in self._mcp_needs_sign_in,
+                    "error": self._mcp_errors.get(name) or unavailable_map.get(name) or "",
+                    "configured": name in configured,
+                }
+            )
+        return {
+            "available": state is not None,
+            "config_path": path,
+            "config_error": config_error,
+            "busy": self.mcp_task is not None,
+            "enabling_defaults": self.mcp_enabling == "defaults",
+            "status": self.mcp_status,
+            "servers": servers,
+        }
 
     def _trust_state(self) -> dict:
         from pcode.trust import trust_status
@@ -2424,7 +2501,16 @@ class SessionController:
 
     # --- Work beside the turn loop that holds queued prompts back ---
 
-    def start_mcp_task(self, name, coroutine, *, status: str, cancelled: str) -> None:
+    def start_mcp_task(
+        self,
+        name,
+        coroutine,
+        *,
+        status: str,
+        cancelled: str,
+        names: tuple[str, ...] | list[str] = (),
+        quiet: bool = False,
+    ) -> None:
         """Run MCP work outside the model loop; queued prompts wait for it.
 
         A running turn carries on beside it and sees the change from its next
@@ -2435,10 +2521,8 @@ class SessionController:
         self.mcp_idle.clear()
         self.mcp_enabling = name
         self.mcp_status = status
-        self.activity.busy = True
+        self._mcp_enabling_names = set(names)
         beside_turn = self.turn_running()
-        if not beside_turn:
-            self.activity.status = status
 
         def finished(task):
             success = False
@@ -2446,9 +2530,15 @@ class SessionController:
                 task.result()
                 success = True
             except asyncio.CancelledError:
-                self.view.warning(cancelled)
+                if quiet:
+                    self.activity.flash(cancelled)
+                else:
+                    self.view.warning(cancelled)
             except Exception as error:
-                self.report_mcp_error(name, error)
+                if quiet:
+                    self._record_quiet_mcp_error(name, error)
+                else:
+                    self.report_mcp_error(name, error)
             finally:
                 if not success and not beside_turn:
                     self.clear_queue()
@@ -2458,6 +2548,7 @@ class SessionController:
                     self.activity.status = ""
                 self.mcp_enabling = None
                 self.mcp_status = ""
+                self._mcp_enabling_names.clear()
                 self.steering_before_mcp = None
                 self.mcp_idle.set()
                 self.view.redraw()
@@ -2466,6 +2557,12 @@ class SessionController:
         self.mcp_task = asyncio.create_task(coroutine)
         # A done callback also handles cancellation before the coroutine starts.
         self.mcp_task.add_done_callback(finished)
+        # Publish MCP task metadata before flipping `activity.busy` so clients see
+        # `enabling_defaults` before `busy: true` and never flash a turn spinner.
+        self.view.session_changed()
+        if not beside_turn:
+            self.activity.status = status
+        self.activity.busy = True
 
     def hold_later_steering(self) -> None:
         if self.steering_before_mcp is None:
@@ -2477,19 +2574,24 @@ class SessionController:
             "Ctrl+C cancels it and the running turn." if self.turn_running() else "Ctrl+C cancels."
         )
 
-    def start_mcp_enable(self, name: str, *, save: bool = False) -> None:
-        self.view.note(
-            f"Enabling MCP '{name}'. OAuth sign-in happens now if needed; "
-            f"{self.cancels()} No model request is made."
-        )
+    def start_mcp_enable(self, name: str, *, save: bool = False, quiet: bool = False) -> None:
+        if not quiet:
+            self.view.note(
+                f"Enabling MCP '{name}'. OAuth sign-in happens now if needed; "
+                f"{self.cancels()} No model request is made."
+            )
+        self._mcp_needs_sign_in.discard(name)
+        self._mcp_errors.pop(name, None)
         self.start_mcp_task(
             name,
-            self.enable_mcp(name, save=save),
+            self.enable_mcp(name, save=save, quiet=quiet),
             status=f"Enabling MCP '{name}' — complete browser sign-in if prompted…",
             cancelled=f"MCP '{name}' sign-in cancelled; server remains off.",
+            names=(name,),
+            quiet=quiet,
         )
 
-    def start_mcp_enable_all(self) -> None:
+    def start_mcp_enable_all(self, *, quiet: bool = False) -> None:
         """Enable every configured server not already on."""
         from pcode.mcp import configured_servers
 
@@ -2497,17 +2599,24 @@ class SessionController:
             name for name in sorted(configured_servers()) if name not in self.runtime.mcp.enabled
         ]
         if not names:
-            self.view.note("Every configured MCP server is already enabled.")
+            if not quiet:
+                self.view.note("Every configured MCP server is already enabled.")
             return
-        self.view.note(
-            f"Enabling MCP {', '.join(names)}. OAuth sign-in happens now if needed; "
-            f"{self.cancels()} No model request is made."
-        )
+        if not quiet:
+            self.view.note(
+                f"Enabling MCP {', '.join(names)}. OAuth sign-in happens now if needed; "
+                f"{self.cancels()} No model request is made."
+            )
+        for name in names:
+            self._mcp_needs_sign_in.discard(name)
+            self._mcp_errors.pop(name, None)
         self.start_mcp_task(
             ", ".join(names),
-            self.enable_mcp_each(names),
+            self.enable_mcp_each(names, quiet=quiet),
             status="Enabling all MCP servers — complete browser sign-in if prompted…",
             cancelled="MCP enable cancelled; servers not yet enabled remain off.",
+            names=names,
+            quiet=quiet,
         )
 
     def start_skill_mcp(self, skill: str, names) -> None:
@@ -2547,6 +2656,7 @@ class SessionController:
             self.enable_mcp_each(wanted, reason=f" for the {skill} skill"),
             status=f"Enabling MCP for the {skill} skill — complete sign-in if prompted…",
             cancelled=f"MCP sign-in for the {skill} skill cancelled; its prompt was not sent.",
+            names=wanted,
         )
 
     def start_mcp_defaults(self) -> None:
@@ -2567,14 +2677,17 @@ class SessionController:
             self.enable_mcp_defaults(names),
             status="Enabling default MCP servers…",
             cancelled="Default MCP enable cancelled; remaining servers stay off.",
+            names=names,
         )
 
-    def start_mcp_logout(self, name: str) -> None:
+    def start_mcp_logout(self, name: str, *, quiet: bool = False) -> None:
         self.start_mcp_task(
             name,
-            self.logout_mcp(name),
+            self.logout_mcp(name, quiet=quiet),
             status=f"Signing out of MCP '{name}'…",
             cancelled=f"MCP '{name}' sign-out cancelled.",
+            names=(name,),
+            quiet=quiet,
         )
 
     def start_compact(self, focus: str) -> None:
@@ -2984,9 +3097,12 @@ class SessionController:
             return
         elif name in enabled or not save:
             state.disable(name)
+            self._mcp_needs_sign_in.discard(name)
+            self._mcp_errors.pop(name, None)
             self.view.note(
                 f"MCP '{name}' disabled{self.mid_turn()}. Earlier results remain in history."
             )
+            self.view.session_changed()
         if save:
             self.save_mcp_default(name, action == "enable")
 
@@ -3004,17 +3120,91 @@ class SessionController:
         if profile := active_profile_name():
             default += f" for profile {profile}"
         self.view.note(f"MCP '{name}' is now {default} ({path}).")
+        self.view.session_changed()
 
-    async def enable_mcp(self, name: str, *, save: bool = False) -> None:
+    async def enable_mcp(self, name: str, *, save: bool = False, quiet: bool = False) -> None:
         """Authorize outside the model loop; publish only a successfully enabled server."""
         await self.runtime.mcp.enable(name, workspace=self.workspace)
-        self.view.note(
-            f"MCP '{name}' enabled for this conversation{self.mid_turn()}. "
-            "Its tools can perform actions with the server's permissions. "
-            "OAuth sign-ins are saved for future sessions; /mcp logout NAME forgets one."
-        )
+        self._mcp_needs_sign_in.discard(name)
+        self._mcp_errors.pop(name, None)
+        if not quiet:
+            self.view.note(
+                f"MCP '{name}' enabled for this conversation{self.mid_turn()}. "
+                "Its tools can perform actions with the server's permissions. "
+                "OAuth sign-ins are saved for future sessions; /mcp logout NAME forgets one."
+            )
         if save:
             self.save_mcp_default(name, True)
+
+    def set_mcp_enabled(self, name: str, enabled: bool) -> None:
+        """Enable or disable one MCP server from Pcode.app's popover without scrollback noise."""
+        state = getattr(self.runtime, "mcp", None)
+        if state is None:
+            self.activity.flash("MCP requires a live model.")
+            self.view.session_changed()
+            return
+        if self.mcp_enabling:
+            self.activity.flash("Another MCP change is still in progress.")
+            self.view.session_changed()
+            return
+        if enabled:
+            # Retrying an enabled server whose latest connection failed re-enables it cleanly.
+            if name in state.enabled:
+                unavailable = getattr(state, "unavailable", None)
+                if unavailable and name in unavailable:
+                    state.disable(name)
+                else:
+                    self._mcp_needs_sign_in.discard(name)
+                    self._mcp_errors.pop(name, None)
+                    self.view.session_changed()
+                    return
+            self.start_mcp_enable(name, quiet=True)
+            return
+        if name in state.enabled:
+            state.disable(name)
+        self._mcp_needs_sign_in.discard(name)
+        self._mcp_errors.pop(name, None)
+        self.view.session_changed()
+
+    def set_mcp_default(self, name: str, enabled: bool) -> None:
+        """Persist a server's default-on state from Pcode.app's native popover."""
+        from pcode.mcp import save_default
+
+        try:
+            save_default(name, enabled)
+        except Exception as error:
+            self.activity.flash(f"Could not save MCP default: {error}")
+        self.view.session_changed()
+
+    def mcp_logout_ui(self, name: str) -> None:
+        """Sign out and disable an OAuth MCP server from Pcode.app's native popover."""
+        state = getattr(self.runtime, "mcp", None)
+        if state is None:
+            self.activity.flash("MCP requires a live model.")
+            self.view.session_changed()
+            return
+        if self.mcp_enabling:
+            self.activity.flash("Another MCP change is still in progress.")
+            self.view.session_changed()
+            return
+        self.start_mcp_logout(name, quiet=True)
+
+    def enable_all_mcp_ui(self) -> None:
+        """Enable every configured MCP server from Pcode.app's native popover."""
+        state = getattr(self.runtime, "mcp", None)
+        if state is None:
+            self.activity.flash("MCP requires a live model.")
+            self.view.session_changed()
+            return
+        if self.mcp_enabling:
+            self.activity.flash("Another MCP change is still in progress.")
+            self.view.session_changed()
+            return
+        try:
+            self.start_mcp_enable_all(quiet=True)
+        except ValueError as error:
+            self.activity.flash(str(error))
+            self.view.session_changed()
 
     # --- Profile variables and secrets ---
 
@@ -3101,7 +3291,10 @@ class SessionController:
         from pcode.diagnostics import error_report
         from pcode.mcp import error_message
 
-        self.view.error(f"MCP '{name}' remains off: {error_message(error)}")
+        message = error_message(error)
+        self._mcp_errors[name] = message
+        self._mcp_needs_sign_in.discard(name)
+        self.view.error(f"MCP '{name}' remains off: {message}")
         saved = getattr(self.runtime, "session", None)
         path = saved.record_error(error, run_id=f"mcp:{name}") if saved else None
         if path is not None:
@@ -3111,36 +3304,74 @@ class SessionController:
             # not create a session or silently persist a separate diagnostics file.
             self.view.note(error_report(error))
 
-    async def enable_mcp_each(self, names: list[str], *, reason: str = "") -> None:
+    def _record_quiet_mcp_error(self, name: str, error: Exception) -> None:
+        """Record an MCP failure for Pcode.app's popover without writing into the transcript."""
+        from pcode.mcp import error_message
+
+        message = error_message(error)
+        self._mcp_errors[name] = message
+        self._mcp_needs_sign_in.discard(name)
+        saved = getattr(self.runtime, "session", None)
+        if saved is not None:
+            saved.record_error(error, run_id=f"mcp:{name}")
+        first_line = message.splitlines()[0] if message else type(error).__name__
+        self.activity.flash(f"MCP '{name}' failed: {first_line[:90]}")
+
+    async def enable_mcp_each(
+        self, names: list[str], *, reason: str = "", quiet: bool = False
+    ) -> None:
         """Enable servers in order; one that fails stays off, the rest proceed."""
         for name in names:
             try:
                 await self.runtime.mcp.enable(name, workspace=self.workspace)
             except Exception as error:
-                self.report_mcp_error(name, error)
+                if quiet:
+                    self._record_quiet_mcp_error(name, error)
+                else:
+                    self.report_mcp_error(name, error)
             else:
-                self.view.note(f"MCP '{name}' enabled{reason}{self.mid_turn()}.")
+                self._mcp_needs_sign_in.discard(name)
+                self._mcp_errors.pop(name, None)
+                if not quiet:
+                    self.view.note(f"MCP '{name}' enabled{reason}{self.mid_turn()}.")
+            finally:
+                self._mcp_enabling_names.discard(name)
+                self.view.session_changed()
 
     async def enable_mcp_defaults(self, names: list[str]) -> None:
-        """Enable `"enabled": true` servers, using saved sign-ins but never a browser."""
+        """Enable `"enabled": true` servers, using saved sign-ins but never a browser.
+
+        Successful default-on servers stay silent in the transcript (like loaded
+        instructions, skills, and extensions): they are expected steady state and
+        appear in Pcode.app's MCP indicator, the terminal footer, and `/mcp list`.
+        """
         from pcode.mcp_oauth import SignInRequired
 
         for name in names:
             try:
                 await self.runtime.mcp.enable(name, interactive=False, workspace=self.workspace)
             except SignInRequired:
+                self._mcp_needs_sign_in.add(name)
+                self._mcp_errors.pop(name, None)
                 self.view.warning(f"MCP '{name}' needs a browser sign-in; run /mcp enable {name}.")
             except Exception as error:
                 self.report_mcp_error(name, error)
             else:
-                self.view.note(f"MCP '{name}' enabled (default on).")
+                self._mcp_needs_sign_in.discard(name)
+                self._mcp_errors.pop(name, None)
+            finally:
+                self._mcp_enabling_names.discard(name)
+                self.view.session_changed()
 
-    async def logout_mcp(self, name: str) -> None:
+    async def logout_mcp(self, name: str, *, quiet: bool = False) -> None:
         await self.runtime.mcp.forget(name)
-        self.view.note(
-            f"MCP '{name}' signed out and disabled. The next /mcp enable {name} opens a "
-            "browser. This does not revoke the server-side grant."
-        )
+        self._mcp_needs_sign_in.discard(name)
+        self._mcp_errors.pop(name, None)
+        if not quiet:
+            self.view.note(
+                f"MCP '{name}' signed out and disabled. The next /mcp enable {name} opens a "
+                "browser. This does not revoke the server-side grant."
+            )
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 
@@ -4392,6 +4623,7 @@ class SessionController:
             # The terminal takes `/new PROMPT` (runs_in_terminal); a script cannot.
             raise ValueError("/new PROMPT starts a background session from the terminal.")
         self.cancel_naming()
+        self._clear_mcp_ui_state()
         self.runtime.reset()
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
@@ -4416,6 +4648,7 @@ class SessionController:
         identity = session.info.id
         root = session.directory.parent
         await self.stop_naming()
+        self._clear_mcp_ui_state()
         self.runtime.reset()
         # Drain after reset so no newly-settled /btw starts recording to the old
         # session and any in-flight write finishes before the directory is removed.
@@ -4915,6 +5148,7 @@ class SessionController:
     async def _finish_startup(self, runtime) -> None:
         """Adopt the first runtime: at launch, or from /model after launch failed."""
         self.runtime = runtime
+        self._clear_mcp_ui_state()
         self._needs_runtime = False
         self.register_extension_commands()
         if self.resuming:
@@ -5000,6 +5234,7 @@ class SessionController:
         if target != self.workspace:
             self._switch_workspace(target, extensions)
         self.runtime = runtime
+        self._clear_mcp_ui_state()
         if adopt_advisor(self.advisor, saved.info):
             self.view.note(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")
         self._seen_stopped_host()

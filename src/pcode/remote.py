@@ -516,6 +516,18 @@ class RemoteController:
     def set_sandbox_default(self, enabled: bool) -> None:
         self.peer.notify("set_sandbox_default", enabled)
 
+    def set_mcp_enabled(self, name: str, enabled: bool) -> None:
+        self.peer.notify("set_mcp_enabled", name, enabled)
+
+    def set_mcp_default(self, name: str, enabled: bool) -> None:
+        self.peer.notify("set_mcp_default", name, enabled)
+
+    def mcp_logout(self, name: str) -> None:
+        self.peer.notify("mcp_logout", name)
+
+    def enable_all_mcp(self) -> None:
+        self.peer.notify("enable_all_mcp")
+
     def adjust_effort(self, direction: int) -> None:
         self.peer.notify("adjust_effort", direction)
 

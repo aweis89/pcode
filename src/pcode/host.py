@@ -392,6 +392,22 @@ class _Client:
         self.host.controller.set_sandbox_default(bool(enabled))
         self.host.push_state()
 
+    def set_mcp_enabled(self, name: str, enabled: bool) -> None:
+        self.host.controller.set_mcp_enabled(str(name), bool(enabled))
+        self.host.push_state()
+
+    def set_mcp_default(self, name: str, enabled: bool) -> None:
+        self.host.controller.set_mcp_default(str(name), bool(enabled))
+        self.host.push_state()
+
+    def mcp_logout(self, name: str) -> None:
+        self.host.controller.mcp_logout_ui(str(name))
+        self.host.push_state()
+
+    def enable_all_mcp(self) -> None:
+        self.host.controller.enable_all_mcp_ui()
+        self.host.push_state()
+
     async def set_browser_pane(self, enabled: bool) -> dict[str, object]:
         result = await self.host.controller.set_browser_pane(bool(enabled))
         self.host.push_state()
