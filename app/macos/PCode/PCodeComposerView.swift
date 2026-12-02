@@ -1159,35 +1159,50 @@ private struct PCodeComposerCompletionLayer: View {
     @ObservedObject var completion: PCodeComposerCompletion
     let maxWidth: CGFloat
     @ObservedObject private var typography = PCodeTypography.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if completion.isOpen {
-            let fonts = PCodePickFonts(typography: typography.snapshot)
-            let theme = PCodePickTheme(base: PCodePickTheme.Base(ghostty.config), style: nil, fonts: fonts)
-            let rowHeight = ceil(NSLayoutManager().defaultLineHeight(for: fonts.regular)) + 2 * PCodeCompletionLayer.rowPadding
-            let size = Self.size(completion.rows, advance: fonts.advance, rowHeight: rowHeight)
-            let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
-            // The card's text starts at its own inset; the list's text lines up with the word.
-            let rawX = (session.menuAnchorX() ?? 0)
-                - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
-            let x = min(max(0, rawX), max(0, maxWidth - width))
-            PCodeCompletionList(
-                rows: completion.rows.map { ($0.display, $0.meta) },
-                selected: completion.selected,
-                revision: completion.revision,
-                theme: theme,
-                rowHeight: rowHeight,
-                onAccept: { session.takeRow($0) })
-                .frame(width: width, height: size.height)
-                .background(ghostty.config.backgroundColor)
-                .clipShape(RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius)
-                        .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-                .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
-                .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
-                .offset(x: x, y: -size.height - PCodeCompletionLayer.margin)
-        }
+        Color.clear
+            .frame(width: 0, height: 0)
+            .overlay(alignment: .topLeading) {
+                if completion.isOpen {
+                    let fonts = PCodePickFonts(typography: typography.snapshot)
+                    let theme = PCodePickTheme(base: PCodePickTheme.Base(ghostty.config), style: nil, fonts: fonts)
+                    let rowHeight = ceil(NSLayoutManager().defaultLineHeight(for: fonts.regular)) + 2 * PCodeCompletionLayer.rowPadding
+                    let size = Self.size(completion.rows, advance: fonts.advance, rowHeight: rowHeight)
+                    let width = maxWidth > 0 ? min(size.width, maxWidth) : size.width
+                    let boxSize = CGSize(width: width, height: size.height)
+                    // The card's text starts at its own inset; the list's text lines up with the word.
+                    let rawX = (session.menuAnchorX() ?? 0)
+                        - PCodeCompletionLayer.textInset - PCodeCompletionLayer.listPadding
+                    let x = min(max(0, rawX), max(0, maxWidth - width))
+                    let shape = RoundedRectangle(cornerRadius: PCodeCompletionLayer.cornerRadius, style: .continuous)
+                    PCodeCompletionList(
+                        rows: completion.rows.map { ($0.display, $0.meta) },
+                        selected: completion.selected,
+                        revision: completion.revision,
+                        theme: theme,
+                        rowHeight: rowHeight,
+                        onAccept: { session.takeRow($0) })
+                        .frame(width: boxSize.width, height: boxSize.height)
+                        .background(ghostty.config.backgroundColor)
+                        .clipShape(shape)
+                        .overlay(shape.strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+                        .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
+                        .alignmentGuide(.leading) { _ in -x }
+                        .alignmentGuide(.top) { $0[.bottom] + PCodeCompletionLayer.margin }
+                        .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: boxSize)
+                        .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: x)
+                        .transition(PCodeCompletionPopupTransition(
+                            anchor: .bottomLeading,
+                            upward: true,
+                            reduceMotion: reduceMotion))
+                }
+            }
+            .animation(
+                PCodeCompletionLayer.visibilityAnimation(isOpen: completion.isOpen, reduceMotion: reduceMotion),
+                value: completion.isOpen)
     }
 
     /// As `PCodeCompletionLayer.frame`'s width and height, for rows of plain text.

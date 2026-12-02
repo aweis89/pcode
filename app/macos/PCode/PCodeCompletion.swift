@@ -148,6 +148,25 @@ final class PCodeCompletion: ObservableObject {
     }
 }
 
+/// Anchored spring pop-in/out transition for completion menus (`/` commands, `@` files).
+struct PCodeCompletionPopupTransition: Transition {
+    let anchor: UnitPoint
+    let upward: Bool
+    let reduceMotion: Bool
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let hidden = !phase.isIdentity
+        let yOffset: CGFloat = reduceMotion ? 0 : (hidden ? (upward ? 6 : -6) : 0)
+        let scale: CGFloat = reduceMotion ? 1 : (hidden ? 0.94 : 1)
+        let blur: CGFloat = reduceMotion ? 0 : (hidden ? 1.5 : 0)
+        content
+            .opacity(hidden ? 0 : 1)
+            .scaleEffect(scale, anchor: anchor)
+            .offset(y: yOffset)
+            .blur(radius: blur)
+    }
+}
+
 /// The rows of a completion menu, shared by the terminal editor's list
 /// (`PCodeCompletionLayer`) and the native composer's (`PCodeComposerCompletionLayer`).
 struct PCodeCompletionList: View {
@@ -158,6 +177,9 @@ struct PCodeCompletionList: View {
     let theme: PCodePickTheme
     let rowHeight: CGFloat
     let onAccept: (Int) -> Void
+
+    @Namespace private var selectionNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let textWidth = PCodeCompletionLayer.columns(rows.map(\.text), max: PCodeCompletionLayer.maxTextColumns)
@@ -174,6 +196,9 @@ struct PCodeCompletionList: View {
                     }
                 }
                 .padding(PCodeCompletionLayer.listPadding)
+                .animation(
+                    reduceMotion ? nil : .spring(duration: 0.16, bounce: 0.0),
+                    value: selected)
             }
             .onAppear { proxy.scrollTo(selected ?? 0) }
             // Keep the selected row in view; with none (a fresh or refiltered list), show the top.
@@ -202,9 +227,13 @@ struct PCodeCompletionList: View {
         }
         .padding(.horizontal, PCodeCompletionLayer.textInset)
         .frame(maxHeight: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(chosen ? theme.selectedBackground.color : Color.clear))
+        .background {
+            if chosen {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(theme.selectedBackground.color)
+                    .matchedGeometryEffect(id: "selection", in: selectionNamespace)
+            }
+        }
     }
 }
 
@@ -214,6 +243,7 @@ struct PCodeCompletionLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var completion: PCodeCompletion
     @ObservedObject private var typography = PCodeTypography.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let maxRows = 10
     static let margin: CGFloat = 4
@@ -224,6 +254,19 @@ struct PCodeCompletionLayer: View {
     /// Terminal columns a row's text and meta may take before they are cut.
     static let maxTextColumns = 48
     static let maxMetaColumns = 56
+
+    static func visibilityAnimation(isOpen: Bool, reduceMotion: Bool) -> Animation {
+        if reduceMotion {
+            return .easeOut(duration: isOpen ? 0.14 : 0.10)
+        }
+        return isOpen
+            ? .spring(duration: 0.22, bounce: 0.16)
+            : .easeOut(duration: 0.12)
+    }
+
+    static func resizeAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0.04)
+    }
 
     /// The layer's coordinate size: the full pane unless the Ghostty inspector
     /// splits the surface view horizontally inside `InspectableSurface`.
@@ -239,22 +282,36 @@ struct PCodeCompletionLayer: View {
     var body: some View {
         GeometryReader { geometry in
             let size = Self.layerSize(geometry.size, surface: completion.surfaceView)
-            if let menu = completion.menu, !menu.items.isEmpty, let cursor = completion.cursorCell(in: size) {
-                let fonts = PCodePickFonts(typography: typography.snapshot)
-                let theme = completion.theme(config: ghostty.config, fonts: fonts)
-                let frame = Self.frame(menu, cursor: cursor, fonts: fonts, in: size)
-                list(menu, theme: theme, rowHeight: Self.rowHeight(cursor: cursor))
-                    .frame(width: frame.width, height: frame.height)
-                    .background(ghostty.config.backgroundColor)
-                    .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Self.cornerRadius)
-                            .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-                    .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
-                    .simultaneousGesture(TapGesture().onEnded { completion.restoreFocus() })
-                    .environment(\.colorScheme, colorScheme)
-                    .offset(x: frame.minX, y: frame.minY)
-            }
+            let activeMenu = completion.menu.flatMap { $0.items.isEmpty ? nil : $0 }
+            let activeCursor = activeMenu != nil ? completion.cursorCell(in: size) : nil
+            let isOpen = activeMenu != nil && activeCursor != nil
+            Color.clear
+                .frame(width: 0, height: 0)
+                .overlay(alignment: .topLeading) {
+                    if let menu = activeMenu, let cursor = activeCursor {
+                        let fonts = PCodePickFonts(typography: typography.snapshot)
+                        let theme = completion.theme(config: ghostty.config, fonts: fonts)
+                        let frame = Self.frame(menu, cursor: cursor, fonts: fonts, in: size)
+                        let isAbove = frame.maxY <= cursor.minY + 1
+                        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+                        list(menu, theme: theme, rowHeight: Self.rowHeight(cursor: cursor))
+                            .frame(width: frame.width, height: frame.height)
+                            .background(ghostty.config.backgroundColor)
+                            .clipShape(shape)
+                            .overlay(shape.strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
+                            .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
+                            .simultaneousGesture(TapGesture().onEnded { completion.restoreFocus() })
+                            .environment(\.colorScheme, colorScheme)
+                            .alignmentGuide(.leading) { _ in -frame.minX }
+                            .alignmentGuide(.top) { _ in -frame.minY }
+                            .animation(Self.resizeAnimation(reduceMotion: reduceMotion), value: frame)
+                            .transition(PCodeCompletionPopupTransition(
+                                anchor: isAbove ? .bottomLeading : .topLeading,
+                                upward: isAbove,
+                                reduceMotion: reduceMotion))
+                    }
+                }
+                .animation(Self.visibilityAnimation(isOpen: isOpen, reduceMotion: reduceMotion), value: isOpen)
         }
     }
 
