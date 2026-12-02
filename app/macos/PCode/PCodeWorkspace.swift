@@ -5095,7 +5095,7 @@ final class PCodeWorkspace: ObservableObject {
                     return 2
                 }
             }
-            return entries.map(PCodeSidebarFolderItem.row)
+            return entries.map { PCodeSidebarFolderItem.row($0, section: nil) }
         }
 
         let candidates: [PCodeSidebarGrouping.Candidate<Int>] = rows.enumerated().map { idx, row in
@@ -5146,7 +5146,7 @@ final class PCodeWorkspace: ObservableObject {
                 ))
             }
             for entry in entries {
-                result.append(.row(entry))
+                result.append(.row(entry, section: section.kind))
             }
         }
         return result
@@ -5980,6 +5980,7 @@ enum PCodeSidebarLayout {
 struct PCodeWorkspaceView: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isDropTargeted = false
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
@@ -6410,28 +6411,48 @@ struct PCodeWorkspaceView: View {
                         unreadList(now: now)
                     } else {
                         let groups = workspace.projectGroups
+                        let itemsByPath = Dictionary(
+                            uniqueKeysWithValues: groups.map { ($0.path, workspace.folderDisplayItems(for: $0)) }
+                        )
+                        // Animate at the folder-list level keyed by each folder's logical item order
+                        // so section-header changes glide the resize divider and lower folders in sync
+                        // without affecting folder collapse, drag-reorder, or height resizing.
+                        let folderOrderSignature = itemsByPath.mapValues { $0.map(\.orderKey) }
                         let activeGroups = groups.filter(\.isActive)
                         let inactiveGroups = groups.filter { !$0.isActive }
                         let showSectionLabels = !activeGroups.isEmpty && !inactiveGroups.isEmpty
                         let activePaths = activeGroups.map(\.path)
                         let inactivePaths = inactiveGroups.map(\.path)
-                        if !activeGroups.isEmpty {
-                            if showSectionLabels {
-                                folderSectionLabel("Active")
+                        VStack(alignment: .leading, spacing: 2) {
+                            if !activeGroups.isEmpty {
+                                if showSectionLabels {
+                                    folderSectionLabel("Active")
+                                }
+                                ForEach(activeGroups) { group in
+                                    folderSection(
+                                        group,
+                                        displayItems: itemsByPath[group.path] ?? [],
+                                        sectionPaths: activePaths,
+                                        now: now
+                                    )
+                                }
                             }
-                            ForEach(activeGroups) { group in
-                                folderSection(group, sectionPaths: activePaths, now: now)
+                            if !inactiveGroups.isEmpty {
+                                if showSectionLabels {
+                                    folderSectionLabel("Inactive")
+                                        .padding(.top, 6)
+                                }
+                                ForEach(inactiveGroups) { group in
+                                    folderSection(
+                                        group,
+                                        displayItems: itemsByPath[group.path] ?? [],
+                                        sectionPaths: inactivePaths,
+                                        now: now
+                                    )
+                                }
                             }
                         }
-                        if !inactiveGroups.isEmpty {
-                            if showSectionLabels {
-                                folderSectionLabel("Inactive")
-                                    .padding(.top, 6)
-                            }
-                            ForEach(inactiveGroups) { group in
-                                folderSection(group, sectionPaths: inactivePaths, now: now)
-                            }
-                        }
+                        .animation(reduceMotion ? nil : PCodeSidebarMotion.reorder, value: folderOrderSignature)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -6452,11 +6473,17 @@ struct PCodeWorkspaceView: View {
             .padding(.bottom, 2)
     }
 
-    private func folderSection(_ group: PCodeProjectGroup, sectionPaths: [String], now: Date) -> some View {
+    private func folderSection(
+        _ group: PCodeProjectGroup,
+        displayItems: [PCodeSidebarFolderItem],
+        sectionPaths: [String],
+        now: Date
+    ) -> some View {
         PCodeFolderSectionView(
             workspace: workspace,
             folderDrag: folderDrag,
             group: group,
+            displayItems: displayItems,
             sectionPaths: sectionPaths,
             now: now,
             dividerColor: ghostty.config.splitDividerColor,
@@ -6717,11 +6744,15 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
     @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
 
     var body: some View {
-        switch row {
-        case .pane(let pane): paneRow(pane)
-        case .dormant(let info): dormantRow(info)
-        case .hosted(let hosted): hostedRow(hosted)
-        case .recent(let info): recentRow(info)
+        // Concrete container + identity transitions keep the outer ForEach relocation transition
+        // from firing when a session wakes in place from `.recent`/`.dormant`/`.hosted` -> `.pane`.
+        ZStack {
+            switch row {
+            case .pane(let pane): paneRow(pane).transition(.identity)
+            case .dormant(let info): dormantRow(info).transition(.identity)
+            case .hosted(let hosted): hostedRow(hosted).transition(.identity)
+            case .recent(let info): recentRow(info).transition(.identity)
+            }
         }
     }
 
@@ -6831,6 +6862,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var folderDrag: PCodeSidebarFolderDragState
     let group: PCodeProjectGroup
+    let displayItems: [PCodeSidebarFolderItem]
     let sectionPaths: [String]
     let now: Date
     let dividerColor: Color
@@ -6838,6 +6870,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var transitionState = PCodeSidebarFolderTransitionState()
     @State private var measuredHeight: CGFloat = 0
     @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
@@ -6871,10 +6904,15 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 if let customHeight {
                     ScrollView(.vertical) {
                         rowsContent
+                            .animation(
+                                reduceMotion ? nil : PCodeSidebarMotion.reorder,
+                                value: displayItems.map(\.orderKey)
+                            )
                     }
                     .frame(height: customHeight)
                 } else {
                     rowsContent
+                        .clipped()
                         .background(GeometryReader { proxy in
                             Color.clear
                                 .onAppear { measuredHeight = proxy.size.height }
@@ -6922,21 +6960,20 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
 
     @ViewBuilder
     private var rowsContent: some View {
-        let items = workspace.folderDisplayItems(for: group)
-        let itemOrder = items.map(\.id)
+        let itemOrder = displayItems.map(\.orderKey)
+        let renderItems = transitionState.resolve(displayItems)
         VStack(alignment: .leading, spacing: 2) {
-            // Single ForEach over section headers and rows so SwiftUI slides a row smoothly
-            // between Needs you, Running, and Inactive instead of cross-fading.
-            ForEach(items) { item in
-                switch item {
+            ForEach(renderItems) { renderItem in
+                switch renderItem.item {
                 case .header(let section, let count, let isFirst):
                     PCodeSidebarStatusSectionHeader(
                         section: section,
                         count: count,
                         isFirst: isFirst
                     )
-                    .transition(.opacity)
-                case .row(let entry):
+                    .transition(PCodeSidebarMotion.headerTransition(reduceMotion: reduceMotion))
+                    .zIndex(-1)
+                case .row(let entry, let section):
                     PCodeSidebarRowView(
                         workspace: workspace,
                         row: entry.row,
@@ -6950,6 +6987,13 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             }
                             : nil,
                         menu: rowMenu
+                    )
+                    .transition(
+                        PCodeSidebarMotion.rowTransition(
+                            section: section,
+                            arrivalDirection: renderItem.arrivalDirection,
+                            reduceMotion: reduceMotion
+                        )
                     )
                 }
             }
@@ -6991,7 +7035,6 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         // Stay leading-aligned once a dragged section switches into a ScrollView.
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: itemOrder)
         .onChange(of: itemOrder) { _ in
             workspace.peek.clearHoverAndUnpinned()
         }
@@ -7669,6 +7712,8 @@ private struct PCodeSessionRow<Actions: View>: View {
                         ? Color.accentColor.opacity(0.22)
                         : (hovering ? Color.primary.opacity(0.06) : Color.clear)
                 )
+                .animation(nil, value: isSelected)
+                .animation(nil, value: hovering)
         )
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }

@@ -269,22 +269,277 @@ struct PCodeSidebarActivityTracker: Equatable {
     }
 }
 
-/// One visual item inside a folder's single `ForEach`. Keeping headers and rows in one
-/// flat list lets SwiftUI smoothly slide a row between sections instead of cross-fading.
+/// One visual item inside a folder's `ForEach`.
 enum PCodeSidebarFolderItem: Identifiable {
     case header(section: PCodeSidebarSectionKind, count: Int, isFirst: Bool)
-    case row(PCodeSidebarForkTree.Entry)
+    case row(PCodeSidebarForkTree.Entry, section: PCodeSidebarSectionKind? = nil)
 
     var id: String {
         switch self {
         case .header(let section, _, _): return "section-\(section.rawValue)"
-        case .row(let entry): return entry.id
+        case .row(let entry, _): return entry.id
+        }
+    }
+
+    /// Logical order key stable across `.recent`/`.dormant`/`.hosted` -> `.pane` waking so
+    /// clicking an inactive session in place snaps selection immediately without re-animating.
+    var orderKey: String {
+        switch self {
+        case .header(let section, _, _): return "section-\(section.rawValue)"
+        case .row(let entry, _): return entry.row.key
         }
     }
 
     var rowEntry: PCodeSidebarForkTree.Entry? {
-        if case .row(let entry) = self { return entry }
+        if case .row(let entry, _) = self { return entry }
         return nil
+    }
+
+    var rowSection: PCodeSidebarSectionKind? {
+        if case .row(_, let section) = self { return section }
+        return nil
+    }
+}
+
+/// Direction a relocating sidebar row is arriving from, used to give its entrance a subtle
+/// directional settle without dragging its text through intermediate rows.
+enum PCodeSidebarArrivalDirection: Equatable {
+    case neutral
+    case fromAbove
+    case fromBelow
+}
+
+/// Minimal row identity and section snapshot fed into `PCodeSidebarTransitionPlanner`.
+struct PCodeSidebarRowIdentitySnapshot: Equatable {
+    let rowID: String
+    let section: PCodeSidebarSectionKind?
+}
+
+/// Pure, deterministic, zero-delay planner for sidebar row transition identities.
+///
+/// Rows that stay in order (including a `Needs you` row settling into `Idle` at the exact
+/// same relative row position when headers disappear) keep their SwiftUI identity and glide
+/// smoothly. Rows that relocate across other rows (such as `Needs you` -> `Idle` past
+/// `Running` or newer `Idle` sessions, or starring a row up across several rows) receive a
+/// bumped render ID so the old slot tucks away cleanly and the new slot settles in without
+/// colliding text over intermediate rows.
+struct PCodeSidebarTransitionPlanner {
+    struct ResolvedRow: Equatable {
+        let renderID: String
+        let arrivalDirection: PCodeSidebarArrivalDirection
+    }
+
+    private(set) var lastRows: [PCodeSidebarRowIdentitySnapshot]?
+    private(set) var generations: [String: Int] = [:]
+    private(set) var arrivalDirections: [String: PCodeSidebarArrivalDirection] = [:]
+
+    /// Resolve stable or bumped render IDs for `rows`. Idempotent when `rows` matches the
+    /// previous snapshot so repeated SwiftUI `body` evaluations never double-bump IDs.
+    mutating func resolve(_ rows: [PCodeSidebarRowIdentitySnapshot]) -> [String: ResolvedRow] {
+        if lastRows != rows {
+            if let prev = lastRows {
+                applyTransition(from: prev, to: rows)
+            } else {
+                for row in rows {
+                    generations[row.rowID] = 0
+                    arrivalDirections[row.rowID] = .neutral
+                }
+            }
+            lastRows = rows
+        }
+
+        var result: [String: ResolvedRow] = [:]
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            let gen = generations[row.rowID, default: 0]
+            result[row.rowID] = ResolvedRow(
+                renderID: "\(row.rowID)#\(gen)",
+                arrivalDirection: arrivalDirections[row.rowID] ?? .neutral
+            )
+        }
+        return result
+    }
+
+    private mutating func applyTransition(
+        from prev: [PCodeSidebarRowIdentitySnapshot],
+        to next: [PCodeSidebarRowIdentitySnapshot]
+    ) {
+        let nextIDs = Set(next.map(\.rowID))
+        let prevIDs = Set(prev.map(\.rowID))
+
+        generations = generations.filter { nextIDs.contains($0.key) }
+        arrivalDirections = arrivalDirections.filter { nextIDs.contains($0.key) }
+
+        let prevSurviving = prev.filter { nextIDs.contains($0.rowID) }
+        let nextSurviving = next.filter { prevIDs.contains($0.rowID) }
+
+        var prevIndexByID: [String: Int] = [:]
+        var prevSectionByID: [String: PCodeSidebarSectionKind?] = [:]
+        prevIndexByID.reserveCapacity(prevSurviving.count)
+        prevSectionByID.reserveCapacity(prevSurviving.count)
+        for (idx, row) in prevSurviving.enumerated() {
+            prevIndexByID[row.rowID] = idx
+            prevSectionByID[row.rowID] = row.section
+        }
+
+        // Compute the longest increasing subsequence among rows that stayed in their section,
+        // so stationary/shifting rows pushed by moving rows keep their identity while a row
+        // jumping >= 2 slots within its section (e.g. starring from the bottom) relocates cleanly.
+        let sameSectionSurviving: [(id: String, prevIdx: Int)] = nextSurviving.compactMap { row in
+            guard let prevIdx = prevIndexByID[row.rowID],
+                  prevSectionByID[row.rowID] == row.section
+            else { return nil }
+            return (row.rowID, prevIdx)
+        }
+        let backboneIDs = Self.longestIncreasingIDs(sameSectionSurviving)
+
+        for (nextIdx, row) in nextSurviving.enumerated() {
+            guard let prevIdx = prevIndexByID[row.rowID] else { continue }
+            let sectionChanged = prevSectionByID[row.rowID] != row.section
+            let movedAcrossRows = prevIdx != nextIdx
+            let relocated: Bool
+            if sectionChanged {
+                relocated = movedAcrossRows
+            } else {
+                relocated = !backboneIDs.contains(row.rowID) && abs(nextIdx - prevIdx) >= 2
+            }
+            if relocated {
+                generations[row.rowID, default: 0] += 1
+                arrivalDirections[row.rowID] = nextIdx > prevIdx ? .fromAbove : .fromBelow
+            } else {
+                arrivalDirections[row.rowID] = .neutral
+            }
+        }
+
+        for row in next where !prevIDs.contains(row.rowID) {
+            generations[row.rowID] = generations[row.rowID] ?? 0
+            arrivalDirections[row.rowID] = .neutral
+        }
+    }
+
+    private static func longestIncreasingIDs(_ items: [(id: String, prevIdx: Int)]) -> Set<String> {
+        let count = items.count
+        guard count > 0 else { return [] }
+        var length = Array(repeating: 1, count: count)
+        var predecessor = Array(repeating: -1, count: count)
+        var bestEnd = 0
+        for i in 0..<count {
+            for j in 0..<i where items[j].prevIdx < items[i].prevIdx {
+                if length[j] + 1 > length[i] {
+                    length[i] = length[j] + 1
+                    predecessor[i] = j
+                }
+            }
+            if length[i] > length[bestEnd] {
+                bestEnd = i
+            }
+        }
+        var result: Set<String> = []
+        var cursor = bestEnd
+        while cursor >= 0 {
+            result.insert(items[cursor].id)
+            cursor = predecessor[cursor]
+        }
+        return result
+    }
+}
+
+/// Reference wrapper held via `@StateObject` in `PCodeFolderSectionView` so row transition IDs
+/// resolve synchronously during `body` without triggering an extra 1-frame-late layout pass.
+final class PCodeSidebarFolderTransitionState: ObservableObject {
+    struct RenderItem: Identifiable {
+        let id: String
+        let item: PCodeSidebarFolderItem
+        let arrivalDirection: PCodeSidebarArrivalDirection
+    }
+
+    private var planner = PCodeSidebarTransitionPlanner()
+
+    func resolve(_ items: [PCodeSidebarFolderItem]) -> [RenderItem] {
+        var seenRowKeys: Set<String> = []
+        let rowKeyForEntry: (PCodeSidebarForkTree.Entry) -> String = { entry in
+            seenRowKeys.insert(entry.row.key).inserted ? entry.row.key : entry.id
+        }
+        var keyByEntryID: [String: String] = [:]
+        var snapshots: [PCodeSidebarRowIdentitySnapshot] = []
+        for item in items {
+            guard case .row(let entry, let section) = item else { continue }
+            let stableKey = rowKeyForEntry(entry)
+            keyByEntryID[entry.id] = stableKey
+            snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: stableKey, section: section))
+        }
+        let resolved = planner.resolve(snapshots)
+        return items.map { item in
+            switch item {
+            case .header:
+                return RenderItem(id: item.id, item: item, arrivalDirection: .neutral)
+            case .row(let entry, _):
+                let stableKey = keyByEntryID[entry.id] ?? entry.row.key
+                let plan = resolved[stableKey]
+                return RenderItem(
+                    id: plan?.renderID ?? stableKey,
+                    item: item,
+                    arrivalDirection: plan?.arrivalDirection ?? .neutral
+                )
+            }
+        }
+    }
+}
+
+/// Coordinated timing and transitions for sidebar status-group reorders.
+enum PCodeSidebarMotion {
+    /// Crisp, critically-damped spring: immediate launch with smooth landing and zero bounce.
+    static let reorder: Animation = .snappy(duration: 0.17, extraBounce: 0)
+
+    /// Section headers clear out faster than surviving rows glide into their slot so ghost
+    /// labels never overlap rising titles, and appear once the opened gap is clear.
+    static func headerTransition(reduceMotion: Bool) -> AnyTransition {
+        guard !reduceMotion else { return .identity }
+        return .asymmetric(
+            insertion: .opacity
+                .combined(with: .offset(y: -3))
+                .animation(.easeOut(duration: 0.11).delay(0.035)),
+            removal: .opacity
+                .animation(.easeOut(duration: 0.055))
+        )
+    }
+
+    /// Relocating rows tuck cleanly out of their old section before surviving rows reach the
+    /// vacated space, then settle gently into their destination slot in sync with the spring.
+    static func rowTransition(
+        section: PCodeSidebarSectionKind?,
+        arrivalDirection: PCodeSidebarArrivalDirection,
+        reduceMotion: Bool
+    ) -> AnyTransition {
+        guard !reduceMotion else { return .identity }
+        let exitOffset: CGFloat
+        switch section {
+        case .needsYou: exitOffset = 5
+        case .inactive: exitOffset = -5
+        case .running, .drafts, nil: exitOffset = 0
+        }
+        let removal: AnyTransition = (exitOffset == 0
+            ? AnyTransition.opacity.combined(with: .scale(scale: 0.985))
+            : AnyTransition.opacity.combined(with: .offset(y: exitOffset)).combined(with: .scale(scale: 0.985)))
+            .animation(.easeOut(duration: 0.065))
+
+        let insertion: AnyTransition
+        switch arrivalDirection {
+        case .fromAbove:
+            insertion = .opacity
+                .combined(with: .offset(y: -5))
+                .combined(with: .scale(scale: 0.985))
+                .animation(.easeOut(duration: 0.125).delay(0.03))
+        case .fromBelow:
+            insertion = .opacity
+                .combined(with: .offset(y: 5))
+                .combined(with: .scale(scale: 0.985))
+                .animation(.easeOut(duration: 0.125).delay(0.03))
+        case .neutral:
+            // Inherit the enclosing transaction's animation so non-animated updates stay instant.
+            insertion = .opacity
+        }
+        return .asymmetric(insertion: insertion, removal: removal)
     }
 }
 
@@ -360,6 +615,7 @@ struct PCodeSidebarStatusSectionHeader: View {
                     Text("\(count)")
                         .font(.system(size: 9, weight: .medium).monospacedDigit())
                         .foregroundStyle(.tertiary)
+                        .contentTransition(.numericText())
                         .fixedSize()
                 }
                 Rectangle()
