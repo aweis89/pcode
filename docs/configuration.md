@@ -360,7 +360,7 @@ Settings for [`pcode --email-listen`](email.md). All of them are user-only: a re
 
 | Key | Built-in default | Values |
 | --- | --- | --- |
-| `experimental` | `off` | `on`, `off` (show features that aren't finished yet; in Pcode.app this is currently the Task Board, also toggled in Settings > General) |
+| `experimental` | `off` | `on`, `off` (show features that aren't finished yet; in Pcode.app this is currently the Task Board and `/todo`, also toggled in Settings > General; a change from the command line applies the next time the app comes to the front) |
 
 ## Code highlighting styles
 

@@ -5948,6 +5948,13 @@ struct PCodeWorkspaceView: View {
             .accessibilityHidden(true)
         }
         .onChange(of: isDropTargeted) { workspace.isSidebarDropTargeted = $0 }
+        .onChange(of: experimental.enabled) { enabled in
+            // Its entry points just disappeared, so don't leave the board up with no way out.
+            if !enabled {
+                workspace.closeBoard()
+                workspace.showingQuickAddTask = false
+            }
+        }
         .onAppear {
             folderDrag.onDraggingChanged = { [weak workspace] dragging in
                 workspace?.isDraggingFolder = dragging
