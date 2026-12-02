@@ -1217,4 +1217,330 @@ struct PCodeSidebarTests {
         #expect(laidOutIdle[0].depth == 0)
         #expect(laidOutIdle[2].depth == 1)
     }
+
+    @Test func transitionPlannerKeepsIdentityForInPlaceSectionChangeAndRelocatesAcrossRows() {
+        var planner = PCodeSidebarTransitionPlanner()
+        let snap: (String, PCodeSidebarSectionKind?) -> PCodeSidebarRowIdentitySnapshot = {
+            PCodeSidebarRowIdentitySnapshot(rowID: $0, section: $1)
+        }
+
+        // Initial render starts every row at generation 0 with neutral arrival.
+        let initial = planner.resolve([
+            snap("a", .needsYou),
+            snap("r", .running),
+            snap("b", .inactive),
+            snap("c", .inactive),
+        ])
+        #expect(initial["a"] == .init(renderID: "a#0", arrivalDirection: .neutral))
+        #expect(initial["r"] == .init(renderID: "r#0", arrivalDirection: .neutral))
+        #expect(initial["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
+
+        // Repeated identical resolves (e.g. unrelated SwiftUI body passes) are idempotent.
+        let repeated = planner.resolve([
+            snap("a", .needsYou),
+            snap("r", .running),
+            snap("b", .inactive),
+            snap("c", .inactive),
+        ])
+        #expect(repeated == initial)
+
+        // Row "a" moves from Needs you down into Idle past "r" and "b":
+        // only "a" bumps generation (fromAbove); "r", "b", "c" keep their IDs to glide cleanly.
+        let movedDown = planner.resolve([
+            snap("r", .running),
+            snap("b", .inactive),
+            snap("a", .inactive),
+            snap("c", .inactive),
+        ])
+        #expect(movedDown["a"] == .init(renderID: "a#1", arrivalDirection: .fromAbove))
+        #expect(movedDown["r"] == .init(renderID: "r#0", arrivalDirection: .neutral))
+        #expect(movedDown["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
+        #expect(movedDown["c"] == .init(renderID: "c#0", arrivalDirection: .neutral))
+
+        // Row "a" moves back up from Idle to Needs you (e.g. Mark as Unread):
+        // only "a" bumps generation (fromBelow).
+        let movedUp = planner.resolve([
+            snap("a", .needsYou),
+            snap("r", .running),
+            snap("b", .inactive),
+            snap("c", .inactive),
+        ])
+        #expect(movedUp["a"] == .init(renderID: "a#2", arrivalDirection: .fromBelow))
+        #expect(movedUp["r"] == .init(renderID: "r#0", arrivalDirection: .neutral))
+        #expect(movedUp["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
+
+        // Quiet transition where "r" finishes and "a" stays at index 0 moving Needs you -> Idle
+        // without crossing any row: "a" keeps its identity (no flicker/blink).
+        _ = planner.resolve([
+            snap("a", .needsYou),
+            snap("b", .inactive),
+            snap("c", .inactive),
+        ])
+        let inPlaceToIdle = planner.resolve([
+            snap("a", .inactive),
+            snap("b", .inactive),
+            snap("c", .inactive),
+        ])
+        #expect(inPlaceToIdle["a"] == .init(renderID: "a#2", arrivalDirection: .neutral))
+        #expect(inPlaceToIdle["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
+        #expect(inPlaceToIdle["c"] == .init(renderID: "c#0", arrivalDirection: .neutral))
+        // Removed row "r" was pruned.
+        #expect(planner.generations["r"] == nil)
+    }
+
+    @Test func transitionPlannerHandlesBatchSectionMovesAndSameSectionJumps() {
+        var planner = PCodeSidebarTransitionPlanner()
+        let snap: (String, PCodeSidebarSectionKind?) -> PCodeSidebarRowIdentitySnapshot = {
+            PCodeSidebarRowIdentitySnapshot(rowID: $0, section: $1)
+        }
+
+        // Two rows leave Needs you at once past two Running rows: Running rows stay intact.
+        _ = planner.resolve([
+            snap("n1", .needsYou),
+            snap("n2", .needsYou),
+            snap("r1", .running),
+            snap("r2", .running),
+            snap("i1", .inactive),
+        ])
+        let batchDown = planner.resolve([
+            snap("r1", .running),
+            snap("r2", .running),
+            snap("n1", .inactive),
+            snap("n2", .inactive),
+            snap("i1", .inactive),
+        ])
+        #expect(batchDown["n1"] == .init(renderID: "n1#1", arrivalDirection: .fromAbove))
+        #expect(batchDown["n2"] == .init(renderID: "n2#1", arrivalDirection: .fromAbove))
+        #expect(batchDown["r1"] == .init(renderID: "r1#0", arrivalDirection: .neutral))
+        #expect(batchDown["r2"] == .init(renderID: "r2#0", arrivalDirection: .neutral))
+        #expect(batchDown["i1"] == .init(renderID: "i1#0", arrivalDirection: .neutral))
+
+        // Same-section star jump (bottom row moves up >= 2 slots within Idle):
+        // only the jumped row relocates; intermediate rows glide down together.
+        _ = planner.resolve([
+            snap("i0", .inactive),
+            snap("i1", .inactive),
+            snap("i2", .inactive),
+            snap("i3", .inactive),
+        ])
+        let starredJump = planner.resolve([
+            snap("i3", .inactive),
+            snap("i0", .inactive),
+            snap("i1", .inactive),
+            snap("i2", .inactive),
+        ])
+        #expect(starredJump["i3"] == .init(renderID: "i3#1", arrivalDirection: .fromBelow))
+        #expect(starredJump["i0"] == .init(renderID: "i0#0", arrivalDirection: .neutral))
+        #expect(starredJump["i1"] == .init(renderID: "i1#0", arrivalDirection: .neutral))
+        #expect(starredJump["i2"] == .init(renderID: "i2#0", arrivalDirection: .neutral))
+
+        // Inserting a brand-new draft at the top never relocates existing rows.
+        let withNewDraft = planner.resolve([
+            snap("draft", .drafts),
+            snap("i3", .inactive),
+            snap("i0", .inactive),
+            snap("i1", .inactive),
+            snap("i2", .inactive),
+        ])
+        #expect(withNewDraft["draft"] == .init(renderID: "draft#0", arrivalDirection: .neutral))
+        #expect(withNewDraft["i3"] == .init(renderID: "i3#1", arrivalDirection: .neutral))
+        #expect(withNewDraft["i0"] == .init(renderID: "i0#0", arrivalDirection: .neutral))
+    }
+
+    @Test func folderItemOrderKeyIsStableAcrossRecentDormantAndHostedRowKinds() throws {
+        let info = try makeInfo("sess-42", workspace: "/tmp/demo", updated: "2026-12-01T10:05:00Z")
+        let host = PCodeHostStatus(
+            hostID: "h-42", pid: 4242, sessionID: info.id, state: "idle",
+            title: "Demo", outcome: "done", turns: 1, unseen: false, updated: 100
+        )
+        let recentEntry = PCodeSidebarForkTree.Entry(
+            row: .recent(info), depth: 0, isFork: false, directChildCount: 0,
+            totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let dormantEntry = PCodeSidebarForkTree.Entry(
+            row: .dormant(info), depth: 0, isFork: false, directChildCount: 0,
+            totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let hostedEntry = PCodeSidebarForkTree.Entry(
+            row: .hosted(PCodeHostedSession(info: info, host: host)), depth: 0, isFork: false,
+            directChildCount: 0, totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let recentItem = PCodeSidebarFolderItem.row(recentEntry, section: .inactive)
+        let dormantItem = PCodeSidebarFolderItem.row(dormantEntry, section: .inactive)
+        let hostedItem = PCodeSidebarFolderItem.row(hostedEntry, section: .inactive)
+        #expect(Set([recentItem.id, dormantItem.id, hostedItem.id]).count == 3)
+        #expect(recentItem.orderKey == dormantItem.orderKey)
+        #expect(dormantItem.orderKey == hostedItem.orderKey)
+
+        // Transition state also keeps the same ForEach render ID when waking in place so
+        // clicking a recent/dormant/hosted row snaps selection immediately without playing a transition.
+        let state = PCodeSidebarFolderTransitionState()
+        let before = state.resolve([recentItem])
+        let middle = state.resolve([dormantItem])
+        let after = state.resolve([hostedItem])
+        #expect(before.map(\.id) == middle.map(\.id))
+        #expect(middle.map(\.id) == after.map(\.id))
+        #expect(after.first?.arrivalDirection == .neutral)
+    }
+
+    @Test func transitionPlannerHandlesSimultaneousMovesLocalSwapsAndModeSwitches() {
+        var planner = PCodeSidebarTransitionPlanner()
+        let snap: (String, PCodeSidebarSectionKind?) -> PCodeSidebarRowIdentitySnapshot = {
+            PCodeSidebarRowIdentitySnapshot(rowID: $0, section: $1)
+        }
+
+        // Case A: "a" jumps Needs you -> Idle below "c" at the same time "b" transitions
+        // Running -> Idle above "c". "b" did not cross any row (stays in backbone), only "a" relocates.
+        _ = planner.resolve([
+            snap("a", .needsYou),
+            snap("b", .running),
+            snap("c", .inactive),
+        ])
+        let simultaneous = planner.resolve([
+            snap("b", .inactive),
+            snap("c", .inactive),
+            snap("a", .inactive),
+        ])
+        #expect(simultaneous["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
+        #expect(simultaneous["c"] == .init(renderID: "c#0", arrivalDirection: .neutral))
+        #expect(simultaneous["a"] == .init(renderID: "a#1", arrivalDirection: .fromAbove))
+
+        // Case B: Adjacent 1-slot swap within Idle while two other rows leave for Needs you.
+        // Section-local delta for "a"/"b" is 1 (< 2), so neither falsely relocates.
+        var localPlanner = PCodeSidebarTransitionPlanner()
+        _ = localPlanner.resolve([
+            snap("a", .inactive),
+            snap("b", .inactive),
+            snap("x", .inactive),
+            snap("y", .inactive),
+        ])
+        let localSwapWithCrossMove = localPlanner.resolve([
+            snap("x", .needsYou),
+            snap("y", .needsYou),
+            snap("b", .inactive),
+            snap("a", .inactive),
+        ])
+        #expect(localSwapWithCrossMove["x"] == .init(renderID: "x#1", arrivalDirection: .fromBelow))
+        #expect(localSwapWithCrossMove["y"] == .init(renderID: "y#1", arrivalDirection: .fromBelow))
+        #expect(localSwapWithCrossMove["a"] == .init(renderID: "a#0", arrivalDirection: .neutral))
+        #expect(localSwapWithCrossMove["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
+
+        // Same-section downward jump >= 2 (unstarring top Idle row to bottom): relocates fromAbove.
+        var unstarPlanner = PCodeSidebarTransitionPlanner()
+        _ = unstarPlanner.resolve([
+            snap("s", .inactive),
+            snap("i1", .inactive),
+            snap("i2", .inactive),
+            snap("i3", .inactive),
+        ])
+        let unstarred = unstarPlanner.resolve([
+            snap("i1", .inactive),
+            snap("i2", .inactive),
+            snap("i3", .inactive),
+            snap("s", .inactive),
+        ])
+        #expect(unstarred["s"] == .init(renderID: "s#1", arrivalDirection: .fromAbove))
+        #expect(unstarred["i1"] == .init(renderID: "i1#0", arrivalDirection: .neutral))
+        #expect(unstarred["i2"] == .init(renderID: "i2#0", arrivalDirection: .neutral))
+        #expect(unstarred["i3"] == .init(renderID: "i3#0", arrivalDirection: .neutral))
+
+        // Switching classic (section: nil) <-> byStatus keeps in-order rows anchored.
+        var modePlanner = PCodeSidebarTransitionPlanner()
+        _ = modePlanner.resolve([
+            snap("r1", nil),
+            snap("r2", nil),
+            snap("r3", nil),
+        ])
+        let toStatus = modePlanner.resolve([
+            snap("r3", .needsYou),
+            snap("r1", .inactive),
+            snap("r2", .inactive),
+        ])
+        #expect(toStatus["r3"] == .init(renderID: "r3#1", arrivalDirection: .fromBelow))
+        #expect(toStatus["r1"] == .init(renderID: "r1#0", arrivalDirection: .neutral))
+        #expect(toStatus["r2"] == .init(renderID: "r2#0", arrivalDirection: .neutral))
+    }
+
+    @Test func transitionPlannerPreservesDraftPaneIdentityReduceMotionAndDuplicates() throws {
+        // Blank draft pane binding its first sessionID (`p:<uuid>` -> `s:<id>`) at index 0
+        // keeps its render ID instead of flashing out and back in.
+        var draftPlanner = PCodeSidebarTransitionPlanner()
+        let paneID = UUID()
+        let beforeBind = draftPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "p:\(paneID.uuidString)", section: .drafts, paneID: paneID),
+            PCodeSidebarRowIdentitySnapshot(rowID: "s:existing", section: .inactive),
+        ])
+        let afterBind = draftPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "s:new-sess", section: .running, paneID: paneID),
+            PCodeSidebarRowIdentitySnapshot(rowID: "s:existing", section: .inactive),
+        ])
+        #expect(afterBind["s:new-sess"]?.renderID == beforeBind["p:\(paneID.uuidString)"]?.renderID)
+        #expect(afterBind["s:new-sess"]?.arrivalDirection == .neutral)
+
+        // Under Reduce Motion, moving rows across sections never bump render IDs.
+        var rmPlanner = PCodeSidebarTransitionPlanner()
+        let rmInitial = rmPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "a", section: .needsYou),
+            PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive),
+            PCodeSidebarRowIdentitySnapshot(rowID: "c", section: .inactive),
+        ], reduceMotion: true)
+        let rmMoved = rmPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive),
+            PCodeSidebarRowIdentitySnapshot(rowID: "c", section: .inactive),
+            PCodeSidebarRowIdentitySnapshot(rowID: "a", section: .inactive),
+        ], reduceMotion: true)
+        #expect(rmMoved["a"] == rmInitial["a"])
+        #expect(rmMoved["a"]?.arrivalDirection == .neutral)
+
+        // Removed-then-reinserted row resets cleanly to generation 0, and rapid consecutive moves
+        // increment monotonically.
+        var rapidPlanner = PCodeSidebarTransitionPlanner()
+        _ = rapidPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "a", section: .needsYou),
+            PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive),
+        ])
+        let m1 = rapidPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive),
+            PCodeSidebarRowIdentitySnapshot(rowID: "a", section: .inactive),
+        ])
+        let m2 = rapidPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "a", section: .needsYou),
+            PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive),
+        ])
+        #expect(m1["a"] == .init(renderID: "a#1", arrivalDirection: .fromAbove))
+        #expect(m2["a"] == .init(renderID: "a#2", arrivalDirection: .fromBelow))
+        _ = rapidPlanner.resolve([PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive)])
+        let reinserted = rapidPlanner.resolve([
+            PCodeSidebarRowIdentitySnapshot(rowID: "a", section: .needsYou),
+            PCodeSidebarRowIdentitySnapshot(rowID: "b", section: .inactive),
+        ])
+        #expect(reinserted["a"] == .init(renderID: "a#0", arrivalDirection: .neutral))
+
+        // Mixed headers + duplicate row keys emit unique ForEach IDs and never disturb header IDs.
+        let info1 = try makeInfo("dup-1", workspace: "/tmp/demo", updated: "2026-12-01T10:05:00Z")
+        let info2 = try makeInfo("other-2", workspace: "/tmp/demo", updated: "2026-12-01T10:04:00Z")
+        let e1a = PCodeSidebarForkTree.Entry(
+            row: .recent(info1), depth: 0, isFork: false, directChildCount: 0,
+            totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let e1b = PCodeSidebarForkTree.Entry(
+            row: .dormant(info1), depth: 0, isFork: false, directChildCount: 0,
+            totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let e2 = PCodeSidebarForkTree.Entry(
+            row: .recent(info2), depth: 0, isFork: false, directChildCount: 0,
+            totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let folderState = PCodeSidebarFolderTransitionState()
+        let mixed = folderState.resolve([
+            .header(section: .needsYou, count: 1, isFirst: true),
+            .row(e1a, section: .needsYou),
+            .header(section: .inactive, count: 2, isFirst: false),
+            .row(e1b, section: .inactive),
+            .row(e2, section: .inactive),
+        ])
+        #expect(Set(mixed.map(\.id)).count == mixed.count)
+        #expect(mixed[0].id == "section-needsYou")
+        #expect(mixed[2].id == "section-inactive")
+    }
 }
