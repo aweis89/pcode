@@ -526,6 +526,7 @@ def _named_toolset() -> type:
 
         server: str = ""
         config: ServerConfig | None = None
+        raw_entry: dict[str, Any] | None = None
 
         async def __aenter__(self):
             transport = mcp_transport(self.wrapped)
@@ -605,6 +606,17 @@ def _server_config(toolset: Any) -> ServerConfig | None:
         config = getattr(current, "config", None)
         if isinstance(config, ServerConfig):
             return config
+        current = getattr(current, "wrapped", None)
+    return None
+
+
+def _server_raw_entry(toolset: Any) -> dict[str, Any] | None:
+    """The unexpanded `mcp.json` entry captured on `NamedServer`, if any."""
+    current = toolset
+    while current is not None:
+        raw_entry = getattr(current, "raw_entry", None)
+        if isinstance(raw_entry, dict):
+            return raw_entry
         current = getattr(current, "wrapped", None)
     return None
 
@@ -707,7 +719,12 @@ def build_toolset(name: str, raw: Any, *, interactive: bool = True, workspace: P
                 # Give interactive sign-in a bounded five-minute window instead.
                 **({"init_timeout": 300} if auth is not None else {}),
             )
-        toolset = _named_toolset()(toolset, server=name, config=config)
+        toolset = _named_toolset()(
+            toolset,
+            server=name,
+            config=config,
+            raw_entry=dict(raw) if isinstance(raw, dict) else None,
+        )
         # Deferred by default: providers with wire deferral use native tool
         # search, and providers without it route through `mcp_search` +
         # `mcp_call` so `[tools]` never changes. `direct: true` opts a server
@@ -732,7 +749,9 @@ def _withholds_schemas(model: Any) -> bool:
     A fallback chain follows its first model, which serves most requests.
     """
     for _ in range(8):
-        if (models := getattr(model, "models", None)) and isinstance(models, (list, tuple)):
+        if (active := getattr(model, "active_model", None)) is not None and active is not model:
+            model = active
+        elif (models := getattr(model, "models", None)) and isinstance(models, (list, tuple)):
             model = models[0]
         elif (wrapped := getattr(model, "wrapped", None)) is not None:
             model = wrapped
@@ -827,7 +846,12 @@ def _isolated() -> type:
     from pydantic_ai.exceptions import ModelRetry
     from pydantic_ai.toolsets import WrapperToolset
 
-    from pcode.mcp_proxy import CachedTool, ServerCatalog, catalog_from_tools
+    from pcode.mcp_proxy import (
+        CachedTool,
+        ServerCatalog,
+        _looks_like_unknown_tool,
+        catalog_from_tools,
+    )
 
     @dataclass
     class IsolatedServer(WrapperToolset):
@@ -835,16 +859,27 @@ def _isolated() -> type:
         state: Any = None
         # Per instance: exit only what this instance entered, and retry once per turn.
         _entered: bool = field(default=False, init=False, compare=False, repr=False)
+        _closed: bool = field(default=False, init=False, compare=False, repr=False)
         _failed_this_turn: bool = field(default=False, init=False, compare=False, repr=False)
+        _synced_live_catalog: bool = field(default=False, init=False, compare=False, repr=False)
         _enter_lock: asyncio.Lock = field(
+            default_factory=asyncio.Lock, init=False, compare=False, repr=False
+        )
+        _catalog_lock: asyncio.Lock = field(
             default_factory=asyncio.Lock, init=False, compare=False, repr=False
         )
         _raw_tools_cache: dict[str, Any] | None = field(
             default=None, init=False, compare=False, repr=False
         )
 
-        async def ensure_connected(self, *, raise_on_error: bool = False) -> bool:
+        async def ensure_connected(
+            self, *, raise_on_error: bool = False, raise_on_auth_error: bool = False
+        ) -> bool:
             async with self._enter_lock:
+                if self._closed:
+                    if raise_on_error:
+                        raise ModelRetry(f"MCP server '{self.server}' is no longer enabled.")
+                    return False
                 if self._entered:
                     return True
                 if self._failed_this_turn:
@@ -858,7 +893,9 @@ def _isolated() -> type:
                 try:
                     await self.wrapped.__aenter__()
                 except Exception as error:  # CancelledError is not an Exception.
-                    if raise_on_error and find_cause(error, _from_packages(OAUTH_PACKAGES)):
+                    if (raise_on_error or raise_on_auth_error) and find_cause(
+                        error, _from_packages(OAUTH_PACKAGES)
+                    ):
                         raise
                     self._failed_this_turn = True
                     self.state.connect_failed(self.server, error)
@@ -874,19 +911,21 @@ def _isolated() -> type:
             return self
 
         async def __aexit__(self, *args: Any) -> bool | None:
-            if not self._entered:
-                return None
-            self._entered = False
-            self._raw_tools_cache = None
-            try:
-                return await self.wrapped.__aexit__(*args)
-            except Exception:
-                # The turn is already over; a server that went away meanwhile
-                # must not replace its result (or its real error) with this one.
-                logging.getLogger(__name__).debug(
-                    "MCP server %r failed to disconnect", self.server, exc_info=True
-                )
-                return None
+            async with self._enter_lock:
+                self._closed = True
+                if not self._entered:
+                    return None
+                self._entered = False
+                self._raw_tools_cache = None
+                try:
+                    return await self.wrapped.__aexit__(*args)
+                except Exception:
+                    # The turn is already over; a server that went away meanwhile
+                    # must not replace its result (or its real error) with this one.
+                    logging.getLogger(__name__).debug(
+                        "MCP server %r failed to disconnect", self.server, exc_info=True
+                    )
+                    return None
 
         async def _server_instructions(self, ctx, target: Any) -> str | None:
             mcp_ts = _mcp_toolset(target)
@@ -903,30 +942,33 @@ def _isolated() -> type:
             text = getattr(raw_inst, "content", raw_inst)
             return text if isinstance(text, str) and text.strip() else None
 
-        async def catalog(self, ctx, *, refresh: bool = False) -> ServerCatalog | None:
-            if not refresh:
-                cached = self.state.get_cached_catalog(self.server, toolset=self.wrapped)
-                if cached is not None:
-                    return cached
-            else:
-                self.state.invalidate_catalog(self.server, toolset=self.wrapped)
-                self._failed_this_turn = False
-            if self._failed_this_turn:
-                return None
-            if not await self.ensure_connected():
-                return None
-            raw = _raw_toolset(self.wrapped)
-            try:
-                tools = await raw.get_tools(ctx)
-            except Exception as error:
-                self._failed_this_turn = True
-                self.state.connect_failed(self.server, error)
-                return None
-            instructions = await self._server_instructions(ctx, raw)
-            self._raw_tools_cache = tools
-            cat = catalog_from_tools(tools, instructions=instructions)
-            self.state.store_catalog(self.server, cat, toolset=self.wrapped)
-            return cat
+        async def catalog(
+            self, ctx, *, refresh: bool = False, raise_on_auth_error: bool = False
+        ) -> ServerCatalog | None:
+            async with self._catalog_lock:
+                if self._failed_this_turn or self._closed:
+                    return None
+                if not refresh:
+                    cached = self.state.get_cached_catalog(self.server, toolset=self.wrapped)
+                    if cached is not None:
+                        return cached
+                if not await self.ensure_connected(raise_on_auth_error=raise_on_auth_error):
+                    return None
+                raw = _raw_toolset(self.wrapped)
+                try:
+                    tools = await raw.get_tools(ctx)
+                except Exception as error:
+                    if raise_on_auth_error and find_cause(error, _from_packages(OAUTH_PACKAGES)):
+                        raise
+                    self._failed_this_turn = True
+                    self.state.connect_failed(self.server, error)
+                    return None
+                instructions = await self._server_instructions(ctx, raw)
+                self._raw_tools_cache = tools
+                cat = catalog_from_tools(tools, instructions=instructions)
+                self.state.store_catalog(self.server, cat, toolset=self.wrapped)
+                self._synced_live_catalog = True
+                return cat
 
         async def call_raw_tool(
             self, raw_name: str, tool_args: dict[str, Any], ctx, cached_tool: CachedTool
@@ -940,11 +982,17 @@ def _isolated() -> type:
                 return await raw.call_tool(raw_name, tool_args, ctx, target)
             if self._raw_tools_cache is None or raw_name not in self._raw_tools_cache:
                 self._raw_tools_cache = await raw.get_tools(ctx)
-            target = self._raw_tools_cache[raw_name]
+            target = self._raw_tools_cache.get(raw_name)
+            if target is None:
+                self.state.invalidate_catalog(self.server, toolset=self.wrapped)
+                raise ModelRetry(
+                    f"MCP server {self.server!r} has no tool named {raw_name!r}. "
+                    f"Call mcp_search(server={self.server!r}) to inspect its tools."
+                )
             return await raw.call_tool(raw_name, tool_args, ctx, target)
 
         async def get_tools(self, ctx):
-            if self._failed_this_turn:
+            if self._failed_this_turn or self._closed:
                 return {}
             mcp_ts = _mcp_toolset(self.wrapped)
             if not self._entered and mcp_ts is not None:
@@ -956,7 +1004,8 @@ def _isolated() -> type:
                     for item in cached.tools:
                         public_name = f"{prefix}_{item.name}" if prefix else item.name
                         td = item.to_tool_def(name=public_name, defer_loading=deferred)
-                        synthesized[public_name] = mcp_ts.tool_for_tool_def(td, ctx=ctx)
+                        t = mcp_ts.tool_for_tool_def(td, ctx=ctx)
+                        synthesized[public_name] = replace(t, toolset=self.wrapped)
                     return synthesized
             if not self._entered and not await self.ensure_connected():
                 return {}
@@ -966,10 +1015,7 @@ def _isolated() -> type:
                 self._failed_this_turn = True
                 self.state.connect_failed(self.server, error)
                 return {}
-            if (
-                mcp_ts is not None
-                and self.state.get_cached_catalog(self.server, toolset=self.wrapped) is None
-            ):
+            if mcp_ts is not None and not self._synced_live_catalog:
                 prefix = _toolset_prefix(self.wrapped)
                 strip = f"{prefix}_" if prefix else ""
                 raw_tools = {
@@ -982,11 +1028,18 @@ def _isolated() -> type:
                     catalog_from_tools(raw_tools, instructions=instructions),
                     toolset=self.wrapped,
                 )
+                self._synced_live_catalog = True
             return tools
 
         async def call_tool(self, name, tool_args, ctx, tool):
             await self.ensure_connected(raise_on_error=True)
-            return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+            try:
+                return await self.wrapped.call_tool(name, tool_args, ctx, tool)
+            except ModelRetry as error:
+                if _looks_like_unknown_tool(error):
+                    self.state.invalidate_catalog(self.server, toolset=self.wrapped)
+                    self._synced_live_catalog = False
+                raise
 
         async def get_instructions(self, ctx):
             if self._failed_this_turn or not self._entered:
@@ -1019,6 +1072,7 @@ def _live() -> type:
     `before_model_request`, so a change landing between the two can list a
     server one request before (or after) its tools. The next request agrees.
     """
+    import asyncio
     from dataclasses import dataclass, field
 
     from pydantic_ai.toolsets import CombinedToolset
@@ -1031,6 +1085,9 @@ def _live() -> type:
         state: Any = None
         # name -> (the enabled toolset, the isolated wrapper around it)
         _entered: dict = field(default_factory=dict, init=False, compare=False, repr=False)
+        _sync_lock: asyncio.Lock = field(
+            default_factory=asyncio.Lock, init=False, compare=False, repr=False
+        )
         _proxy: Any = field(default=None, init=False, compare=False, repr=False)
 
         def __post_init__(self) -> None:
@@ -1062,22 +1119,23 @@ def _live() -> type:
             return None
 
         async def _sync_entered(self) -> None:
-            wanted = dict(self.state.enabled)
-            for name, (toolset, wrapper) in list(self._entered.items()):
-                # Identity, not name: undefer() swaps a server's toolset in place.
-                if wanted.get(name) is not toolset:
-                    del self._entered[name]
-                    await wrapper.__aexit__(None, None, None)
-            isolated = _isolated()
-            for name, toolset in wanted.items():
-                if name not in self._entered:
-                    wrapper = isolated(toolset, server=name, state=self.state)
-                    # Real MCP servers and deferred servers connect lazily on
-                    # catalog miss or tool call; plain non-MCP direct toolsets
-                    # (test fakes) enter eagerly as before.
-                    if not _is_mcp_server(toolset) and not _is_deferred(toolset):
-                        await wrapper.__aenter__()
-                    self._entered[name] = (toolset, wrapper)
+            async with self._sync_lock:
+                wanted = dict(self.state.enabled)
+                for name, (toolset, wrapper) in list(self._entered.items()):
+                    # Identity, not name: undefer() swaps a server's toolset in place.
+                    if wanted.get(name) is not toolset:
+                        del self._entered[name]
+                        await wrapper.__aexit__(None, None, None)
+                isolated = _isolated()
+                for name, toolset in wanted.items():
+                    if name not in self._entered:
+                        wrapper = isolated(toolset, server=name, state=self.state)
+                        # Real MCP servers and deferred servers connect lazily on
+                        # catalog miss or tool call; plain non-MCP direct toolsets
+                        # (test fakes) enter eagerly as before.
+                        if not _is_mcp_server(toolset) and not _is_deferred(toolset):
+                            await wrapper.__aenter__()
+                        self._entered[name] = (toolset, wrapper)
 
         async def _sync(self, ctx=None) -> None:
             await self._sync_entered()
@@ -1088,8 +1146,13 @@ def _live() -> type:
                     if not _is_deferred(toolset)
                 ]
                 cap = (getattr(ctx, "capabilities", None) or {}).get("mcp_servers")
-                want_proxy = bool(getattr(cap, "proxy", False)) or any(
-                    _is_deferred(ts) for ts, _ in self._entered.values()
+                has_deferred = any(_is_deferred(ts) for ts, _ in self._entered.values())
+                if has_deferred:
+                    self.state.proxy_used = True
+                want_proxy = (
+                    bool(getattr(cap, "proxy", False))
+                    or has_deferred
+                    or bool(getattr(self.state, "proxy_used", False))
                 )
                 self.toolsets = ([self._proxy] if want_proxy else []) + direct
             else:
@@ -1113,6 +1176,9 @@ class MCPState:
         # In-memory tool catalogs for enabled servers; shared by parent, workers,
         # and /btw within the session so each server is listed at most once.
         self._catalogs: dict[str, Any] = {}
+        # Once proxy tools have been declared in this session, keep them declared
+        # even after disabling the last server so `[tools]` never flaps.
+        self.proxy_used: bool = False
         # Set by the runtime to surface a failure and save its frames.
         self.on_connect_failure: Callable[[str, BaseException], None] = lambda name, error: None
 
@@ -1133,7 +1199,9 @@ class MCPState:
             return None
         from pcode.mcp_proxy import load_disk_catalog
 
-        catalog = load_disk_catalog(name, config, active_profile_id())
+        catalog = load_disk_catalog(
+            name, config, active_profile_id(), raw_entry=_server_raw_entry(toolset)
+        )
         if catalog is not None:
             self._catalogs[name] = catalog
         return catalog
@@ -1146,7 +1214,9 @@ class MCPState:
         if config is not None:
             from pcode.mcp_proxy import save_disk_catalog
 
-            save_disk_catalog(name, config, active_profile_id(), catalog)
+            save_disk_catalog(
+                name, config, active_profile_id(), catalog, raw_entry=_server_raw_entry(toolset)
+            )
 
     def invalidate_catalog(self, name: str, *, toolset: Any = None) -> None:
         self._catalogs.pop(name, None)
@@ -1156,7 +1226,9 @@ class MCPState:
         if config is not None:
             from pcode.mcp_proxy import delete_disk_catalog
 
-            delete_disk_catalog(name, config, active_profile_id())
+            delete_disk_catalog(
+                name, config, active_profile_id(), raw_entry=_server_raw_entry(toolset)
+            )
 
     async def _warm_catalog(self, name: str, toolset: Any) -> None:
         """Populate the catalog while an OAuth enable connection is already open."""
@@ -1168,7 +1240,9 @@ class MCPState:
         try:
             mcp_tools = await mcp_ts.list_tools()
             instructions = getattr(mcp_ts, "instructions", None)
-        except Exception:
+        except Exception as error:
+            if find_cause(error, _from_packages(OAUTH_PACKAGES)) is not None:
+                raise
             return
         self.store_catalog(
             name,
@@ -1218,11 +1292,11 @@ class MCPState:
         servers = configured_servers()
         if name not in servers:
             raise ValueError(f"Unknown MCP server '{name}'. Use /mcp list.")
+        raw_entry = servers[name] if isinstance(servers[name], dict) else None
         config = _config(name, servers[name])
-        if toolset is None:
-            from pcode.mcp_proxy import delete_disk_catalog
+        from pcode.mcp_proxy import delete_disk_catalog
 
-            delete_disk_catalog(name, config, active_profile_id())
+        delete_disk_catalog(name, config, active_profile_id(), raw_entry=raw_entry)
         if config.auth != "oauth":
             raise ValueError(f"MCP server '{name}' does not use OAuth.")
         from fastmcp.client.auth.oauth import TokenStorageAdapter

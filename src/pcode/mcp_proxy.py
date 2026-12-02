@@ -22,6 +22,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -30,6 +31,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
+from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import Field
 from pydantic_ai import RunContext
@@ -139,7 +141,11 @@ class ServerCatalog:
         if not isinstance(data, dict) or data.get("version") != CATALOG_VERSION:
             return None
         cached_at = data.get("cached_at")
-        if not isinstance(cached_at, (int, float)):
+        if (
+            isinstance(cached_at, bool)
+            or not isinstance(cached_at, (int, float))
+            or not math.isfinite(cached_at)
+        ):
             return None
         if ttl > 0 and (time.time() - float(cached_at)) > ttl:
             return None
@@ -177,17 +183,44 @@ def catalog_dir() -> Path:
     return library_log_path().with_name("mcp-catalog")
 
 
-def catalog_key(server: str, config: ServerConfig, profile_id: str) -> str:
-    """Stable hash of structural server config + profile; never hashes secret values."""
+def _sanitized_url(url: str | None) -> str | None:
+    """Strip userinfo, query, and fragment so URL tokens never enter cache keys."""
+    if not url:
+        return url
+    parsed = urlsplit(url)
+    host = parsed.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = f"{host}:{parsed.port}" if parsed.port else host
+    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+
+
+def catalog_key(
+    server: str,
+    config: ServerConfig,
+    profile_id: str,
+    *,
+    raw_entry: Mapping[str, Any] | None = None,
+) -> str:
+    """Stable hash of structural server config + profile; never hashes secret values.
+
+    When `raw_entry` (the unexpanded `mcp.json` dict) is provided, `url` and
+    `args` come from the unexpanded templates so `${SECRET}` values never enter
+    the hash. Otherwise URL userinfo/query/fragment are stripped as a fallback.
+    """
+    raw_args = raw_entry.get("args") if isinstance(raw_entry, Mapping) else None
+    raw_url = raw_entry.get("url") if isinstance(raw_entry, Mapping) else None
     structural = {
         "v": CATALOG_VERSION,
         "server": server,
         "profile": profile_id.strip().upper(),
         "command": config.command,
-        "args": config.args,
+        "args": raw_args
+        if isinstance(raw_args, list)
+        else (config.args if raw_entry is None else None),
         "cwd": config.cwd,
         "sandbox": config.sandbox,
-        "url": config.url,
+        "url": raw_url if isinstance(raw_url, str) else _sanitized_url(config.url),
         "auth": config.auth,
         "client_id": config.client_id,
         "header_keys": sorted(config.headers) if config.headers else [],
@@ -197,13 +230,25 @@ def catalog_key(server: str, config: ServerConfig, profile_id: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:32]
 
 
-def _catalog_path(server: str, config: ServerConfig, profile_id: str) -> Path:
-    return catalog_dir() / f"{catalog_key(server, config, profile_id)}.json"
+def _catalog_path(
+    server: str,
+    config: ServerConfig,
+    profile_id: str,
+    *,
+    raw_entry: Mapping[str, Any] | None = None,
+) -> Path:
+    return catalog_dir() / f"{catalog_key(server, config, profile_id, raw_entry=raw_entry)}.json"
 
 
-def load_disk_catalog(server: str, config: ServerConfig, profile_id: str) -> ServerCatalog | None:
+def load_disk_catalog(
+    server: str,
+    config: ServerConfig,
+    profile_id: str,
+    *,
+    raw_entry: Mapping[str, Any] | None = None,
+) -> ServerCatalog | None:
     """Best-effort read of a cached server catalog; returns None on miss, expiry, or error."""
-    path = _catalog_path(server, config, profile_id)
+    path = _catalog_path(server, config, profile_id, raw_entry=raw_entry)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -214,21 +259,31 @@ def load_disk_catalog(server: str, config: ServerConfig, profile_id: str) -> Ser
 
 
 def save_disk_catalog(
-    server: str, config: ServerConfig, profile_id: str, catalog: ServerCatalog
+    server: str,
+    config: ServerConfig,
+    profile_id: str,
+    catalog: ServerCatalog,
+    *,
+    raw_entry: Mapping[str, Any] | None = None,
 ) -> None:
     """Best-effort atomic 0o600 write of a server catalog."""
-    path = _catalog_path(server, config, profile_id)
+    path = _catalog_path(server, config, profile_id, raw_entry=raw_entry)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(catalog.to_dict(), sort_keys=True, default=str)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             os.chmod(path.parent, 0o700)
         except OSError:
             pass
-        payload = json.dumps(catalog.to_dict(), sort_keys=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".mcp-cat-", suffix=".tmp")
         try:
-            os.chmod(tmp, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            try:
+                os.fchmod(fd, 0o600)
+                handle = os.fdopen(fd, "w", encoding="utf-8")
+            except BaseException:
+                os.close(fd)
+                raise
+            with handle:
                 handle.write(payload)
             os.replace(tmp, path)
         except BaseException:
@@ -237,14 +292,20 @@ def save_disk_catalog(
             except OSError:
                 pass
             raise
-    except OSError:
+    except OSError, TypeError, ValueError:
         logger.debug("Could not write MCP catalog cache for %r", server, exc_info=True)
 
 
-def delete_disk_catalog(server: str, config: ServerConfig, profile_id: str) -> None:
+def delete_disk_catalog(
+    server: str,
+    config: ServerConfig,
+    profile_id: str,
+    *,
+    raw_entry: Mapping[str, Any] | None = None,
+) -> None:
     """Remove a cached catalog from disk, ignoring missing files or I/O errors."""
     try:
-        _catalog_path(server, config, profile_id).unlink(missing_ok=True)
+        _catalog_path(server, config, profile_id, raw_entry=raw_entry).unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -305,12 +366,22 @@ def catalog_from_mcp_tools(
         annotations_dict = (
             annotations.model_dump(by_alias=True) if hasattr(annotations, "model_dump") else None
         )
+        execution = getattr(mcp_tool, "execution", None)
+        task_support = (
+            getattr(execution, "task_support", None)
+            or getattr(execution, "taskSupport", None)
+            or (execution.get("taskSupport") if isinstance(execution, dict) else None)
+        )
         items.append(
             CachedTool(
                 name=mcp_tool.name,
                 description=getattr(mcp_tool, "description", None),
                 input_schema=dict(input_schema),
-                metadata={"meta": meta, "annotations": annotations_dict, "task": False},
+                metadata={
+                    "meta": meta,
+                    "annotations": annotations_dict,
+                    "task": task_support == "required",
+                },
                 return_schema=dict(output_schema) if output_schema else None,
             )
         )
@@ -454,8 +525,11 @@ def validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> str
     Broken schemas published by third-party servers are skipped rather than
     blocking calls: only genuine argument mismatches are rejected.
     """
-    import jsonschema
-    from jsonschema.validators import validator_for
+    try:
+        import jsonschema
+        from jsonschema.validators import validator_for
+    except ImportError:
+        return None
 
     try:
         validator_cls = validator_for(schema)
@@ -568,11 +642,11 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
             Field(description="Exact tool name returned by mcp_search."),
         ],
         arguments: Annotated[
-            dict[str, Any],
+            dict[str, Any] | None,
             Field(
                 description="Arguments object matching the tool's input_schema from mcp_search.",
             ),
-        ] = Field(default_factory=dict),
+        ] = None,
     ) -> Any:
         """Invoke a tool on an enabled MCP server after checking its schema via `mcp_search`."""
         await live._sync_entered()
@@ -593,7 +667,7 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
             raise ModelRetry(f"MCP server {server_name!r} is not available.")
         _, wrapper = entry
 
-        catalog = await wrapper.catalog(ctx)
+        catalog = await wrapper.catalog(ctx, raise_on_auth_error=True)
         if catalog is None:
             reason = live.state.unavailable.get(
                 server_name, f"MCP server '{server_name}' failed to connect."
@@ -610,14 +684,18 @@ def build_proxy_toolset(live: Any) -> FunctionToolset:
 
         # Stale disk cache recovery: refresh once if a tool isn't in a cached catalog.
         if raw_name not in by_name and catalog.from_cache:
-            refreshed = await wrapper.catalog(ctx, refresh=True)
-            if refreshed is not None:
-                catalog = refreshed
-                by_name = catalog.by_name()
-                if raw_name not in by_name and raw_name.startswith(prefix):
-                    stripped = raw_name.removeprefix(prefix)
-                    if stripped in by_name:
-                        raw_name = stripped
+            refreshed = await wrapper.catalog(ctx, refresh=True, raise_on_auth_error=True)
+            if refreshed is None:
+                reason = live.state.unavailable.get(
+                    server_name, f"MCP server '{server_name}' failed to connect."
+                )
+                raise ModelRetry(reason)
+            catalog = refreshed
+            by_name = catalog.by_name()
+            if raw_name not in by_name and raw_name.startswith(prefix):
+                stripped = raw_name.removeprefix(prefix)
+                if stripped in by_name:
+                    raw_name = stripped
 
         cached_tool = by_name.get(raw_name)
         if cached_tool is None:

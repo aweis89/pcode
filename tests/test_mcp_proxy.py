@@ -583,3 +583,127 @@ def test_tool_display_labels_and_summaries_for_mcp_proxy():
     assert target("mcp_search", {"query": "issues"}) == "issues"
     assert target("mcp_search", {}) == "all enabled"
     assert target("mcp_call", {"server": "gdrive", "tool": "search_files"}) == "gdrive/search_files"
+
+
+def test_mcp_call_accepts_null_arguments_and_latches_proxy_used(tmp_path):
+    """Gemini/Antigravity send `arguments: null` for zero-arg tools; proxy stays latched."""
+    script, log, state_file = _make_stdio_script(tmp_path)
+    _write_config(
+        {"docs": {"command": sys.executable, "args": [str(script), str(log), str(state_file)]}}
+    )
+    seen_tools: list[set[str]] = []
+    step = 0
+
+    async def model(messages, info):
+        nonlocal step
+        seen_tools.append({t.name for t in info.function_tools})
+        step += 1
+        if step == 1:
+            yield {
+                0: DeltaToolCall(
+                    name="mcp_call",
+                    json_args='{"server":"docs","tool":"listIssues","arguments":null}',
+                    tool_call_id="null-args",
+                )
+            }
+        else:
+            yield "ok"
+
+    async def run():
+        # Bare Agent (no MCPServers(proxy=True)): enabling then disabling still latches proxy_used.
+        r = AgentRuntime(Agent(_non_deferring_model(model)))
+        await r.mcp.enable("docs")
+        async for _ in r.stream("turn 1"):
+            pass
+        assert "issues:all" in str(r.history)
+        r.mcp.disable("docs")
+        async for _ in r.stream("turn 2"):
+            pass
+        _assert_processes_closed(log)
+
+    asyncio.run(run())
+    assert {"mcp_search", "mcp_call"} <= seen_tools[-1]
+
+
+def test_isolated_exit_waits_for_in_flight_connect_without_leaking():
+    """`__aexit__` running concurrently with `ensure_connected()` closes the connection cleanly."""
+    from pcode.mcp import MCPState, _isolated
+
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+    events: list[str] = []
+
+    class SlowConnect:
+        async def __aenter__(self):
+            events.append("enter_start")
+            started.set()
+            await proceed.wait()
+            events.append("enter_done")
+            return self
+
+        async def __aexit__(self, *args):
+            events.append("exit")
+            return None
+
+    async def run():
+        wrapper = _isolated()(SlowConnect(), server="slow", state=MCPState())
+        connect_task = asyncio.create_task(wrapper.ensure_connected())
+        await started.wait()
+        exit_task = asyncio.create_task(wrapper.__aexit__(None, None, None))
+        await asyncio.sleep(0.01)
+        proceed.set()
+        await asyncio.gather(connect_task, exit_task)
+        # Subsequent connect on a closed wrapper is refused.
+        assert await wrapper.ensure_connected() is False
+
+    asyncio.run(run())
+    assert events == ["enter_start", "enter_done", "exit"]
+
+
+def test_review_edge_cases_catalog_key_cached_at_failover_and_oauth_warm():
+    from types import SimpleNamespace
+
+    from pcode.mcp import MCPState, _withholds_schemas
+    from pcode.mcp_oauth import SignInRequired
+    from pcode.mcp_proxy import CATALOG_VERSION, catalog_key
+
+    # 1. URL query/userinfo secrets do not enter catalog_key; templates survive key rotation.
+    raw = {"url": "https://api.example.com/mcp?key=${K}"}
+    cfg1 = ServerConfig(url="https://user:s1@api.example.com/mcp?key=secret1")
+    cfg2 = ServerConfig(url="https://user:s2@api.example.com/mcp?key=secret2")
+    assert catalog_key("svc", cfg1, "DEFAULT") == catalog_key("svc", cfg2, "DEFAULT")
+    assert catalog_key("svc", cfg1, "DEFAULT", raw_entry=raw) == catalog_key(
+        "svc", cfg2, "DEFAULT", raw_entry=raw
+    )
+
+    # 2. ServerCatalog.from_dict rejects bool and NaN cached_at.
+    assert (
+        ServerCatalog.from_dict({"version": CATALOG_VERSION, "cached_at": True, "tools": []})
+        is None
+    )
+    assert (
+        ServerCatalog.from_dict(
+            {"version": CATALOG_VERSION, "cached_at": float("nan"), "tools": []}
+        )
+        is None
+    )
+
+    # 3. _withholds_schemas checks active_model before models[0].
+    deferring = SimpleNamespace(tool_deferral_mode="standalone")
+    non_deferring = SimpleNamespace(tool_deferral_mode=None)
+    failover = SimpleNamespace(models=[deferring, non_deferring], active_model=non_deferring)
+    assert not _withholds_schemas(failover)
+
+    # 4. _warm_catalog propagates SignInRequired instead of swallowing it.
+    class OAuthListingToolset:
+        instructions = None
+
+        async def list_tools(self):
+            raise SignInRequired("sign in required")
+
+        def tool_for_tool_def(self, td, *, ctx):
+            return td
+
+    state = MCPState()
+    with pytest.raises(SignInRequired):
+        asyncio.run(state._warm_catalog("remote", OAuthListingToolset()))
