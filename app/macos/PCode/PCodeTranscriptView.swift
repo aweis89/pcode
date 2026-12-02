@@ -795,8 +795,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 foldSnapshot: nil,
                 animateShift: animateShowThinkingChanges,
                 settlePresentationToggle: true)
+            onShowThinkingChange?(showThinking)
         }
     }
+    /// Told when `showThinking` changes, from any source (host, `/show-thinking`, the toggle).
+    var onShowThinkingChange: ((Bool) -> Void)?
 
     /// Update `showThinking`, optionally without row-shift animation (used when
     /// syncing a newly attached transcript to its host's mode).

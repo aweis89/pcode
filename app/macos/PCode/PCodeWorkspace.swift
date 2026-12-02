@@ -924,7 +924,21 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let composer: PCodeComposerSession?
     /// The most recently mounted transcript of a native pane (a terminal pane's is on its
     /// surface, `pcodeTranscriptScrollView`), so a live peek scrolls this pane's.
-    weak var transcriptScrollView: PCodeTranscriptScrollView?
+    weak var transcriptScrollView: PCodeTranscriptScrollView? {
+        didSet {
+            guard let document = transcriptScrollView?.transcriptDocumentView else { return }
+            // Set from `makeNSView` and view updates: publish after them, not inside.
+            let publish: (Bool) -> Void = { [weak self] shown in
+                DispatchQueue.main.async {
+                    if self?.showsThinking != shown { self?.showsThinking = shown }
+                }
+            }
+            publish(document.showThinking)
+            document.onShowThinkingChange = publish
+        }
+    }
+    /// The native transcript's thinking visibility, published for the composer's toggle.
+    @Published private(set) var showsThinking = PCodeThinkingVisibility.loadDefaultFromPreferences()
     /// The transcript this pane has on screen, native or beside a terminal editor.
     var shownTranscript: PCodeTranscriptScrollView? {
         transcriptScrollView ?? surface?.pcodeTranscriptScrollView

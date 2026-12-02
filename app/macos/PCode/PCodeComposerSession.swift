@@ -1094,6 +1094,11 @@ final class PCodeComposerSession: ObservableObject {
         Date().timeIntervalSince(files ? filePopoverDismissedAt : modelPopoverDismissedAt) < 0.3
     }
 
+    /// Show or hide thinking in the transcript, as bare `/show-thinking` does.
+    func toggleThinking() {
+        PCodeHostRequests.runTerminalCommand("/show-thinking", session: self, client: client)
+    }
+
     /// Valid thinking effort levels accepted by `/effort`.
     static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
 

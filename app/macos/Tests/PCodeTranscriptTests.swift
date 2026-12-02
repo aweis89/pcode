@@ -1393,6 +1393,19 @@ struct PCodeTranscriptTests {
             kind: "Thinking", fields: ["text": "t"]) == .thinking(text: "t", elapsedSeconds: nil))
     }
 
+    /// The composer's thinking toggle mirrors the transcript through this callback.
+    @Test @MainActor func showThinkingReportsOnlyRealChanges() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptScrollView(typography: .shared, theme: theme).transcriptDocumentView
+        doc.showThinking = true
+        var reported: [Bool] = []
+        doc.onShowThinkingChange = { reported.append($0) }
+        doc.showThinking = true
+        doc.showThinking = false
+        doc.setShowThinking(true, animate: false)
+        #expect(reported == [false, true])
+    }
+
     @Test @MainActor func thinkingShowsInFullOrHidesWithShowThinking() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

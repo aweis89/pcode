@@ -551,10 +551,12 @@ struct PCodeNativeSessionPaneContent: View {
                         mcpPopoverShown: $mcpPopoverShown,
                         interactive: interactive,
                         session: session,
+                        showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
                         onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
                         .padding(.horizontal, 6)
-                        .accessibilityHidden(!showsActivityStrip)
+                        // The thinking toggle is always there when interactive.
+                        .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)
                     composerCard(editorHeight: min(maxEditor, contentHeight))
                         .overlay(alignment: .topLeading) {
@@ -1075,6 +1077,8 @@ private struct PCodeNativeActivityStrip: View {
     @Binding var mcpPopoverShown: Bool
     var interactive: Bool = true
     let session: PCodeComposerSession
+    /// Whether the transcript shows thinking, for the trailing toggle.
+    let showsThinking: Bool
     let colorScheme: ColorScheme
     /// Opens the plan in the Session Inspector; nil where the strip is only a picture.
     var onOpenPlan: (() -> Void)? = nil
@@ -1157,6 +1161,11 @@ private struct PCodeNativeActivityStrip: View {
                 }
                 .layoutPriority(0.5)
             }
+
+            if interactive {
+                PCodeThinkingToggle(shown: showsThinking) { session.toggleThinking() }
+                    .layoutPriority(0.9)
+            }
         }
         .frame(height: PCodeDock.statusStripHeight)
         .environment(\.colorScheme, stripColorScheme)
@@ -1170,6 +1179,38 @@ private struct PCodeNativeActivityStrip: View {
                 .foregroundStyle(.secondary.opacity(0.75))
                 .fixedSize(horizontal: true, vertical: false)
         }
+    }
+}
+
+/// Show/hide thinking pill on the trailing edge of the status strip above the composer.
+private struct PCodeThinkingToggle: View {
+    let shown: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3.5) {
+                Image(systemName: shown ? "eye" : "eye.slash")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text("Thinking")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(.secondary.opacity(shown ? 1 : 0.7))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(hovered ? 0.10 : (shown ? 0.06 : 0.03))))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(shown ? "Hide thinking (/show-thinking)" : "Show thinking (/show-thinking)")
+        .accessibilityLabel(shown ? "Hide thinking" : "Show thinking")
     }
 }
 
