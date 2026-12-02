@@ -228,6 +228,7 @@ def test_the_session_agent_reads_the_choice_and_keeps_it_across_a_reload(tmp_pat
         await app._initialize_runtime()
         assert len(advisors()) == 1
         controller.advisor.name = "a:x"
+        controller.advisor.chosen = True
         await controller.reload_extensions()
         assert len(advisors()) == 1
         assert controller.advisor.name == "a:x"

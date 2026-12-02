@@ -55,6 +55,7 @@ PRIVATE_IMPORTS = {
 # Underscore methods pcode adds on its subclasses of upstream classes; anything
 # else with a leading underscore there must override an upstream method.
 OWN_HELPERS = {
+    "pcode.agent.SandboxFileGuard": {"_active_workspace"},
     "pcode.antigravity.AntigravityModel": {
         "_apply_effort",
         "_arm_expiry",

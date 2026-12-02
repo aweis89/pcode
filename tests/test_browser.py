@@ -1092,7 +1092,11 @@ def test_browser_save_file_and_upload_respect_enabled_sandbox(tmp_path, fresh_st
     repo.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    tmp_dest = Path("/tmp") / "pcode-browser-sandbox-test.pdf"
+    # Keep the extra writable root sibling to `outside`: on Linux `tmp_path`
+    # lives under `/tmp`, so using `/tmp` as a root would also cover `outside`.
+    extra_root = tmp_path / "scratch"
+    extra_root.mkdir()
+    extra_dest = extra_root / "pcode-browser-sandbox-test.pdf"
 
     monkeypatch.setattr(sandbox, "SESSION_ENABLED", True)
     monkeypatch.setattr(sandbox, "SESSION_GRANTS", [])
@@ -1100,7 +1104,7 @@ def test_browser_save_file_and_upload_respect_enabled_sandbox(tmp_path, fresh_st
     monkeypatch.setattr(
         sandbox,
         "base_roots",
-        lambda ws: [sandbox.real(ws), sandbox.real("/tmp")],
+        lambda ws: [sandbox.real(ws), sandbox.real(extra_root)],
     )
 
     fresh_state.enabled = True
@@ -1121,11 +1125,11 @@ def test_browser_save_file_and_upload_respect_enabled_sandbox(tmp_path, fresh_st
     assert "/allow-writes" in denied
     fresh_state.toolset.download.assert_not_awaited()
 
-    # Permitted inside workspace and /tmp.
+    # Permitted inside workspace and extra writable root.
     in_repo = asyncio.run(tools["save_file"].function("out/ok.pdf", url="https://example.com"))
     assert in_repo == "saved"
-    in_tmp = asyncio.run(tools["save_file"].function(str(tmp_dest), url="https://example.com"))
-    assert in_tmp == "saved"
+    in_extra = asyncio.run(tools["save_file"].function(str(extra_dest), url="https://example.com"))
+    assert in_extra == "saved"
     assert fresh_state.toolset.download.await_count == 2
 
     # Session grant reopens `outside`.
