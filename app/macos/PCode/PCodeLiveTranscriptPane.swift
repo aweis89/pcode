@@ -1083,6 +1083,71 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 pane.treeStore.visibleTurnID = turnID
             }
         }
+        let navigateFromTranscript: (_ nodeID: String, _ edit: Bool, _ focusComposer: Bool) -> Void = { nodeID, edit, focusComposer in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                PCodeHostControlRPC.navigateTree(
+                    nodeID: nodeID,
+                    edit: edit,
+                    sessionID: pane.sessionID,
+                    hostID: pane.controlHostID
+                ) { result in
+                    switch result {
+                    case .success(let draft):
+                        if edit, !draft.isEmpty {
+                            if let surface = pane.surface {
+                                surface.surfaceModel?.sendText(draft)
+                                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
+                            } else {
+                                pane.composer?.insert(draft)
+                                DispatchQueue.main.async { pane.focusInput() }
+                            }
+                        } else if focusComposer {
+                            if let surface = pane.surface {
+                                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
+                            } else {
+                                DispatchQueue.main.async { pane.focusInput() }
+                            }
+                        }
+                    case .failure(let error):
+                        pane.composer?.showToast(error.localizedDescription)
+                    }
+                }
+            }
+        }
+        scrollView.transcriptDocumentView.onEditAndForkTurn = { turnID in
+            navigateFromTranscript(turnID, true, true)
+        }
+        scrollView.transcriptDocumentView.onBranchFromTurn = { turnID in
+            navigateFromTranscript(turnID, false, true)
+        }
+        scrollView.transcriptDocumentView.onSwitchBranchTarget = { targetID in
+            navigateFromTranscript(targetID, false, false)
+        }
+        scrollView.transcriptDocumentView.onForkSessionFromTurn = { turnID, turnNumber, promptExcerpt in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                guard let workspace = PCodeWorkspaceController.existing?.workspace,
+                      let target = workspace.forkTarget(
+                          for: pane,
+                          turnID: turnID,
+                          turnNumber: turnNumber,
+                          turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt)
+                else { return }
+                workspace.presentForkSheet(target)
+            }
+        }
+        scrollView.transcriptDocumentView.onShowTurnInTree = { [weak scrollView] turnID in
+            guard let pane = paneFor() else { return }
+            MainActor.assumeIsolated {
+                let workspace = PCodeWorkspaceController.existing?.workspace
+                PCodeConversationTreePopup.present(
+                    for: pane,
+                    in: scrollView?.window ?? workspace?.window,
+                    ghostty: workspace?.ghostty,
+                    initialSelectedNodeID: turnID)
+            }
+        }
         if let pane = paneFor() {
             weak var docView = scrollView.transcriptDocumentView
             pane.onScrollToTurn = { turnID in
@@ -1095,9 +1160,13 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
                 pane.treeStore.onActivePromptTurnIDsChanged = { ids in
                     docView?.reconcilePromptTurnIDs(ids)
                 }
+                pane.treeStore.onTreeSnapshotChanged = { snapshot in
+                    docView?.applyTreeSnapshot(snapshot)
+                }
                 if let sid = sessionID, !sid.isEmpty {
                     pane.treeStore.setSessionID(sid)
                 }
+                docView?.applyTreeSnapshot(pane.treeStore.currentTranscriptSnapshot())
             }
         }
         scrollView.composerHasSelection = {

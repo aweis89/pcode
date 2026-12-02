@@ -292,8 +292,14 @@ final class PCodeBlockActionButton: NSButton {
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium),
                 .foregroundColor: color,
             ])
-        sizeToFit()
+        if !text.isEmpty || !idleTitle.isEmpty {
+            sizeToFit()
+        }
     }
+}
+
+private final class PCodeFlippedContainerView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 /// Position of a settled, collapsed tool row inside a run of consecutive settled tool rows.
@@ -320,23 +326,107 @@ enum PCodeToolStackPosition: Equatable {
     }
 }
 
+// MARK: - Turn Row Action Payloads
+
+/// Callbacks and state for turn-level hover actions on prompt rows and assistant answers.
+struct PCodeTurnRowActions {
+    let turnID: String
+    let promptText: String
+    let isActiveHead: Bool
+    let isBusy: Bool
+    let onEditAndFork: (() -> Void)?
+    let onBranchFromHere: (() -> Void)?
+    let onBuildMoreMenu: (() -> NSMenu?)?
+}
+
+/// Sibling-branch switcher state and navigation callback for a branched user prompt row.
+struct PCodePromptSiblingActions {
+    let info: PCodeTurnSiblingInfo
+    let isBusy: Bool
+    let onSelectTarget: (String) -> Void
+}
+
+private enum PCodeTurnActionTooltips {
+    static let busyBranch = "Wait for or cancel the current turn before branching"
+    static let busySwitch = "Wait for or cancel the current turn before switching branches"
+    static let editAndFork = "Edit & fork from this turn"
+    static let copyPrompt = "Copy prompt"
+    static let copyAnswer = "Copy answer as Markdown"
+    static let branchFromHere = "Branch from here (continue after this turn)"
+    static let moreActions = "More turn actions"
+}
+
 // MARK: - Prompt Row
 
 final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
+    private static let actionButtonWidth: CGFloat = 24
+    private static let actionButtonHeight: CGFloat = 20
+    private static let actionButtonGap: CGFloat = 2
+    private static let actionPillInsetX: CGFloat = 3
+    private static let actionPillInsetY: CGFloat = 2
+    static let siblingBarGap: CGFloat = 4
+    static let siblingBarHeight: CGFloat = 20
+
     let itemKind: PCodeTranscriptItem.Kind = .prompt
     let textView = PCodeTextKit2BlockView()
     private let surfaceLayer = CALayer()
     let topDivider = CALayer()
     let bottomDivider = CALayer()
     private let accentBar = NSView()
+
+    // Hover action bar (`Edit`, `Copy`, `⋯`)
+    private let actionBarView = PCodeFlippedContainerView()
+    let editButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "square.and.pencil",
+        accessibilityTitle: "Edit & fork",
+        symbolPointSize: 11)
+    let copyButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "doc.on.doc",
+        accessibilityTitle: "Copy prompt",
+        symbolPointSize: 11)
+    let moreButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "ellipsis",
+        accessibilityTitle: "More turn actions",
+        symbolPointSize: 11)
+
+    // Inline sibling branch switcher (`‹ 2/3 ›`)
+    private let branchSwitcherView = PCodeFlippedContainerView()
+    let previousBranchButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "chevron.left",
+        accessibilityTitle: "Previous branch",
+        symbolPointSize: 9.5)
+    let branchCountLabel = NSTextField(labelWithString: "")
+    let nextBranchButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "chevron.right",
+        accessibilityTitle: "Next branch",
+        symbolPointSize: 9.5)
+
+    /// Where `Copy` writes the prompt text; the document view passes its own.
+    var pasteboard: NSPasteboard = .general
+
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsSide = false
     private var lastStyle: PCodePromptStyle = .defaultStyle
     private var lastBandSize: CGSize = .zero
+    private var promptPayload: String = ""
+    private var turnActions: PCodeTurnRowActions?
+    private var siblingActions: PCodePromptSiblingActions?
+    private var isRowHovered = false
+    private var isMoreMenuOpen = false
+    private var needsOpaqueActionBackdrop = false
+    private weak var hoveredButton: PCodeBlockActionButton?
+    private var buttonTrackingAreas: [NSTrackingArea] = []
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     var hasVisibleSurface: Bool { !surfaceLayer.isHidden && surfaceLayer.backgroundColor != nil }
+    var isActionBarVisible: Bool { !actionBarView.isHidden && actionBarView.alphaValue > 0.5 }
+    var isBranchSwitcherVisible: Bool { !branchSwitcherView.isHidden }
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
@@ -351,6 +441,59 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         addSubview(accentBar)
 
         addSubview(textView)
+
+        actionBarView.wantsLayer = true
+        actionBarView.layer?.cornerRadius = 6
+        actionBarView.isHidden = true
+        actionBarView.alphaValue = 0
+
+        editButton.toolTip = PCodeTurnActionTooltips.editAndFork
+        editButton.target = self
+        editButton.action = #selector(editPressed)
+        editButton.layer?.cornerRadius = 4
+        actionBarView.addSubview(editButton)
+
+        copyButton.toolTip = PCodeTurnActionTooltips.copyPrompt
+        copyButton.target = self
+        copyButton.action = #selector(copyPromptPressed)
+        copyButton.layer?.cornerRadius = 4
+        copyButton.onVisualStateChanged = { [weak self] in
+            self?.applyActionAppearance()
+        }
+        actionBarView.addSubview(copyButton)
+
+        moreButton.toolTip = PCodeTurnActionTooltips.moreActions
+        moreButton.target = self
+        moreButton.action = #selector(morePressed)
+        moreButton.layer?.cornerRadius = 4
+        actionBarView.addSubview(moreButton)
+
+        addSubview(actionBarView)
+
+        branchSwitcherView.wantsLayer = true
+        branchSwitcherView.isHidden = true
+
+        previousBranchButton.target = self
+        previousBranchButton.action = #selector(previousBranchPressed)
+        previousBranchButton.layer?.cornerRadius = 4
+        branchSwitcherView.addSubview(previousBranchButton)
+
+        branchCountLabel.wantsLayer = true
+        branchCountLabel.isEditable = false
+        branchCountLabel.isSelectable = false
+        branchCountLabel.drawsBackground = false
+        branchCountLabel.isBezeled = false
+        branchCountLabel.lineBreakMode = .byClipping
+        branchCountLabel.alignment = .center
+        branchCountLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        branchSwitcherView.addSubview(branchCountLabel)
+
+        nextBranchButton.target = self
+        nextBranchButton.action = #selector(nextBranchPressed)
+        nextBranchButton.layer?.cornerRadius = 4
+        branchSwitcherView.addSubview(nextBranchButton)
+
+        addSubview(branchSwitcherView)
     }
 
     @available(*, unavailable)
@@ -362,9 +505,92 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         textView.selectedRange = range
     }
 
+    func setHovered(_ hovered: Bool) {
+        guard isRowHovered != hovered else { return }
+        isRowHovered = hovered
+        if !hovered {
+            hoveredButton = nil
+        }
+        applyActionAppearance()
+    }
+
+    func resetForTranscriptReuse() {
+        isRowHovered = false
+        isMoreMenuOpen = false
+        hoveredButton = nil
+        promptPayload = ""
+        turnActions = nil
+        siblingActions = nil
+        needsOpaqueActionBackdrop = false
+        copyButton.cancelCopiedFlash()
+        actionBarView.isHidden = true
+        actionBarView.alphaValue = 0
+        branchSwitcherView.isHidden = true
+        clearButtonTrackingAreas()
+        setSelectedRange(nil)
+        setCurtainRevealProgress(nil)
+        textView.inkSweepFrontier = nil
+        layer?.removeAllAnimations()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        clearButtonTrackingAreas()
+        let trackedButtons = visibleInteractiveButtons()
+        for button in trackedButtons {
+            let rectInSelf = convert(button.bounds, from: button)
+            guard !rectInSelf.isEmpty else { continue }
+            let area = NSTrackingArea(
+                rect: rectInSelf,
+                options: [.activeInKeyWindow, .mouseEnteredAndExited],
+                owner: self,
+                userInfo: ["button": button])
+            addTrackingArea(area)
+            buttonTrackingAreas.append(area)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton {
+            hoveredButton = btn
+            applyActionAppearance()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton,
+           hoveredButton === btn
+        {
+            hoveredButton = nil
+            applyActionAppearance()
+        }
+    }
+
+    private func clearButtonTrackingAreas() {
+        for area in buttonTrackingAreas {
+            removeTrackingArea(area)
+        }
+        buttonTrackingAreas.removeAll(keepingCapacity: true)
+    }
+
+    private func visibleInteractiveButtons() -> [PCodeBlockActionButton] {
+        var result: [PCodeBlockActionButton] = []
+        if !actionBarView.isHidden {
+            if !editButton.isHidden { result.append(editButton) }
+            if !copyButton.isHidden { result.append(copyButton) }
+            if !moreButton.isHidden { result.append(moreButton) }
+        }
+        if !branchSwitcherView.isHidden {
+            result.append(previousBranchButton)
+            result.append(nextBranchButton)
+        }
+        return result
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyLayerColors()
+        applyActionAppearance()
     }
 
     override func viewDidChangeBackingProperties() {
@@ -387,16 +613,24 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         width: CGFloat,
         theme: PCodeTranscriptTheme,
         selectedRange: NSRange?,
-        bandColumn: (originX: CGFloat, width: CGFloat)? = nil
+        bandColumn: (originX: CGFloat, width: CGFloat)? = nil,
+        promptText: String? = nil,
+        turnActions: PCodeTurnRowActions? = nil,
+        siblingActions: PCodePromptSiblingActions? = nil
     ) -> CGFloat {
         lastTheme = theme
         lastIsSide = isSidePrompt
         lastStyle = style
+        self.promptPayload = promptText ?? turnActions?.promptText ?? ""
+        self.turnActions = turnActions
+        self.siblingActions = siblingActions
 
-        let totalHeight: CGFloat
+        let promptHeight: CGFloat
         var surfaceRect: CGRect = .zero
         var topRuleRect: CGRect = .zero
         var bottomRuleRect: CGRect = .zero
+        var contentMinX: CGFloat = 0
+        var contentMaxX: CGFloat = width
 
         switch style {
         case .rightPill:
@@ -415,8 +649,10 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             textView.frame = CGRect(x: pillX + padX, y: padY, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            totalHeight = textHeight + padY * 2
-            surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: totalHeight)
+            promptHeight = textHeight + padY * 2
+            surfaceRect = CGRect(x: pillX, y: 0, width: pillWidth, height: promptHeight)
+            contentMinX = pillX
+            contentMaxX = width
 
         case .leftWash:
             let padX: CGFloat = min(15, floor(width * 0.25))
@@ -432,8 +668,10 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             textView.frame = CGRect(x: padX, y: padY, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            totalHeight = textHeight + padY * 2
-            surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: totalHeight)
+            promptHeight = textHeight + padY * 2
+            surfaceRect = CGRect(x: 0, y: 0, width: pillWidth, height: promptHeight)
+            contentMinX = 0
+            contentMaxX = width
 
         case .band:
             let topPad: CGFloat = 11
@@ -446,14 +684,16 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             textView.frame = CGRect(x: columnX, y: topPad, width: textWidth, height: textHeight)
             accentBar.isHidden = true
             accentBar.frame = .zero
-            totalHeight = textHeight + topPad + bottomPad
-            lastBandSize = CGSize(width: width, height: totalHeight)
-            surfaceRect = CGRect(x: 0, y: 0, width: width, height: totalHeight)
+            promptHeight = textHeight + topPad + bottomPad
+            lastBandSize = CGSize(width: width, height: promptHeight)
+            surfaceRect = CGRect(x: 0, y: 0, width: width, height: promptHeight)
             let scale = max(1.0, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
             let hairline = 1.0 / scale
-            let bottomY = max(0, ((totalHeight - hairline) * scale).rounded(.down) / scale)
+            let bottomY = max(0, ((promptHeight - hairline) * scale).rounded(.down) / scale)
             topRuleRect = CGRect(x: 0, y: 0, width: width, height: hairline)
             bottomRuleRect = CGRect(x: 0, y: bottomY, width: width, height: hairline)
+            contentMinX = columnX
+            contentMaxX = columnX + textWidth
 
         case .bar:
             let topPad: CGFloat = 3
@@ -465,7 +705,9 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             textView.frame = CGRect(x: textX, y: topPad, width: textWidth, height: textHeight)
             accentBar.isHidden = false
             accentBar.frame = CGRect(x: 2, y: topPad + 1, width: 3, height: max(14, textHeight - 2))
-            totalHeight = textHeight + topPad + bottomPad
+            promptHeight = textHeight + topPad + bottomPad
+            contentMinX = textX
+            contentMaxX = width - 4
         }
 
         CATransaction.begin()
@@ -478,8 +720,246 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         bottomDivider.isHidden = bottomRuleRect.isEmpty
         CATransaction.commit()
 
+        let totalHeight = layoutActionsAndBranchSwitcher(
+            style: style,
+            width: width,
+            promptHeight: promptHeight,
+            surfaceRect: surfaceRect,
+            contentMinX: contentMinX,
+            contentMaxX: contentMaxX)
+
         applyLayerColors()
+        applyActionAppearance()
+        updateTrackingAreas()
         return totalHeight
+    }
+
+    private func layoutActionsAndBranchSwitcher(
+        style: PCodePromptStyle,
+        width: CGFloat,
+        promptHeight: CGFloat,
+        surfaceRect: CGRect,
+        contentMinX: CGFloat,
+        contentMaxX: CGFloat
+    ) -> CGFloat {
+        let canEdit = turnActions?.onEditAndFork != nil && !promptPayload.isEmpty
+        let canCopy = !promptPayload.isEmpty
+        let canMore = turnActions?.onBuildMoreMenu != nil
+        let isBusy = turnActions?.isBusy ?? false
+
+        editButton.isHidden = !canEdit
+        editButton.isEnabled = canEdit && !isBusy
+        editButton.toolTip = isBusy ? PCodeTurnActionTooltips.busyBranch : PCodeTurnActionTooltips.editAndFork
+
+        copyButton.isHidden = !canCopy
+        copyButton.isEnabled = canCopy
+        if !canCopy { copyButton.cancelCopiedFlash() }
+
+        moreButton.isHidden = !canMore
+        moreButton.isEnabled = canMore
+
+        let orderedActionButtons = [editButton, copyButton, moreButton].filter { !$0.isHidden }
+        let hasActionBar = !orderedActionButtons.isEmpty
+        actionBarView.isHidden = !hasActionBar
+
+        var pillWidth: CGFloat = 0
+        let pillHeight = Self.actionButtonHeight + Self.actionPillInsetY * 2
+        if hasActionBar {
+            var x = Self.actionPillInsetX
+            for (idx, btn) in orderedActionButtons.enumerated() {
+                if idx > 0 { x += Self.actionButtonGap }
+                btn.frame = CGRect(
+                    x: x,
+                    y: Self.actionPillInsetY,
+                    width: Self.actionButtonWidth,
+                    height: Self.actionButtonHeight)
+                x += Self.actionButtonWidth
+            }
+            pillWidth = x + Self.actionPillInsetX
+        } else {
+            actionBarView.frame = .zero
+        }
+
+        // Branch switcher footer (`‹ 2/3 ›`) when this turn has sibling branches.
+        if let siblingActions {
+            let info = siblingActions.info
+            let switcherBusy = siblingActions.isBusy
+            branchSwitcherView.isHidden = false
+            branchCountLabel.stringValue = "\(info.index + 1)/\(info.count)"
+            branchCountLabel.sizeToFit()
+            let labelW = max(24, ceil(branchCountLabel.frame.width) + 6)
+            let navBtnW: CGFloat = 18
+            let switcherW = navBtnW + labelW + navBtnW
+            let footerY = promptHeight + Self.siblingBarGap
+
+            previousBranchButton.isEnabled = !switcherBusy && info.previousTargetID != nil
+            previousBranchButton.toolTip = switcherBusy
+                ? PCodeTurnActionTooltips.busySwitch
+                : (info.previousTargetID != nil ? "Previous branch" : "First branch")
+            nextBranchButton.isEnabled = !switcherBusy && info.nextTargetID != nil
+            nextBranchButton.toolTip = switcherBusy
+                ? PCodeTurnActionTooltips.busySwitch
+                : (info.nextTargetID != nil ? "Next branch" : "Last branch")
+
+            previousBranchButton.frame = CGRect(x: 0, y: 0, width: navBtnW, height: Self.siblingBarHeight)
+            let labelH = ceil(branchCountLabel.frame.height)
+            branchCountLabel.frame = CGRect(
+                x: navBtnW,
+                y: floor((Self.siblingBarHeight - labelH) * 0.5),
+                width: labelW,
+                height: labelH)
+            nextBranchButton.frame = CGRect(x: navBtnW + labelW, y: 0, width: navBtnW, height: Self.siblingBarHeight)
+
+            let switcherX: CGFloat
+            switch style {
+            case .rightPill:
+                switcherX = max(0, width - switcherW - 2)
+            case .band:
+                switcherX = contentMinX
+            case .leftWash:
+                switcherX = 2
+            case .bar:
+                switcherX = contentMinX
+            }
+            branchSwitcherView.frame = CGRect(x: switcherX, y: footerY, width: switcherW, height: Self.siblingBarHeight)
+
+            needsOpaqueActionBackdrop = false
+            if hasActionBar {
+                let actionY = footerY + floor((Self.siblingBarHeight - pillHeight) * 0.5)
+                let actionX: CGFloat
+                switch style {
+                case .rightPill:
+                    actionX = max(0, switcherX - pillWidth - 6)
+                case .band, .bar:
+                    let trailing = contentMaxX - pillWidth
+                    actionX = trailing >= switcherX + switcherW + 6 ? trailing : min(width - pillWidth, switcherX + switcherW + 6)
+                case .leftWash:
+                    actionX = min(max(0, width - pillWidth), switcherX + switcherW + 6)
+                }
+                actionBarView.frame = CGRect(x: actionX, y: actionY, width: pillWidth, height: pillHeight)
+            }
+            return promptHeight + Self.siblingBarGap + Self.siblingBarHeight
+        }
+
+        branchSwitcherView.isHidden = true
+        branchSwitcherView.frame = .zero
+
+        if hasActionBar {
+            let isSingleLine = textView.frame.height <= 28
+            let centeredY = floor((promptHeight - pillHeight) * 0.5)
+            switch style {
+            case .rightPill:
+                let outsideX = surfaceRect.minX - pillWidth - 6
+                if outsideX >= 0 {
+                    needsOpaqueActionBackdrop = false
+                    actionBarView.frame = CGRect(x: outsideX, y: max(0, centeredY), width: pillWidth, height: pillHeight)
+                } else {
+                    needsOpaqueActionBackdrop = true
+                    let x = max(0, surfaceRect.maxX - pillWidth - 4)
+                    actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
+                }
+            case .leftWash:
+                let outsideX = surfaceRect.maxX + 6
+                if outsideX + pillWidth <= width {
+                    needsOpaqueActionBackdrop = false
+                    actionBarView.frame = CGRect(x: outsideX, y: max(0, centeredY), width: pillWidth, height: pillHeight)
+                } else {
+                    needsOpaqueActionBackdrop = true
+                    let x = max(0, surfaceRect.maxX - pillWidth - 4)
+                    actionBarView.frame = CGRect(x: x, y: 4, width: pillWidth, height: pillHeight)
+                }
+            case .band:
+                let x = max(contentMinX, contentMaxX - pillWidth)
+                let y = isSingleLine ? max(0, centeredY) : 6
+                let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
+                needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
+                actionBarView.frame = CGRect(x: x, y: y, width: pillWidth, height: pillHeight)
+            case .bar:
+                let x = max(contentMinX, contentMaxX - pillWidth)
+                let y = isSingleLine ? max(0, centeredY) : 2
+                let firstLineEndX = textView.frame.minX + textView.firstLineFrame.maxX
+                needsOpaqueActionBackdrop = !textView.firstLineFrame.isEmpty && (firstLineEndX + 8 > x)
+                actionBarView.frame = CGRect(x: x, y: y, width: pillWidth, height: pillHeight)
+            }
+        }
+
+        return promptHeight
+    }
+
+    private func applyActionAppearance() {
+        guard let theme = lastTheme else { return }
+        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.08)
+
+        let showBar = isRowHovered || copyButton.isFlashingCopied || isMoreMenuOpen || hoveredButton != nil
+        actionBarView.alphaValue = showBar ? 1.0 : 0.0
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if needsOpaqueActionBackdrop {
+                actionBarView.layer?.backgroundColor = theme.background.withAlphaComponent(0.94).cgColor
+                actionBarView.layer?.borderWidth = 1
+                actionBarView.layer?.borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.12 : 0.10).cgColor
+            } else {
+                actionBarView.layer?.backgroundColor = nil
+                actionBarView.layer?.borderWidth = 0
+                actionBarView.layer?.borderColor = nil
+            }
+
+            for button in [editButton, copyButton, moreButton] where !button.isHidden {
+                let isThisHovered = hoveredButton === button
+                let bg: NSColor = (isThisHovered && button.isEnabled) ? hoverFill : .clear
+                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+                if !button.isEnabled {
+                    button.alphaValue = 0.35
+                } else if isThisHovered || (button === copyButton && copyButton.isFlashingCopied) || (button === moreButton && isMoreMenuOpen) {
+                    button.alphaValue = 1.0
+                } else {
+                    button.alphaValue = 0.78
+                }
+            }
+
+            if !branchSwitcherView.isHidden {
+                branchCountLabel.textColor = theme.secondaryForeground.withAlphaComponent(0.85)
+                for button in [previousBranchButton, nextBranchButton] {
+                    let isThisHovered = hoveredButton === button
+                    let bg: NSColor = (isThisHovered && button.isEnabled) ? hoverFill : .clear
+                    button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+                    button.alphaValue = button.isEnabled ? (isThisHovered ? 1.0 : 0.78) : 0.30
+                }
+            }
+        }
+    }
+
+    @objc private func editPressed() {
+        guard editButton.isEnabled else { return }
+        turnActions?.onEditAndFork?()
+    }
+
+    @objc private func copyPromptPressed() {
+        guard !promptPayload.isEmpty else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(promptPayload, forType: .string)
+        copyButton.flashCopied()
+    }
+
+    @objc private func morePressed() {
+        guard let menu = turnActions?.onBuildMoreMenu?() else { return }
+        isMoreMenuOpen = true
+        applyActionAppearance()
+        defer {
+            isMoreMenuOpen = false
+            applyActionAppearance()
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
+    }
+
+    @objc private func previousBranchPressed() {
+        guard let siblingActions, !siblingActions.isBusy, let target = siblingActions.info.previousTargetID else { return }
+        siblingActions.onSelectTarget(target)
+    }
+
+    @objc private func nextBranchPressed() {
+        guard let siblingActions, !siblingActions.isBusy, let target = siblingActions.info.nextTargetID else { return }
+        siblingActions.onSelectTarget(target)
     }
 
     private func applyLayerColors() {
@@ -535,7 +1015,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     }
 }
 
-// MARK: - Prose Row (TextKit 2 Markdown + Quote Copy / Turn-End Inline Copy Icon)
+// MARK: - Prose Row (TextKit 2 Markdown + Quote Copy / Turn-End Inline Action Row)
 
 final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     /// Horizontal inset of the text view in the row (quote bars of split code cards match it).
@@ -543,6 +1023,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     static let textInsetY: CGFloat = 2
     private static let idleButtonWidth: CGFloat = 24
     private static let buttonHeight: CGFloat = 20
+    private static let buttonGap: CGFloat = 2
     private static let buttonRightMargin: CGFloat = 4
     private static let minInlineGap: CGFloat = 10
     private static let quoteHeaderHeight: CGFloat = 22
@@ -558,6 +1039,16 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         symbol: "doc.on.doc",
         accessibilityTitle: "Copy answer as Markdown",
         symbolPointSize: 11)
+    let branchButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "arrow.triangle.branch",
+        accessibilityTitle: "Branch from here",
+        symbolPointSize: 10.5)
+    let moreButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "ellipsis",
+        accessibilityTitle: "More turn actions",
+        symbolPointSize: 11)
     let quoteCopyButton = PCodeBlockActionButton(
         title: "Copy",
         symbol: "doc.on.doc",
@@ -567,24 +1058,38 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     private let quoteHeaderBarLayer = CALayer()
     private var copyPayload: String?
     private var quoteCopyPayload: String?
+    private var turnActions: PCodeTurnRowActions?
     private var showsCopyButton = false
+    private var showsBranchButton = false
+    private var showsMoreButton = false
     private var showsQuoteCopyButton = false
     /// Where the button puts the answer or quote; the document view passes its own.
     var pasteboard: NSPasteboard = .general
     private var lastTheme: PCodeTranscriptTheme?
     private var lastRowWidth: CGFloat = 0
     private var lastButtonY: CGFloat = 0
+    private var isRowHovered = false
     private var isButtonHovered = false
-    private var buttonTrackingArea: NSTrackingArea?
+    private var isMoreMenuOpen = false
+    private weak var hoveredButton: PCodeBlockActionButton?
+    private var buttonTrackingAreas: [NSTrackingArea] = []
 
     var primaryTextView: PCodeTextKit2BlockView? { textView }
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     override var isFlipped: Bool { true }
 
-    private var activeActionButton: PCodeBlockActionButton? {
-        if showsQuoteCopyButton { return quoteCopyButton }
-        if showsCopyButton { return copyButton }
-        return nil
+    private var visibleAnswerButtons: [PCodeBlockActionButton] {
+        var result: [PCodeBlockActionButton] = []
+        if showsCopyButton { result.append(copyButton) }
+        if showsBranchButton { result.append(branchButton) }
+        if showsMoreButton { result.append(moreButton) }
+        return result
+    }
+
+    private var answerClusterWidth: CGFloat {
+        let count = visibleAnswerButtons.count
+        guard count > 0 else { return 0 }
+        return CGFloat(count) * Self.idleButtonWidth + CGFloat(count - 1) * Self.buttonGap
     }
 
     override init(frame frameRect: NSRect) {
@@ -607,7 +1112,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         addSubview(textView)
 
         copyButton.isHidden = true
-        copyButton.toolTip = "Copy answer as Markdown"
+        copyButton.toolTip = PCodeTurnActionTooltips.copyAnswer
         copyButton.target = self
         copyButton.action = #selector(copyMarkdownPressed)
         copyButton.layer?.cornerRadius = 5
@@ -616,6 +1121,20 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
             self?.applyButtonAppearance()
         }
         addSubview(copyButton)
+
+        branchButton.isHidden = true
+        branchButton.toolTip = PCodeTurnActionTooltips.branchFromHere
+        branchButton.target = self
+        branchButton.action = #selector(branchPressed)
+        branchButton.layer?.cornerRadius = 5
+        addSubview(branchButton)
+
+        moreButton.isHidden = true
+        moreButton.toolTip = PCodeTurnActionTooltips.moreActions
+        moreButton.target = self
+        moreButton.action = #selector(morePressed)
+        moreButton.layer?.cornerRadius = 5
+        addSubview(moreButton)
 
         quoteCopyButton.isHidden = true
         quoteCopyButton.toolTip = "Copy quote"
@@ -638,54 +1157,90 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         textView.selectedRange = range
     }
 
+    func setHovered(_ hovered: Bool) {
+        guard isRowHovered != hovered else { return }
+        isRowHovered = hovered
+        if !hovered {
+            hoveredButton = nil
+            isButtonHovered = false
+        }
+        applyButtonAppearance()
+    }
+
     func setButtonHovered(_ hovered: Bool) {
         guard isButtonHovered != hovered else { return }
         isButtonHovered = hovered
+        if !hovered {
+            hoveredButton = nil
+        }
         applyButtonAppearance()
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let buttonTrackingArea { removeTrackingArea(buttonTrackingArea) }
-        buttonTrackingArea = nil
-        guard let activeButton = activeActionButton, !activeButton.isHidden, !activeButton.frame.isEmpty else {
-            return
+        clearButtonTrackingAreas()
+        let tracked: [PCodeBlockActionButton] = showsQuoteCopyButton
+            ? [quoteCopyButton]
+            : visibleAnswerButtons
+        for button in tracked where !button.isHidden && !button.frame.isEmpty {
+            let area = NSTrackingArea(
+                rect: button.frame,
+                options: [.activeInKeyWindow, .mouseEnteredAndExited],
+                owner: self,
+                userInfo: ["button": button])
+            addTrackingArea(area)
+            buttonTrackingAreas.append(area)
         }
-        let area = NSTrackingArea(
-            rect: activeButton.frame,
-            options: [.activeInKeyWindow, .mouseEnteredAndExited],
-            owner: self,
-            userInfo: nil)
-        addTrackingArea(area)
-        buttonTrackingArea = area
+    }
+
+    private func clearButtonTrackingAreas() {
+        for area in buttonTrackingAreas {
+            removeTrackingArea(area)
+        }
+        buttonTrackingAreas.removeAll(keepingCapacity: true)
     }
 
     override func mouseEntered(with event: NSEvent) {
+        if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton {
+            hoveredButton = btn
+        }
         setButtonHovered(true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        setButtonHovered(false)
+        if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton,
+           hoveredButton === btn
+        {
+            hoveredButton = nil
+        }
+        setButtonHovered(hoveredButton != nil)
     }
 
     func resetForTranscriptReuse() {
+        isRowHovered = false
         isButtonHovered = false
+        isMoreMenuOpen = false
+        hoveredButton = nil
         showsCopyButton = false
+        showsBranchButton = false
+        showsMoreButton = false
         showsQuoteCopyButton = false
         copyPayload = nil
         quoteCopyPayload = nil
+        turnActions = nil
         copyButton.isHidden = true
         copyButton.frame = .zero
         copyButton.cancelCopiedFlash()
+        branchButton.isHidden = true
+        branchButton.frame = .zero
+        moreButton.isHidden = true
+        moreButton.frame = .zero
         quoteCopyButton.isHidden = true
         quoteCopyButton.frame = .zero
         quoteCopyButton.cancelCopiedFlash()
         quoteLabel.isHidden = true
         quoteHeaderBarLayer.isHidden = true
-        if let buttonTrackingArea {
-            removeTrackingArea(buttonTrackingArea)
-            self.buttonTrackingArea = nil
-        }
+        clearButtonTrackingAreas()
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
@@ -705,7 +1260,8 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         quoteCopyText: String? = nil,
         width: CGFloat,
         theme: PCodeTranscriptTheme,
-        selectedRange: NSRange?
+        selectedRange: NSRange?,
+        turnActions: PCodeTurnRowActions? = nil
     ) -> CGFloat {
         let insets = NSEdgeInsets(
             top: Self.textInsetY, left: Self.textInsetX, bottom: Self.textInsetY, right: Self.textInsetX)
@@ -715,14 +1271,24 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
         copyPayload = copyMarkdown
         quoteCopyPayload = quoteCopyText
+        self.turnActions = turnActions
         lastTheme = theme
         lastRowWidth = width
 
         let shouldShowQuote = (quoteCopyText?.isEmpty == false)
         let shouldShowAnswer = !shouldShowQuote && showCopyButton && (copyMarkdown?.isEmpty == false)
-        let modeChanged = (showsQuoteCopyButton != shouldShowQuote) || (showsCopyButton != shouldShowAnswer)
+        let shouldShowBranch = shouldShowAnswer
+            && turnActions?.onBranchFromHere != nil
+            && turnActions?.isActiveHead == false
+        let shouldShowMore = shouldShowAnswer && turnActions?.onBuildMoreMenu != nil
+
+        let modeChanged = (showsQuoteCopyButton != shouldShowQuote)
+            || (showsCopyButton != shouldShowAnswer)
+            || (showsBranchButton != shouldShowBranch)
+            || (showsMoreButton != shouldShowMore)
         if modeChanged {
             isButtonHovered = false
+            hoveredButton = nil
         }
         if !shouldShowQuote {
             quoteCopyButton.cancelCopiedFlash()
@@ -732,11 +1298,22 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         }
         showsQuoteCopyButton = shouldShowQuote
         showsCopyButton = shouldShowAnswer
+        showsBranchButton = shouldShowBranch
+        showsMoreButton = shouldShowMore
+
         quoteCopyButton.isHidden = !shouldShowQuote
         copyButton.isHidden = !shouldShowAnswer
+        branchButton.isHidden = !shouldShowBranch
+        moreButton.isHidden = !shouldShowMore
+
+        let isBusy = turnActions?.isBusy ?? false
+        branchButton.isEnabled = shouldShowBranch && !isBusy
+        branchButton.toolTip = isBusy ? PCodeTurnActionTooltips.busyBranch : PCodeTurnActionTooltips.branchFromHere
 
         if shouldShowQuote {
             copyButton.frame = .zero
+            branchButton.frame = .zero
+            moreButton.frame = .zero
             let firstLine = textView.firstLineFrame
             let firstLineMaxXInRow = insets.left + firstLine.maxX
             let fitsOnFirstLine = !firstLine.isEmpty
@@ -783,17 +1360,16 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
 
         guard shouldShowAnswer else {
             copyButton.frame = .zero
-            if let buttonTrackingArea {
-                removeTrackingArea(buttonTrackingArea)
-                self.buttonTrackingArea = nil
-            }
+            branchButton.frame = .zero
+            moreButton.frame = .zero
+            clearButtonTrackingAreas()
             return textHeight + insets.top + insets.bottom
         }
 
         let lastLine = textView.lastLineFrame
         let lastLineMaxXInRow = insets.left + lastLine.maxX
         let fitsOnLastLine = !lastLine.isEmpty
-            && (lastLineMaxXInRow + Self.minInlineGap + Self.idleButtonWidth <= width - Self.buttonRightMargin)
+            && (lastLineMaxXInRow + Self.minInlineGap + answerClusterWidth <= width - Self.buttonRightMargin)
 
         let extraHeight: CGFloat
         if fitsOnLastLine {
@@ -814,17 +1390,28 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
             let btnW = max(Self.quoteIdleMinWidth, ceil(quoteCopyButton.fittingSize.width) + 10)
             let btnX = max(4, lastRowWidth - btnW - Self.buttonRightMargin)
             let nextFrame = CGRect(x: btnX, y: lastButtonY, width: btnW, height: Self.buttonHeight)
-            if quoteCopyButton.frame != nextFrame || buttonTrackingArea == nil {
+            if quoteCopyButton.frame != nextFrame || buttonTrackingAreas.isEmpty {
                 quoteCopyButton.frame = nextFrame
                 updateTrackingAreas()
             }
             return
         }
         guard showsCopyButton else { return }
-        let btnX = max(4, lastRowWidth - Self.idleButtonWidth - Self.buttonRightMargin)
-        let nextFrame = CGRect(x: btnX, y: lastButtonY, width: Self.idleButtonWidth, height: Self.buttonHeight)
-        if copyButton.frame != nextFrame || buttonTrackingArea == nil {
-            copyButton.frame = nextFrame
+        let buttons = visibleAnswerButtons
+        var cursorX = max(4, lastRowWidth - answerClusterWidth - Self.buttonRightMargin)
+        var changed = buttonTrackingAreas.count != buttons.count
+        for (idx, button) in buttons.enumerated() {
+            if idx > 0 { cursorX += Self.buttonGap }
+            let nextFrame = CGRect(x: cursorX, y: lastButtonY, width: Self.idleButtonWidth, height: Self.buttonHeight)
+            if button.frame != nextFrame {
+                button.frame = nextFrame
+                changed = true
+            }
+            cursorX += Self.idleButtonWidth
+        }
+        if !showsBranchButton { branchButton.frame = .zero }
+        if !showsMoreButton { moreButton.frame = .zero }
+        if changed {
             updateTrackingAreas()
         }
     }
@@ -837,16 +1424,42 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     }
 
     private func applyButtonAppearance() {
-        guard let theme = lastTheme, let activeButton = activeActionButton else { return }
-        let active = isButtonHovered || activeButton.isFlashingCopied
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            let bg: NSColor = isButtonHovered
-                ? theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
-                : .clear
-            activeButton.applyTheme(foreground: theme.secondaryForeground, background: bg)
+        guard let theme = lastTheme else { return }
+        if showsQuoteCopyButton {
+            let active = isButtonHovered || quoteCopyButton.isFlashingCopied
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let bg: NSColor = isButtonHovered
+                    ? theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
+                    : .clear
+                quoteCopyButton.applyTheme(foreground: theme.secondaryForeground, background: bg)
+            }
+            quoteCopyButton.alphaValue = active ? 1.0 : 0.65
+            return
         }
-        let idleAlpha: CGFloat = showsQuoteCopyButton ? 0.65 : 0.35
-        activeButton.alphaValue = active ? 1.0 : idleAlpha
+        guard showsCopyButton else { return }
+        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            for button in visibleAnswerButtons {
+                let isDirectlyHovered = (hoveredButton === button)
+                    || (hoveredButton == nil && isButtonHovered && button === copyButton)
+                let isFlashing = (button === copyButton && copyButton.isFlashingCopied)
+                let isMenuActive = (button === moreButton && isMoreMenuOpen)
+                let bg: NSColor = ((isDirectlyHovered || isMenuActive) && button.isEnabled) ? hoverFill : .clear
+                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+
+                if !button.isEnabled {
+                    button.alphaValue = isRowHovered || isButtonHovered ? 0.30 : 0.22
+                } else if isDirectlyHovered || isFlashing || isMenuActive {
+                    button.alphaValue = 1.0
+                } else if isButtonHovered || isMoreMenuOpen {
+                    button.alphaValue = 0.78
+                } else if isRowHovered {
+                    button.alphaValue = 0.72
+                } else {
+                    button.alphaValue = 0.35
+                }
+            }
+        }
     }
 
     @objc private func copyMarkdownPressed() {
@@ -854,6 +1467,22 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
         pasteboard.clearContents()
         pasteboard.setString(copyPayload, forType: .string)
         copyButton.flashCopied()
+    }
+
+    @objc private func branchPressed() {
+        guard branchButton.isEnabled else { return }
+        turnActions?.onBranchFromHere?()
+    }
+
+    @objc private func morePressed() {
+        guard let menu = turnActions?.onBuildMoreMenu?() else { return }
+        isMoreMenuOpen = true
+        applyButtonAppearance()
+        defer {
+            isMoreMenuOpen = false
+            applyButtonAppearance()
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
     }
 
     @objc private func copyQuotePressed() {
@@ -870,6 +1499,7 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
     static let rowHeight: CGFloat = 22
     private static let idleButtonWidth: CGFloat = 24
     private static let buttonHeight: CGFloat = 20
+    private static let buttonGap: CGFloat = 2
 
     let itemKind: PCodeTranscriptItem.Kind = .answerActions
     let copyButton = PCodeBlockActionButton(
@@ -877,22 +1507,45 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
         symbol: "doc.on.doc",
         accessibilityTitle: "Copy answer as Markdown",
         symbolPointSize: 11)
+    let branchButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "arrow.triangle.branch",
+        accessibilityTitle: "Branch from here",
+        symbolPointSize: 10.5)
+    let moreButton = PCodeBlockActionButton(
+        title: "",
+        symbol: "ellipsis",
+        accessibilityTitle: "More turn actions",
+        symbolPointSize: 11)
     private var copyPayload: String = ""
+    private var turnActions: PCodeTurnRowActions?
+    private var showsBranchButton = false
+    private var showsMoreButton = false
     /// Where the button puts the answer; the document view passes its own.
     var pasteboard: NSPasteboard = .general
     private var lastTheme: PCodeTranscriptTheme?
     private var lastRowWidth: CGFloat = 0
+    private var isRowHovered = false
     private var isButtonHovered = false
-    private var buttonTrackingArea: NSTrackingArea?
+    private var isMoreMenuOpen = false
+    private weak var hoveredButton: PCodeBlockActionButton?
+    private var buttonTrackingAreas: [NSTrackingArea] = []
 
     var primaryTextView: PCodeTextKit2BlockView? { nil }
     var selectableTextLength: Int { 0 }
     override var isFlipped: Bool { true }
 
+    private var visibleButtons: [PCodeBlockActionButton] {
+        var result: [PCodeBlockActionButton] = [copyButton]
+        if showsBranchButton { result.append(branchButton) }
+        if showsMoreButton { result.append(moreButton) }
+        return result
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        copyButton.toolTip = "Copy answer as Markdown"
+        copyButton.toolTip = PCodeTurnActionTooltips.copyAnswer
         copyButton.target = self
         copyButton.action = #selector(copyMarkdownPressed)
         copyButton.layer?.cornerRadius = 5
@@ -901,6 +1554,20 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
             self?.applyButtonAppearance()
         }
         addSubview(copyButton)
+
+        branchButton.isHidden = true
+        branchButton.toolTip = PCodeTurnActionTooltips.branchFromHere
+        branchButton.target = self
+        branchButton.action = #selector(branchPressed)
+        branchButton.layer?.cornerRadius = 5
+        addSubview(branchButton)
+
+        moreButton.isHidden = true
+        moreButton.toolTip = PCodeTurnActionTooltips.moreActions
+        moreButton.target = self
+        moreButton.action = #selector(morePressed)
+        moreButton.layer?.cornerRadius = 5
+        addSubview(moreButton)
     }
 
     @available(*, unavailable)
@@ -910,34 +1577,75 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
 
     func setSelectedRange(_ range: NSRange?) {}
 
+    func setHovered(_ hovered: Bool) {
+        guard isRowHovered != hovered else { return }
+        isRowHovered = hovered
+        if !hovered {
+            hoveredButton = nil
+            isButtonHovered = false
+        }
+        applyButtonAppearance()
+    }
+
     func setButtonHovered(_ hovered: Bool) {
         guard isButtonHovered != hovered else { return }
         isButtonHovered = hovered
+        if !hovered {
+            hoveredButton = nil
+        }
         applyButtonAppearance()
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let buttonTrackingArea { removeTrackingArea(buttonTrackingArea) }
-        let area = NSTrackingArea(
-            rect: copyButton.frame,
-            options: [.activeInKeyWindow, .mouseEnteredAndExited],
-            owner: self,
-            userInfo: nil)
-        addTrackingArea(area)
-        buttonTrackingArea = area
+        clearButtonTrackingAreas()
+        for button in visibleButtons where !button.isHidden && !button.frame.isEmpty {
+            let area = NSTrackingArea(
+                rect: button.frame,
+                options: [.activeInKeyWindow, .mouseEnteredAndExited],
+                owner: self,
+                userInfo: ["button": button])
+            addTrackingArea(area)
+            buttonTrackingAreas.append(area)
+        }
+    }
+
+    private func clearButtonTrackingAreas() {
+        for area in buttonTrackingAreas {
+            removeTrackingArea(area)
+        }
+        buttonTrackingAreas.removeAll(keepingCapacity: true)
     }
 
     override func mouseEntered(with event: NSEvent) {
+        if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton {
+            hoveredButton = btn
+        }
         setButtonHovered(true)
     }
 
     override func mouseExited(with event: NSEvent) {
-        setButtonHovered(false)
+        if let btn = event.trackingArea?.userInfo?["button"] as? PCodeBlockActionButton,
+           hoveredButton === btn
+        {
+            hoveredButton = nil
+        }
+        setButtonHovered(hoveredButton != nil)
     }
 
     func resetForTranscriptReuse() {
+        isRowHovered = false
         isButtonHovered = false
+        isMoreMenuOpen = false
+        hoveredButton = nil
+        showsBranchButton = false
+        showsMoreButton = false
+        turnActions = nil
+        branchButton.isHidden = true
+        branchButton.frame = .zero
+        moreButton.isHidden = true
+        moreButton.frame = .zero
+        clearButtonTrackingAreas()
         setCurtainRevealProgress(nil)
         layer?.removeAllAnimations()
         copyPayload = ""
@@ -953,38 +1661,75 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
     func configure(
         copyMarkdown: String,
         width: CGFloat,
-        theme: PCodeTranscriptTheme
+        theme: PCodeTranscriptTheme,
+        turnActions: PCodeTurnRowActions? = nil
     ) -> CGFloat {
         copyPayload = copyMarkdown
+        self.turnActions = turnActions
         lastTheme = theme
         lastRowWidth = width
+
+        showsBranchButton = turnActions?.onBranchFromHere != nil && turnActions?.isActiveHead == false
+        showsMoreButton = turnActions?.onBuildMoreMenu != nil
+        branchButton.isHidden = !showsBranchButton
+        moreButton.isHidden = !showsMoreButton
+
+        let isBusy = turnActions?.isBusy ?? false
+        branchButton.isEnabled = showsBranchButton && !isBusy
+        branchButton.toolTip = isBusy ? PCodeTurnActionTooltips.busyBranch : PCodeTurnActionTooltips.branchFromHere
+
         applyButtonAppearance()
         layoutCopyButton()
         return Self.rowHeight
     }
 
     private func layoutCopyButton() {
-        let btnW: CGFloat = copyButton.isFlashingCopied
-            ? max(Self.idleButtonWidth, ceil(copyButton.fittingSize.width) + 10)
-            : Self.idleButtonWidth
-        let btnX = max(2, lastRowWidth - btnW - 4)
-        let nextFrame = CGRect(x: btnX, y: 1, width: btnW, height: Self.buttonHeight)
-        if copyButton.frame != nextFrame {
-            copyButton.frame = nextFrame
+        let buttons = visibleButtons
+        let totalW = CGFloat(buttons.count) * Self.idleButtonWidth
+            + CGFloat(max(0, buttons.count - 1)) * Self.buttonGap
+        var cursorX = max(2, lastRowWidth - totalW - 4)
+        var changed = buttonTrackingAreas.count != buttons.count
+        for (idx, button) in buttons.enumerated() {
+            if idx > 0 { cursorX += Self.buttonGap }
+            let nextFrame = CGRect(x: cursorX, y: 1, width: Self.idleButtonWidth, height: Self.buttonHeight)
+            if button.frame != nextFrame {
+                button.frame = nextFrame
+                changed = true
+            }
+            cursorX += Self.idleButtonWidth
+        }
+        if !showsBranchButton { branchButton.frame = .zero }
+        if !showsMoreButton { moreButton.frame = .zero }
+        if changed {
             updateTrackingAreas()
         }
     }
 
     private func applyButtonAppearance() {
         guard let theme = lastTheme else { return }
-        let active = isButtonHovered || copyButton.isFlashingCopied
+        let hoverFill = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let bg: NSColor = isButtonHovered
-                ? theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.06)
-                : .clear
-            copyButton.applyTheme(foreground: theme.secondaryForeground, background: bg)
+            for button in visibleButtons {
+                let isDirectlyHovered = (hoveredButton === button)
+                    || (hoveredButton == nil && isButtonHovered && button === copyButton)
+                let isFlashing = (button === copyButton && copyButton.isFlashingCopied)
+                let isMenuActive = (button === moreButton && isMoreMenuOpen)
+                let bg: NSColor = ((isDirectlyHovered || isMenuActive) && button.isEnabled) ? hoverFill : .clear
+                button.applyTheme(foreground: theme.secondaryForeground, background: bg)
+
+                if !button.isEnabled {
+                    button.alphaValue = isRowHovered || isButtonHovered ? 0.30 : 0.22
+                } else if isDirectlyHovered || isFlashing || isMenuActive {
+                    button.alphaValue = 1.0
+                } else if isButtonHovered || isMoreMenuOpen {
+                    button.alphaValue = 0.78
+                } else if isRowHovered {
+                    button.alphaValue = 0.72
+                } else {
+                    button.alphaValue = 0.35
+                }
+            }
         }
-        copyButton.alphaValue = active ? 1.0 : 0.35
     }
 
     @objc private func copyMarkdownPressed() {
@@ -992,6 +1737,22 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
         pasteboard.clearContents()
         pasteboard.setString(copyPayload, forType: .string)
         copyButton.flashCopied()
+    }
+
+    @objc private func branchPressed() {
+        guard branchButton.isEnabled else { return }
+        turnActions?.onBranchFromHere?()
+    }
+
+    @objc private func morePressed() {
+        guard let menu = turnActions?.onBuildMoreMenu?() else { return }
+        isMoreMenuOpen = true
+        applyButtonAppearance()
+        defer {
+            isMoreMenuOpen = false
+            applyButtonAppearance()
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + 4), in: moreButton)
     }
 }
 

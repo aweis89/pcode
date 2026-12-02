@@ -8,21 +8,37 @@ enum PCodeConversationTreePopup {
     static let title = "Conversation Tree"
 
     @MainActor
-    static func present(for pane: PCodeSessionPane, in window: NSWindow?, ghostty: Ghostty.App?) {
+    static func present(
+        for pane: PCodeSessionPane,
+        in window: NSWindow?,
+        ghostty: Ghostty.App?,
+        initialSelectedNodeID: String? = nil
+    ) {
         PCodeNativeSheetPresenter.present(
             .sheet(title: title) { dismiss in
                 AnyView(
-                    PCodeConversationTreeView(store: pane.treeStore, actions: actions(for: pane, dismiss: dismiss))
-                        .frame(minWidth: 460, minHeight: 360)
+                    PCodeConversationTreeView(
+                        store: pane.treeStore,
+                        actions: actions(for: pane, dismiss: dismiss),
+                        initialSelectedNodeID: initialSelectedNodeID
+                    )
+                    .frame(minWidth: 460, minHeight: 360)
                 )
             },
             in: window, ghostty: ghostty)
     }
 
-    /// The tree's actions for `pane`. Jumping to a turn, or taking a branch's prompt into
-    /// the composer to edit, closes the popup: the transcript or composer is where it leads.
+    /// The tree's actions for `pane`. Navigating to a turn, jumping to it, or taking a
+    /// branch's prompt into the composer closes the popup: the transcript or composer is where it leads.
     @MainActor
     static func actions(for pane: PCodeSessionPane, dismiss: @escaping () -> Void) -> PCodeInspectorActions {
+        let focusPaneInput: @MainActor () -> Void = { [weak pane] in
+            if let surface = pane?.surface {
+                DispatchQueue.main.async { Ghostty.moveFocus(to: surface) }
+            } else {
+                DispatchQueue.main.async { pane?.focusInput() }
+            }
+        }
         return PCodeInspectorActions(
             insertIntoComposer: { [weak pane] text in
                 guard !text.isEmpty else { return }
@@ -38,11 +54,21 @@ enum PCodeConversationTreePopup {
             scrollToTurn: { [weak pane] turnID in
                 dismiss()
                 _ = pane?.onScrollToTurn?(turnID)
-                DispatchQueue.main.async { pane?.focusInput() }
+                focusPaneInput()
             },
             navigateTree: { [weak pane] nodeID, edit, completion in
                 PCodeHostControlRPC.navigateTree(
-                    nodeID: nodeID, edit: edit, sessionID: pane?.sessionID, hostID: pane?.controlHostID, completion: completion)
+                    nodeID: nodeID,
+                    edit: edit,
+                    sessionID: pane?.sessionID,
+                    hostID: pane?.controlHostID
+                ) { result in
+                    completion(result)
+                    if case .success(let draft) = result, !edit || draft.isEmpty {
+                        dismiss()
+                        focusPaneInput()
+                    }
+                }
             },
             forkFromTurn: { [weak pane] nodeID, turnNumber, promptExcerpt in
                 guard let pane,
@@ -64,6 +90,33 @@ enum PCodeConversationTreePopup {
     }
 }
 
+/// The default (Enter / primary button) action for a selected row in `PCodeConversationTreeView`.
+enum PCodeConversationTreePrimaryAction: Equatable, Sendable {
+    case editAndFork(nodeID: String)
+    case continueFromHere(nodeID: String)
+    case jump(nodeID: String)
+    case none
+
+    /// Decide the default action for `row`:
+    /// - Active-path user turn with prompt: **Edit & fork** (restore context before it and edit).
+    /// - Inactive branch row: **Continue from here** (switch to that branch).
+    /// - Active-path non-prompt / continuation before HEAD: **Continue from here**.
+    /// - Active-path non-prompt at HEAD: **Jump**.
+    static func forRow(_ row: PCodeConversationTreeRow) -> PCodeConversationTreePrimaryAction {
+        guard !row.node.isSyntheticLive else { return .none }
+        if !row.isOnActivePath {
+            return .continueFromHere(nodeID: row.id)
+        }
+        if row.node.kind == .turn && !row.node.prompt.isEmpty {
+            return .editAndFork(nodeID: row.id)
+        }
+        if !row.isActiveHead {
+            return .continueFromHere(nodeID: row.id)
+        }
+        return .jump(nodeID: row.id)
+    }
+}
+
 extension PCodeSessionPane {
     /// The host to send control RPCs for this pane's session to.
     var controlHostID: String? {
@@ -71,16 +124,19 @@ extension PCodeSessionPane {
     }
 }
 
-/// Native Conversation Tree & Scroll Map.
+/// Native Conversation Tree & Branch Browser.
 ///
-/// - Active-branch turns act as a table of contents: the turn the transcript is on is
-///   highlighted, and clicking any active turn jumps straight to it.
-/// - Inactive branches stay visible with git-graph rails and collapsible badges; clicking one
-///   opens an inline preview with explicit **Continue** and **Edit & fork** actions so a click
-///   never mutates context by accident.
+/// - Clicking any row (active or inactive) selects it and reveals its inline action strip
+///   without dismissing the sheet; pressing Return runs the row's primary action
+///   (**Edit & fork** on an active prompt turn, **Continue from here** on an inactive branch).
+/// - While a turn is running, branching actions show a disabled state with an explanatory
+///   tooltip rather than failing silently.
 struct PCodeConversationTreeView: View {
+    private static let busyNavigationTooltip = "Wait for or cancel the current turn before switching branches"
+
     @ObservedObject var store: PCodeConversationTreeStore
     let actions: PCodeInspectorActions
+    let initialSelectedNodeID: String?
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var searchText: String = ""
@@ -92,6 +148,17 @@ struct PCodeConversationTreeView: View {
     @State private var hoveredRowID: String?
     @State private var isNavigating: Bool = false
     @State private var statusBanner: String?
+
+    init(
+        store: PCodeConversationTreeStore,
+        actions: PCodeInspectorActions,
+        initialSelectedNodeID: String? = nil
+    ) {
+        self.store = store
+        self.actions = actions
+        self.initialSelectedNodeID = initialSelectedNodeID
+        _selectedNodeID = State(initialValue: initialSelectedNodeID)
+    }
 
     private var trimmedSearchText: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -145,11 +212,22 @@ struct PCodeConversationTreeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: store.sessionID) { _ in
+        .onChange(of: store.sessionID) { _, _ in
             searchText = ""
             selectedNodeID = nil
             collapsedBranchRoots.removeAll()
             statusBanner = nil
+        }
+        .onKeyPress(.downArrow) {
+            moveSelection(delta: 1)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            moveSelection(delta: -1)
+            return .handled
+        }
+        .onKeyPress(.return) {
+            return triggerSelectedPrimaryAction() ? .handled : .ignored
         }
     }
 
@@ -356,13 +434,26 @@ struct PCodeConversationTreeView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 6)
             }
-            .onChange(of: store.visibleTurnID) { newID in
+            .onAppear {
+                if let targetID = initialSelectedNodeID {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(targetID, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: store.visibleTurnID) { _, newID in
                 guard let newID,
                       trimmedSearchText.isEmpty,
                       hoveredRowID == nil,
-                      selectedInactiveNode == nil
+                      selectedNodeID == nil
                 else { return }
                 withAnimation(.easeInOut(duration: 0.16)) {
+                    proxy.scrollTo(newID, anchor: .center)
+                }
+            }
+            .onChange(of: selectedNodeID) { _, newID in
+                guard let newID else { return }
+                withAnimation(.easeInOut(duration: 0.12)) {
                     proxy.scrollTo(newID, anchor: .center)
                 }
             }
@@ -402,23 +493,26 @@ struct PCodeConversationTreeView: View {
 
                 Spacer(minLength: 4)
 
-                if isHovered && !isActive && !store.isBusy && actions.navigateTree != nil {
-                    Button {
-                        triggerNavigate(nodeID: nil, edit: false)
-                    } label: {
-                        Text("Start fresh")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .fill(Color.primary.opacity(0.08))
-                            )
+                if isHovered && !isActive && actions.navigateTree != nil {
+                    let startFreshDisabled = store.isBusy || isNavigating
+                    Group {
+                        Button {
+                            triggerNavigate(nodeID: nil, edit: false)
+                        } label: {
+                            Text("Start fresh")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(startFreshDisabled ? Color.secondary.opacity(0.45) : Color.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .fill(Color.primary.opacity(0.08))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(startFreshDisabled)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isNavigating)
-                    .help("Switch to empty context (previous branches are kept)")
+                    .help(store.isBusy ? Self.busyNavigationTooltip : "Switch to empty context (previous branches are kept)")
                 }
             }
             .padding(.leading, 4)
@@ -625,24 +719,67 @@ struct PCodeConversationTreeView: View {
 
                 // Inline quick-action strip when selected (never on hover, preventing vertical jitter).
                 if isSelected && !row.node.isSyntheticLive {
+                    let primary = PCodeConversationTreePrimaryAction.forRow(row)
+                    let busyHelp = store.isBusy ? Self.busyNavigationTooltip : nil
                     HStack(spacing: 6) {
-                        if row.isOnActivePath {
-                            rowActionButton("Jump", icon: "arrow.up.and.down.text.horizontal") {
+                        if !row.isOnActivePath {
+                            rowActionButton(
+                                "Continue from here",
+                                icon: "play.fill",
+                                isPrimary: primary == .continueFromHere(nodeID: row.id),
+                                disabled: !canMutate,
+                                helpText: busyHelp ?? "Switch to this branch and continue after this turn"
+                            ) {
+                                triggerNavigate(nodeID: row.id, edit: false)
+                            }
+                            if row.node.kind == .turn && !row.node.prompt.isEmpty {
+                                rowActionButton(
+                                    "Edit & fork",
+                                    icon: "arrow.triangle.branch",
+                                    disabled: !canMutate,
+                                    helpText: busyHelp ?? "Restore context before this turn and edit its prompt"
+                                ) {
+                                    triggerNavigate(nodeID: row.id, edit: true)
+                                }
+                            }
+                        } else {
+                            if row.node.kind == .turn && !row.node.prompt.isEmpty {
+                                rowActionButton(
+                                    "Edit & fork",
+                                    icon: "arrow.triangle.branch",
+                                    isPrimary: primary == .editAndFork(nodeID: row.id),
+                                    disabled: !canMutate,
+                                    helpText: busyHelp ?? "Restore context before this turn and edit its prompt in the composer"
+                                ) {
+                                    triggerNavigate(nodeID: row.id, edit: true)
+                                }
+                            }
+                            if !row.isActiveHead {
+                                rowActionButton(
+                                    "Continue",
+                                    icon: "play.fill",
+                                    isPrimary: primary == .continueFromHere(nodeID: row.id),
+                                    disabled: !canMutate,
+                                    helpText: busyHelp ?? "Restore context after this turn to branch from here"
+                                ) {
+                                    triggerNavigate(nodeID: row.id, edit: false)
+                                }
+                            }
+                            rowActionButton(
+                                "Jump",
+                                icon: "arrow.up.and.down.text.horizontal",
+                                isPrimary: primary == .jump(nodeID: row.id),
+                                helpText: "Scroll the transcript to this turn"
+                            ) {
                                 actions.scrollToTurn(row.id)
                             }
                         }
-                        if row.node.kind == .turn && !row.node.prompt.isEmpty {
-                            rowActionButton("Edit & fork", icon: "arrow.triangle.branch", disabled: !canMutate) {
-                                triggerNavigate(nodeID: row.id, edit: true)
-                            }
-                        }
-                        if !row.isActiveHead {
-                            rowActionButton("Continue", icon: "play.fill", disabled: !canMutate) {
-                                triggerNavigate(nodeID: row.id, edit: false)
-                            }
-                        }
                         if let forkFromTurn = actions.forkFromTurn {
-                            rowActionButton("Fork session", icon: "rectangle.on.rectangle") {
+                            rowActionButton(
+                                "Fork session",
+                                icon: "rectangle.on.rectangle",
+                                helpText: "Fork into a new parallel session from this turn…"
+                            ) {
                                 forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
                             }
                         }
@@ -683,9 +820,6 @@ struct PCodeConversationTreeView: View {
         .contentShape(Rectangle())
         .onTapGesture {
             selectedNodeID = row.id
-            if row.isOnActivePath {
-                actions.scrollToTurn(row.id)
-            }
         }
         .onHover { hovering in
             hoveredRowID = hovering ? row.id : (hoveredRowID == row.id ? nil : hoveredRowID)
@@ -782,26 +916,32 @@ struct PCodeConversationTreeView: View {
             .frame(maxHeight: 160)
 
             HStack(spacing: 8) {
-                Button {
-                    triggerNavigate(nodeID: node.id, edit: false)
-                } label: {
-                    Label("Continue from here", systemImage: "play.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(!canMutate)
-
-                if node.kind == .turn && !node.prompt.isEmpty {
+                Group {
                     Button {
-                        triggerNavigate(nodeID: node.id, edit: true)
+                        triggerNavigate(nodeID: node.id, edit: false)
                     } label: {
-                        Label("Edit & fork", systemImage: "arrow.triangle.branch")
+                        Label("Continue from here", systemImage: "play.fill")
                             .font(.system(size: 11, weight: .medium))
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(!canMutate)
+                }
+                .help(store.isBusy ? Self.busyNavigationTooltip : "Switch to this branch and continue after this turn")
+
+                if node.kind == .turn && !node.prompt.isEmpty {
+                    Group {
+                        Button {
+                            triggerNavigate(nodeID: node.id, edit: true)
+                        } label: {
+                            Label("Edit & fork", systemImage: "arrow.triangle.branch")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!canMutate)
+                    }
+                    .help(store.isBusy ? Self.busyNavigationTooltip : "Restore context before this turn and edit its prompt")
                 }
 
                 if let forkFromTurn = actions.forkFromTurn, !node.isSyntheticLive {
@@ -816,6 +956,7 @@ struct PCodeConversationTreeView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("Fork into a new parallel session from this turn…")
                 }
 
                 Spacer(minLength: 4)
@@ -835,7 +976,7 @@ struct PCodeConversationTreeView: View {
             Text("No conversation turns yet")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)
-            Text("Send a message to build the conversation tree. Click any active turn to jump to it, or fork from earlier points.")
+            Text("Send a message to build the conversation tree. Select any turn to edit & fork, switch branches, or jump to it.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1134,26 +1275,84 @@ struct PCodeConversationTreeView: View {
     private func rowActionButton(
         _ title: String,
         icon: String,
+        isPrimary: Bool = false,
         disabled: Bool = false,
+        helpText: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 9))
-                Text(title)
-                    .font(.system(size: 10, weight: .medium))
-            }
-            .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : Color.primary.opacity(0.85))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06))
-            )
+        let fg: Color
+        let bg: Color
+        if isPrimary {
+            fg = disabled ? Color.secondary.opacity(0.50) : Color.white
+            bg = disabled
+                ? Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
+                : Color.accentColor
+        } else {
+            fg = disabled ? Color.secondary.opacity(0.45) : Color.primary.opacity(0.85)
+            bg = Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.06)
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
+        return Group {
+            Button(action: action) {
+                HStack(spacing: 3) {
+                    Image(systemName: icon)
+                        .font(.system(size: 9))
+                    Text(title)
+                        .font(.system(size: 10, weight: isPrimary ? .semibold : .medium))
+                }
+                .foregroundStyle(fg)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 2.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(bg)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+        }
+        .help(helpText ?? "")
+    }
+
+    private func moveSelection(delta: Int) {
+        let currentRows = rows
+        guard !currentRows.isEmpty else { return }
+        if let selectedNodeID,
+           let idx = currentRows.firstIndex(where: { $0.id == selectedNodeID })
+        {
+            let nextIdx = max(0, min(currentRows.count - 1, idx + delta))
+            self.selectedNodeID = currentRows[nextIdx].id
+        } else {
+            self.selectedNodeID = delta >= 0 ? currentRows.first?.id : currentRows.last?.id
+        }
+    }
+
+    private func triggerSelectedPrimaryAction() -> Bool {
+        guard let selectedNodeID,
+              let row = rows.first(where: { $0.id == selectedNodeID })
+        else { return false }
+        let primary = PCodeConversationTreePrimaryAction.forRow(row)
+        let canMutate = !store.isBusy && !isNavigating && !row.node.isSyntheticLive && actions.navigateTree != nil
+        switch primary {
+        case .editAndFork(let nodeID):
+            guard canMutate else {
+                if store.isBusy { statusBanner = Self.busyNavigationTooltip + "." }
+                return true
+            }
+            triggerNavigate(nodeID: nodeID, edit: true)
+            return true
+        case .continueFromHere(let nodeID):
+            guard canMutate else {
+                if store.isBusy { statusBanner = Self.busyNavigationTooltip + "." }
+                return true
+            }
+            triggerNavigate(nodeID: nodeID, edit: false)
+            return true
+        case .jump(let nodeID):
+            actions.scrollToTurn(nodeID)
+            return true
+        case .none:
+            return false
+        }
     }
 
     private func rowTitle(_ node: PCodeConversationTurnNode) -> String {
