@@ -1588,6 +1588,143 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test func markdownSettlerStreamsTablesWithoutTruncatingOnLeadingPipeDeltas() {
+        // Exact token-split pattern observed in Claude transcripts (`|---|---|\n|` and `|\n| `):
+        // cmark-gfm closes a table when a trailing line is a bare `|` or `| `, so settling on
+        // incomplete lines used to commit a header-only table and drop every body row.
+        let deltas = [
+            "## Why the label path beats `caldev local` here\n\n",
+            "| Dimension | `caldev local` | Label + `caldev preview` |\n|---",
+            "|---|---|\n|",
+            " Outlives the agent's workspace | No | Yes |\n",
+            "| Matches CI | No | Yes |\n| ",
+            "Uses RBAC | No | Yes |\n|",
+            " Easy cleanup | Manual | Automatic |\n\n",
+            "After the table.\n",
+        ]
+        let full = deltas.joined()
+        let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(full)
+
+        var settler = PCodeMarkdownSettler()
+        var settled: [PCodeMarkdownBlock] = []
+        for delta in deltas {
+            settled += settler.append(delta)
+            #expect(Array(finalBlocks.prefix(settled.count)) == settled)
+        }
+        settled += settler.finish()
+        #expect(settled == finalBlocks)
+        #expect(!settler.hasUnsettledTail)
+        let tables = settled.compactMap { block -> PCodeMarkdownTable? in
+            if case .table(let table) = block { return table }
+            return nil
+        }
+        #expect(tables.count == 1)
+        #expect(tables.first?.headers.count == 3)
+        #expect(tables.first?.rows.count == 4)
+
+        // Character-by-character streaming across tables, CRLF, mid-line `***`, and indented code
+        // must never prematurely emit a block that changes once later tokens arrive.
+        let tricky = """
+        Intro paragraph.
+
+        | Item | Status |
+        | --- | --- |
+        | First row | Done |
+        | Second row | Pending |
+
+        Paragraph before
+        ***bold continuation***
+
+            indented line 1
+
+            indented line 2
+
+        Closing paragraph.
+        """
+        let trickyFinal = PCodeTranscriptMarkdown.parseBlocks(tricky)
+        var charSettler = PCodeMarkdownSettler()
+        var charSettled: [PCodeMarkdownBlock] = []
+        var rewrites = 0
+        for ch in tricky {
+            charSettled += charSettler.append(String(ch))
+            if Array(trickyFinal.prefix(charSettled.count)) != charSettled {
+                rewrites += 1
+            }
+        }
+        charSettled += charSettler.finish()
+        #expect(rewrites == 0)
+        #expect(charSettled == trickyFinal)
+
+        // CRLF split right after `\r\n|` must behave identically.
+        let crlfDeltas = [
+            "| A | B |\r\n| --- | --- |\r\n|",
+            " 1 | 2 |\r\n|",
+            " 3 | 4 |\r\n",
+        ]
+        var crlfSettler = PCodeMarkdownSettler()
+        var crlfSettled: [PCodeMarkdownBlock] = []
+        for d in crlfDeltas {
+            crlfSettled += crlfSettler.append(d)
+        }
+        crlfSettled += crlfSettler.finish()
+        #expect(crlfSettled == PCodeTranscriptMarkdown.parseBlocks(crlfDeltas.joined()))
+    }
+
+    @Test @MainActor func streamingTranscriptPreservesTableRowsAcrossPipeSplitsAndReconcilesRefDefs() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        let deltas = [
+            "## Summary\n\n| Dimension | Local | Preview |\n|---",
+            "|---|---|\n|",
+            " Outlives workspace | No | Yes |\n|",
+            " Matches CI | No | Yes |\n| ",
+            "Cleanup | Manual | Auto |\n\nDone.",
+        ]
+        reducer.apply(.turnStarted(prompt: "Compare", isSide: false, runID: "r1"), reveal: false)
+        for delta in deltas {
+            reducer.apply(.textDelta(delta), reveal: false)
+        }
+        reducer.apply(.message(markdown: deltas.joined()), reveal: false)
+        reducer.apply(.turnEnded(status: .complete), reveal: false)
+
+        let tableItems = doc.items.compactMap { item -> PCodeMarkdownTable? in
+            if case .table(let table) = item.payload { return table }
+            return nil
+        }
+        #expect(tableItems.count == 1)
+        #expect(tableItems.first?.rows.count == 3)
+
+        doc.selectAll(nil)
+        let copied = doc.selectedPlainText()
+        #expect(copied.contains("Outlives workspace"))
+        #expect(copied.contains("Matches CI"))
+        #expect(copied.contains("Cleanup"))
+
+        // Defense-in-depth reconciliation: a paragraph settled before its trailing link reference
+        // definition arrives must be reconciled with the resolved reference definition on finish.
+        let refDoc = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        refDoc.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
+        refDoc.layoutSubtreeIfNeeded()
+        let d = refDoc.transcriptDocumentView
+        d.beginStreamingMessage(id: "ref-msg")
+        d.appendStreamingDelta("See [the guide][docs].\n\n", reveal: false)
+        d.appendStreamingDelta("[docs]: https://example.com/guide\n", reveal: false)
+        d.finishStreamingMessage(reveal: false)
+
+        guard let proseItem = d.items.first,
+              case .prose(_, let refDefs, _, _, _, _) = proseItem.payload
+        else {
+            Issue.record("Expected reconciled prose item")
+            return
+        }
+        #expect(refDefs.contains("https://example.com/guide"))
+    }
+
     // MARK: - Prompt Height, Tool Card Line Count / Bottom Collapse & Phase 5 (Find + Accessibility)
 
     @Test @MainActor func promptHeightStaysTightAfterReuseAndTrailingNewlines() {

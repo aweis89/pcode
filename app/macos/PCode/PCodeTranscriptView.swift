@@ -874,6 +874,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         var settler: PCodeMarkdownSettler
         var emittedBlockCount: Int
         var codeGroupCounter: Int
+        var activeCodeGroupID: String? = nil
     }
 
     private var activeStream: ActiveStreamingMessage?
@@ -2226,7 +2227,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     /// Finalize the active streaming message: settle any remaining tail block into the reveal
-    /// queue (never abruptly snapping/flushing active reveals) and attach Copy Markdown.
+    /// queue (never abruptly snapping/flushing active reveals), reconcile emitted blocks against
+    /// the authoritative final parse, and attach Copy Markdown.
     func finishStreamingMessage(reveal: Bool = true) {
         guard var stream = activeStream else { return }
         let remaining = stream.settler.finish()
@@ -2239,57 +2241,273 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // for right-click "Copy Answer as Markdown". The visible copy icon is attached
         // once per turn when `finishStreamingTurn` completes so intermediate narration
         // before tool calls stays uncluttered.
+        // Also reconcile all emitted blocks (prose, tables, code) against the authoritative
+        // final parse so a finished message can never stay diverged if incremental settling
+        // ever differed from the complete document (e.g. trailing reference definitions).
         let fullMarkdown = finalStream.settler.fullMarkdown
-        if !fullMarkdown.isEmpty, finalStream.emittedBlockCount > 0 {
+        if !fullMarkdown.isEmpty {
             let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(fullMarkdown)
-            for blockIndex in 0..<finalStream.emittedBlockCount {
-                let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
-                let finalQuoteCopy: String?
-                if finalBlocks.indices.contains(blockIndex),
-                   case .prose(_, _, _, let q) = finalBlocks[blockIndex]
-                {
-                    finalQuoteCopy = q
-                } else {
-                    finalQuoteCopy = nil
+            let finalItems = Self.streamingItems(
+                from: finalBlocks,
+                messageID: finalStream.id,
+                copyMarkdown: fullMarkdown)
+            let emittedCount = finalStream.emittedBlockCount
+            let commonCount = min(emittedCount, finalItems.count)
+            var mutatedContent = false
+            var mutatedStructure = false
+            func markContentMutation() {
+                if !mutatedContent {
+                    notifySearchContentWillChange()
+                    mutatedContent = true
                 }
-                if let rawIdx = rawItemIndexByID[itemID],
-                   case .prose(let md, let refDefs, _, let showCopy, let indent, let existingQuote) = rawItems[rawIdx].payload
-                {
-                    rawItems[rawIdx] = PCodeTranscriptItem(
-                        id: itemID,
-                        payload: .prose(
-                            markdown: md,
-                            referenceDefinitions: refDefs,
-                            copyMarkdown: fullMarkdown,
-                            showCopyButton: showCopy,
-                            indent: indent,
-                            quoteCopyText: finalQuoteCopy ?? existingQuote),
-                        spacingAfter: rawItems[rawIdx].spacingAfter,
-                        revision: rawItems[rawIdx].revision &+ 1,
-                        depth: rawItems[rawIdx].depth)
-                }
-                guard let idx = itemIndexByID[itemID],
-                      case .prose(let md, let refDefs, _, let showCopy, let indent, let existingQuote) = items[idx].payload
-                else { continue }
-                items[idx] = PCodeTranscriptItem(
-                    id: itemID,
-                    payload: .prose(
-                        markdown: md,
-                        referenceDefinitions: refDefs,
-                        copyMarkdown: fullMarkdown,
-                        showCopyButton: showCopy,
-                        indent: indent,
-                        quoteCopyText: finalQuoteCopy ?? existingQuote),
-                    spacingAfter: items[idx].spacingAfter,
-                    revision: items[idx].revision &+ 1,
-                    depth: items[idx].depth)
             }
 
-            let lastItemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: finalStream.emittedBlockCount - 1)
-            lastTurnAnswer = (finalStream.id, lastItemID, fullMarkdown)
+            for blockIndex in 0..<commonCount {
+                let expected = finalItems[blockIndex]
+                let itemID = expected.id
+                let rawIdx = rawItemIndexByID[itemID]
+                let idx = itemIndexByID[itemID]
+                guard let existing = idx.map({ items[$0] }) ?? rawIdx.map({ rawItems[$0] }) else { continue }
+
+                switch Self.streamingReconcileDiff(existing: existing, expected: expected) {
+                case .identical:
+                    continue
+                case .proseMetadataOnly:
+                    if let rawIdx {
+                        let cur = rawItems[rawIdx]
+                        rawItems[rawIdx] = PCodeTranscriptItem(
+                            id: itemID,
+                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
+                            spacingAfter: cur.spacingAfter,
+                            revision: cur.revision &+ 1,
+                            depth: cur.depth,
+                            turnID: cur.turnID)
+                    }
+                    if let idx {
+                        let cur = items[idx]
+                        items[idx] = PCodeTranscriptItem(
+                            id: itemID,
+                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
+                            spacingAfter: cur.spacingAfter,
+                            revision: cur.revision &+ 1,
+                            depth: cur.depth,
+                            turnID: cur.turnID)
+                    }
+                case .contentChanged:
+                    markContentMutation()
+                    removeAttributedCache(for: itemID)
+                    if let rawIdx {
+                        let cur = rawItems[rawIdx]
+                        rawItems[rawIdx] = PCodeTranscriptItem(
+                            id: itemID,
+                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
+                            spacingAfter: expected.spacingAfter,
+                            revision: cur.revision &+ 1,
+                            depth: cur.depth,
+                            turnID: cur.turnID)
+                    }
+                    if let idx {
+                        let cur = items[idx]
+                        items[idx] = PCodeTranscriptItem(
+                            id: itemID,
+                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
+                            spacingAfter: expected.spacingAfter,
+                            revision: cur.revision &+ 1,
+                            depth: cur.depth,
+                            turnID: cur.turnID)
+                        layoutEngine.replaceEntry(at: idx, id: itemID, spacingAfter: expected.spacingAfter)
+                    }
+                }
+            }
+
+            if finalItems.count < emittedCount {
+                markContentMutation()
+                mutatedStructure = true
+                for blockIndex in (finalItems.count..<emittedCount).reversed() {
+                    let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
+                    revealQueue.remove(itemID: itemID)
+                    removeAttributedCache(for: itemID)
+                    accessibilityRowProxies.removeValue(forKey: itemID)
+                    if let oldView = mountedViews.removeValue(forKey: itemID) {
+                        oldView.resetForTranscriptReuse()
+                        oldView.removeFromSuperview()
+                        reusePools[oldView.itemKind, default: []].append(oldView)
+                    }
+                    appliedStates.removeValue(forKey: itemID)
+                    if let rawIdx = rawItems.lastIndex(where: { $0.id == itemID }) {
+                        rawItems.remove(at: rawIdx)
+                    }
+                    if let idx = items.lastIndex(where: { $0.id == itemID }) {
+                        items.remove(at: idx)
+                        layoutEngine.remove(at: idx)
+                    }
+                }
+            } else if finalItems.count > emittedCount {
+                markContentMutation()
+                mutatedStructure = true
+                var insertRawIdx = (emittedCount > 0
+                    ? rawItemIndexByID[Self.streamingItemID(messageID: finalStream.id, blockIndex: emittedCount - 1)].map { $0 + 1 }
+                    : nil) ?? rawItems.count
+                var insertIdx = (emittedCount > 0
+                    ? itemIndexByID[Self.streamingItemID(messageID: finalStream.id, blockIndex: emittedCount - 1)].map { $0 + 1 }
+                    : nil) ?? items.count
+                for blockIndex in emittedCount..<finalItems.count {
+                    let item = finalItems[blockIndex]
+                    rawItems.insert(item, at: insertRawIdx)
+                    insertRawIdx += 1
+                    let estHeight = estimatedHeight(for: item)
+                    items.insert(item, at: insertIdx)
+                    layoutEngine.insert(
+                        at: insertIdx,
+                        id: item.id,
+                        height: estHeight,
+                        spacingAfter: item.spacingAfter,
+                        measured: false)
+                    insertIdx += 1
+                    if reveal {
+                        enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
+                    }
+                }
+            }
+
+            if mutatedStructure {
+                rebuildRawItemIndexMap()
+                rebuildItemIndexMap()
+            }
+            if mutatedContent {
+                invalidateSearchIndex()
+                clampSelectionToCurrentItems()
+            }
+            if !finalItems.isEmpty {
+                let lastItemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: finalItems.count - 1)
+                lastTurnAnswer = (finalStream.id, lastItemID, fullMarkdown)
+            }
         }
         activeStream = nil
         mountViews(in: visibleRect)
+    }
+
+    private enum StreamingReconcileDiff {
+        case identical
+        case proseMetadataOnly
+        case contentChanged
+    }
+
+    private static func streamingReconcileDiff(
+        existing: PCodeTranscriptItem,
+        expected: PCodeTranscriptItem
+    ) -> StreamingReconcileDiff {
+        let spacingMatches = abs(existing.spacingAfter - expected.spacingAfter) < 0.001
+        switch (existing.payload, expected.payload) {
+        case (
+            .prose(let m1, let r1, let c1, _, let i1, let q1),
+            .prose(let m2, let r2, let c2, _, let i2, let q2)
+        ):
+            guard m1 == m2 && r1 == r2 && i1 == i2 && spacingMatches else {
+                return .contentChanged
+            }
+            return (c1 == c2 && q1 == q2) ? .identical : .proseMetadataOnly
+        case (
+            .codeBlock(let l1, let c1, let f1, let h1, let g1, let i1),
+            .codeBlock(let l2, let c2, let f2, let h2, let g2, let i2)
+        ):
+            return (l1 == l2 && c1 == c2 && f1 == f2 && h1 == h2 && g1 == g2 && i1 == i2 && spacingMatches)
+                ? .identical
+                : .contentChanged
+        case (.table(let t1), .table(let t2)):
+            return (t1 == t2 && spacingMatches) ? .identical : .contentChanged
+        default:
+            return .contentChanged
+        }
+    }
+
+    private static func reconciledPayload(
+        expected: PCodeTranscriptItem.Payload,
+        existing: PCodeTranscriptItem.Payload
+    ) -> PCodeTranscriptItem.Payload {
+        if case .prose(let md, let refDefs, let copyMD, _, let indent, let quoteCopy) = expected,
+           case .prose(_, _, _, let existingShowCopy, _, let existingQuote) = existing
+        {
+            return .prose(
+                markdown: md,
+                referenceDefinitions: refDefs,
+                copyMarkdown: copyMD,
+                showCopyButton: existingShowCopy,
+                indent: indent,
+                quoteCopyText: quoteCopy ?? existingQuote)
+        }
+        return expected
+    }
+
+    private static func streamingItem(
+        for block: PCodeMarkdownBlock,
+        messageID: String,
+        blockIndex: Int,
+        copyMarkdown: String?,
+        codeGroupCounter: inout Int,
+        activeCodeGroupID: inout String?
+    ) -> PCodeTranscriptItem {
+        let itemID = streamingItemID(messageID: messageID, blockIndex: blockIndex)
+        switch block {
+        case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
+            activeCodeGroupID = nil
+            return PCodeTranscriptItem(
+                id: itemID,
+                payload: .prose(
+                    markdown: proseMD,
+                    referenceDefinitions: refDefs,
+                    copyMarkdown: copyMarkdown,
+                    indent: indent,
+                    quoteCopyText: quoteCopyText),
+                spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(block))
+        case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
+            if chunkIdx == 0 {
+                activeCodeGroupID = "\(messageID)-code-\(codeGroupCounter)"
+                codeGroupCounter += 1
+            }
+            let isLastChunk = (chunkIdx == totalChunks - 1)
+            return PCodeTranscriptItem(
+                id: itemID,
+                payload: .codeBlock(
+                    language: lang,
+                    code: code,
+                    fullCopyCode: fullCode,
+                    showHeader: chunkIdx == 0,
+                    groupID: totalChunks > 1 ? activeCodeGroupID : nil,
+                    indent: indent),
+                spacingAfter: isLastChunk ? 10 : 0)
+        case .table(let table):
+            activeCodeGroupID = nil
+            return PCodeTranscriptItem(
+                id: itemID,
+                payload: .table(table),
+                spacingAfter: 10)
+        }
+    }
+
+    private static func streamingItems(
+        from blocks: [PCodeMarkdownBlock],
+        messageID: String,
+        copyMarkdown: String
+    ) -> [PCodeTranscriptItem] {
+        var result: [PCodeTranscriptItem] = []
+        result.reserveCapacity(blocks.count)
+        var codeGroupCounter = 0
+        var activeCodeGroupID: String? = nil
+        for (blockIndex, block) in blocks.enumerated() {
+            if blockIndex > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
+                let prev = result[result.count - 1]
+                result[result.count - 1] = prev.withSpacingAfter(max(prev.spacingAfter, before))
+            }
+            result.append(streamingItem(
+                for: block,
+                messageID: messageID,
+                blockIndex: blockIndex,
+                copyMarkdown: copyMarkdown,
+                codeGroupCounter: &codeGroupCounter,
+                activeCodeGroupID: &activeCodeGroupID))
+        }
+        return result
     }
 
     private static func streamingItemID(messageID: String, blockIndex: Int) -> String {
@@ -2311,14 +2529,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private func commitSettledBlocks(_ blocks: [PCodeMarkdownBlock], reveal: Bool) {
         guard var stream = activeStream, !blocks.isEmpty else { return }
         flushHeldOpenToolFolds()
-        var activeCodeGroupID: String?
         var appended: [PCodeTranscriptItem] = []
         appended.reserveCapacity(blocks.count)
 
         for block in blocks {
             let subIdx = stream.emittedBlockCount
             stream.emittedBlockCount += 1
-            let itemID = Self.streamingItemID(messageID: stream.id, blockIndex: subIdx)
             // Mirrors `flatten`: a heading pulls the previous row of the message further away.
             // Only rows below that row (the heading itself) move, so settled text never jumps.
             if subIdx > 0, let before = PCodeTranscriptMarkdown.rowSpacingBefore(block) {
@@ -2330,41 +2546,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 }
             }
 
-            switch block {
-            case .prose(let proseMD, let refDefs, let indent, let quoteCopyText):
-                activeCodeGroupID = nil
-                appended.append(PCodeTranscriptItem(
-                    id: itemID,
-                    payload: .prose(
-                        markdown: proseMD,
-                        referenceDefinitions: refDefs,
-                        copyMarkdown: nil,
-                        indent: indent,
-                        quoteCopyText: quoteCopyText),
-                    spacingAfter: PCodeTranscriptMarkdown.rowSpacingAfter(block)))
-            case .codeBlock(let lang, let code, let fullCode, let chunkIdx, let totalChunks, let indent):
-                if chunkIdx == 0 {
-                    activeCodeGroupID = "\(stream.id)-code-\(stream.codeGroupCounter)"
-                    stream.codeGroupCounter += 1
-                }
-                let isLastChunk = (chunkIdx == totalChunks - 1)
-                appended.append(PCodeTranscriptItem(
-                    id: itemID,
-                    payload: .codeBlock(
-                        language: lang,
-                        code: code,
-                        fullCopyCode: fullCode,
-                        showHeader: chunkIdx == 0,
-                        groupID: totalChunks > 1 ? activeCodeGroupID : nil,
-                        indent: indent),
-                    spacingAfter: isLastChunk ? 10 : 0))
-            case .table(let table):
-                activeCodeGroupID = nil
-                appended.append(PCodeTranscriptItem(
-                    id: itemID,
-                    payload: .table(table),
-                    spacingAfter: 10))
-            }
+            appended.append(Self.streamingItem(
+                for: block,
+                messageID: stream.id,
+                blockIndex: subIdx,
+                copyMarkdown: nil,
+                codeGroupCounter: &stream.codeGroupCounter,
+                activeCodeGroupID: &stream.activeCodeGroupID))
         }
 
         activeStream = stream
