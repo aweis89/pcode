@@ -1647,7 +1647,34 @@ struct PCodeSidebarTests {
         ])
         #expect(Set(mixed.map(\.id)).count == mixed.count)
         #expect(mixed[0].id == "section-needsYou")
-        #expect(mixed[2].id == "quiet-forks-dup-1")
+        #expect(mixed[2].id == "quiet-forks-dup-1#0")
         #expect(mixed[3].id == "section-inactive")
+
+        // When a family with an inline quiet toggle moves across a stationary row (Running -> Needs you),
+        // the toggle relocates cohesively (bumped generation + fromBelow) alongside its parent row.
+        let familyTransition = PCodeSidebarFolderTransitionState()
+        let stationary = PCodeSidebarForkTree.Entry(
+            row: .recent(info2), depth: 0, isFork: false, directChildCount: 0,
+            totalDescendantCount: 0, isCollapsed: false, parentTitle: nil
+        )
+        let beforeMove = familyTransition.resolve([
+            .header(section: .needsYou, count: 1, isFirst: true),
+            .row(stationary, section: .needsYou),
+            .header(section: .running, count: 1, isFirst: false),
+            .row(e1a, section: .running),
+            .quietForksToggle(toggle, section: .running),
+        ])
+        let afterMove = familyTransition.resolve([
+            .header(section: .needsYou, count: 2, isFirst: true),
+            .row(e1a, section: .needsYou),
+            .quietForksToggle(toggle, section: .needsYou),
+            .row(stationary, section: .needsYou),
+        ])
+        #expect(beforeMove[4].id == "quiet-forks-dup-1#0")
+        #expect(afterMove[1].id == "s:dup-1#1")
+        #expect(afterMove[1].arrivalDirection == .fromBelow)
+        #expect(afterMove[2].id == "quiet-forks-dup-1#1")
+        #expect(afterMove[2].arrivalDirection == .fromBelow)
+        #expect(afterMove[3].id == "s:other-2#0")
     }
 }

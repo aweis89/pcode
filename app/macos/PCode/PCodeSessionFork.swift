@@ -346,16 +346,28 @@ enum PCodeSidebarForkTree {
             parentIndex[idx] = pIdx
         }
 
-        // Break any cycles deterministically (shouldn't happen in real data, guarded anyway).
-        for idx in items.indices {
-            var seen: Set<Int> = [idx]
-            var cur = parentIndex[idx]
-            while let p = cur {
-                if !seen.insert(p).inserted {
-                    parentIndex[idx] = nil
+        // Break any cycles deterministically without detaching non-cycle tails (0 -> 1 <-> 2 keeps 0 -> 1).
+        var visitState = Array(repeating: 0, count: items.count) // 0 unvisited, 1 visiting, 2 done
+        for idx in items.indices where visitState[idx] == 0 {
+            var path: [Int] = []
+            var pathIndex: [Int: Int] = [:]
+            var cur: Int? = idx
+            while let node = cur {
+                if visitState[node] == 2 { break }
+                if pathIndex[node] != nil {
+                    // `path.last` closes the cycle back to `node`; break that back-edge only.
+                    if let backEdge = path.last {
+                        parentIndex[backEdge] = nil
+                    }
                     break
                 }
-                cur = parentIndex[p]
+                pathIndex[node] = path.count
+                path.append(node)
+                visitState[node] = 1
+                cur = parentIndex[node]
+            }
+            for node in path {
+                visitState[node] = 2
             }
         }
 
@@ -472,12 +484,13 @@ enum PCodeSidebarForkTree {
                     if activeChildren.isEmpty {
                         collapseControl = .activeQuiet(count: quietTotal, isExpanded: expandedQuiet)
                         isCollapsed = !expandedQuiet
-                        childrenToVisit = expandedQuiet ? quietChildren.map { ($0, false) } : []
+                        childrenToVisit = expandedQuiet ? direct.map { ($0, false) } : []
                     } else if expandedQuiet {
-                        collapseControl = .activeQuiet(count: direct.count, isExpanded: true)
+                        collapseControl = .activeQuiet(count: quietTotal, isExpanded: true)
                         isCollapsed = false
-                        childrenToVisit = activeChildren.map { ($0, true) }
-                            + quietChildren.map { ($0, false) }
+                        // Preserve `direct`'s tier/recency order so selecting an expanded idle fork
+                        // keeps it in place instead of jumping above its idle siblings.
+                        childrenToVisit = direct.map { ($0, hasActiveInSubtree[$0]) }
                     } else {
                         collapseControl = .none
                         isCollapsed = false
@@ -602,14 +615,16 @@ struct PCodeSidebarForkRail: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    /// Vertical overhang above/below the row bounds to seamlessly bridge the 2pt VStack row spacing.
-    static let verticalBridge: CGFloat = 2
+    /// Half of the 2pt VStack row spacing so adjacent rows' canvases meet edge-to-edge
+    /// at the gap midpoint with zero overlap (avoiding double-composited semi-transparent seams).
+    static let verticalBridge: CGFloat = 1
 
     var body: some View {
         let totalWidth = PCodeSidebarForkTree.pillLeadingX(forDepth: depth)
         Canvas { context, size in
             let stroke = Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.17)
-            let style = StrokeStyle(lineWidth: 1.0, lineCap: .round, lineJoin: .round)
+            let verticalStyle = StrokeStyle(lineWidth: 1.0, lineCap: .butt, lineJoin: .round)
+            let branchStyle = StrokeStyle(lineWidth: 1.0, lineCap: .round, lineJoin: .round)
             let pad = Self.verticalBridge
             let rowHeight = max(0, size.height - pad * 2)
             let elbowY = pad + min(rowHeight * 0.5, elbowOffsetY)
@@ -621,14 +636,15 @@ struct PCodeSidebarForkRail: View {
                 var line = Path()
                 line.move(to: CGPoint(x: x, y: 0))
                 line.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(line, with: .color(stroke), style: style)
+                context.stroke(line, with: .color(stroke), style: verticalStyle)
             }
 
             // Current level trunk + smooth rounded elbow pointing into this row's pill.
             let x = PCodeSidebarForkTree.railX(forParentDepth: depth - 1)
             let endX = totalWidth - 2.0
-            // First child leaves a subtle 1pt gap below the parent row; subsequent siblings bridge cleanly.
-            let topY: CGFloat = isFirstSibling ? 1.0 : 0.0
+            // With verticalBridge = 1 (half the 2pt VStack gap), topY = 0 starts 1pt below the
+            // parent row on first children and meets the previous sibling cleanly on subsequent rows.
+            let topY: CGFloat = 0.0
             let curveRadius = min(radius, max(0, endX - x), max(0, elbowY - topY))
 
             if isLastSibling {
@@ -640,12 +656,12 @@ struct PCodeSidebarForkRail: View {
                     control: CGPoint(x: x, y: elbowY)
                 )
                 path.addLine(to: CGPoint(x: endX, y: elbowY))
-                context.stroke(path, with: .color(stroke), style: style)
+                context.stroke(path, with: .color(stroke), style: isFirstSibling ? branchStyle : verticalStyle)
             } else {
                 var vertical = Path()
                 vertical.move(to: CGPoint(x: x, y: topY))
                 vertical.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(vertical, with: .color(stroke), style: style)
+                context.stroke(vertical, with: .color(stroke), style: verticalStyle)
 
                 var branch = Path()
                 branch.move(to: CGPoint(x: x, y: max(topY, elbowY - curveRadius)))
@@ -654,7 +670,7 @@ struct PCodeSidebarForkRail: View {
                     control: CGPoint(x: x, y: elbowY)
                 )
                 branch.addLine(to: CGPoint(x: endX, y: elbowY))
-                context.stroke(branch, with: .color(stroke), style: style)
+                context.stroke(branch, with: .color(stroke), style: branchStyle)
             }
         }
         .frame(width: totalWidth)

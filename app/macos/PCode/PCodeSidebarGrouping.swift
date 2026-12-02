@@ -238,15 +238,26 @@ enum PCodeSidebarGrouping {
             else { continue }
             parentIndex[idx] = pIdx
         }
-        for idx in candidates.indices {
-            var seen: Set<Int> = [idx]
-            var cur = parentIndex[idx]
-            while let p = cur {
-                if !seen.insert(p).inserted {
-                    parentIndex[idx] = nil
+        var visitState = Array(repeating: 0, count: candidates.count) // 0 unvisited, 1 visiting, 2 done
+        for idx in candidates.indices where visitState[idx] == 0 {
+            var path: [Int] = []
+            var pathIndex: [Int: Int] = [:]
+            var cur: Int? = idx
+            while let node = cur {
+                if visitState[node] == 2 { break }
+                if pathIndex[node] != nil {
+                    if let backEdge = path.last {
+                        parentIndex[backEdge] = nil
+                    }
                     break
                 }
-                cur = parentIndex[p]
+                pathIndex[node] = path.count
+                path.append(node)
+                visitState[node] = 1
+                cur = parentIndex[node]
+            }
+            for node in path {
+                visitState[node] = 2
             }
         }
 
@@ -795,33 +806,49 @@ final class PCodeSidebarFolderTransitionState: ObservableObject {
         snapshots.reserveCapacity(items.count)
 
         for (index, item) in items.enumerated() {
-            guard case .row(let entry, let section) = item else { continue }
-            let key: String
-            if seenKeys.insert(entry.row.key).inserted {
-                key = entry.row.key
-            } else if seenKeys.insert(entry.id).inserted {
-                key = entry.id
-            } else {
-                let fallback = "\(entry.id)#dup\(index)"
-                seenKeys.insert(fallback)
-                key = fallback
+            switch item {
+            case .header:
+                continue
+            case .row(let entry, let section):
+                let key: String
+                if seenKeys.insert(entry.row.key).inserted {
+                    key = entry.row.key
+                } else if seenKeys.insert(entry.id).inserted {
+                    key = entry.id
+                } else {
+                    let fallback = "\(entry.id)#dup\(index)"
+                    seenKeys.insert(fallback)
+                    key = fallback
+                }
+                let paneID: UUID?
+                if case .pane(let pane) = entry.row {
+                    paneID = pane.id
+                } else {
+                    paneID = nil
+                }
+                stableKeyByItemIndex[index] = key
+                snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: key, section: section, paneID: paneID))
+            case .quietForksToggle(_, let section):
+                let rawKey = item.orderKey
+                let key: String
+                if seenKeys.insert(rawKey).inserted {
+                    key = rawKey
+                } else {
+                    let fallback = "\(rawKey)#dup\(index)"
+                    seenKeys.insert(fallback)
+                    key = fallback
+                }
+                stableKeyByItemIndex[index] = key
+                snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: key, section: section, paneID: nil))
             }
-            let paneID: UUID?
-            if case .pane(let pane) = entry.row {
-                paneID = pane.id
-            } else {
-                paneID = nil
-            }
-            stableKeyByItemIndex[index] = key
-            snapshots.append(PCodeSidebarRowIdentitySnapshot(rowID: key, section: section, paneID: paneID))
         }
 
         let resolved = planner.resolve(snapshots, reduceMotion: reduceMotion)
         return items.enumerated().map { index, item in
             switch item {
-            case .header, .quietForksToggle:
+            case .header:
                 return RenderItem(id: item.id, item: item, arrivalDirection: .neutral)
-            case .row:
+            case .row, .quietForksToggle:
                 let key = stableKeyByItemIndex[index] ?? item.id
                 let plan = resolved[key]
                 return RenderItem(

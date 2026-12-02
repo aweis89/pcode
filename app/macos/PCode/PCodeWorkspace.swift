@@ -2753,6 +2753,7 @@ final class PCodeWorkspace: ObservableObject {
            entries.contains(where: { $0.key == sticky.key && $0.activity == .running }) {
             statusGroupSticky = nil
         }
+        pruneExpandedActiveForkParents()
     }
 
     /// Of `all` (newest first), every session in `keep` plus each project's
@@ -2967,6 +2968,9 @@ final class PCodeWorkspace: ObservableObject {
     func setSidebarSortMode(_ mode: PCodeSidebarSortMode) {
         guard sidebarSortMode != mode else { return }
         peek.clearHoverAndUnpinned()
+        if mode != .byStatus {
+            expandedActiveForkParents.removeAll()
+        }
         sidebarSortMode = mode
     }
 
@@ -3890,9 +3894,6 @@ final class PCodeWorkspace: ObservableObject {
             hiddenFolders.remove(project)
             collapsedFolders.remove(project)
             collapsedForkParents.remove(target.sourceSessionID)
-            if !request.switchToFork {
-                expandedActiveForkParents.insert(target.sourceSessionID)
-            }
             revealFork(sessionID: target.sourceSessionID)
 
             let spawnOptions = PCodeForkSpawnOptions(
@@ -3901,6 +3902,9 @@ final class PCodeWorkspace: ObservableObject {
                 worktree: true
             )
             let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !request.switchToFork && prompt.isEmpty && sidebarSortMode == .byStatus {
+                revealActiveFork(sessionID: target.sourceSessionID)
+            }
             var args = ["--host", "-c", target.sourceSessionID, "--fork", "--worktree"]
             if let turnID = target.turnID, !turnID.isEmpty {
                 args += ["--fork-turn", turnID]
@@ -4846,6 +4850,7 @@ final class PCodeWorkspace: ObservableObject {
             peek.clearHover(paneID: pane.id)
             if unread { markUnseen(pane) } else { markSeen(pane) }
             if pane.id == selected { cancelDwell() }
+            if !unread { pruneExpandedActiveForkParents() }
             return
         }
         guard let id = row.sessionID else { return }
@@ -4857,6 +4862,7 @@ final class PCodeWorkspace: ObservableObject {
             let savedTurns = historyByID[id]?.turns ?? 0
             lastSeenTurns[id] = max(savedTurns, lastSeenTurns[id] ?? 0)
             unseenIDs.remove(id)
+            pruneExpandedActiveForkParents()
         }
     }
 
@@ -4946,6 +4952,7 @@ final class PCodeWorkspace: ObservableObject {
                     acknowledgedFailures.removeValue(forKey: id)
                 }
             }
+            if acknowledged { pruneExpandedActiveForkParents() }
             objectWillChange.send()
             return
         }
@@ -4955,6 +4962,7 @@ final class PCodeWorkspace: ObservableObject {
             if let token = PCodeSidebarStatus.currentFailureToken(host: host, info: historyByID[id]) {
                 acknowledgedFailures[id] = token
             }
+            pruneExpandedActiveForkParents()
         } else {
             acknowledgedFailures.removeValue(forKey: id)
         }
@@ -5012,6 +5020,7 @@ final class PCodeWorkspace: ObservableObject {
             collapsedForkParents.remove(sessionID)
         } else {
             collapsedForkParents.insert(sessionID)
+            expandedActiveForkParents.remove(sessionID)
         }
     }
 
@@ -5024,6 +5033,79 @@ final class PCodeWorkspace: ObservableObject {
         } else {
             expandedActiveForkParents.insert(sessionID)
         }
+    }
+
+    /// Expand `sessionID` and its fork ancestors inside active status sections (used when
+    /// creating an idle background fork under a parent in `Needs you` / `Running`).
+    private func revealActiveFork(sessionID: String) {
+        var current: String? = sessionID
+        var seen: Set<String> = []
+        while let sid = current, !sid.isEmpty, seen.insert(sid).inserted {
+            expandedActiveForkParents.insert(sid)
+            current = panes.first(where: { $0.sessionID == sid })?.forkedFrom
+                ?? historyByID[sid]?.forkedFrom
+                ?? hostStatus(forSession: sid)?.forkedFrom
+        }
+    }
+
+    /// Drop stale `expandedActiveForkParents` entries once their family leaves `Needs you`/`Running`,
+    /// so quiet forks start neatly folded again the next time the family becomes active.
+    private func pruneExpandedActiveForkParents() {
+        guard !expandedActiveForkParents.isEmpty else { return }
+        guard sidebarSortMode == .byStatus else {
+            expandedActiveForkParents.removeAll()
+            return
+        }
+        var activeSectionSessionIDs: Set<String> = []
+        for group in projectGroups {
+            let rows = group.visualRows
+            let sections = statusFamilySections(for: group, rows: rows)
+            for section in sections where section.kind == .needsYou || section.kind == .running {
+                for idx in section.ids {
+                    if let sid = rows[idx].sessionID, !sid.isEmpty {
+                        activeSectionSessionIDs.insert(sid)
+                    }
+                }
+            }
+        }
+        let pruned = expandedActiveForkParents.intersection(activeSectionSessionIDs)
+        if pruned != expandedActiveForkParents {
+            expandedActiveForkParents = pruned
+        }
+    }
+
+    /// Compute conveyor-belt `FamilySection`s for `group` and its `rows`.
+    private func statusFamilySections(
+        for group: PCodeProjectGroup,
+        rows: [PCodeSidebarRow]
+    ) -> [PCodeSidebarGrouping.FamilySection<Int>] {
+        let starred = group.starredSessionIDs
+        let drafts = group.draftPaneIDs
+        let candidates: [PCodeSidebarGrouping.Candidate<Int>] = rows.enumerated().map { idx, row in
+            let isDraft: Bool
+            if case .pane(let pane) = row {
+                isDraft = drafts.contains(pane.id)
+            } else {
+                isDraft = false
+            }
+            let isStarred = row.sessionID.map(starred.contains) == true
+            let resolvedActivity = group.rowActivities[row.key] ?? activity(for: row)
+            return PCodeSidebarGrouping.Candidate(
+                id: idx,
+                key: row.key,
+                sessionID: row.sessionID,
+                forkedFrom: forkedFrom(for: row),
+                isDraft: isDraft,
+                isStarred: isStarred,
+                activity: resolvedActivity,
+                isUnread: isUnread(row),
+                waitingSince: activityTracker.waitingSince[row.key],
+                finishedAt: responseDate(for: row),
+                runningSince: activityTracker.runningSince[row.key],
+                recencyDate: recencyDate(for: row)
+            )
+        }
+        return PCodeSidebarGrouping.familySections(candidates, sticky: statusGroupSticky)
     }
 
     /// Expand any collapsed ancestor fork parents so `sessionID` is visible in the sidebar.
@@ -5137,32 +5219,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        let candidates: [PCodeSidebarGrouping.Candidate<Int>] = rows.enumerated().map { idx, row in
-            let isDraft: Bool
-            if case .pane(let pane) = row {
-                isDraft = drafts.contains(pane.id)
-            } else {
-                isDraft = false
-            }
-            let isStarred = row.sessionID.map(starred.contains) == true
-            let resolvedActivity = group.rowActivities[row.key] ?? activity(for: row)
-            return PCodeSidebarGrouping.Candidate(
-                id: idx,
-                key: row.key,
-                sessionID: row.sessionID,
-                forkedFrom: forkedFrom(for: row),
-                isDraft: isDraft,
-                isStarred: isStarred,
-                activity: resolvedActivity,
-                isUnread: isUnread(row),
-                waitingSince: activityTracker.waitingSince[row.key],
-                finishedAt: responseDate(for: row),
-                runningSince: activityTracker.runningSince[row.key],
-                recencyDate: recencyDate(for: row)
-            )
-        }
-
-        let sections = PCodeSidebarGrouping.familySections(candidates, sticky: statusGroupSticky)
+        let sections = statusFamilySections(for: group, rows: rows)
         let showHeaders = PCodeSidebarGrouping.shouldShowSectionHeaders(for: sections)
         let selectedKey = selectedRowKey
         let allowQuietFold = collapsedParents == nil
@@ -5367,6 +5424,7 @@ final class PCodeWorkspace: ObservableObject {
             } else {
                 statusGroupSticky = nil
             }
+            pruneExpandedActiveForkParents()
         }
         // Hibernation counts from when a pane was last on screen, the one left included.
         let now = Date()
@@ -7156,7 +7214,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     .transition(
                         PCodeSidebarMotion.rowTransition(
                             section: section,
-                            arrivalDirection: .neutral,
+                            arrivalDirection: renderItem.arrivalDirection,
                             reduceMotion: reduceMotion
                         )
                     )
@@ -7983,6 +8041,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         }
         .buttonStyle(.plain)
         .help(helpText)
+        .accessibilityLabel(helpText)
     }
 }
 

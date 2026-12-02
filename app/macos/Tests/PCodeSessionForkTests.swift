@@ -253,7 +253,8 @@ struct PCodeSessionForkTests {
             Issue.record("Expected [parent, active child, quiet toggle]")
         }
 
-        // Expanding "p" replaces the inline toggle with c2 + g2 and shows the hide pill on "p".
+        // Expanding "p" replaces the inline toggle with c2 + g2 and shows the hide pill on "p"
+        // with the exact count of idle forks it hides (`quietTotal == 2`).
         let mixedExpanded = PCodeSidebarForkTree.layoutNodes(
             items: mixedItems,
             expandedActiveParents: ["p"],
@@ -266,6 +267,46 @@ struct PCodeSessionForkTests {
         }
         #expect(mixedExpandedIDs == ["p", "c1", "c2", "g2"])
         if case .item(let pEntry) = mixedExpanded[0] {
+            #expect(pEntry.collapseControl == .activeQuiet(count: 2, isExpanded: true))
+        }
+
+        // With 2 active children + 1 idle child, expanded pill count must be 1 (quietTotal), not 3 (direct.count).
+        let twoActiveOneIdle = PCodeSidebarForkTree.layoutNodes(
+            items: [
+                Self.item("p", tier: 4, isActive: false),
+                Self.item("a1", forkedFrom: "p", tier: 0, isActive: true),
+                Self.item("a2", forkedFrom: "p", tier: 2, isActive: true),
+                Self.item("q1", forkedFrom: "p", tier: 4, isActive: false),
+            ],
+            expandedActiveParents: ["p"],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        if case .item(let pEntry) = twoActiveOneIdle[0] {
+            #expect(pEntry.collapseControl == .activeQuiet(count: 1, isExpanded: true))
+        } else {
+            Issue.record("Expected parent entry")
+        }
+
+        // Selecting an expanded idle fork (isActive = true, same idle tier 4) keeps sibling order stable
+        // instead of jumping the selected fork above its earlier idle siblings.
+        let selectedIdleExpanded = PCodeSidebarForkTree.layoutNodes(
+            items: [
+                Self.item("p", tier: 2, isActive: true),
+                Self.item("f1", forkedFrom: "p", tier: 4, isActive: false),
+                Self.item("f2", forkedFrom: "p", tier: 4, isActive: false),
+                Self.item("f3", forkedFrom: "p", tier: 4, isActive: true), // selected!
+            ],
+            expandedActiveParents: ["p"],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        let selectedIdleIDs = selectedIdleExpanded.compactMap { node -> String? in
+            if case .item(let entry) = node { return entry.id }
+            return nil
+        }
+        #expect(selectedIdleIDs == ["p", "f1", "f2", "f3"])
+        if case .item(let pEntry) = selectedIdleExpanded[0] {
             #expect(pEntry.collapseControl == .activeQuiet(count: 2, isExpanded: true))
         }
 
@@ -283,6 +324,18 @@ struct PCodeSessionForkTests {
             #expect(pEntry.collapseControl == .none)
             #expect(c1Entry.isFirstSibling && c1Entry.isLastSibling)
         }
+    }
+
+    @Test func lollipopCycleBreaksOnlyBackEdgeAndPreservesTail() {
+        // tail -> a <-> b: cycle is between a and b, so tail should remain nested under a.
+        let out = PCodeSidebarForkTree.layout(items: [
+            Self.item("tail", forkedFrom: "a"),
+            Self.item("a", forkedFrom: "b"),
+            Self.item("b", forkedFrom: "a"),
+        ])
+        #expect(out.count == 3)
+        let tail = out.first { $0.id == "tail" }
+        #expect(tail?.depth ?? 0 >= 1)
     }
 
     @Test func missingParentUsesExternalTitleAndCyclesDoNotHang() {
