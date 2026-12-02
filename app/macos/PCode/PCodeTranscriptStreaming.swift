@@ -34,7 +34,7 @@ enum PCodeStreamingPaceMode: String, CaseIterable, Equatable {
 struct PCodeMarkdownSettler {
     private(set) var fullMarkdown: String = ""
     private var settledBlockCount: Int = 0
-    private var lastParsedBlocks: [PCodeMarkdownBlock] = []
+    private(set) var lastParsedBlocks: [PCodeMarkdownBlock] = []
     private var lastParsedUTF8Count: Int = 0
 
     var hasUnsettledTail: Bool {
@@ -128,6 +128,7 @@ struct PCodeMarkdownSettler {
                 let canContinueAfterBlankLine = (lastChild is UnorderedList)
                     || (lastChild is OrderedList)
                     || (lastChild is BlockQuote)
+                    || (lastChild is HTMLBlock)
                 targetSettledCount = canContinueAfterBlankLine
                     ? max(0, allBlocks.count - 1)
                     : allBlocks.count

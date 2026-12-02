@@ -2246,7 +2246,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // ever differed from the complete document (e.g. trailing reference definitions).
         let fullMarkdown = finalStream.settler.fullMarkdown
         if !fullMarkdown.isEmpty {
-            let finalBlocks = PCodeTranscriptMarkdown.parseBlocks(fullMarkdown)
+            let finalBlocks = finalStream.settler.lastParsedBlocks
             let finalItems = Self.streamingItems(
                 from: finalBlocks,
                 messageID: finalStream.id,
@@ -2261,6 +2261,33 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     mutatedContent = true
                 }
             }
+            func applyUpdate(
+                rawIdx: Int?,
+                displayIdx: Int?,
+                expected: PCodeTranscriptItem,
+                useExpectedSpacing: Bool
+            ) {
+                if let rawIdx {
+                    let cur = rawItems[rawIdx]
+                    rawItems[rawIdx] = PCodeTranscriptItem(
+                        id: expected.id,
+                        payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
+                        spacingAfter: useExpectedSpacing ? expected.spacingAfter : cur.spacingAfter,
+                        revision: cur.revision &+ 1,
+                        depth: cur.depth,
+                        turnID: cur.turnID)
+                }
+                if let displayIdx {
+                    let cur = items[displayIdx]
+                    items[displayIdx] = PCodeTranscriptItem(
+                        id: expected.id,
+                        payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
+                        spacingAfter: useExpectedSpacing ? expected.spacingAfter : cur.spacingAfter,
+                        revision: cur.revision &+ 1,
+                        depth: cur.depth,
+                        turnID: cur.turnID)
+                }
+            }
 
             for blockIndex in 0..<commonCount {
                 let expected = finalItems[blockIndex]
@@ -2273,48 +2300,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 case .identical:
                     continue
                 case .proseMetadataOnly:
-                    if let rawIdx {
-                        let cur = rawItems[rawIdx]
-                        rawItems[rawIdx] = PCodeTranscriptItem(
-                            id: itemID,
-                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                            spacingAfter: cur.spacingAfter,
-                            revision: cur.revision &+ 1,
-                            depth: cur.depth,
-                            turnID: cur.turnID)
-                    }
-                    if let idx {
-                        let cur = items[idx]
-                        items[idx] = PCodeTranscriptItem(
-                            id: itemID,
-                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                            spacingAfter: cur.spacingAfter,
-                            revision: cur.revision &+ 1,
-                            depth: cur.depth,
-                            turnID: cur.turnID)
-                    }
+                    applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: false)
                 case .contentChanged:
                     markContentMutation()
                     removeAttributedCache(for: itemID)
-                    if let rawIdx {
-                        let cur = rawItems[rawIdx]
-                        rawItems[rawIdx] = PCodeTranscriptItem(
-                            id: itemID,
-                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                            spacingAfter: expected.spacingAfter,
-                            revision: cur.revision &+ 1,
-                            depth: cur.depth,
-                            turnID: cur.turnID)
-                    }
+                    applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: true)
                     if let idx {
-                        let cur = items[idx]
-                        items[idx] = PCodeTranscriptItem(
-                            id: itemID,
-                            payload: Self.reconciledPayload(expected: expected.payload, existing: cur.payload),
-                            spacingAfter: expected.spacingAfter,
-                            revision: cur.revision &+ 1,
-                            depth: cur.depth,
-                            turnID: cur.turnID)
                         layoutEngine.replaceEntry(at: idx, id: itemID, spacingAfter: expected.spacingAfter)
                     }
                 }
@@ -2343,31 +2334,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     }
                 }
             } else if finalItems.count > emittedCount {
-                markContentMutation()
-                mutatedStructure = true
-                var insertRawIdx = (emittedCount > 0
-                    ? rawItemIndexByID[Self.streamingItemID(messageID: finalStream.id, blockIndex: emittedCount - 1)].map { $0 + 1 }
-                    : nil) ?? rawItems.count
-                var insertIdx = (emittedCount > 0
-                    ? itemIndexByID[Self.streamingItemID(messageID: finalStream.id, blockIndex: emittedCount - 1)].map { $0 + 1 }
-                    : nil) ?? items.count
-                for blockIndex in emittedCount..<finalItems.count {
-                    let item = finalItems[blockIndex]
-                    rawItems.insert(item, at: insertRawIdx)
-                    insertRawIdx += 1
-                    let estHeight = estimatedHeight(for: item)
-                    items.insert(item, at: insertIdx)
-                    layoutEngine.insert(
-                        at: insertIdx,
-                        id: item.id,
-                        height: estHeight,
-                        spacingAfter: item.spacingAfter,
-                        measured: false)
-                    insertIdx += 1
-                    if reveal {
-                        enqueueRevealIfNeeded(for: item, estimatedHeight: estHeight)
-                    }
-                }
+                assertionFailure("finishStreamingMessage expected settler.finish() to emit all remaining blocks")
             }
 
             if mutatedStructure {
@@ -2426,7 +2393,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         existing: PCodeTranscriptItem.Payload
     ) -> PCodeTranscriptItem.Payload {
         if case .prose(let md, let refDefs, let copyMD, _, let indent, let quoteCopy) = expected,
-           case .prose(_, _, _, let existingShowCopy, _, let existingQuote) = existing
+           case .prose(_, _, _, let existingShowCopy, _, _) = existing
         {
             return .prose(
                 markdown: md,
@@ -2434,7 +2401,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 copyMarkdown: copyMD,
                 showCopyButton: existingShowCopy,
                 indent: indent,
-                quoteCopyText: quoteCopy ?? existingQuote)
+                quoteCopyText: quoteCopy)
         }
         return expected
     }

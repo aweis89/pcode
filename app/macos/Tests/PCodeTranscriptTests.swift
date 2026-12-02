@@ -1639,6 +1639,10 @@ struct PCodeTranscriptTests {
 
             indented line 2
 
+        <!-- multi-line html block
+
+        continues across blank line -->
+
         Closing paragraph.
         """
         let trickyFinal = PCodeTranscriptMarkdown.parseBlocks(tricky)
