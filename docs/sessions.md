@@ -221,15 +221,17 @@ does not affect the others. Switching to a session mid-turn picks the turn up
 where it is, streaming text and running commands included.
 
 To make new sessions open faster, pcode keeps a spare host waiting in the
-background with its libraries already loaded (about a second of startup). The
-next session takes it over, with the environment, directory, and arguments that
-session would have started with, and another spare starts behind it. A spare
-holds no credentials while it waits. It is never handed a session once pcode
-or its installed packages have changed since it started, and it exits within
-a minute of such a change, or after 12 hours unused. There is one spare per
-pcode install (each worktree's virtual environment counts), each roughly
-150 MB; `spare_host off` turns them off. A session whose environment sets
-`PYTHON*` variables always starts a fresh process.
+background with its libraries already loaded (about a second of startup). Each
+new session's host is copied from it in a few milliseconds and then takes on
+the environment, directory, and arguments that session would have started
+with, so a session opens in about a tenth of a second, even when Pcode.app
+reopens many at once. The spare holds no credentials. It never starts a
+session once pcode or its installed packages have changed since it started,
+and it exits within a minute of such a change, or after 12 hours unused;
+sessions it already started keep running. There is one spare per pcode install
+(each worktree's virtual environment counts), each roughly 150 MB; `spare_host
+off` turns them off. A session whose environment sets `PYTHON*` variables
+always starts a fresh process.
 
 While the terminal waits on a host (starting up, connecting, finishing a slash
 command, or loading the `/resume` list), a `◈` spinner row above the editor
