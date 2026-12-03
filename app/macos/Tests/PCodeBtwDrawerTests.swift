@@ -287,12 +287,17 @@ struct PCodeBtwDrawerTests {
         let fileURL = tempDir.appendingPathComponent("implementation_plan.md")
         try "# Plan\nline 2\n".write(to: fileURL, atomically: true, encoding: .utf8)
 
+        let suiteName = "PCodeBtwDrawerTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let typography = PCodeTypography(defaults: defaults, codeFamilyAvailable: false)
+
         let linkTarget = "\(fileURL.absoluteString)#L10-L20"
         let items = PCodeBtwThread.items(
             for: [Self.aside("a", answer: "See [implementation_plan.md](\(linkTarget)).")],
             docked: false)
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
-        let hostView = PCodeBtwTranscriptHostView(typography: .shared, theme: theme)
+        let hostView = PCodeBtwTranscriptHostView(typography: typography, theme: theme)
         hostView.frame = NSRect(x: 0, y: 0, width: 420, height: 280)
 
         let window = NSWindow(
@@ -305,7 +310,7 @@ struct PCodeBtwDrawerTests {
         let representable = PCodeBtwTranscriptRepresentable(
             items: items,
             theme: theme,
-            typography: .shared,
+            typography: typography,
             onFocusTerminal: { focusReturned += 1 },
             onClose: {},
             onInspectFile: { path, startLine, endLine in
@@ -360,12 +365,64 @@ struct PCodeBtwDrawerTests {
         let unwired = PCodeBtwTranscriptRepresentable(
             items: items,
             theme: theme,
-            typography: .shared,
+            typography: typography,
             onFocusTerminal: {},
             onClose: {},
             onInspectFile: nil)
         unwired.wire(hostView)
         #expect(doc.onInspectFile == nil)
+    }
+
+    @Test func inspectFileHandlerBranchesForStandalonePaneAndFallback() throws {
+        // Standalone Ghostty windows (not a session pane) get no inspector handler.
+        let standalone = PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: false,
+            openInInspector: { _, _, _ in true },
+            openExternal: { _, _ in true },
+            beep: {})
+        #expect(standalone == nil)
+
+        // Session panes route to the inspector when attached without touching the external fallback.
+        var inspectorCalls: [(String, Int?, Int?)] = []
+        var externalCalls: [(String, Int?)] = []
+        var beeps = 0
+        let attached = try #require(PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: true,
+            openInInspector: { path, start, end in
+                inspectorCalls.append((path, start, end))
+                return true
+            },
+            openExternal: { path, line in
+                externalCalls.append((path, line))
+                return true
+            },
+            beep: { beeps += 1 }))
+        attached("/tmp/plan.md", 12, 18)
+        #expect(inspectorCalls.count == 1)
+        #expect(inspectorCalls.first?.0 == "/tmp/plan.md")
+        #expect(inspectorCalls.first?.1 == 12)
+        #expect(inspectorCalls.first?.2 == 18)
+        #expect(externalCalls.isEmpty)
+        #expect(beeps == 0)
+
+        // If the pane is gone mid-teardown, fall back to the external editor and beep only on failure.
+        let detached = try #require(PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: true,
+            openInInspector: { _, _, _ in false },
+            openExternal: { path, line in
+                externalCalls.append((path, line))
+                return line == 5
+            },
+            beep: { beeps += 1 }))
+        detached("/tmp/plan.md", 5, 8)
+        #expect(externalCalls.count == 1)
+        #expect(externalCalls.last?.0 == "/tmp/plan.md")
+        #expect(externalCalls.last?.1 == 5)
+        #expect(beeps == 0)
+
+        detached("/tmp/missing.md", nil, nil)
+        #expect(externalCalls.count == 2)
+        #expect(beeps == 1)
     }
 }
 

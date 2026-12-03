@@ -536,12 +536,15 @@ struct PCodeNativeSessionPaneContent: View {
                             PCodeNativeBtwDrawer(
                                 drawer: session.btwDrawer,
                                 size: transcriptGeo.size,
-                                onInspectFile: { [weak pane] path, startLine, endLine in
-                                    guard let pane else { return }
-                                    MainActor.assumeIsolated {
-                                        pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
-                                    }
-                                })
+                                onInspectFile: PCodeDrawer.makeInspectFileHandler(
+                                    isSessionPane: true,
+                                    openInInspector: { [weak pane] path, startLine, endLine in
+                                        guard let pane else { return false }
+                                        MainActor.assumeIsolated {
+                                            pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                                        }
+                                        return true
+                                    }))
                         }
                     }
                 }
