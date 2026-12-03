@@ -1065,6 +1065,7 @@ struct PCodeSidebarStatusSectionHeader: View {
             .help(isCollapsed ? "Show \(title)" : "Hide \(title)")
             .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+            .accessibilityAddTraits(.isHeader)
         }
     }
 

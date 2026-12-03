@@ -5169,21 +5169,23 @@ final class PCodeWorkspace: ObservableObject {
         collapsedStatusSections[projectPath] = kinds.isEmpty ? nil : kinds
     }
 
-    /// Expand the collapsed status section holding `rowKey`, so a session selected from
-    /// the keyboard, search or a notification is never left hidden.
+    /// Expand the collapsed status sections holding `rowKey`, so selecting a session from
+    /// the keyboard, search or a notification shows it. A selected row that later drifts
+    /// into a collapsed section stays hidden, like one whose own section was collapsed.
     private func revealStatusSection(containingRowKey rowKey: String) {
         guard sidebarSortMode == .byStatus, !collapsedStatusSections.isEmpty else { return }
         for group in projectGroups {
             guard let kinds = collapsedStatusSections[group.path] else { continue }
             let rows = group.visualRows
-            let sections = statusFamilySections(for: group, rows: rows)
-            for section in sections where kinds.contains(section.kind) {
-                if section.ids.contains(where: { rows[$0].key == rowKey }) {
-                    collapsedStatusSections[group.path] = kinds.count == 1
-                        ? nil : kinds.subtracting([section.kind])
-                    return
+            let holding = statusFamilySections(for: group, rows: rows)
+                .filter { section in
+                    kinds.contains(section.kind)
+                        && section.ids.contains { rows[$0].key == rowKey }
                 }
-            }
+                .map(\.kind)
+            guard !holding.isEmpty else { continue }
+            let remaining = kinds.subtracting(holding)
+            collapsedStatusSections[group.path] = remaining.isEmpty ? nil : remaining
         }
     }
 
