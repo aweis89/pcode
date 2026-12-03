@@ -1163,11 +1163,32 @@ struct PCodePeekOverlay: View {
             PCodePeekScrollShield(pane: pane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            PCodePeekOpenButton(cardBackground: cardBackground) {
-                onOpen(target)
+            HStack(spacing: 6) {
+                PCodePeekIconButton(
+                    systemImage: "arrow.up.right.square",
+                    help: "Open session",
+                    accessibilityLabel: "Open session",
+                    cardBackground: cardBackground
+                ) {
+                    onOpen(target)
+                }
+
+                if peek.pinned {
+                    PCodePeekIconButton(
+                        systemImage: "xmark",
+                        iconSize: 10.5,
+                        iconWeight: .semibold,
+                        help: "Close Peek (Esc)",
+                        accessibilityLabel: "Close Peek",
+                        cardBackground: cardBackground
+                    ) {
+                        peek.dismiss()
+                    }
+                }
             }
             .environment(\.colorScheme, transcriptColorScheme)
-            .padding([.top, .trailing], 12)
+            .padding(.top, 12)
+            .padding(.trailing, 16)
         }
     }
 
@@ -1215,7 +1236,12 @@ struct PCodePeekOverlay: View {
 
             Spacer(minLength: 8)
 
-            PCodePeekOpenButton(cardBackground: cardBackground) {
+            PCodePeekIconButton(
+                systemImage: "arrow.up.right.square",
+                help: "Open session",
+                accessibilityLabel: "Open session",
+                cardBackground: cardBackground
+            ) {
                 onOpen(target)
             }
 
@@ -1230,6 +1256,7 @@ struct PCodePeekOverlay: View {
             }
             .buttonStyle(.plain)
             .help("Close Peek (Esc)")
+            .accessibilityLabel("Close Peek")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -1467,8 +1494,13 @@ struct PCodePeekOverlay: View {
     }
 }
 
-/// Unified compact icon button to open a peeked session (live or saved).
-private struct PCodePeekOpenButton: View {
+/// Compact icon button shared by live and saved session peeks.
+private struct PCodePeekIconButton: View {
+    let systemImage: String
+    var iconSize: CGFloat = 12
+    var iconWeight: Font.Weight = .medium
+    let help: String
+    let accessibilityLabel: String
     let cardBackground: Color
     let action: () -> Void
 
@@ -1479,27 +1511,26 @@ private struct PCodePeekOpenButton: View {
         let isDark = colorScheme == .dark
         let fillOpacity: Double = hovered ? (isDark ? 0.14 : 0.10) : (isDark ? 0.06 : 0.04)
         let strokeOpacity: Double = hovered ? (isDark ? 0.24 : 0.18) : (isDark ? 0.13 : 0.10)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
         Button(action: action) {
-            Image(systemName: "arrow.up.right.square")
-                .font(.system(size: 12, weight: .medium))
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: iconWeight))
                 .foregroundStyle(hovered ? Color.primary : Color.secondary)
                 .frame(width: 26, height: 26)
-                .background(cardBackground)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(fillOpacity))
+                .background(
+                    ZStack {
+                        cardBackground
+                        Color.primary.opacity(fillOpacity)
+                    }
+                    .clipShape(shape)
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(Color.primary.opacity(strokeOpacity), lineWidth: 1)
-                )
-                .contentShape(Rectangle())
+                .overlay(shape.strokeBorder(Color.primary.opacity(strokeOpacity), lineWidth: 1))
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("Open session")
-        .accessibilityLabel("Open session")
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
     }
 }
