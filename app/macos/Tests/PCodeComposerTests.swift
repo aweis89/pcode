@@ -811,8 +811,13 @@ struct PCodeComposerTests {
         #expect(!PCodeComposerSession.shouldAutoOpen(preferences: ["btw_auto_open": "off"]))
     }
 
+    @MainActor
     @Test func btwNextThreadAndToggleOrderNewestFirst() {
-        let session = PCodeComposerSession(directory: "/tmp")
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef")
+        defer { session.stop() }
         session.hostID = "deadbeef"
         session.asideOrder = ["a1", "a2"]
         session.asides = [
