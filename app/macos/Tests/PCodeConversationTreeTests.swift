@@ -682,8 +682,48 @@ struct PCodeConversationTreeTests {
             pressure: 1))
         let promptContextMenu = try #require(doc.menu(for: promptEvent))
         let editMenuItem = try #require(promptContextMenu.items.first { $0.title == "Edit Prompt" })
+        #expect(promptContextMenu.items.first { $0.title == "Copy Prompt" } != nil)
+        #expect(promptContextMenu.items.first { $0.title == "Copy Answer as Markdown" } == nil)
         #expect(promptContextMenu.items.first { $0.title == "Branch from Here" } == nil)
         #expect(!doc.validateUserInterfaceItem(editMenuItem))
+
+        // Busy state also disables mutating items directly in overflow menus.
+        let busyAnswerMore = try #require(doc.buildTurnMoreMenu(
+            turnID: "t1",
+            promptText: "First prompt",
+            answerMarkdown: "First answer.",
+            isPromptRow: false))
+        #expect(busyAnswerMore.items.first { $0.title == "Branch from Here" }?.isEnabled == false)
+        #expect(busyAnswerMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
+        let busyPromptMore = try #require(doc.buildTurnMoreMenu(
+            turnID: "t1",
+            promptText: "First prompt",
+            answerMarkdown: nil,
+            isPromptRow: true))
+        #expect(busyPromptMore.items.first { $0.title == "Edit Prompt" }?.isEnabled == false)
+        #expect(busyPromptMore.items.first { $0.title == "Fork into New Session…" }?.isEnabled == true)
+
+        // HEAD answer context menu omits Branch from Here and never emits double separators
+        // even when fork/tree callbacks are nil.
+        doc.onForkSessionFromTurn = nil
+        doc.onShowTurnInTree = nil
+        let headPoint = CGPoint(x: headAnswer.frame.minX + 12, y: headAnswer.frame.midY)
+        let headEvent = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: doc.convert(headPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1))
+        let headContextMenu = try #require(doc.menu(for: headEvent))
+        #expect(headContextMenu.items.first { $0.title == "Branch from Here" } == nil)
+        #expect(headContextMenu.items.first { $0.title == "Edit Prompt" } == nil)
+        for pair in zip(headContextMenu.items, headContextMenu.items.dropFirst()) {
+            #expect(!(pair.0.isSeparatorItem && pair.1.isSeparatorItem))
+        }
     }
 
     @Test @MainActor func reconcileAndOwningTurnSkipSideSteeringShellAndUntaggedTurns() {
