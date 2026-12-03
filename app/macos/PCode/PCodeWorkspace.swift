@@ -2027,9 +2027,12 @@ final class PCodeWorkspace: ObservableObject {
             self.syncOcclusion()
             if !self.peek.isShowing {
                 self.scheduleSidebarHideIfPointerOutside()
+                // Put a peeked pane back at the size it will have when shown.
+                self.schedulePresize()
             }
         }
         peek.windowProvider = { [weak self] in self?.window }
+        peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
         peek.onRestoreFocus = { [weak self] in
             guard let self, !self.showingDirectoryPicker,
                   self.window?.isKeyWindow == true,
@@ -3928,7 +3931,10 @@ final class PCodeWorkspace: ObservableObject {
         turnNumber: Int?,
         promptExcerpt: String
     ) {
-        guard let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) else { return }
+        guard let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) else {
+            NSSound.beep()
+            return
+        }
         let base = forkTarget(for: info)
         presentForkSheet(PCodeForkTarget(
             sourceSessionID: base.sourceSessionID,

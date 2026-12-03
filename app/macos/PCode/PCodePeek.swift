@@ -526,11 +526,16 @@ final class PCodePeekController: ObservableObject {
     var onRestoreFocus: (() -> Void)?
     /// The workspace window, used to scope local event monitors away from sheets and other windows.
     var windowProvider: (() -> NSWindow?)?
+    /// False while something else owns the pointer (a context menu is tracking), so a hover
+    /// dwell does not open Peek behind it.
+    var canOpenOnHover: (() -> Bool)?
 
     private var hoveredRow: PCodePeekTarget?
     private var hoveringOverlay = false
     private var optionPressed = false
     private var openWork: DispatchWorkItem?
+    /// The row `openWork` will open, so leaving another row does not cancel it.
+    private var pendingOpenRow: PCodePeekTarget?
     private var closeWork: DispatchWorkItem?
     private var flagsMonitor: Any?
     private var keyMonitor: Any?
@@ -616,13 +621,17 @@ final class PCodePeekController: ObservableObject {
                 openWork?.cancel()
                 openWork = nil
                 if target != rowTarget { show(rowTarget, pinned: false) }
-            } else {
+            } else if !pinned || optionPressed {
+                // A pinned (menu-opened) Peek stays put unless ⌥ asks for another.
                 scheduleOpen(for: rowTarget, delay: optionPressed ? Self.hoverOpenDelay : Self.hoverDwellDelay)
             }
         } else {
             if hoveredRow == rowTarget { hoveredRow = nil }
-            openWork?.cancel()
-            openWork = nil
+            if pendingOpenRow == rowTarget {
+                openWork?.cancel()
+                openWork = nil
+                pendingOpenRow = nil
+            }
             if target != nil && !pinned && !hoveringOverlay {
                 scheduleClose()
             }
@@ -710,11 +719,16 @@ final class PCodePeekController: ObservableObject {
     private func scheduleOpen(for rowTarget: PCodePeekTarget, delay: TimeInterval) {
         openWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hoveredRow == rowTarget,
-                  self.windowProvider?()?.isKeyWindow != false else { return }
+            guard let self, self.hoveredRow == rowTarget else { return }
+            self.pendingOpenRow = nil
+            if let window = self.windowProvider?() {
+                guard window.isKeyWindow, window.attachedSheet == nil else { return }
+            }
+            guard NSEvent.pressedMouseButtons == 0, self.canOpenOnHover?() != false else { return }
             self.show(rowTarget, pinned: false)
         }
         openWork = work
+        pendingOpenRow = rowTarget
         if delay <= 0 {
             work.perform()
         } else {
@@ -790,6 +804,10 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
         nsView.pane = pane
     }
 
+    static func dismantleNSView(_ nsView: ShieldView, coordinator: ()) {
+        nsView.releaseTranscriptFocus()
+    }
+
     final class ShieldView: NSView {
         weak var targetSurface: Ghostty.SurfaceView?
         /// A native-composer pane has no surface; its transcript is found through the pane.
@@ -817,9 +835,32 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? {
             if let transcript = peekedTranscript, let superview {
                 let local = transcript.convert(superview.convert(point, to: nil), from: nil)
-                if transcript.bounds.contains(local) { return nil }
+                if transcript.bounds.contains(local) {
+                    holdTranscriptFocus(transcript)
+                    return nil
+                }
             }
             return super.hitTest(point)
+        }
+
+        /// The transcript whose click-to-focus this shield turned off, to turn back on.
+        private weak var unfocusedTranscript: PCodeTranscriptScrollView?
+
+        private func holdTranscriptFocus(_ transcript: PCodeTranscriptScrollView) {
+            guard unfocusedTranscript !== transcript else { return }
+            releaseTranscriptFocus()
+            transcript.transcriptDocumentView.focusesOnClick = false
+            unfocusedTranscript = transcript
+        }
+
+        func releaseTranscriptFocus() {
+            unfocusedTranscript?.transcriptDocumentView.focusesOnClick = true
+            unfocusedTranscript = nil
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow == nil { releaseTranscriptFocus() }
+            super.viewWillMove(toWindow: newWindow)
         }
 
         override func mouseDown(with event: NSEvent) {}
@@ -831,9 +872,10 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 
 /// Scrollable floating preview of a session, in a card beside the sidebar that is capped
 /// at `cardMaxWidth` so the selected session stays visible behind it:
-/// - For open (non-selected) sessions: mounts the live pane at the card's width (does not
-///   switch selection or mark unseen responses as read). Its transcript takes clicks so the
-///   per-turn actions work; everything else in the pane is shielded.
+/// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
+///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
+///   work; everything else in the pane is shielded. A terminal pane fills the detail area
+///   instead, since a smaller card would resize its PTY and reflow the hidden session.
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
@@ -900,9 +942,22 @@ struct PCodePeekOverlay: View {
         }
     }
 
+    @ViewBuilder
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
-        floatingCard(border: Color.accentColor.opacity(0.75)) {
+        if pane.surface == nil {
+            floatingCard(border: Color.accentColor.opacity(0.75)) {
+                livePeekCard(target: target, pane: pane)
+            }
+        } else {
+            // A terminal pane fills the detail area, at the size it was presized to.
             livePeekCard(target: target, pane: pane)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .stroke(Color.accentColor.opacity(0.75), lineWidth: 2)
+                        .padding(1)
+                        .allowsHitTesting(false)
+                )
+                .onHover { peek.overlayHoverChanged($0) }
         }
     }
 

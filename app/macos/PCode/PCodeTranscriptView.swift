@@ -945,6 +945,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     var onSwitchBranchTarget: ((String) -> Void)?
     /// Opens the Fork-into-new-session sheet anchored to `turnID`.
     var onForkSessionFromTurn: ((_ turnID: String, _ turnNumber: Int?, _ promptExcerpt: String) -> Void)?
+    /// False while a live Peek shows this transcript: a click there must not take the
+    /// keyboard from the selected session.
+    var focusesOnClick = true
     /// Opens the Conversation Tree popup focused on `turnID`.
     var onShowTurnInTree: ((String) -> Void)?
     /// Latest conversation-tree snapshot (active head, sibling switchers, busy flag).
@@ -4600,7 +4603,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
     override func mouseDown(with event: NSEvent) {
         let wasDwelling = (stickyBottom.mode == .resumingDwell)
-        window?.makeFirstResponder(self)
+        if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
             unpinFromBottom()
         }
