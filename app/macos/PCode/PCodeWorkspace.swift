@@ -2027,9 +2027,12 @@ final class PCodeWorkspace: ObservableObject {
             self.syncOcclusion()
             if !self.peek.isShowing {
                 self.scheduleSidebarHideIfPointerOutside()
+                // Put a peeked pane back at the size it will have when shown.
+                self.schedulePresize()
             }
         }
         peek.windowProvider = { [weak self] in self?.window }
+        peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
         peek.onRestoreFocus = { [weak self] in
             guard let self, !self.showingDirectoryPicker,
                   self.window?.isKeyWindow == true,
@@ -3920,6 +3923,29 @@ final class PCodeWorkspace: ObservableObject {
             directory: directory,
             projectPath: info.normalizedProjectPath
         )
+    }
+
+    /// Fork the session a transcript Peek shows from one of its turns.
+    @MainActor
+    func presentForkSheet(
+        forPeek target: PCodePeekTarget,
+        turnID: String,
+        turnNumber: Int?,
+        promptExcerpt: String
+    ) {
+        guard let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) else {
+            NSSound.beep()
+            return
+        }
+        let base = forkTarget(for: info)
+        presentForkSheet(PCodeForkTarget(
+            sourceSessionID: base.sourceSessionID,
+            sourceTitle: base.sourceTitle,
+            directory: base.directory,
+            projectPath: base.projectPath,
+            turnID: turnID,
+            turnNumber: turnNumber,
+            turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt))
     }
 
     /// Build a fork target for an open pane (optionally pinned to a specific turn ID from `/tree`).
@@ -6531,6 +6557,12 @@ struct PCodeWorkspaceView: View {
                 resolveLivePane: { paneID in
                     guard paneID != workspace.selected else { return nil }
                     return workspace.panes.first { $0.id == paneID }
+                },
+                onForkFromTurn: { target, turnID, turnNumber, excerpt in
+                    MainActor.assumeIsolated {
+                        workspace.presentForkSheet(
+                            forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                    }
                 }
             ) { target in
                 workspace.openPeekTarget(target)
@@ -6886,7 +6918,7 @@ struct PCodeWorkspaceView: View {
             Button {
                 workspace.peek.peekFromMenu(workspace.peekTarget(for: pane))
             } label: {
-                Label("Peek (⌥ Hover)", systemImage: "eye")
+                Label("Peek", systemImage: "eye")
             }
             Divider()
         }
@@ -6923,7 +6955,7 @@ struct PCodeWorkspaceView: View {
         Button {
             workspace.peek.peekFromMenu(workspace.peekTarget(for: info))
         } label: {
-            Label("Peek (⌥ Hover)", systemImage: "eye")
+            Label("Peek", systemImage: "eye")
         }
         Divider()
         readStateItem(.dormant(info))
@@ -6951,7 +6983,7 @@ struct PCodeWorkspaceView: View {
         Button {
             workspace.peek.peekFromMenu(workspace.peekTarget(for: hosted))
         } label: {
-            Label("Peek (⌥ Hover)", systemImage: "eye")
+            Label("Peek", systemImage: "eye")
         }
         Button("Attach") { workspace.open(hosted.info) }
         Divider()
@@ -6977,7 +7009,7 @@ struct PCodeWorkspaceView: View {
         Button {
             workspace.peek.peekFromMenu(workspace.peekTarget(for: info))
         } label: {
-            Label("Peek (⌥ Hover)", systemImage: "eye")
+            Label("Peek", systemImage: "eye")
         }
         Button("Open") { workspace.open(info) }
         Divider()
@@ -7311,13 +7343,14 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
-        // Backlog sits just above the Idle header; without one (classic sort or no idle
-        // sessions) it falls back to the end of the folder. Kept inside the single ForEach
-        // so rows moving between sections still animate as moves.
-        let hasIdleHeader = renderItems.contains {
-            if case .header(.inactive, _, _, _) = $0.item { return true }
-            return false
-        }
+        // Backlog sits just above the idle sessions: the Idle header when headers show,
+        // otherwise the first idle row (quiet folders hide headers). With no idle items
+        // (classic sort, or nothing idle) it falls back to the end of the folder. Kept
+        // inside the single ForEach so rows moving between sections still animate as moves.
+        let backlogAnchorID = renderItems.first { renderItem in
+            if case .header(.inactive, _, _, _) = renderItem.item { return true }
+            return renderItem.item.rowSection == .inactive
+        }?.id
         // "Show more…" pages the Idle rows, so it hides along with them.
         let idleCollapsed = renderItems.contains {
             if case .header(.inactive, _, _, true) = $0.item { return true }
@@ -7325,11 +7358,11 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
         }
         VStack(alignment: .leading, spacing: 2) {
             ForEach(renderItems) { renderItem in
+                if renderItem.id == backlogAnchorID {
+                    PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                }
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
-                    if section == .inactive {
-                        PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
-                    }
                     PCodeSidebarStatusSectionHeader(
                         section: section,
                         count: count,
@@ -7383,7 +7416,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
             }
 
-            if !hasIdleHeader {
+            if backlogAnchorID == nil {
                 PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
             }
 
