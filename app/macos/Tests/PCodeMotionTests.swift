@@ -81,6 +81,64 @@ struct PCodeMotionTests {
         #expect(abs(endBounds.height - 700) < 0.01)
     }
 
+    @Test func peekRevealStartInsetsStayWithinMainPaneWhenInspectorIsOpen() {
+        // Wide window with inspector split open: detail = 1575, main pane = 913, card = 780.
+        let wideWithInspector = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 913,
+            detailWidth: 1575,
+            wasTerminalPane: false
+        )
+        #expect(abs(wideWithInspector.leading - 8) < 0.01)
+        #expect(abs(wideWithInspector.trailing - 125) < 0.01)
+        #expect(abs(wideWithInspector.top - 14) < 0.01)
+        #expect(abs(wideWithInspector.bottom - 14) < 0.01)
+
+        // Medium window where the 780pt card slightly overlaps the split divider:
+        // trailing clamps to 0 so the reveal never crosses into the inspector.
+        let mediumWithInspector = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 782,
+            detailWidth: 1350,
+            wasTerminalPane: false
+        )
+        #expect(abs(mediumWithInspector.leading - 8) < 0.01)
+        #expect(abs(mediumWithInspector.trailing - 0) < 0.01)
+
+        // Narrow window where the main pane is smaller than cardMaxWidth.
+        let narrowWithInspector = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 550,
+            detailWidth: 950,
+            wasTerminalPane: false
+        )
+        #expect(abs(narrowWithInspector.leading - 8) < 0.01)
+        #expect(abs(narrowWithInspector.trailing - 0) < 0.01)
+
+        // Inspector closed on a narrow window matches floatingCard's 16pt trailing padding.
+        let narrowNoInspector = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 760,
+            detailWidth: 760,
+            wasTerminalPane: false
+        )
+        #expect(abs(narrowNoInspector.leading - 8) < 0.01)
+        #expect(abs(narrowNoInspector.trailing - 16) < 0.01)
+
+        // Terminal pane peek uses 1pt uniform insets inside the main pane.
+        let terminal = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 913,
+            detailWidth: 1575,
+            wasTerminalPane: true
+        )
+        #expect(terminal == EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1))
+
+        // Zero/degenerate width never produces negative insets.
+        let empty = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 0,
+            detailWidth: 0,
+            wasTerminalPane: false
+        )
+        #expect(empty.leading == 0)
+        #expect(empty.trailing == 0)
+    }
+
     @Test func peekControllerPromotesMatchingLiveSessionAndExpands() {
         let controller = PCodePeekController()
         let paneID = UUID()
