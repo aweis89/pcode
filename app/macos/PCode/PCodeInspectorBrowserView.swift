@@ -90,6 +90,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             if tab.isWaitingForHuman || tab.isPausedByUser {
                 humanHandoffBanner
                 Divider()
+            } else if !store.supportsAgent, let status = store.fillStatus {
+                fillStatusBanner(status)
+                Divider()
             }
 
             ZStack {
@@ -422,6 +425,33 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         .background(Color.orange.opacity(0.12))
     }
 
+    private func fillStatusBanner(_ status: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "key.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(status)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                store.clearFillStatus()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss status")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.04))
+    }
+
     private var fillLabel: String {
         store.credentialProviders.count == 1
             ? "Fill from \(store.credentialProviders[0].displayName)"
@@ -445,7 +475,11 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
         }
         .buttonStyle(.plain)
         .disabled(!store.canFill)
-        .help(fillLabel + " (pauses the agent on this tab; it never sees the filled values)")
+        .help(
+            store.supportsAgent
+                ? fillLabel + " (pauses the agent on this tab; it never sees the filled values)"
+                : fillLabel
+        )
         .popover(
             isPresented: Binding(
                 get: { !store.credentialChoices.isEmpty },

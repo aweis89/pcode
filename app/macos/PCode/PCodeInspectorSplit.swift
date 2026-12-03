@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import SwiftUI
+import WebKit
 
 /// Short-lived protocol-2 host RPC helper for control intents (e.g., `stop_jobs`)
 /// without calling `attach`, so it never affects `attached`, `_latest`, or `unseen`.
@@ -895,12 +896,14 @@ private struct PCodePaneBrowserWithComposer: View {
 struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     let enabled: Bool
     var allowInTextView: Bool = false
+    var allowInWebView: Bool = true
     let onEscape: () -> Void
 
     func makeNSView(context: Context) -> MonitorView {
         let view = MonitorView()
         view.enabled = enabled
         view.allowInTextView = allowInTextView
+        view.allowInWebView = allowInWebView
         view.onEscape = onEscape
         return view
     }
@@ -908,6 +911,7 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     func updateNSView(_ view: MonitorView, context: Context) {
         view.enabled = enabled
         view.allowInTextView = allowInTextView
+        view.allowInWebView = allowInWebView
         view.onEscape = onEscape
     }
 
@@ -920,6 +924,7 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
             didSet { syncMonitor() }
         }
         var allowInTextView = false
+        var allowInWebView = true
         var onEscape: (() -> Void)?
         private var monitor: Any?
 
@@ -955,10 +960,24 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
                 else {
                     return event
                 }
+                // Never swallow Escape during active IME composition.
+                if let inputClient = window.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
+                    return event
+                }
                 // Let active text-input fields (e.g. agent message draft or search bar) handle Escape first,
                 // unless an overlay popover like the file-list dropdown is open on top of them.
                 if !self.allowInTextView, let responder = window.firstResponder as? NSTextView, responder.isEditable {
                     return event
+                }
+                // Let focused web content handle Escape (closing web modals/dropdowns) when requested.
+                if !self.allowInWebView, let responderView = window.firstResponder as? NSView {
+                    var cursor: NSView? = responderView
+                    while let view = cursor {
+                        if view is WKWebView {
+                            return event
+                        }
+                        cursor = view.superview
+                    }
                 }
                 self.onEscape?()
                 return nil

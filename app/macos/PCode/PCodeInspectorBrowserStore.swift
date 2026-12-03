@@ -94,6 +94,8 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     /// The pane's project; picks the default profile for new tabs.
     let projectPath: String?
+    /// Whether this store can be driven by an agent (`false` for the detached Global Browser).
+    let supportsAgent: Bool
     let settings: PCodeBrowserSettingsStore
     /// Where every tab records its visits (and the address bar's suggestions come from).
     let history: PCodeBrowserHistory
@@ -141,11 +143,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     /// - Parameters:
     ///   - projectPath: The pane's project, for its default browser profile (`nil` for Global Browser).
+    ///   - supportsAgent: Whether an agent can drive tabs in this store (`false` for Global Browser).
     ///   - settings: Browser settings; `.shared` unless a test passes its own.
     ///   - history: Visit history; `.shared` unless a test passes its own.
     ///   - trustPrompt: Asks the user about an untrusted site; defaults to a sheet.
     init(
         projectPath: String? = nil,
+        supportsAgent: Bool = true,
         settings: PCodeBrowserSettingsStore? = nil,
         history: PCodeBrowserHistory? = nil,
         trustPrompt: TrustPrompt? = nil
@@ -153,6 +157,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         let settings = settings ?? .shared
         let history = history ?? .shared
         self.projectPath = projectPath
+        self.supportsAgent = supportsAgent
         self.settings = settings
         self.history = history
         self.trustPrompt = trustPrompt ?? { host, window in
@@ -265,9 +270,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return tab
     }
 
-    /// True when the store has only its initial untouched blank placeholder tab.
+    /// True when the store has only its initial untouched blank placeholder tab and no
+    /// active agent scope or pending trust prompt on it.
     var isPristineBlank: Bool {
-        tabs.count == 1 && tabs[0].isPristineBlank
+        tabs.count == 1
+            && !isAgentDriving
+            && !hasActiveAgentScope(for: tabs[0].id)
+            && tabs[0].isPristineBlank
     }
 
     /// Whether a single tab can be transferred to another store right now.
@@ -333,7 +342,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         for tab in ordered {
             tab.cancelOwnedHandoffs(ownerID: storeID)
             if clearPauseState {
-                tab.resumeAgent()
+                tab.clearPauseState()
             }
             if activeTabID == tab.id || pendingFill?.tabID == tab.id {
                 shouldInvalidateFill = true
@@ -366,7 +375,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard !incoming.isEmpty else { return }
         if isPristineBlank, let placeholder = tabs.first {
             tabs.removeAll()
+            agentScopes[placeholder.id] = nil
+            agentPageApproved[placeholder.id] = nil
             closedTabIDs.insert(placeholder.id)
+            withdrawTrustPrompts(for: placeholder.id)
             placeholder.teardown()
         }
         for tab in incoming {
@@ -827,6 +839,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
 
     private func beginAgentScope(_ tabID: UUID) {
         agentScopes[tabID, default: AgentScope()].depth += 1
+        objectWillChange.send()
     }
 
     /// Ends one agent action's scope on the tab; returns the host the user blocked during it
@@ -840,6 +853,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         } else {
             agentScopes[tabID] = scope
         }
+        objectWillChange.send()
         return (scope.blockedHost, scope.allowedOnce)
     }
 
@@ -991,6 +1005,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         objectWillChange.send()
         let status = await tab.requestHumanHandoff(reason: reason, ownerID: storeID)
         objectWillChange.send()
+        guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
+            return ["ok": false, "status": "cancelled", "error": "The browser tab was closed or detached."]
+        }
         tab.syncNavigationState()
         return [
             "ok": status == "resumed",
@@ -1056,6 +1073,14 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             )
             status = (handoff["status"] as? String) ?? "cancelled"
         }
+        // A tab closed or detached during handoff must not run post-handoff JS or leak its URL/title.
+        guard self.tab(withID: tab.id) != nil, !tab.isClosed else {
+            var detached = result
+            detached["ok"] = false
+            detached["auth_wall"] = ["status": "cancelled", "host": host]
+            detached["error"] = "The browser tab was closed or detached during sign-in."
+            return detached
+        }
         // Only a completed handoff counts; after a cancel the agent is paused again next time.
         if status == "resumed" {
             authWallHandledPages.insert(key)
@@ -1086,7 +1111,7 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         guard canFill else { return }
         let tab = activeTab
         let expectedCommittedURL = tab.committedURL
-        if !tab.isPausedOrWaiting {
+        if supportsAgent && !tab.isPausedOrWaiting {
             takeControl(
                 tabID: tab.id,
                 reason: "Agent paused while you fill credentials. Submit the form, then click Resume Agent."
@@ -1104,6 +1129,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             )
             self?.isFetchingCredentials = false
         }
+    }
+
+    func clearFillStatus() {
+        fillStatus = nil
     }
 
     /// Picker click. Choosing a login the picker offered is the user's explicit confirmation,

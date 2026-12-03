@@ -2383,6 +2383,11 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Global browser & session transfer
 
+    /// True when the Global Browser is mounted full-width inside the main workspace window.
+    var isGlobalBrowserFullWidth: Bool {
+        showingGlobalBrowser && !isGlobalBrowserPoppedOut
+    }
+
     /// Detached workspace-level browser store (`projectPath: nil`, no agent attached).
     /// Outlives individual sessions and can be viewed full-width or popped out into its own window.
     @MainActor
@@ -2390,7 +2395,7 @@ final class PCodeWorkspace: ObservableObject {
         if let existing = _globalBrowserStore {
             return existing
         }
-        let store = PCodeInspectorBrowserStore(projectPath: nil)
+        let store = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false)
         _globalBrowserStore = store
         return store
     }
@@ -2424,15 +2429,17 @@ final class PCodeWorkspace: ObservableObject {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
         if isGlobalBrowserPoppedOut, let controller = globalBrowserWindowController {
-            controller.present()
+            if controller.window?.isKeyWindow == true {
+                controller.window?.performClose(nil)
+            } else {
+                controller.present()
+            }
             return
         }
         if showingGlobalBrowser {
-            showingGlobalBrowser = false
+            dismissGlobalBrowser()
         } else {
-            showingBoard = false
-            _ = globalBrowserStore
-            showingGlobalBrowser = true
+            openGlobalBrowser()
         }
     }
 
@@ -2447,11 +2454,20 @@ final class PCodeWorkspace: ObservableObject {
         showingBoard = false
         _ = globalBrowserStore
         showingGlobalBrowser = true
+        window?.makeKeyAndOrderFront(nil)
     }
 
     @MainActor
     func dismissGlobalBrowser() {
+        guard showingGlobalBrowser else { return }
         showingGlobalBrowser = false
+        if let pane = selectedPane {
+            DispatchQueue.main.async { [weak pane] in
+                pane?.focusInput()
+            }
+        } else {
+            launcherFocusTrigger += 1
+        }
     }
 
     @MainActor
@@ -2554,7 +2570,7 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func attachGlobalBrowserTab(_ tabID: UUID, to pane: PCodeSessionPane) {
         let wasOnlyTab = globalBrowserStore.tabs.count == 1
-        guard globalBrowserStore.transferTab(tabID, to: pane.browserStore) != nil else {
+        guard globalBrowserStore.transferTab(tabID, to: pane.browserStore, clearPauseState: true) != nil else {
             return
         }
         finishAttachToSession(pane, globalEmptied: wasOnlyTab)
@@ -2569,7 +2585,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func attachAllGlobalBrowserTabs(to pane: PCodeSessionPane) {
-        guard !globalBrowserStore.transferAllTabs(to: pane.browserStore).isEmpty else {
+        guard !globalBrowserStore.transferAllTabs(to: pane.browserStore, clearPauseState: true).isEmpty else {
             return
         }
         finishAttachToSession(pane, globalEmptied: true)
@@ -3945,7 +3961,7 @@ final class PCodeWorkspace: ObservableObject {
            diff.onOpenFocusedInEditor?() == true {
             return
         }
-        guard !showingDirectoryPicker, !showingQuickAddTask, !usagePopoverShown,
+        guard !showingDirectoryPicker, !showingQuickAddTask, !usagePopoverShown, !isGlobalBrowserFullWidth,
               let pane = selectedPane,
               PCodeExternalEditor.openDirectory(path: pane.directory)
         else {
@@ -4152,7 +4168,7 @@ final class PCodeWorkspace: ObservableObject {
     /// Present the Fork Session sheet for the currently selected pane (⌘⇧B / File > Fork Session…).
     @MainActor
     func presentForkSheetForSelectedPane() {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         guard let target = forkTarget(for: pane) else {
             pane.composer?.showToast("Nothing to fork yet: send a message first.")
             return
@@ -6047,7 +6063,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// The conversation tree popup (`/tree`, ⌥⌘3) for the selected session.
     func showConversationTree() {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             PCodeConversationTreePopup.present(for: pane, in: window, ghostty: ghostty)
         }
@@ -6073,7 +6089,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func openQuickFilePicker() {
-        guard !showingDirectoryPicker, let pane = selectedPane else { return }
+        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
             pane.filesStore.ensureTreeAndIndexLoaded()
             pane.inspectorState.selectTab(.files)
@@ -6082,7 +6098,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func toggleShell() {
-        guard let pane = selectedPane else { return }
+        guard !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         if pane.shell == nil {
             var config = Ghostty.SurfaceConfiguration()
             config.workingDirectory = pane.directory
@@ -6621,16 +6637,17 @@ struct PCodeWorkspaceView: View {
                 Button("") { workspace.toggleInspectorExpanded() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("") {
+                    guard !workspace.showingDirectoryPicker, !workspace.isGlobalBrowserFullWidth else { return }
                     workspace.selectedPane?.composer?.openModelPicker()
                 }
                     .keyboardShortcut("l", modifiers: .command)
                 Button("") {
-                    guard !workspace.showingDirectoryPicker else { return }
+                    guard !workspace.showingDirectoryPicker, !workspace.isGlobalBrowserFullWidth else { return }
                     workspace.selectedPane?.composer?.adjustEffort(1)
                 }
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("") {
-                    guard !workspace.showingDirectoryPicker else { return }
+                    guard !workspace.showingDirectoryPicker, !workspace.isGlobalBrowserFullWidth else { return }
                     workspace.selectedPane?.composer?.adjustEffort(-1)
                 }
                     .keyboardShortcut("p", modifiers: [.command, .option])

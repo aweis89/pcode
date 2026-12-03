@@ -141,6 +141,94 @@ struct PCodeGlobalBrowserTests {
         #expect(store.tabs.map(\.id) == [tab.id])
     }
 
+    @Test func transferRefusedWhileAgentNavigationTrustPromptIsPendingAndTargetBlankIsNotReplaced() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        var promptContinuation: CheckedContinuation<PCodeInspectorBrowserStore.TrustChoice, Never>?
+        let session = PCodeInspectorBrowserStore(
+            projectPath: "/tmp/demo",
+            settings: settings,
+            trustPrompt: { _, _ in
+                await withCheckedContinuation { cont in
+                    promptContinuation = cont
+                }
+            }
+        )
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer {
+            promptContinuation?.resume(returning: .block)
+            session.teardown()
+            global.teardown()
+        }
+
+        let blankSessionTab = session.activeTab
+        // Start an agent navigation to an untrusted host so a trust prompt is pending on the blank tab.
+        let navTask = Task { @MainActor in
+            await session.performRPCAction("navigate", params: ["url": "https://untrusted.example.test"])
+        }
+        // Wait briefly for the trust prompt closure to suspend.
+        for _ in 0..<20 where promptContinuation == nil {
+            await Task.yield()
+        }
+        #expect(promptContinuation != nil)
+
+        // Regression for #1: session's blank tab has an active agent scope, so it is NOT pristine blank,
+        // cannot be transferred out, and must NOT be torn down when Global attaches a tab to this session.
+        #expect(!session.isPristineBlank)
+        #expect(!session.canTransferTab(blankSessionTab.id))
+        #expect(!session.canTransferAllTabs())
+        #expect(session.transferTab(blankSessionTab.id, to: global, clearPauseState: true) == nil)
+
+        let globalTab = global.activeTab
+        globalTab.currentURLString = "https://docs.example.com"
+        _ = global.transferTab(globalTab.id, to: session, clearPauseState: true)
+        #expect(!blankSessionTab.isClosed)
+        #expect(session.tabs.map(\.id) == [blankSessionTab.id, globalTab.id])
+
+        promptContinuation?.resume(returning: .block)
+        promptContinuation = nil
+        let navResult = await navTask.value
+        #expect((navResult["ok"] as? Bool) == false)
+    }
+
+    @Test func globalBrowserBeginFillDoesNotPauseNonexistentAgent() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let global = PCodeInspectorBrowserStore(projectPath: nil, supportsAgent: false, settings: settings)
+        defer { global.teardown() }
+
+        global.listItems = { _, _ in [] }
+        let tab = global.activeTab
+        tab.currentURLString = "https://example.com/login"
+        global.beginFill()
+
+        #expect(!tab.isPausedByUser)
+        #expect(!tab.isWaitingForHuman)
+        #expect(global.fillStatus != nil)
+        global.clearFillStatus()
+        #expect(global.fillStatus == nil)
+    }
+
+    @Test func clearPauseStateFailsClosedOnPendingHandoffAndWaiters() async {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let tab = store.activeTab
+        let handoffTask = Task { @MainActor in
+            await store.performRPCAction(
+                "request_human",
+                params: ["tab_id": tab.id.uuidString, "reason": "Manual step"]
+            )
+        }
+        await Task.yield()
+        #expect(tab.isWaitingForHuman)
+
+        tab.clearPauseState()
+        let result = await handoffTask.value
+        #expect((result["ok"] as? Bool) == false)
+        #expect((result["status"] as? String) == "cancelled")
+        #expect(!tab.isWaitingForHuman)
+        #expect(!tab.isPausedByUser)
+    }
+
     @Test func perTabHandoffAndPauseDoNotBlockOtherTabs() async {
         let store = PCodeBrowserTabTests.makeStore()
         defer { store.teardown() }

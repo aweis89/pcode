@@ -421,6 +421,24 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// Fail-closed reset of all pause/handoff state when a tab leaves a store (e.g., detaching
+    /// to Global Browser): any lingering handoff/waiter is cancelled, never resumed.
+    func clearPauseState() {
+        isWaitingForHuman = false
+        isPausedByUser = false
+        humanHandoffReason = nil
+        if let cont = humanContinuation {
+            humanContinuation = nil
+            humanHandoffOwnerID = nil
+            cont.resume(returning: "cancelled")
+        }
+        let waiters = pauseWaiters
+        pauseWaiters.removeAll()
+        for entry in waiters {
+            entry.cont.resume(returning: false)
+        }
+    }
+
     func cancelHumanHandoff() {
         let wasWaitingForHuman = isWaitingForHuman
         isWaitingForHuman = false

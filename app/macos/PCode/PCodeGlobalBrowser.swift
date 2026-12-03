@@ -125,6 +125,14 @@ struct PCodeGlobalBrowserView: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
+    private var escapeEnabled: Bool {
+        !workspace.peek.isShowing
+            && !workspace.usagePopoverShown
+            && !workspace.showingQuickAddTask
+            && workspace.editingTask == nil
+            && !workspace.showingDirectoryPicker
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             PCodeInspectorBrowserView(
@@ -170,7 +178,7 @@ struct PCodeGlobalBrowserView: View {
         }
         .background(ghostty.config.backgroundColor)
         .background(
-            PCodeInspectorEscapeMonitor(enabled: true) {
+            PCodeInspectorEscapeMonitor(enabled: escapeEnabled, allowInWebView: false) {
                 workspace.dismissGlobalBrowser()
             }
         )
@@ -256,6 +264,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
     private let store: PCodeInspectorBrowserStore
     private let onClose: () -> Void
     private var titleSub: AnyCancellable?
+    private var configSub: AnyCancellable?
     private var didNotifyClose = false
 
     init(
@@ -310,6 +319,14 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
                     window.title = nextTitle
                 }
             }
+        configSub = ghostty.$config
+            .receive(on: DispatchQueue.main)
+            .sink { [weak window] config in
+                guard let window else { return }
+                let nextBG = NSColor(config.backgroundColor).withAlphaComponent(1)
+                window.backgroundColor = nextBG
+                window.appearance = NSAppearance(named: nextBG.isLightColor ? .aqua : .darkAqua)
+            }
     }
 
     @available(*, unavailable)
@@ -324,6 +341,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
 
     func closeProgrammatically() {
         titleSub = nil
+        configSub = nil
         didNotifyClose = true
         window?.delegate = nil
         window?.contentViewController = nil
@@ -332,6 +350,7 @@ final class PCodeGlobalBrowserWindowController: NSWindowController, NSWindowDele
 
     func windowWillClose(_ notification: Notification) {
         titleSub = nil
+        configSub = nil
         window?.contentViewController = nil
         guard !didNotifyClose else { return }
         didNotifyClose = true
