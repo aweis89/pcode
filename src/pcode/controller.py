@@ -1027,10 +1027,7 @@ class SessionController:
 
     # --- What the footer, an attached terminal, and the host read ---
 
-    def context_label(self) -> str:
-        """The footer's context usage: tokens used of the window or autocompact cap."""
-        if not self.model or self.startup_pending or self.startup_error is not None:
-            return ""
+    def _compute_context_label(self) -> str:
         from pcode.context_usage import context_label
 
         resolved = getattr(getattr(self.runtime, "agent", None), "model", None)
@@ -1041,6 +1038,32 @@ class SessionController:
             return context_label(resolved or self.model, history, compact_at=self.compact_cap())
         except Exception:  # noqa: BLE001 - a footer label must not break anything.
             return ""
+
+    def context_label(self) -> str:
+        """The footer's context usage: tokens used of the window or autocompact cap."""
+        if not self.model or self.startup_pending or self.startup_error is not None:
+            return ""
+        return self._compute_context_label()
+
+    def _persist_session_context(
+        self, *, only_if_missing: bool = False, ignore_startup_pending: bool = False
+    ) -> None:
+        """Persist the settled context label in `session.json` without bumping `updated`."""
+        session = getattr(self.runtime, "session", None)
+        if session is None or not self.model or self.startup_error is not None:
+            return
+        if not ignore_startup_pending and self.startup_pending:
+            return
+        if only_if_missing and session.info.context is not None:
+            return
+        label = self._compute_context_label().strip().removeprefix("· ").strip() or None
+        if session.info.context == label:
+            return
+        session.info.context = label
+        try:
+            session.save_info(touch=False)
+        except OSError:
+            pass
 
     def session_state(self) -> dict:
         """What a terminal attached to a host shows of the session, beyond the live panel."""
@@ -2410,6 +2433,7 @@ class SessionController:
         outcome = "cancelled" if cancelled else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
+        self._persist_session_context()
         self.report_finished_jobs()
         self.view.redraw()
         if cancelled:
@@ -2773,7 +2797,9 @@ class SessionController:
                 self.activity.finish_prompt("failed")
                 self.view.error(error_message(error), title=failed)
             finally:
-                if not success:
+                if success:
+                    self._persist_session_context()
+                else:
                     self.clear_queue()
                 self.compact_task = None
                 self.refresh_busy()
@@ -3502,6 +3528,7 @@ class SessionController:
             elif argument == "off":
                 self.runtime.auto_compact = False
                 self.persist_defaults(autocompact="off")
+            self._persist_session_context()
         self.view.flash(
             f"Automatic compaction: {self.autocompact_state()}. "
             "Usage: /autocompact on|off|200k|auto"
@@ -4086,6 +4113,7 @@ class SessionController:
             self.runtime = AgentRuntime(agent, session_factory=factory)
         self.model = model
         await self.runtime.refresh_context()
+        self._persist_session_context()
         self.persist_defaults(model=model)
         self.save_sessions = save
         if starting:
@@ -5217,6 +5245,7 @@ class SessionController:
         self.register_extension_commands()
         if self.resuming:
             await runtime.restore()
+            self._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
             self.restore_side_threads()
             self._seen_stopped_host()
         if self.reload_pending and self.model and hasattr(runtime, "replace_agent"):
@@ -5304,6 +5333,7 @@ class SessionController:
         self._seen_stopped_host()
         self.restore_side_threads()
         self.model = saved.info.model
+        self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent
         self.activity.prompt = ""
         self.activity.prompt_kind = "user"
@@ -5904,6 +5934,7 @@ class SessionController:
         if self.activity.busy or self.activity.queued:
             raise ValueError("/tree is unavailable while working or messages are queued.")
         draft = await self.runtime.navigate(identity, edit=edit)
+        self._persist_session_context()
         self.activity.turn_outcome = ""
         self.view.show_branch()
         self.view.note(

@@ -71,8 +71,7 @@ enum PCodeThinkingVisibility {
     }
 
     static func loadDefaultFromPreferences() -> Bool {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/pcode/preferences.json")
+        let url = PCodePreferences.url()
         guard let data = try? Data(contentsOf: url),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let mode = json["show_thinking"] as? String

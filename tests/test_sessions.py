@@ -1148,3 +1148,59 @@ def test_a_busy_first_turn_with_no_settled_step_copies_its_prompt_for_resend(tmp
             copy.close()
     finally:
         saved.close()
+
+
+def test_session_info_context_roundtrip_and_legacy_default(tmp_path):
+    from pcode.sessions import read_info
+
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("anthropic:claude-sonnet-4-6", tmp_path, root)
+    try:
+        # Legacy session.json without `context` loads with context=None.
+        raw = json.loads((saved.directory / "session.json").read_text())
+        raw.pop("context", None)
+        (saved.directory / "session.json").write_text(json.dumps(raw))
+        assert read_info(saved.directory).context is None
+
+        # Persisting context roundtrips cleanly.
+        saved.info.context = "42k/200k"
+        saved.save_info(touch=False)
+        assert read_info(saved.directory).context == "42k/200k"
+    finally:
+        saved.close()
+
+
+def test_persist_session_context_updates_without_bumping_updated(tmp_path):
+    from types import SimpleNamespace
+
+    from pcode.controller import SessionController
+    from pcode.sessions import read_info
+
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("anthropic:claude-sonnet-4-6", tmp_path, root)
+    try:
+        original_updated = saved.info.updated
+        ctrl = SessionController.__new__(SessionController)
+        ctrl.model = "anthropic:claude-sonnet-4-6"
+        ctrl.startup_pending = False
+        ctrl.startup_error = None
+        ctrl.runtime = SimpleNamespace(session=saved, agent=None, history=(), context_history=None)
+        ctrl._compute_context_label = lambda: " · 12.5k/200k"
+
+        ctrl._persist_session_context()
+        reloaded = read_info(saved.directory)
+        assert reloaded.context == "12.5k/200k"
+        assert reloaded.updated == original_updated
+
+        # only_if_missing leaves an existing context intact.
+        ctrl._compute_context_label = lambda: " · 99k/200k"
+        ctrl._persist_session_context(only_if_missing=True)
+        assert read_info(saved.directory).context == "12.5k/200k"
+
+        # Startup backfill works when ignore_startup_pending=True.
+        saved.info.context = None
+        ctrl.startup_pending = True
+        ctrl._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
+        assert read_info(saved.directory).context == "99k/200k"
+    finally:
+        saved.close()

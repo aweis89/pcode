@@ -419,8 +419,11 @@ struct PCodeNativeSessionPaneContent: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var session: PCodeComposerSession
-    /// False for a live peek: shows the pane without taking its text view.
+    /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
+    /// Fired when the user focuses the composer, opens a popover/picker, or edits inside Peek
+    /// so Peek pins itself and won't auto-dismiss on mouse-out.
+    var onInteract: (() -> Void)? = nil
     /// Set only in the workspace's own detail pane, where the empty-pane block shows.
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -598,6 +601,55 @@ struct PCodeNativeSessionPaneContent: View {
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
+            }
+            .onChange(of: isFocused) { _, focused in
+                if focused { onInteract?() }
+            }
+            .onChange(of: effortPopoverShown) { _, shown in
+                syncPopoverCount()
+                if shown { onInteract?() }
+            }
+            .onChange(of: sandboxPopoverShown) { _, shown in
+                syncPopoverCount()
+                if shown { onInteract?() }
+            }
+            .onChange(of: mcpPopoverShown) { _, shown in
+                syncPopoverCount()
+                if shown { onInteract?() }
+            }
+            .onChange(of: session.modelPopover != nil) { _, shown in
+                if shown { onInteract?() }
+            }
+            .onChange(of: session.filePicker != nil) { _, shown in
+                if shown { onInteract?() }
+            }
+            .onAppear {
+                syncPopoverCount()
+                consumePendingPopover()
+            }
+            .onChange(of: session.pendingPopover) { _, _ in
+                consumePendingPopover()
+            }
+            .onDisappear {
+                session.uiPopoverOpenCount = 0
+            }
+        }
+    }
+
+    private func syncPopoverCount() {
+        session.uiPopoverOpenCount = (effortPopoverShown ? 1 : 0)
+            + (sandboxPopoverShown ? 1 : 0)
+            + (mcpPopoverShown ? 1 : 0)
+    }
+
+    private func consumePendingPopover() {
+        guard interactive, let pending = session.pendingPopover else { return }
+        session.pendingPopover = nil
+        DispatchQueue.main.async {
+            switch pending {
+            case .effort: effortPopoverShown = true
+            case .sandbox: sandboxPopoverShown = true
+            case .mcp: mcpPopoverShown = true
             }
         }
     }
@@ -2134,5 +2186,313 @@ private struct PCodeEffortPopover: View {
         .padding(10)
         .frame(width: 230)
         .environment(\.colorScheme, colorScheme)
+    }
+}
+
+/// Which control the user clicked on a closed/dormant session's Peek composer tray,
+/// so waking the session immediately focuses or opens that exact control.
+enum PCodePeekWakeAction: Equatable {
+    case focusEditor
+    case openFilePicker
+    case openModelPicker
+    case openEffortPopover
+    case openSandboxPopover
+    case openMCPPopover
+    case cycleSendMode
+}
+
+/// Disk-seeded composer tray rendered at the bottom of a closed/dormant session's Peek card.
+/// Matches `PCodeNativeSessionPaneContent`'s layout and pills without spawning a `pcode` host;
+/// clicking the editor or any toolbar pill wakes the session in place and forwards the action.
+struct PCodeClosedSessionComposerTray: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    let seed: PCodeSessionSeed
+    let plan: [PCodePlanItem]
+    let showsThinking: Bool
+    let onToggleThinking: () -> Void
+    let onWake: (PCodePeekWakeAction) -> Void
+
+    private static let cornerRadius: CGFloat = 14
+    private static let toolbarHeight: CGFloat = 34
+    private static let editorHeight: CGFloat = 40
+
+    private var theme: PCodeTranscriptTheme {
+        PCodeTranscriptTheme.make(
+            background: NSColor(ghostty.config.backgroundColor),
+            foreground: NSColor(ghostty.config.foregroundColor))
+    }
+
+    private var colorScheme: ColorScheme {
+        theme.isDark ? .dark : .light
+    }
+
+    private var cardSurfaceColor: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let lifted = theme.isDark
+            ? base.blended(withFraction: 0.075, of: .white)
+            : base.blended(withFraction: 0.035, of: theme.foreground)
+        return Color(nsColor: lifted ?? theme.promptBackground)
+    }
+
+    private var cardBorderColor: Color {
+        ghostty.config.foregroundColor.opacity(theme.isDark ? 0.11 : 0.12)
+    }
+
+    var body: some View {
+        let modelParts = PCodeSessionMetadataDisplay.splitModel(seed.model)
+        let effortLabel = PCodeSessionMetadataDisplay.normalizedEffort(seed.effort)
+        let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(seed.context)
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+
+        VStack(spacing: 6) {
+            // Activity strip matching `PCodeNativeActivityStrip`.
+            HStack(spacing: 8) {
+                Spacer(minLength: 8)
+                if !plan.isEmpty {
+                    PCodeTaskStripSummary(items: plan, onOpen: nil)
+                        .allowsHitTesting(false)
+                }
+                if let mcp = seed.mcp, mcp.shouldShowIndicator {
+                    Button { onWake(.openMCPPopover) } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(mcp.enabledCount > 0 ? Color.green.opacity(0.85) : Color.clear)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            mcp.enabledCount > 0 ? Color.clear : Color.secondary.opacity(0.55),
+                                            lineWidth: 1))
+                                .frame(width: 5.5, height: 5.5)
+                            Text(mcp.pillLabel)
+                                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(mcp.enabledCount > 0 ? Color.secondary : Color.secondary.opacity(0.82))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(mcp.enabledCount > 0 ? 0.06 : 0.045)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help(mcp.tooltipText)
+                }
+                PCodeThinkingToggle(shown: showsThinking, action: onToggleThinking)
+                    .layoutPriority(0.9)
+            }
+            .frame(height: PCodeDock.statusStripHeight)
+            .padding(.horizontal, 6)
+
+            // Composer card matching `PCodeNativeSessionPaneContent.composerCard`.
+            VStack(spacing: 0) {
+                Text("Message pcode… (⇧↩ for newline)")
+                    .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
+                    .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, PCodeComposerEditorView.horizontalInset + 5)
+                    .padding(.vertical, PCodeComposerEditorView.verticalInset)
+                    .frame(height: Self.editorHeight)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onWake(.focusEditor) }
+
+                HStack(spacing: 6) {
+                    Button { onWake(.openFilePicker) } label: {
+                        HStack(spacing: 3.5) {
+                            Image(systemName: "at")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("File")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .layoutPriority(1)
+                    .help("Insert a file reference (⌘⇧A)")
+
+                    if !modelParts.name.isEmpty {
+                        Button { onWake(.openModelPicker) } label: {
+                            HStack(spacing: 3.5) {
+                                if let provider = modelParts.provider {
+                                    Text(provider)
+                                        .font(.system(size: 10.5, weight: .regular))
+                                        .foregroundStyle(.secondary.opacity(0.65))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                                Text(modelParts.name)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(.secondary.opacity(0.5))
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Switch model (⌘L / /model) — \(seed.model)")
+                    }
+
+                    if let effortLabel {
+                        let isExplicit = effortLabel.lowercased() != "default"
+                        let pillTint: Color = isExplicit ? Color(nsColor: theme.accent) : .primary
+                        Button { onWake(.openEffortPopover) } label: {
+                            HStack(spacing: 3.5) {
+                                Image(systemName: "brain")
+                                    .font(.system(size: 10, weight: .medium))
+                                Text(effortLabel)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(isExplicit ? pillTint.opacity(0.92) : .secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(pillTint.opacity(isExplicit ? 0.12 : 0.055)))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(pillTint.opacity(isExplicit ? 0.25 : 0.08), lineWidth: 0.5))
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .layoutPriority(1)
+                        .help("Thinking effort: \(effortLabel)")
+                    }
+
+                    Spacer(minLength: 8)
+
+                    if !seed.context.isEmpty {
+                        previewContextMeter(text: seed.context, ratio: contextRatio)
+                            .layoutPriority(1)
+                    }
+
+                    Button { onWake(.openSandboxPopover) } label: {
+                        let enabled = seed.sandbox.enabled
+                        let tint: Color = enabled ? .green : .primary
+                        HStack(spacing: 3.5) {
+                            Image(systemName: enabled ? "checkmark.shield" : "shield.slash")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(enabled ? "Sandbox" : "Full access")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(enabled ? tint.opacity(0.92) : .secondary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(tint.opacity(enabled ? 0.13 : 0.055)))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .stroke(tint.opacity(enabled ? 0.28 : 0.08), lineWidth: 0.5))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .layoutPriority(1)
+
+                    Button { onWake(.cycleSendMode) } label: {
+                        let isInterrupt = seed.sendMode == "interrupt"
+                        let tint: Color = isInterrupt ? .orange : .primary
+                        Text(seed.sendMode)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(isInterrupt ? tint.opacity(0.92) : .secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(tint.opacity(isInterrupt ? 0.13 : 0.055)))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(tint.opacity(isInterrupt ? 0.28 : 0.08), lineWidth: 0.5))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .layoutPriority(1)
+
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(Color.primary.opacity(0.28))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(Color.primary.opacity(0.07)))
+                        .layoutPriority(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 7)
+                .frame(height: Self.toolbarHeight)
+            }
+            .background(
+                shape
+                    .fill(cardSurfaceColor)
+                    .shadow(
+                        color: .black.opacity(theme.isDark ? 0.28 : 0.08),
+                        radius: theme.isDark ? 12 : 10,
+                        x: 0,
+                        y: theme.isDark ? 3 : 2))
+            .overlay(
+                shape
+                    .strokeBorder(cardBorderColor, lineWidth: 1)
+                    .allowsHitTesting(false))
+            .contentShape(shape)
+        }
+        .padding(.horizontal, PCodeNativeSessionPaneContent.horizontalPadding)
+        .frame(maxWidth: PCodeNativeSessionPaneContent.maxCardWidth + 2 * PCodeNativeSessionPaneContent.horizontalPadding)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+        .background(ghostty.config.backgroundColor)
+        .environment(\.colorScheme, colorScheme)
+    }
+
+    private func previewContextMeter(text: String, ratio: Double?) -> some View {
+        let tint: Color = {
+            guard let ratio else { return .secondary }
+            if ratio >= 0.90 { return .red.opacity(0.9) }
+            if ratio >= 0.75 { return .orange.opacity(0.9) }
+            return .secondary
+        }()
+        let barHeight: CGFloat = 2.5
+        return Text(text)
+            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(tint.opacity(0.85))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .overlay(alignment: .bottom) {
+                if let ratio {
+                    GeometryReader { proxy in
+                        let fillWidth: CGFloat = ratio > 0 ? max(2, proxy.size.width * ratio) : 0
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.10))
+                            if fillWidth > 0 {
+                                Capsule(style: .continuous)
+                                    .fill(tint.opacity(0.85))
+                                    .frame(width: fillWidth)
+                            }
+                        }
+                    }
+                    .frame(height: barHeight)
+                    .offset(y: barHeight + 2)
+                }
+            }
+            .padding(.horizontal, 4)
+            .help("Context window usage")
     }
 }

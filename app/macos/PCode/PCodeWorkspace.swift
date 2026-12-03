@@ -335,6 +335,10 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let name: String?
     let title: String?
     let turns: Int
+    /// Last recorded model (`provider:name`), for instant pre-attach and Peek display.
+    let model: String?
+    /// Last settled context meter label (e.g. "42k/200k"), when recorded by pcode.
+    let context: String?
     /// Last recorded session status ("new", "running", "complete", "failed", "cancelled", "interrupted").
     let status: String
     /// The main checkout, for a session in one of its worktrees; absent in old sessions.
@@ -348,7 +352,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let updatedDate: Date?
 
     private enum CodingKeys: String, CodingKey {
-        case id, workspace, created, updated, name, title, turns, status, project
+        case id, workspace, created, updated, name, title, turns, model, context, status, project
         case forkedFrom = "forked_from"
     }
 
@@ -361,6 +365,10 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         name = try c.decodeIfPresent(String.self, forKey: .name)
         title = try c.decodeIfPresent(String.self, forKey: .title)
         turns = try c.decode(Int.self, forKey: .turns)
+        model = (try c.decodeIfPresent(String.self, forKey: .model))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        context = (try c.decodeIfPresent(String.self, forKey: .context))
+            .flatMap { $0.isEmpty ? nil : $0 }
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         project = try c.decodeIfPresent(String.self, forKey: .project)
         forkedFrom = (try c.decodeIfPresent(String.self, forKey: .forkedFrom))
@@ -385,6 +393,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         name = row.name
         title = row.title
         turns = row.turns
+        model = row.model
+        context = row.context
         status = row.status
         project = row.project
         forkedFrom = row.forkedFrom
@@ -658,7 +668,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 4
+        static let indexVersion = 5
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -682,6 +692,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             let name: String?
             let title: String?
             let turns: Int
+            let model: String?
+            let context: String?
             let status: String
             let project: String?
             let forkedFrom: String?
@@ -698,6 +710,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                 name = info.name
                 title = info.title
                 turns = info.turns
+                model = info.model
+                context = info.context
                 status = info.status
                 project = info.project
                 forkedFrom = info.forkedFrom
@@ -1020,6 +1034,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     static let surfaceKeyPressed = Notification.Name("PCodeSessionPaneSurfaceKeyPressed")
 
     private var titleSubscription: AnyCancellable?
+    private var metadataSubscription: AnyCancellable?
     private var hostSubscription: AnyCancellable?
     private var dockReadySubscription: AnyCancellable?
     private var inputSubscription: AnyCancellable?
@@ -1234,7 +1249,24 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// from the first frame.
     private func observeComposer(_ composer: PCodeComposerSession) {
         isReady = true
+        if !composer.state.model.isEmpty { modelName = composer.state.model }
+        if !composer.state.effort.isEmpty { modelEffort = composer.state.effort }
+        if !composer.state.context.isEmpty { contextUsage = composer.state.context }
         observeBlank(composer)
+        struct ComposerMetadata: Equatable {
+            let model: String
+            let effort: String
+            let context: String
+        }
+        metadataSubscription = composer.$state
+            .map { ComposerMetadata(model: $0.model, effort: $0.effort, context: $0.context) }
+            .removeDuplicates()
+            .sink { [weak self] meta in
+                guard let self else { return }
+                if !meta.model.isEmpty, self.modelName != meta.model { self.modelName = meta.model }
+                if !meta.effort.isEmpty, self.modelEffort != meta.effort { self.modelEffort = meta.effort }
+                if !meta.context.isEmpty, self.contextUsage != meta.context { self.contextUsage = meta.context }
+            }
         titleSubscription = composer.$state
             .map(\.sessionTitle)
             .removeDuplicates()
@@ -2039,6 +2071,20 @@ final class PCodeWorkspace: ObservableObject {
         }
         peek.windowProvider = { [weak self] in self?.window }
         peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
+        peek.canDismissOnEscape = { [weak self] in
+            guard let self else { return true }
+            if let paneID = self.peek.target?.paneID,
+               let pane = self.panes.first(where: { $0.id == paneID }),
+               pane.composer?.hasActivePopoverOrMenu == true {
+                return false
+            }
+            if let win = self.window,
+               let children = win.childWindows,
+               children.contains(where: { $0.isVisible && $0.className.contains("Popover") }) {
+                return false
+            }
+            return true
+        }
         peek.onRestoreFocus = { [weak self] in
             guard let self, !self.showingDirectoryPicker,
                   self.window?.isKeyWindow == true,
@@ -4061,13 +4107,14 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    func open(_ info: PCodeSessionInfo, select shouldSelect: Bool = true) {
+    @discardableResult
+    func open(_ info: PCodeSessionInfo, select shouldSelect: Bool = true) -> PCodeSessionPane? {
         if let pane = panes.first(where: { $0.sessionID == info.id }) {
             if shouldSelect {
                 showingDirectoryPicker = false
                 select(pane)
             }
-            return
+            return pane
         }
         var promoted: PCodePeekPromotion?
         if shouldSelect {
@@ -4078,8 +4125,9 @@ final class PCodeWorkspace: ObservableObject {
             )
             showingDirectoryPicker = false
         }
-        guard PCode.valid(info.id, length: 1...64) else { return }
+        guard PCode.valid(info.id, length: 1...64) else { return nil }
         let project = info.normalizedProjectPath
+        var createdPane: PCodeSessionPane?
         withDeferredFolderOrderSync {
             hiddenFolders.remove(project)
             collapsedFolders.remove(project)
@@ -4087,8 +4135,10 @@ final class PCodeWorkspace: ObservableObject {
                 args: ["--host", "-c", info.id],
                 directory: info.workspace,
                 projectPath: project,
-                sessionID: info.id
+                sessionID: info.id,
+                initialInfo: info
             ) else { return }
+            createdPane = pane
             pane.openedLabel = info.label
             adopt(pane)
             releasing[info.id] = nil
@@ -4113,6 +4163,79 @@ final class PCodeWorkspace: ObservableObject {
                 }
             }
         }
+        return createdPane
+    }
+
+    /// Wake a closed/dormant/hosted session from Peek without switching `selectedPane`,
+    /// promote Peek to that live pane in place, and forward the user's triggering control.
+    func wakePeekTarget(_ target: PCodePeekTarget, action: PCodePeekWakeAction) {
+        guard let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) else { return }
+        guard let pane = open(info, select: false) else { return }
+        if pane.id == selected {
+            peek.dismiss(restoreFocus: false)
+        } else {
+            peek.promoteToLive(peekTarget(for: pane))
+        }
+        guard let composer = pane.composer else { return }
+        switch action {
+        case .focusEditor:
+            DispatchQueue.main.async { composer.focus() }
+        case .openFilePicker:
+            DispatchQueue.main.async { composer.openFilePicker() }
+        case .openModelPicker:
+            DispatchQueue.main.async { composer.openModelPicker() }
+        case .openEffortPopover:
+            composer.pendingPopover = .effort
+        case .openSandboxPopover:
+            composer.pendingPopover = .sandbox
+        case .openMCPPopover:
+            composer.pendingPopover = .mcp
+        case .cycleSendMode:
+            composer.cycleSendMode()
+            DispatchQueue.main.async { composer.focus() }
+        }
+    }
+
+    /// Route ⌘L to the currently peeked session when Peek is showing (waking a closed session
+    /// if needed), else to the active pane's composer.
+    func openModelPickerForActiveOrPeek() {
+        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth else { return }
+        if let target = peek.target, target.taskTarget == nil {
+            if target.isOpen, let paneID = target.paneID,
+               let pane = panes.first(where: { $0.id == paneID }),
+               let composer = pane.composer {
+                peek.engage()
+                composer.openModelPicker()
+            } else if !target.isOpen {
+                wakePeekTarget(target, action: .openModelPicker)
+            }
+            return
+        }
+        selectedPane?.composer?.openModelPicker()
+    }
+
+    /// Route ⌘⌥N / ⌘⌥P to the currently peeked session when Peek is showing, else the active pane.
+    func adjustEffortForActiveOrPeek(_ direction: Int) {
+        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth else { return }
+        if let target = peek.target, target.taskTarget == nil {
+            if target.isOpen, let paneID = target.paneID,
+               let pane = panes.first(where: { $0.id == paneID }),
+               let composer = pane.composer {
+                peek.engage()
+                composer.adjustEffort(direction)
+            } else if !target.isOpen,
+                      let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }),
+                      let pane = open(info, select: false) {
+                if pane.id == selected {
+                    peek.dismiss(restoreFocus: false)
+                } else {
+                    peek.promoteToLive(peekTarget(for: pane))
+                }
+                pane.composer?.adjustEffort(direction)
+            }
+            return
+        }
+        selectedPane?.composer?.adjustEffort(direction)
     }
 
     // MARK: Session Forking
@@ -6161,7 +6284,8 @@ final class PCodeWorkspace: ObservableObject {
         projectPath: String? = nil,
         sessionID: String?,
         fork: PCodeForkSpawnOptions? = nil,
-        taskID: String? = nil
+        taskID: String? = nil,
+        initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
         let isDir: (String) -> Bool = { path in
@@ -6187,7 +6311,8 @@ final class PCodeWorkspace: ObservableObject {
                 projectPath: resolvedProject,
                 sessionID: sessionID,
                 fork: fork,
-                taskID: taskID
+                taskID: taskID,
+                initialInfo: initialInfo
             )
         }
         guard let app = ghostty.app else { return nil }
@@ -6242,12 +6367,22 @@ final class PCodeWorkspace: ObservableObject {
         sessionID: String?,
         existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
-        taskID: String? = nil
+        taskID: String? = nil,
+        initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
+        let savedInfo = initialInfo
+            ?? sessionID.flatMap { historyByID[$0] }
+            ?? fork.flatMap { historyByID[$0.sourceSessionID] }
+        let seed = PCodeSessionSeed.load(
+            directory: directory,
+            projectPath: projectPath,
+            info: savedInfo
+        )
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
-            existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath)
+            existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath,
+            seed: seed)
         let pane = PCodeSessionPane(
             composer: session, directory: directory, projectPath: projectPath,
             sessionID: sessionID, restoringHost: existingHostID != nil,
@@ -6717,18 +6852,15 @@ struct PCodeWorkspaceView: View {
                 Button("") { workspace.toggleInspectorExpanded() }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("") {
-                    guard !workspace.showingDirectoryPicker, !workspace.isGlobalBrowserFullWidth else { return }
-                    workspace.selectedPane?.composer?.openModelPicker()
+                    workspace.openModelPickerForActiveOrPeek()
                 }
                     .keyboardShortcut("l", modifiers: .command)
                 Button("") {
-                    guard !workspace.showingDirectoryPicker, !workspace.isGlobalBrowserFullWidth else { return }
-                    workspace.selectedPane?.composer?.adjustEffort(1)
+                    workspace.adjustEffortForActiveOrPeek(1)
                 }
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("") {
-                    guard !workspace.showingDirectoryPicker, !workspace.isGlobalBrowserFullWidth else { return }
-                    workspace.selectedPane?.composer?.adjustEffort(-1)
+                    workspace.adjustEffortForActiveOrPeek(-1)
                 }
                     .keyboardShortcut("p", modifiers: [.command, .option])
                 Button("") { workspace.toggleUsagePopover() }
@@ -6859,6 +6991,9 @@ struct PCodeWorkspaceView: View {
                         workspace.presentForkSheet(
                             forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
                     }
+                },
+                onWakeAndInteract: { target, action in
+                    workspace.wakePeekTarget(target, action: action)
                 }
             ) { target in
                 workspace.openPeekTarget(target)
@@ -9241,8 +9376,10 @@ private struct PCodePaneStartupOverlay: View {
 struct PCodeSessionPaneView: View {
     @ObservedObject var pane: PCodeSessionPane
     var showInspector = true
-    /// False for a live peek: a native composer stays with the pane that owns it.
+    /// False for a non-interactive snapshot; true for active panes and interactive Peek.
     var interactive = true
+    /// Fired on composer/popover interaction when mounted in Peek.
+    var onInteract: (() -> Void)? = nil
     @EnvironmentObject var ghostty: Ghostty.App
     /// The shell's height, set by dragging its top edge; shared by every session.
     @AppStorage("PCodeWorkspaceShellHeight") private var shellHeight: Double = 200
@@ -9271,7 +9408,11 @@ struct PCodeSessionPaneView: View {
                         PCodeSurfaceOverlay(surfaceView: surface)
                         PCodePaneStartupOverlay(pane: pane, surface: surface, dock: surface.pcodeDock)
                     } else if let composer = pane.composer {
-                        PCodeNativeSessionPaneContent(pane: pane, session: composer, interactive: interactive)
+                        PCodeNativeSessionPaneContent(
+                            pane: pane,
+                            session: composer,
+                            interactive: interactive,
+                            onInteract: onInteract)
                     }
                 }
                 if pane.shellVisible, let shell = pane.shell {

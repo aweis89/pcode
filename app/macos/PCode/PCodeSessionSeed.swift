@@ -1,0 +1,369 @@
+import Foundation
+
+/// Disk-seeded initial state for a native composer session or closed-session Peek,
+/// mirroring `pcode.preferences` and `pcode.mcp` so the composer toolbar renders
+/// fully populated on frame 1 before `pcode --host` finishes booting.
+struct PCodeSessionSeed: Equatable {
+    var model: String = ""
+    var effort: String = ""
+    var context: String = ""
+    var sandbox: PCodeSandboxState = PCodeSandboxState()
+    var sendMode: String = "steering"
+    var mcp: PCodeMCPState? = nil
+    var showThinking: Bool = false
+
+    private static let validEfforts: Set<String> = ["low", "medium", "high", "xhigh", "default"]
+    private static let validSendModes: Set<String> = ["steering", "queue", "interrupt"]
+    private static let profileScopedSettings: Set<String> = [
+        "model",
+        "model_providers",
+        "advisor_model",
+        "subagent_models",
+        "manager_worker_model",
+    ]
+    private static let userOnlySettings: Set<String> = [
+        "project_extensions",
+        "trusted_projects",
+        "folder_trust",
+        "extension_dirs",
+        "extensions_off",
+        "extensions_on",
+        "sandbox",
+    ]
+    private static let trustedProjectOnlySettings: Set<String> = [
+        "model",
+        "advisor_model",
+        "subagent_models",
+        "manager_worker_model",
+        "effort",
+    ]
+
+    /// Resolve every disk-seeded composer field for `directory` (and optional saved session `info`).
+    static func load(
+        directory: String,
+        projectPath: String? = nil,
+        info: PCodeSessionInfo? = nil,
+        configDir: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        isFolderTrusted: ((String) -> Bool)? = nil
+    ) -> PCodeSessionSeed {
+        let cfgDir = configDir ?? PCodeProfileStore.defaultConfigDirURL(env: environment)
+        let profileTarget = projectPath ?? info?.projectPath ?? directory
+        let profile = resolveProfile(forPath: profileTarget, configDir: cfgDir)
+        let trustCheck = isFolderTrusted ?? { PCodeFolderTrust.shared.isTrusted($0) }
+        let trusted = trustCheck(directory)
+
+        let userPrefs = readJSONDict(cfgDir.appendingPathComponent("preferences.json"))
+        let profilePrefs: [String: Any] = profile.isDefault
+            ? [:]
+            : readJSONDict(profileDirURL(profile.id, configDir: cfgDir).appendingPathComponent("preferences.json"))
+        let projectPrefs = readJSONDict(
+            URL(fileURLWithPath: directory, isDirectory: true)
+                .appendingPathComponent(".pcode/preferences.json")
+        )
+
+        let merged = mergePreferences(
+            user: userPrefs,
+            profile: profilePrefs,
+            project: projectPrefs,
+            projectTrusted: trusted
+        )
+
+        let model = resolveModel(
+            savedModel: info?.model,
+            mergedPrefs: merged,
+            environment: environment
+        )
+        let effort = resolveEffort(
+            forModel: model,
+            userPrefs: userPrefs,
+            projectPrefs: projectPrefs,
+            mergedPrefs: merged,
+            projectTrusted: trusted
+        )
+        let context = normalizeContext(info?.context)
+        let sandbox = PCodeSandboxState.fromPreferences(userPrefs)
+        let rawSendMode = (merged["send_mode"] as? String) ?? ""
+        let sendMode = validSendModes.contains(rawSendMode) ? rawSendMode : "steering"
+        let mcp = loadMCP(
+            profile: profile,
+            configDir: cfgDir,
+            environment: environment
+        )
+        let showThinking = PCodeThinkingVisibility.isShown(optionalMode: merged["show_thinking"] as? String)
+            ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
+
+        return PCodeSessionSeed(
+            model: model,
+            effort: effort,
+            context: context,
+            sandbox: sandbox,
+            sendMode: sendMode,
+            mcp: mcp,
+            showThinking: showThinking
+        )
+    }
+
+    /// Resolve the effort label for `model` alone (used when switching models before host attach).
+    static func effort(
+        forModel model: String,
+        workspace: String,
+        projectPath: String? = nil,
+        configDir: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        isFolderTrusted: ((String) -> Bool)? = nil
+    ) -> String {
+        let cfgDir = configDir ?? PCodeProfileStore.defaultConfigDirURL(env: environment)
+        let profile = resolveProfile(forPath: projectPath ?? workspace, configDir: cfgDir)
+        let trustCheck = isFolderTrusted ?? { PCodeFolderTrust.shared.isTrusted($0) }
+        let trusted = trustCheck(workspace)
+        let userPrefs = readJSONDict(cfgDir.appendingPathComponent("preferences.json"))
+        let profilePrefs: [String: Any] = profile.isDefault
+            ? [:]
+            : readJSONDict(profileDirURL(profile.id, configDir: cfgDir).appendingPathComponent("preferences.json"))
+        let projectPrefs = readJSONDict(
+            URL(fileURLWithPath: workspace, isDirectory: true)
+                .appendingPathComponent(".pcode/preferences.json")
+        )
+        let merged = mergePreferences(
+            user: userPrefs,
+            profile: profilePrefs,
+            project: projectPrefs,
+            projectTrusted: trusted
+        )
+        return resolveEffort(
+            forModel: model,
+            userPrefs: userPrefs,
+            projectPrefs: projectPrefs,
+            mergedPrefs: merged,
+            projectTrusted: trusted
+        )
+    }
+
+    // MARK: - Resolution helpers
+
+    static func normalizeContext(_ raw: String?) -> String {
+        guard let raw else { return "" }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return trimmed
+            .replacingOccurrences(of: "^·\\s*", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Mirrors `pcode.preferences.effort_setting` conservatively so non-reasoning models
+    /// do not flash an effort pill before the host reconciles the exact model profile.
+    static func supportsEffort(model raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let colon = trimmed.firstIndex(of: ":") else { return false }
+        let provider = String(trimmed[..<colon])
+        let name = String(trimmed[trimmed.index(after: colon)...])
+        guard !provider.isEmpty, !name.isEmpty else { return false }
+
+        switch provider {
+        case "openai", "openai-chat", "openai-responses", "openai-codex":
+            return true
+        case "antigravity":
+            return true
+        case "anthropic", "claude":
+            if name.contains("haiku") { return false }
+            if name.contains("fable") || name.contains("mythos") { return true }
+            if let range = name.range(of: #"opus-(\d+)[.-](\d+)"#, options: .regularExpression) {
+                return matchesMinVersion(String(name[range]), prefix: "opus-", minMajor: 4, minMinor: 5)
+            }
+            if let range = name.range(of: #"sonnet-(\d+)[.-](\d+)"#, options: .regularExpression) {
+                return matchesMinVersion(String(name[range]), prefix: "sonnet-", minMajor: 4, minMinor: 6)
+            }
+            return false
+        case "google", "google-cloud":
+            if name.hasPrefix("gemini-2.5") || name.hasPrefix("gemini-3") || name.hasPrefix("gemini-4") {
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    private static func matchesMinVersion(
+        _ match: String,
+        prefix: String,
+        minMajor: Int,
+        minMinor: Int
+    ) -> Bool {
+        let rest = match.dropFirst(prefix.count)
+        let parts = rest.split { $0 == "-" || $0 == "." }
+        guard parts.count >= 2, let major = Int(parts[0]), let minor = Int(parts[1]) else {
+            return false
+        }
+        return major > minMajor || (major == minMajor && minor >= minMinor)
+    }
+
+    private static func resolveModel(
+        savedModel: String?,
+        mergedPrefs: [String: Any],
+        environment: [String: String]
+    ) -> String {
+        if let saved = savedModel?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
+            return saved
+        }
+        if let envModel = environment["PCODE_MODEL"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envModel.isEmpty {
+            return envModel
+        }
+        if let prefModel = (mergedPrefs["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !prefModel.isEmpty {
+            return prefModel
+        }
+        return ""
+    }
+
+    private static func resolveEffort(
+        forModel model: String,
+        userPrefs: [String: Any],
+        projectPrefs: [String: Any],
+        mergedPrefs: [String: Any],
+        projectTrusted: Bool
+    ) -> String {
+        guard !model.isEmpty else { return "" }
+        guard supportsEffort(model: model) else { return "n/a" }
+
+        var efforts = extractModelEfforts(userPrefs)
+        if projectTrusted {
+            for (k, v) in extractModelEfforts(projectPrefs) {
+                efforts[k] = v
+            }
+        }
+        if let specific = efforts[model] {
+            return specific
+        }
+        if let shared = (mergedPrefs["effort"] as? String)?.lowercased(), validEfforts.contains(shared) {
+            return shared
+        }
+        return "default"
+    }
+
+    private static func extractModelEfforts(_ prefs: [String: Any]) -> [String: String] {
+        guard let raw = prefs["model_efforts"] as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (model, value) in raw {
+            if let str = (value as? String)?.lowercased(), validEfforts.contains(str) {
+                result[model] = str
+            }
+        }
+        return result
+    }
+
+    private static func mergePreferences(
+        user: [String: Any],
+        profile: [String: Any],
+        project: [String: Any],
+        projectTrusted: Bool
+    ) -> [String: Any] {
+        var merged = user
+        for key in profileScopedSettings where profile.keys.contains(key) {
+            if profile[key] is NSNull {
+                merged.removeValue(forKey: key)
+            } else if let str = profile[key] as? String {
+                merged[key] = str
+            }
+        }
+        for (key, value) in project {
+            if userOnlySettings.contains(key) || key.hasPrefix("email_") { continue }
+            if !projectTrusted && trustedProjectOnlySettings.contains(key) { continue }
+            merged[key] = value
+        }
+        return merged
+    }
+
+    private static func resolveProfile(forPath path: String?, configDir: URL) -> PCodeProfile {
+        let profilesURL = configDir.appendingPathComponent("profiles.json")
+        return PCodeProfileStore.load(from: profilesURL).resolve(forPath: path).profile
+    }
+
+    private static func profileDirURL(_ id: UUID, configDir: URL) -> URL {
+        configDir
+            .appendingPathComponent("profiles", isDirectory: true)
+            .appendingPathComponent(id.uuidString.lowercased(), isDirectory: true)
+    }
+
+    private static func loadMCP(
+        profile: PCodeProfile,
+        configDir: URL,
+        environment: [String: String]
+    ) -> PCodeMCPState? {
+        let mcpURL: URL
+        if let override = environment["PCODE_MCP_CONFIG"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty {
+            mcpURL = URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        } else {
+            mcpURL = configDir.appendingPathComponent("mcp.json")
+        }
+        guard FileManager.default.fileExists(atPath: mcpURL.path) else { return nil }
+        let rawConfig = readJSONDict(mcpURL)
+        guard let rawServers = rawConfig["mcpServers"] as? [String: Any], !rawServers.isEmpty else {
+            return nil
+        }
+
+        var overrides: [String: Bool] = [:]
+        if !profile.isDefault {
+            let defaultsURL = profileDirURL(profile.id, configDir: configDir)
+                .appendingPathComponent("mcp-defaults.json")
+            let rawDefaults = readJSONDict(defaultsURL)
+            if let map = rawDefaults["servers"] as? [String: Any] {
+                for (name, val) in map {
+                    if let boolVal = val as? Bool { overrides[name] = boolVal }
+                }
+            }
+        }
+
+        let servers: [PCodeMCPServerState] = rawServers.keys.sorted().compactMap { name in
+            guard let entry = rawServers[name] as? [String: Any] else { return nil }
+            let defaultOn: Bool
+            let defaultSource: String
+            if let override = overrides[name] {
+                defaultOn = override
+                defaultSource = "profile"
+            } else {
+                defaultOn = (entry["enabled"] as? Bool) == true
+                defaultSource = "global"
+            }
+            let transport = entry["command"] != nil ? "stdio" : "http"
+            let url = (entry["url"] as? String) ?? ""
+            let description = (entry["description"] as? String) ?? ""
+            let oauth = (entry["oauth"] as? Bool) == true || (entry["oauth"] as? [String: Any]) != nil
+            return PCodeMCPServerState(
+                name: name,
+                enabled: defaultOn,
+                defaultOn: defaultOn,
+                defaultSource: defaultSource,
+                transport: transport,
+                url: url,
+                description: description,
+                oauth: oauth,
+                enabling: false,
+                needsSignIn: false,
+                error: "",
+                configured: true
+            )
+        }
+        guard !servers.isEmpty else { return nil }
+        return PCodeMCPState(
+            available: true,
+            locked: false,
+            canEditDefaults: true,
+            configPath: mcpURL.path,
+            configError: "",
+            busy: false,
+            enablingDefaults: false,
+            status: "",
+            servers: servers
+        )
+    }
+
+    private static func readJSONDict(_ url: URL) -> [String: Any] {
+        guard let data = try? Data(contentsOf: url),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return [:] }
+        return obj
+    }
+}

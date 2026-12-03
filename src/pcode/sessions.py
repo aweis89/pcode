@@ -54,6 +54,8 @@ class SessionInfo(BaseModel):
     # and by a host; None leaves the resuming process's choice (or the default).
     advisor: str | None = None
     turns: int = 0
+    # Last settled request context label (e.g. "42k/200k") for instant UI preload.
+    context: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
     # Defaulted, so a session written before cache accounting still loads.

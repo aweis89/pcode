@@ -552,11 +552,16 @@ struct PCodePeekPromotion: Equatable {
 /// Manages hover and menu-triggered Peek state for `PCodeWorkspaceView`. Resting the
 /// pointer on a sidebar row opens Peek; holding `⌥` skips most of the wait.
 final class PCodePeekController: ObservableObject {
+    struct ClosedPreview {
+        let journal: PCodeSettledJournal
+        let seed: PCodeSessionSeed
+    }
+
     enum LoadState {
         case idle
-        case loading
-        case loaded([PCodePeekTurn])
-        case failed(String)
+        case loading(PCodeSessionSeed)
+        case loaded(ClosedPreview)
+        case failed(String, PCodeSessionSeed)
     }
 
     enum DismissStyle {
@@ -568,18 +573,19 @@ final class PCodePeekController: ObservableObject {
     @Published private(set) var state: LoadState = .idle
     @Published private(set) var pinned: Bool = false
     @Published private(set) var lastDismissStyle: DismissStyle = .fadeOut
-    @Published var isReplaying: Bool = false
-    @Published var replaySpeed: Double = 1.0
 
     /// Called whenever `target` changes so the workspace can wake/occlude a live-peeked pane.
     var onTargetChange: (() -> Void)?
-    /// Called after Peek dismisses (or mounts a live pane) so keyboard focus stays on the selected session.
+    /// Called after Peek dismisses (or mounts a live pane on passive hover) so keyboard focus stays on the selected session.
     var onRestoreFocus: (() -> Void)?
     /// The workspace window, used to scope local event monitors away from sheets and other windows.
     var windowProvider: (() -> NSWindow?)?
     /// False while something else owns the pointer (a context menu is tracking), so a hover
     /// dwell does not open Peek behind it.
     var canOpenOnHover: (() -> Bool)?
+    /// False while a popover, completion menu, or drawer is open inside Peek so bare Escape
+    /// closes that first instead of dismissing the entire Peek card.
+    var canDismissOnEscape: (() -> Bool)?
 
     private var hoveredRow: PCodePeekTarget?
     private var hoveringOverlay = false
@@ -618,9 +624,13 @@ final class PCodePeekController: ObservableObject {
             if let window = self.windowProvider?() {
                 guard event.window === window, window.attachedSheet == nil else { return event }
             }
-            // Escape dismisses Peek without reaching the underlying terminal (ignoring Caps Lock).
+            // Escape dismisses Peek without reaching the underlying terminal (ignoring Caps Lock),
+            // unless an open popover/completion menu inside Peek should consume Escape first.
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if event.keyCode == 53 && mods.isEmpty {
+                if self.canDismissOnEscape?() == false {
+                    return event
+                }
                 self.dismiss()
                 return nil
             }
@@ -707,6 +717,30 @@ final class PCodePeekController: ObservableObject {
         show(menuTarget, pinned: true)
     }
 
+    /// Pin Peek once the user clicks into its composer, opens a picker/popover, or types,
+    /// so moving the pointer off the card never dismisses or swaps away mid-interaction.
+    func engage() {
+        guard target != nil else { return }
+        closeWork?.cancel()
+        closeWork = nil
+        if !pinned { pinned = true }
+    }
+
+    /// Seamlessly swap a closed/dormant Peek target to a newly woken live pane in place
+    /// (without stealing focus back to `selectedPane`).
+    func promoteToLive(_ liveTarget: PCodePeekTarget) {
+        openWork?.cancel()
+        openWork = nil
+        closeWork?.cancel()
+        closeWork = nil
+        loadToken = UUID()
+        lastDismissStyle = .fadeOut
+        pinned = true
+        state = .idle
+        target = liveTarget
+        onTargetChange?()
+    }
+
     /// Promote the active Peek into the main detail scrollback if `target` matches
     /// the session being selected/opened; otherwise performs a normal quiet dismiss.
     func promoteToActive(
@@ -736,7 +770,6 @@ final class PCodePeekController: ObservableObject {
         target = nil
         state = .idle
         pinned = false
-        isReplaying = false
         hoveredRow = nil
         hoveringOverlay = false
         onTargetChange?()
@@ -754,7 +787,6 @@ final class PCodePeekController: ObservableObject {
         target = nil
         state = .idle
         pinned = false
-        isReplaying = false
         hoveredRow = nil
         hoveringOverlay = false
         if hadTarget {
@@ -875,37 +907,51 @@ final class PCodePeekController: ObservableObject {
             if case .loaded = state { return }
         }
         target = newTarget
-        isReplaying = false
         loadToken = UUID()
 
         // Open sessions and backlog tasks render directly — no transcript load needed.
         if newTarget.isOpen || newTarget.taskTarget != nil {
             state = .idle
             onTargetChange?()
-            if newTarget.isOpen {
-                // Keep keyboard focus on the selected session if any subview in the peeked pane grabbed it.
+            if newTarget.isOpen && !pinned {
+                // Passive hover keeps keyboard focus on the selected session.
                 DispatchQueue.main.async { [weak self] in self?.onRestoreFocus?() }
             }
             return
         }
 
+        let seed = PCodeSessionSeed.load(
+            directory: newTarget.directory,
+            projectPath: newTarget.info?.projectPath,
+            info: newTarget.info
+        )
+
         guard let sessionID = newTarget.sessionID else {
-            state = .failed("No transcript available for this session.")
+            state = .failed("No transcript available for this session.", seed)
             onTargetChange?()
             return
         }
 
-        state = .loading
+        let path = PCodeSessionInfo.root
+            .appendingPathComponent(sessionID)
+            .appendingPathComponent("transcript.jsonl").path
+        if let cached = PCodeJournalCache.shared.cachedIfFresh(sessionID: sessionID, path: path) {
+            state = .loaded(ClosedPreview(journal: cached, seed: seed))
+            onTargetChange?()
+            return
+        }
+
+        state = .loading(seed)
         onTargetChange?()
         let token = loadToken
 
-        PCodeTranscriptLoader.shared.load(sessionID: sessionID) { [weak self] result in
+        PCodeJournalCache.shared.load(sessionID: sessionID) { [weak self] result in
             guard let self, self.loadToken == token else { return }
             switch result {
-            case .success(let turns):
-                self.state = .loaded(turns)
+            case .success(let journal):
+                self.state = .loaded(ClosedPreview(journal: journal, seed: seed))
             case .failure(let error):
-                self.state = .failed(error.localizedDescription)
+                self.state = .failed(error.localizedDescription, seed)
             }
         }
     }
@@ -1008,11 +1054,12 @@ struct PCodePeekOverlay: View {
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
-    @ObservedObject private var transcriptPrefs = PCodeTranscriptPreferences.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let resolveLivePane: (UUID) -> PCodeSessionPane?
     /// Fork a saved session into a new one from a turn (turn ID, turn number, prompt excerpt).
     let onForkFromTurn: (PCodePeekTarget, String, Int?, String) -> Void
+    /// Wake a closed/dormant/hosted session into a live interactive Peek without switching selection.
+    let onWakeAndInteract: (PCodePeekTarget, PCodePeekWakeAction) -> Void
     let onOpen: (PCodePeekTarget) -> Void
 
     private var cardBackground: Color {
@@ -1152,126 +1199,159 @@ struct PCodePeekOverlay: View {
     }
 
     private func livePeekCard(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
-        ZStack(alignment: .topTrailing) {
-            PCodeSessionPaneView(pane: pane, showInspector: false, interactive: false)
-                .id(pane.id)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(ghostty.config.backgroundColor)
+        let isNativePane = pane.surface == nil
+        return ZStack(alignment: .topTrailing) {
+            PCodeSessionPaneView(
+                pane: pane,
+                showInspector: false,
+                interactive: isNativePane,
+                onInteract: isNativePane ? { peek.engage() } : nil
+            )
+            .id(pane.id)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ghostty.config.backgroundColor)
 
-            // Scroll the live pane and use its transcript's turn actions, without letting
-            // clicks elsewhere steal focus or type into it.
-            PCodePeekScrollShield(pane: pane)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            HStack(spacing: 6) {
-                PCodePeekIconButton(
-                    systemImage: "arrow.up.right.square",
-                    help: "Open session",
-                    accessibilityLabel: "Open session",
-                    cardBackground: cardBackground
-                ) {
-                    onOpen(target)
-                }
-
-                if peek.pinned {
-                    PCodePeekIconButton(
-                        systemImage: "xmark",
-                        iconSize: 10.5,
-                        iconWeight: .semibold,
-                        help: "Close Peek (Esc)",
-                        accessibilityLabel: "Close Peek",
-                        cardBackground: cardBackground
-                    ) {
-                        peek.dismiss()
-                    }
-                }
+            // Terminal panes keep the scroll shield so clicks don't send raw terminal input.
+            // Native-composer panes are directly interactive in Peek (quick message without switching).
+            if !isNativePane {
+                PCodePeekScrollShield(pane: pane)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .environment(\.colorScheme, transcriptColorScheme)
-            .padding(.top, 12)
-            .padding(.trailing, 16)
+
+            peekActionButtons(target: target)
         }
     }
 
-    private func transcriptPeekView(target: PCodePeekTarget) -> some View {
-        floatingCard(border: Color.primary.opacity(0.15)) {
-            VStack(spacing: 0) {
-                header(for: target)
-                Divider()
-                content(for: target)
-                Divider()
-                footer
-            }
-            .background(cardBackground)
-            .environment(\.colorScheme, transcriptColorScheme)
-        }
-    }
-
-    private func header(for target: PCodePeekTarget) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "eye")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(target.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                HStack(spacing: 8) {
-                    Text(PCodeWorkspace.abbreviatePath(target.directory))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let count = resolvedTurnCount(for: target), count > 0 {
-                        Text("·")
-                        Text(count == 1 ? "1 turn" : "\(count) turns")
-                    }
-                    if let rel = PCodeWorkspace.relativeTime(target.updatedDate) {
-                        Text("·")
-                        Text(rel)
-                    }
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-
-            Spacer(minLength: 8)
-
+    private func peekActionButtons(target: PCodePeekTarget) -> some View {
+        HStack(spacing: 6) {
             PCodePeekIconButton(
                 systemImage: "arrow.up.right.square",
-                help: "Open session",
-                accessibilityLabel: "Open session",
+                help: target.isOpen ? "Switch to session" : "Open session",
+                accessibilityLabel: target.isOpen ? "Switch to session" : "Open session",
                 cardBackground: cardBackground
             ) {
                 onOpen(target)
             }
 
-            Button {
-                peek.dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
+            if peek.pinned {
+                PCodePeekIconButton(
+                    systemImage: "xmark",
+                    iconSize: 10.5,
+                    iconWeight: .semibold,
+                    help: "Close Peek (Esc)",
+                    accessibilityLabel: "Close Peek",
+                    cardBackground: cardBackground
+                ) {
+                    peek.dismiss()
+                }
             }
-            .buttonStyle(.plain)
-            .help("Close Peek (Esc)")
-            .accessibilityLabel("Close Peek")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .environment(\.colorScheme, transcriptColorScheme)
+        .padding(.top, 12)
+        .padding(.trailing, 16)
     }
 
-    private func resolvedTurnCount(for target: PCodePeekTarget) -> Int? {
-        if case .loaded(let turns) = peek.state {
-            return turns.count
+    private func transcriptPeekView(target: PCodePeekTarget) -> some View {
+        floatingCard(border: Color.primary.opacity(0.15)) {
+            PCodeClosedSessionPeekCard(
+                target: target,
+                state: peek.state,
+                theme: transcriptTheme,
+                colorScheme: transcriptColorScheme,
+                typography: typography,
+                actionButtons: { peekActionButtons(target: target) },
+                onForkFromTurn: { turnID, turnNumber, excerpt in
+                    onForkFromTurn(target, turnID, turnNumber, excerpt)
+                },
+                onWake: { action in
+                    onWakeAndInteract(target, action)
+                }
+            )
+            .id(target.sessionID ?? target.title)
+            .environmentObject(ghostty)
         }
-        return target.turnsHint
+    }
+}
+
+/// Unified closed/dormant session Peek card: renders the settled journal with the exact same
+/// `PCodeTranscriptScrollView` + `PCodeTranscriptEventReducer` pipeline as live panes, plus
+/// a disk-seeded `PCodeClosedSessionComposerTray` that lazily wakes `pcode` on interaction.
+private struct PCodeClosedSessionPeekCard<Buttons: View>: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    let target: PCodePeekTarget
+    let state: PCodePeekController.LoadState
+    let theme: PCodeTranscriptTheme
+    let colorScheme: ColorScheme
+    let typography: PCodeTypography
+    @ViewBuilder let actionButtons: () -> Buttons
+    let onForkFromTurn: (String, Int?, String) -> Void
+    let onWake: (PCodePeekWakeAction) -> Void
+
+    @State private var showsThinking: Bool? = nil
+
+    private var currentSeed: PCodeSessionSeed {
+        switch state {
+        case .loading(let seed): return seed
+        case .loaded(let preview): return preview.seed
+        case .failed(_, let seed): return seed
+        case .idle:
+            return PCodeSessionSeed.load(
+                directory: target.directory,
+                projectPath: target.info?.projectPath,
+                info: target.info
+            )
+        }
+    }
+
+    private var currentPlan: [PCodePlanItem] {
+        if case .loaded(let preview) = state { return preview.journal.plan }
+        return []
+    }
+
+    private var effectiveShowThinking: Bool {
+        showsThinking ?? currentSeed.showThinking
+    }
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            VStack(spacing: 0) {
+                ZStack(alignment: .bottom) {
+                    transcriptRegion
+
+                    LinearGradient(
+                        colors: [
+                            ghostty.config.backgroundColor.opacity(0),
+                            ghostty.config.backgroundColor,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom)
+                        .frame(height: 14)
+                        .allowsHitTesting(false)
+                }
+                .zIndex(0)
+
+                PCodeClosedSessionComposerTray(
+                    seed: currentSeed,
+                    plan: currentPlan,
+                    showsThinking: effectiveShowThinking,
+                    onToggleThinking: {
+                        showsThinking = !effectiveShowThinking
+                    },
+                    onWake: onWake
+                )
+                .zIndex(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ghostty.config.backgroundColor)
+            .environment(\.colorScheme, colorScheme)
+
+            actionButtons()
+        }
     }
 
     @ViewBuilder
-    private func content(for target: PCodePeekTarget) -> some View {
-        switch peek.state {
+    private var transcriptRegion: some View {
+        switch state {
         case .idle, .loading:
             VStack(spacing: 8) {
                 ProgressView()
@@ -1282,7 +1362,7 @@ struct PCodePeekOverlay: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-        case .failed(let message):
+        case .failed(let message, _):
             VStack(spacing: 6) {
                 Image(systemName: "doc.text.magnifyingglass")
                     .font(.title2)
@@ -1293,7 +1373,7 @@ struct PCodePeekOverlay: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-        case .loaded(let turns) where turns.isEmpty:
+        case .loaded(let preview) where preview.journal.events.isEmpty:
             VStack(spacing: 6) {
                 Text("No turns recorded yet")
                     .font(.callout)
@@ -1301,196 +1381,82 @@ struct PCodePeekOverlay: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-        case .loaded(let turns):
-            PCodeTranscriptRepresentable(
+        case .loaded(let preview):
+            PCodePeekSettledTranscriptView(
                 sessionID: target.sessionID ?? "",
-                turns: turns,
-                theme: transcriptTheme,
+                events: preview.journal.events,
+                theme: theme,
                 typography: typography,
-                pinToBottom: false,
-                replayActive: peek.isReplaying,
-                replaySpeed: peek.replaySpeed,
-                onReplayFinished: {
-                    peek.isReplaying = false
-                },
-                onForkSessionFromTurn: { turnID, turnNumber, excerpt in
-                    onForkFromTurn(target, turnID, turnNumber, excerpt)
-                })
+                showThinking: effectiveShowThinking,
+                onForkSessionFromTurn: onForkFromTurn
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+}
 
-    private var hasLoadedTurns: Bool {
-        if case .loaded(let turns) = peek.state, !turns.isEmpty {
-            return true
-        }
-        return false
+/// `NSViewRepresentable` driving `PCodeTranscriptScrollView` with `PCodeTranscriptEventReducer`
+/// for closed/dormant Peek cards, giving 1:1 visual parity with live panes (thinking, diffs,
+/// nested tool groups, shell results, active `/tree` branch) with zero host process.
+private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
+    let sessionID: String
+    let events: [PCodeHostEvent]
+    let theme: PCodeTranscriptTheme
+    let typography: PCodeTypography
+    let showThinking: Bool
+    let onForkSessionFromTurn: ((String, Int?, String) -> Void)?
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> PCodeTranscriptScrollView {
+        let scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
+        let doc = scrollView.transcriptDocumentView
+        doc.focusesOnClick = false
+        doc.onForkSessionFromTurn = onForkSessionFromTurn
+        doc.setShowThinking(showThinking, animate: false)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(events)
+        doc.scrollToBottomAndPin()
+        context.coordinator.lastSessionID = sessionID
+        context.coordinator.lastEvents = events
+        context.coordinator.lastTheme = theme
+        context.coordinator.lastTypographySnapshot = typography.snapshot
+        context.coordinator.lastShowThinking = showThinking
+        return scrollView
     }
 
-    private var footer: some View {
-        HStack(spacing: 12) {
-            Text("hover sidebar to peek")
-                .lineLimit(1)
-            Text("scroll to read")
-                .lineLimit(1)
-            Text("esc close")
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            if hasLoadedTurns {
-                HStack(spacing: 4) {
-                    Button {
-                        peek.isReplaying.toggle()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: peek.isReplaying ? "stop.fill" : "play.fill")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text(peek.isReplaying ? "Stop" : "Replay")
-                                .font(.caption2.weight(.medium))
-                        }
-                        .foregroundStyle(peek.isReplaying ? Color.accentColor : Color.primary.opacity(0.85))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(peek.isReplaying ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Replay this transcript through the live settle-and-reveal pipeline")
-
-                    Button {
-                        peek.replaySpeed = (peek.replaySpeed < 2.0) ? 4.0 : 1.0
-                    } label: {
-                        Text(peek.replaySpeed < 2.0 ? "1×" : "4×")
-                            .font(.caption2.monospacedDigit().weight(.medium))
-                            .foregroundStyle(.primary.opacity(0.85))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                            .background(Color.primary.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Toggle replay speed between 1× (regular) and 4×")
-                }
-                .fixedSize(horizontal: true, vertical: false)
-            }
-            typographyControls
-                .fixedSize(horizontal: true, vertical: false)
+    func updateNSView(_ nsView: PCodeTranscriptScrollView, context: Context) {
+        let coord = context.coordinator
+        let doc = nsView.transcriptDocumentView
+        doc.onForkSessionFromTurn = onForkSessionFromTurn
+        let snap = typography.snapshot
+        if coord.lastTheme != theme || coord.lastTypographySnapshot != snap {
+            coord.lastTheme = theme
+            coord.lastTypographySnapshot = snap
+            doc.updateAppearance(typography: snap, theme: theme)
+            nsView.applyTheme(theme)
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        if coord.lastSessionID != sessionID || coord.lastEvents != events {
+            coord.lastSessionID = sessionID
+            coord.lastEvents = events
+            coord.lastShowThinking = showThinking
+            doc.setItems([], pinToBottom: true)
+            doc.setShowThinking(showThinking, animate: false)
+            let reducer = PCodeTranscriptEventReducer(documentView: doc)
+            reducer.loadHistory(events)
+            doc.scrollToBottomAndPin()
+        } else if coord.lastShowThinking != showThinking {
+            coord.lastShowThinking = showThinking
+            doc.setShowThinking(showThinking, animate: false)
+        }
     }
 
-    private var typographyControls: some View {
-        HStack(spacing: 8) {
-            // Tool grouping toggle: Grouped (default) vs Flat
-            Button {
-                transcriptPrefs.groupTools.toggle()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: transcriptPrefs.groupTools ? "rectangle.stack.fill" : "list.bullet")
-                        .font(.system(size: 9.5, weight: .medium))
-                    Text(transcriptPrefs.groupTools ? "Grouped" : "Flat")
-                        .font(.caption2.weight(.medium))
-                }
-                .foregroundStyle(transcriptPrefs.groupTools ? Color.accentColor : Color.primary.opacity(0.8))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(transcriptPrefs.groupTools ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
-                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help(transcriptPrefs.groupTools
-                ? "Group consecutive tool calls into a single summary line (click for flat list)"
-                : "Show each tool call on its own line (click to group)")
-
-            // Style preset toggle: Sans + Mono vs Mono
-            HStack(spacing: 2) {
-                ForEach(PCodeTypography.Style.allCases) { option in
-                    let selected = typography.style == option
-                    Button {
-                        typography.style = option
-                    } label: {
-                        Text(option.label)
-                            .font(.caption2.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(selected ? Color.accentColor.opacity(0.18) : Color.clear)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(2)
-            .background(Color.primary.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-            // Weight cycle button: Regular -> Medium -> Semibold -> Bold
-            Button {
-                let all = PCodeTypography.Weight.allCases
-                if let idx = all.firstIndex(of: typography.weight) {
-                    typography.weight = all[(idx + 1) % all.count]
-                }
-            } label: {
-                Text(typography.weight.label)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(Color.primary.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help("Cycle font weight (Regular / Medium / Semibold / Bold)")
-
-            // Size stepper: - 14pt +
-            HStack(spacing: 2) {
-                Button {
-                    typography.decreaseSize()
-                } label: {
-                    Text("−")
-                        .font(.caption2.weight(.semibold))
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(typography.size <= PCodeTypography.minSize)
-
-                Text("\(Int(typography.size))pt")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .frame(minWidth: 28)
-
-                Button {
-                    typography.increaseSize()
-                } label: {
-                    Text("+")
-                        .font(.caption2.weight(.semibold))
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(typography.size >= PCodeTypography.maxSize)
-            }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 1)
-            .background(Color.primary.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-
-            Button {
-                PCodeSettingsController.shared.show()
-            } label: {
-                Image(systemName: "textformat")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 20)
-                    .background(Color.primary.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .help("Font Settings (⌘,)")
-        }
+    final class Coordinator {
+        var lastSessionID: String = ""
+        var lastEvents: [PCodeHostEvent] = []
+        var lastTheme: PCodeTranscriptTheme?
+        var lastTypographySnapshot: PCodeTypographySnapshot?
+        var lastShowThinking: Bool = false
     }
 }
 

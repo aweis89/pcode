@@ -177,6 +177,26 @@ final class PCodeComposerSession: ObservableObject {
     /// (kept out of `outbox` so they never mark the pane busy or get dropped by Ctrl+C).
     private var pendingSandboxEnabled: Bool?
     private var pendingSandboxDefault: Bool?
+    /// Model and effort picks made before the host attached, flushed ahead of `outbox`.
+    private(set) var pendingModel: String?
+    private(set) var pendingEffort: String?
+    /// One-shot popover to open on mount (used when waking a closed Peek session from a toolbar pill).
+    enum PendingPopover: Equatable {
+        case effort
+        case sandbox
+        case mcp
+    }
+    @Published var pendingPopover: PendingPopover?
+    /// Count of SwiftUI toolbar popovers (effort, sandbox, MCP) currently open on this composer.
+    var uiPopoverOpenCount = 0
+    /// Whether any composer popover, completion menu, or /btw drawer is open (blocks Peek Esc dismissal).
+    var hasActivePopoverOrMenu: Bool {
+        completion.isOpen
+            || modelPopover != nil
+            || filePicker != nil
+            || btwDrawer.isOpen
+            || uiPopoverOpenCount > 0
+    }
     /// The host this pane talks to, once spawned or found.
     @Published private(set) var hostID: String?
     @Published private(set) var toast: String?
@@ -324,6 +344,7 @@ final class PCodeComposerSession: ObservableObject {
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
         projectPath: String? = nil,
+        seed: PCodeSessionSeed? = nil,
         catalogStore: PCodeCatalogStore = PCodeCatalogStore(),
         history: PCodePromptHistory? = nil
     ) {
@@ -339,9 +360,24 @@ final class PCodeComposerSession: ObservableObject {
         completion = PCodeComposerCompletion(
             catalog: catalogStore.catalog(workspace: directory),
             files: PCodeFileIndex.shared(for: directory))
-        let saved = PCodePreferences.load()["send_mode"] as? String
-        sendMode = saved.flatMap { Self.sendModes.contains($0) ? $0 : nil } ?? "steering"
-        initialSandbox = PCodeSandboxState.fromPreferences()
+        let resolvedSeed = seed ?? PCodeSessionSeed.load(directory: directory, projectPath: projectPath)
+        sendMode = Self.sendModes.contains(resolvedSeed.sendMode) ? resolvedSeed.sendMode : "steering"
+        initialSandbox = resolvedSeed.sandbox
+        var initialState = PCodeHostClientState()
+        initialState.model = resolvedSeed.model
+        initialState.effort = resolvedSeed.effort
+        initialState.context = resolvedSeed.context
+        initialState.mcp = resolvedSeed.mcp
+        if let resumeSessionID, !resumeSessionID.isEmpty {
+            initialState.sessionID = resumeSessionID
+        }
+        state = initialState
+        transcript.onPlanPreloaded = { [weak self] items in
+            guard let self, self.connection != .attached, self.state.plan.isEmpty, !items.isEmpty else { return }
+            var next = self.state
+            next.plan = items
+            self.setState(next)
+        }
     }
 
     // MARK: Lifecycle
@@ -720,10 +756,15 @@ final class PCodeComposerSession: ObservableObject {
     private func attached(_ welcome: [String: Any]) {
         connection = .attached
         spawnAttempts = 0
-        if let session = welcome["session"] as? [String: Any] { applySessionState(session) }
+        let welcomeSession = welcome["session"] as? [String: Any]
+        let welcomeModel = (welcomeSession?["model"] as? String) ?? ""
+        if let welcomeSession { applySessionState(welcomeSession) }
         var next = state
         if let activity = welcome["activity"] as? [String: Any] { next.applyActivity(activity) }
-        next.plan = PCodePlanItem.decode(welcome["plan"])
+        let welcomePlan = PCodePlanItem.decode(welcome["plan"])
+        if !welcomePlan.isEmpty || !next.startupPending {
+            next.plan = welcomePlan
+        }
         startDebugPlanFeed()
         asides = [:]
         asideOrder = []
@@ -748,8 +789,25 @@ final class PCodeComposerSession: ObservableObject {
                 receive(method, (call[1] as? [Any]) ?? [], (call.count > 2 ? call[2] as? [String: Any] : nil) ?? [:])
             }
         }
-        flushOutbox()
+        flushPendingConfig(welcomeModel: welcomeModel)
         flushPendingSandbox()
+        flushOutbox()
+    }
+
+    /// Flush pre-attach model/effort picks ahead of queued prompts so prompts run on the
+    /// user's chosen model and effort.
+    private func flushPendingConfig(welcomeModel: String) {
+        guard let client, connection == .attached else { return }
+        if let chosenModel = pendingModel {
+            pendingModel = nil
+            if chosenModel != welcomeModel {
+                deliver(.command("/model \(chosenModel)", marksSent: false), to: client)
+            }
+        }
+        if let chosenEffort = pendingEffort {
+            pendingEffort = nil
+            deliver(.command("/effort \(chosenEffort)", marksSent: false), to: client)
+        }
     }
 
     private func flushPendingSandbox() {
@@ -871,8 +929,26 @@ final class PCodeComposerSession: ObservableObject {
     private func applySessionState(_ session: [String: Any]) {
         sessionState = session
         let before = state.sessionID
+        let previousModel = state.model
+        let previousEffort = state.effort
+        let previousContext = state.context
+        let previousMCP = state.mcp
         var next = state
         next.applySession(session)
+        // Preserve disk-seeded metadata while the host is still running startup_pending
+        // (and preserve pending pre-attach model/effort picks until flushed).
+        if next.startupPending {
+            if next.model.isEmpty { next.model = previousModel }
+            if next.effort.isEmpty { next.effort = previousEffort }
+            if next.context.isEmpty { next.context = previousContext }
+            if next.mcp == nil { next.mcp = previousMCP }
+        }
+        if let pendingModel, !pendingModel.isEmpty {
+            next.model = pendingModel
+        }
+        if let pendingEffort, !pendingEffort.isEmpty {
+            next.effort = pendingEffort
+        }
         setState(next)
         catalogChanged(session)
         onSessionState?(session)
@@ -1063,16 +1139,77 @@ final class PCodeComposerSession: ObservableObject {
         focus()
     }
 
-    /// Open the native model chooser via the session host's `/model` command.
-    /// With its popover already up (⌘L, or a click on the pill), it closes instead.
+    /// Open the native model chooser. Uses the locally cached model list immediately
+    /// (both before host attach and once live) so ⌘L and clicking the model pill never
+    /// wait on a host round trip; falls back to `/model` only if no cached list exists.
     func openModelPicker() {
         if let open = modelPopover {
             open.cancel()
             return
         }
         guard modelPicker == nil, !justDismissed(files: false) else { return }
+        let choices = cachedModelChoices()
+        if connection != .attached || state.startupPending || !choices.isEmpty {
+            openLocalModelPicker(models: choices)
+            return
+        }
         // Opening a picker sends nothing the user wrote: a blank pane stays blank.
         send(.command("/model", marksSent: false))
+    }
+
+    /// Model suggestions currently available locally: live `session_state` when ready,
+    /// else `PCodeCatalogStore`'s cached snapshot (per-workspace or global fallback).
+    func cachedModelChoices() -> [String] {
+        var models: [String]
+        if connection == .attached, !state.startupPending,
+           let live = sessionState["models"] as? [String], !live.isEmpty {
+            models = live
+        } else {
+            models = completion.catalog.snapshot.models
+        }
+        if !state.model.isEmpty, !models.contains(state.model) {
+            models.insert(state.model, at: 0)
+        }
+        return models
+    }
+
+    private func openLocalModelPicker(models: [String]) {
+        let current = state.model.isEmpty ? nil : state.model
+        cancelWithoutRefocus(modelPicker)
+        modelPicker = PCodeNativeCommands.chooseModel(
+            values: models,
+            providers: [],
+            current: current,
+            context: .live(session: self, client: client)
+        ) { [weak self] choice in
+            guard let self else { return }
+            self.modelPicker = nil
+            guard let choice, !choice.isEmpty else { return }
+            self.selectModel(choice)
+        }
+    }
+
+    /// Apply a chosen model immediately (optimistically updating model + effort pills)
+    /// and deliver `/model <choice>` now if attached, or ahead of `outbox` on attach.
+    func selectModel(_ rawModel: String) {
+        let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !choice.isEmpty else { return }
+        guard choice != state.model || !state.startupError.isEmpty else { return }
+        var next = state
+        next.model = choice
+        next.effort = PCodeSessionSeed.effort(
+            forModel: choice,
+            workspace: directory,
+            projectPath: projectPath
+        )
+        pendingEffort = nil
+        setState(next)
+        if let client, connection == .attached {
+            pendingModel = nil
+            deliver(.command("/model \(choice)", marksSent: false), to: client)
+        } else {
+            pendingModel = choice
+        }
     }
 
     /// Close the model popover from outside it: cancelled (the host hears nil), and the
@@ -1111,21 +1248,35 @@ final class PCodeComposerSession: ObservableObject {
     static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
 
     /// Set the session's thinking effort level via `/effort <level>`.
-    /// Waits for the host's `session_state` push rather than mutating `state.effort`
-    /// optimistically, so rejected changes (startup, gated models) never stick.
+    /// Before host attach, updates optimistically and queues `/effort <level>` ahead of `outbox`;
+    /// once attached, sends immediately and lets the host's `session_state` push confirm/reconcile.
     func setEffort(_ level: String) {
         let normalized = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard Self.effortLevels.contains(normalized),
-              let client, connection == .attached else { return }
-        deliver(.command("/effort \(normalized)", marksSent: false), to: client)
+        guard Self.effortLevels.contains(normalized) else { return }
+        if let client, connection == .attached {
+            pendingEffort = nil
+            deliver(.command("/effort \(normalized)", marksSent: false), to: client)
+        } else {
+            guard PCodeSessionMetadataDisplay.normalizedEffort(state.effort) != nil else { return }
+            var next = state
+            next.effort = normalized
+            setState(next)
+            pendingEffort = normalized
+        }
     }
 
     /// Step thinking effort up (`+1`) or down (`-1`), matching the terminal's Ctrl+N / Ctrl+P.
     func adjustEffort(_ direction: Int) {
-        guard direction != 0,
-              let client, connection == .attached else { return }
+        guard direction != 0 else { return }
         let step = direction > 0 ? 1 : -1
-        client.notify("adjust_effort", [step])
+        if let client, connection == .attached {
+            client.notify("adjust_effort", [step])
+        } else {
+            guard let current = PCodeSessionMetadataDisplay.normalizedEffort(state.effort)?.lowercased(),
+                  let idx = Self.effortLevels.firstIndex(of: current) else { return }
+            let nextIdx = (idx + step + Self.effortLevels.count) % Self.effortLevels.count
+            setEffort(Self.effortLevels[nextIdx])
+        }
     }
 
     /// Current per-session sandbox state (live from the host once attached).

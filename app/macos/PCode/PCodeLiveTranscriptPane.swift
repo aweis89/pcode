@@ -79,6 +79,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Forwarded every decoded host event (including initial history and catch-up calls)
     /// so the pane's Session Inspector stores stay in sync with the transcript.
     var onHostEvent: ((PCodeHostEvent) -> Void)?
+    /// Called when `preloadJournal` recovers a settled plan from `transcript.jsonl`
+    /// before the session host has attached.
+    var onPlanPreloaded: (([PCodePlanItem]) -> Void)?
     /// Live `thinking_mode` already known by an attached composer session (covers hosts
     /// started before `HostEntry.show_thinking` existed, without waiting for `welcome`).
     var liveThinkingMode: (() -> String?)?
@@ -215,6 +218,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
             }
             return
         }
+        let wasAttachedToPrevious = (attachedSessionID != nil || attachedHostID != nil)
+            && (attachedSessionID != normalizedSession || attachedHostID != normalizedHost)
         detach()
         attachGeneration &+= 1
         let gen = attachGeneration
@@ -230,7 +235,9 @@ final class PCodeLiveTranscriptController: ObservableObject {
         self.attachedHostID = normalizedHost
         documentView.paceMode = paceMode
         resetSessionState(sessionID: normalizedSession ?? "")
-        onHostEvent?(.sessionMetadata(model: "", effort: "", context: ""))
+        if wasAttachedToPrevious {
+            onHostEvent?(.sessionMetadata(model: "", effort: "", context: ""))
+        }
         connectionState = initialRelaunchAttempt > 0
             ? .relaunching(attempt: initialRelaunchAttempt, maxAttempts: maxRelaunchAttempts)
             : .starting
@@ -489,10 +496,12 @@ final class PCodeLiveTranscriptController: ObservableObject {
                     documentView.setShowThinking(thinking, animate: false)
                 }
                 self.shownHistory = welcome.catchUpCalls.isEmpty ? welcome.history : nil
-                self.onHostEvent?(.sessionMetadata(
-                    model: welcome.model,
-                    effort: welcome.effort,
-                    context: welcome.context))
+                if !welcome.model.isEmpty || !welcome.effort.isEmpty || !welcome.context.isEmpty {
+                    self.onHostEvent?(.sessionMetadata(
+                        model: welcome.model,
+                        effort: welcome.effort,
+                        context: welcome.context))
+                }
                 var state = PCodeHostSessionState(welcome: welcome)
                 for event in welcome.catchUpCalls {
                     state.apply(event)
@@ -595,13 +604,28 @@ final class PCodeLiveTranscriptController: ObservableObject {
         let path = dir.appendingPathComponent("transcript.jsonl").path
         guard Self.isSafeOwnedDirectory(dir.path) else { return }
 
+        // Reuse an already-parsed journal (e.g. from Peek) synchronously so waking
+        // a peeked session into a live pane has zero blank frame.
+        if let cached = PCodeJournalCache.shared.cachedIfFresh(sessionID: sessionID, path: path) {
+            reducer.loadHistory(cached.events)
+            self.shownHistory = cached.events
+            self.onHostEvent?(.history(cached.events))
+            if !cached.plan.isEmpty {
+                self.onPlanPreloaded?(cached.plan)
+            }
+            return
+        }
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let initial = Self.readSettledInitialJournal(atPath: path)
+            let initial = PCodeJournalCache.shared.loadSync(sessionID: sessionID, path: path)
             DispatchQueue.main.async {
                 guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
                 reducer.loadHistory(initial.events)
                 self.shownHistory = initial.events
                 self.onHostEvent?(.history(initial.events))
+                if !initial.plan.isEmpty {
+                    self.onPlanPreloaded?(initial.plan)
+                }
             }
         }
     }
@@ -755,22 +779,22 @@ final class PCodeLiveTranscriptController: ObservableObject {
         return String(data: window[start..<end], encoding: .utf8)
     }
 
-    private static func readSettledInitialJournal(
+    static func readSettledInitialJournal(
         atPath path: String
-    ) -> (events: [PCodeHostEvent], offset: UInt64, inode: UInt64, dev: Int32) {
-        guard isSafeOwnedRegularFile(path) else { return ([], 0, 0, 0) }
+    ) -> (events: [PCodeHostEvent], plan: [PCodePlanItem], offset: UInt64, inode: UInt64, dev: Int32) {
+        guard isSafeOwnedRegularFile(path) else { return ([], [], 0, 0, 0) }
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { return ([], 0, 0, 0) }
+        guard fd >= 0 else { return ([], [], 0, 0, 0) }
         defer { Darwin.close(fd) }
 
         var st = stat()
         guard Darwin.fstat(fd, &st) == 0,
               (st.st_mode & S_IFMT) == S_IFREG,
               st.st_uid == Darwin.getuid()
-        else { return ([], 0, 0, 0) }
+        else { return ([], [], 0, 0, 0) }
 
         let size = max(0, Int(st.st_size))
-        guard size > 0 else { return ([], 0, st.st_ino, st.st_dev) }
+        guard size > 0 else { return ([], [], 0, st.st_ino, st.st_dev) }
 
         var data = Data(count: size)
         var totalRead = 0
@@ -790,16 +814,23 @@ final class PCodeLiveTranscriptController: ObservableObject {
 
         // Decode settled records only, skipping the deltas and status ticks that are most of a
         // long journal before parsing them (as the host's `observer_history` does).
-        let (events, scan) = settledEvents(inJournal: data)
-        return (events, UInt64(scan), st.st_ino, st.st_dev)
+        let settled = settledJournal(inJournal: data)
+        return (settled.events, settled.plan, UInt64(settled.end), st.st_ino, st.st_dev)
     }
 
     /// The selected branch's drawn events in `data` and the end of its last whole line,
     /// as the host's `observer_history` sends them, so a host's welcome can match it.
     static func settledEvents(inJournal data: Data) -> (events: [PCodeHostEvent], end: Int) {
+        let settled = settledJournal(inJournal: data)
+        return (settled.events, settled.end)
+    }
+
+    /// The selected branch's drawn events plus its latest `PlanUpdated` snapshot (`sessions.latest_plan`).
+    static func settledJournal(inJournal data: Data) -> PCodeSettledJournal {
         // Decode settled records only, skipping the deltas and status ticks that are most of a
         // long journal before parsing them (as the host's `observer_history` does).
         var drawn: [(event: PCodeHostEvent, turn: String?)] = []
+        var plans: [(items: [PCodePlanItem], turn: String?)] = []
         var branches = PCodeJournalBranches()
         var recording: String?
         var scan = 0
@@ -808,10 +839,15 @@ final class PCodeLiveTranscriptController: ObservableObject {
             scan = nl + 1
             let kind = sniffJournalKind(line)
             if let kind, undrawnJournalKinds.contains(kind) {
-                // Never drawn, but a compaction moves the selected branch.
-                if kind == "compaction_checkpoint",
+                // Never drawn, but compaction moves the selected branch and PlanUpdated carries the task list.
+                if (kind == "compaction_checkpoint" || kind == "PlanUpdated"),
                    let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
-                    branches.consume(obj)
+                    if kind == "compaction_checkpoint" {
+                        branches.consume(obj)
+                    } else {
+                        let turn = (obj["run_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? recording
+                        plans.append((PCodePlanItem.decode(obj["items"]), turn))
+                    }
                 }
                 continue
             }
@@ -822,11 +858,153 @@ final class PCodeLiveTranscriptController: ObservableObject {
             if PCodeJournalBranches.isMainTurnStart(obj) {
                 recording = obj["run_id"] as? String
             }
+            if (obj["kind"] as? String) == "PlanUpdated" {
+                let turn = (obj["run_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? recording
+                plans.append((PCodePlanItem.decode(obj["items"]), turn))
+                continue
+            }
             guard let event = PCodeHostEventDecoder.decodeJournalRecord(obj) else { continue }
             drawn.append((event, (obj["run_id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? recording))
         }
-        guard let selected = branches.selectedTurns() else { return (drawn.map(\.event), scan) }
-        return (drawn.filter { $0.turn.map(selected.contains) == true }.map(\.event), scan)
+        guard let selected = branches.selectedTurns() else {
+            return PCodeSettledJournal(events: drawn.map(\.event), plan: plans.last?.items ?? [], end: scan)
+        }
+        let filteredEvents = drawn.filter { $0.turn.map(selected.contains) == true }.map(\.event)
+        let filteredPlan = plans.last(where: { $0.turn.map(selected.contains) == true })?.items ?? []
+        return PCodeSettledJournal(events: filteredEvents, plan: filteredPlan, end: scan)
+    }
+}
+
+/// Settled events and latest active-branch plan parsed from a session's `transcript.jsonl`.
+struct PCodeSettledJournal: Equatable {
+    let events: [PCodeHostEvent]
+    let plan: [PCodePlanItem]
+    let end: Int
+
+    static let empty = PCodeSettledJournal(events: [], plan: [], end: 0)
+}
+
+/// Shared mtime/size-keyed LRU cache for parsed `transcript.jsonl` files, shared between
+/// sidebar Peek and `PCodeLiveTranscriptController.preloadJournal` so waking a peeked
+/// session into a live pane renders synchronously with zero blank frame.
+final class PCodeJournalCache {
+    static let shared = PCodeJournalCache()
+
+    private struct Stamp: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+        let inode: UInt64
+    }
+
+    private struct Entry {
+        let stamp: Stamp
+        let journal: PCodeSettledJournal
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private static let maxEntries = 32
+
+    private init() {}
+
+    /// Return the cached journal if `path`'s current stat matches; nil on miss.
+    func cachedIfFresh(sessionID: String, path: String) -> PCodeSettledJournal? {
+        guard let stamp = statStamp(path) else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let entry = entries[sessionID], entry.stamp == stamp else { return nil }
+        return entry.journal
+    }
+
+    /// Synchronously return cached or freshly parsed settled journal (call off main thread).
+    func loadSync(sessionID: String, path: String) -> PCodeSettledJournal {
+        if let cached = cachedIfFresh(sessionID: sessionID, path: path) {
+            return cached
+        }
+        let stamp = statStamp(path)
+        let initial = PCodeLiveTranscriptController.readSettledInitialJournal(atPath: path)
+        let journal = PCodeSettledJournal(events: initial.events, plan: initial.plan, end: Int(initial.offset))
+        if let stamp {
+            store(sessionID: sessionID, stamp: stamp, journal: journal)
+        }
+        return journal
+    }
+
+    /// Asynchronous load for Peek (delivers on main).
+    func load(sessionID: String, completion: @escaping (Result<PCodeSettledJournal, Error>) -> Void) {
+        enum LoadError: LocalizedError {
+            case invalidSessionID
+            case missingTranscript
+            case symlinkedSession
+
+            var errorDescription: String? {
+                switch self {
+                case .invalidSessionID: return "Invalid session ID."
+                case .missingTranscript: return "No transcript file found for this session."
+                case .symlinkedSession: return "Refusing to read a symlinked session."
+                }
+            }
+        }
+        guard PCode.valid(sessionID, length: 1...64) else {
+            completion(.failure(LoadError.invalidSessionID))
+            return
+        }
+        let dir = PCodeSessionInfo.root.appendingPathComponent(sessionID)
+        let path = dir.appendingPathComponent("transcript.jsonl").path
+        if let cached = cachedIfFresh(sessionID: sessionID, path: path) {
+            completion(.success(cached))
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            var dirStat = stat()
+            guard Darwin.lstat(dir.path, &dirStat) == 0,
+                  (dirStat.st_mode & S_IFMT) == S_IFDIR,
+                  dirStat.st_uid == Darwin.getuid()
+            else {
+                DispatchQueue.main.async { completion(.failure(LoadError.symlinkedSession)) }
+                return
+            }
+            var fileStat = stat()
+            guard Darwin.lstat(path, &fileStat) == 0 else {
+                DispatchQueue.main.async { completion(.failure(LoadError.missingTranscript)) }
+                return
+            }
+            guard (fileStat.st_mode & S_IFMT) == S_IFREG, fileStat.st_uid == Darwin.getuid() else {
+                DispatchQueue.main.async { completion(.failure(LoadError.symlinkedSession)) }
+                return
+            }
+            let journal = self.loadSync(sessionID: sessionID, path: path)
+            DispatchQueue.main.async { completion(.success(journal)) }
+        }
+    }
+
+    private func statStamp(_ path: String) -> Stamp? {
+        var st = stat()
+        guard Darwin.lstat(path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == Darwin.getuid()
+        else { return nil }
+        return Stamp(
+            mtimeSec: Int(st.st_mtimespec.tv_sec),
+            mtimeNsec: Int(st.st_mtimespec.tv_nsec),
+            size: Int64(st.st_size),
+            inode: st.st_ino
+        )
+    }
+
+    private func store(sessionID: String, stamp: Stamp, journal: PCodeSettledJournal) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries[sessionID] = Entry(stamp: stamp, journal: journal)
+        order.removeAll { $0 == sessionID }
+        order.append(sessionID)
+        while order.count > Self.maxEntries {
+            let evicted = order.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
     }
 }
 

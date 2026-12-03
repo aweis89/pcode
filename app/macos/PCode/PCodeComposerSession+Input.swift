@@ -110,7 +110,12 @@ extension PCodeComposerSession {
     /// A session's `session_state` arrived: save its catalog for the next first frame,
     /// and complete from it live from now on.
     func catalogChanged(_ session: [String: Any]) {
-        guard let snapshot = PCodeCommandCatalog.Snapshot(sessionState: session) else { return }
+        guard var snapshot = PCodeCommandCatalog.Snapshot(sessionState: session) else { return }
+        // While `startup_pending` is true the host sends `models: []` to avoid importing
+        // provider SDKs early; preserve our cached models so pre-attach ⌘L stays populated.
+        if snapshot.models.isEmpty, !completion.catalog.snapshot.models.isEmpty {
+            snapshot.models = completion.catalog.snapshot.models
+        }
         if snapshot != completion.catalog.snapshot {
             completion.catalog = PCodeCommandCatalog(snapshot: snapshot)
             if let text = textView?.string { updateDraftIndicators(for: text) }

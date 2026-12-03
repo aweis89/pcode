@@ -993,20 +993,38 @@ struct PCodeComposerTests {
 
     @MainActor
     @Test func unattachedEffortChangesDoNotMutateStateOrQueueOutbox() {
-        let session = PCodeComposerSession(
+        let unseeded = PCodeComposerSession(
             directory: FileManager.default.temporaryDirectory.path,
             resumeSessionID: nil,
-            launchHostID: "test-effort")
-        defer { session.stop() }
+            launchHostID: "test-effort",
+            seed: PCodeSessionSeed())
+        defer { unseeded.stop() }
 
-        session.setEffort("high")
-        session.setEffort("bogus")
-        session.adjustEffort(1)
-        session.adjustEffort(-1)
-        session.adjustEffort(0)
+        unseeded.setEffort("high")
+        unseeded.setEffort("bogus")
+        unseeded.adjustEffort(1)
+        unseeded.adjustEffort(-1)
+        unseeded.adjustEffort(0)
 
-        #expect(session.state.effort.isEmpty)
-        #expect(!session.isBusy)
-        #expect(!session.hasSentInput)
+        #expect(unseeded.state.effort.isEmpty)
+        #expect(unseeded.pendingEffort == nil)
+        #expect(!unseeded.isBusy)
+        #expect(!unseeded.hasSentInput)
+
+        // When seeded with an effort-capable model, pre-attach effort changes update
+        // optimistically and record `pendingEffort` without marking the pane busy or sent.
+        let seeded = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-effort-seeded",
+            seed: PCodeSessionSeed(model: "anthropic:claude-sonnet-4-6", effort: "default"))
+        defer { seeded.stop() }
+
+        seeded.setEffort("high")
+        seeded.setEffort("bogus")
+        #expect(seeded.state.effort == "high")
+        #expect(seeded.pendingEffort == "high")
+        #expect(!seeded.isBusy)
+        #expect(!seeded.hasSentInput)
     }
 }
