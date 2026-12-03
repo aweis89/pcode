@@ -15,7 +15,8 @@ enum PCodeBtwThread {
     static let bootDate = Date(timeIntervalSinceNow: -ProcessInfo.processInfo.systemUptime)
 
     /// `thread`'s questions as transcript rows, with ids stable across updates
-    /// (`btw-<aside id>-…`): each question as a /btw prompt, its answer as
+    /// (`btw-<aside id>-…`): each question as an unlabelled side prompt (the
+    /// drawer and its header already say it is /btw and where it runs), its answer as
     /// Markdown, then a running row while it runs (left out when `docked`:
     /// the editor card's status bar shows it there) or why it stopped.
     static func items(
@@ -41,7 +42,7 @@ enum PCodeBtwThread {
                 let id = item.id.hasPrefix(turnPrefix) ? prefix + item.id.dropFirst(turnPrefix.count) : prefix + item.id
                 var payload = item.payload
                 if case .prompt(_, let text, let isSide) = payload {
-                    payload = .prompt(label: promptLabel(aside, first: number == 0), text: text, isSide: isSide)
+                    payload = .prompt(label: "", text: text, isSide: isSide)
                 }
                 return PCodeTranscriptItem(
                     id: id, payload: payload, spacingAfter: item.spacingAfter, revision: item.revision, depth: item.depth)
@@ -53,14 +54,6 @@ enum PCodeBtwThread {
             result += rows
         }
         return result
-    }
-
-    /// `/btw`, and for a thread's first question where it runs (`question_blocks`).
-    static func promptLabel(_ aside: PCodeAsideState, first: Bool) -> String {
-        let model = aside.model.isEmpty ? "" : "on \(aside.model)"
-        let effort = aside.effort.isEmpty ? "" : "at \(aside.effort) effort"
-        let place = [model, effort].filter { !$0.isEmpty }.joined(separator: " ")
-        return first && !place.isEmpty ? "/btw · \(place)" : "/btw"
     }
 
     /// While it runs, what it is doing (`Tail._progress`); once settled, why it

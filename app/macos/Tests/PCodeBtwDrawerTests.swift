@@ -186,11 +186,11 @@ struct PCodeBtwDrawerTests {
             Issue.record("not a prompt")
             return
         }
-        #expect(label == "/btw · on gpt at high effort")
+        // The drawer's layout and header already say it's /btw and where it runs.
+        #expect(label == "")
         #expect(text == "Question a?")
         #expect(isSide)
-        // Only a thread's first question says where it runs.
-        if case .prompt(let followUp, _, _) = items[2].payload { #expect(followUp == "/btw") }
+        if case .prompt(let followUp, _, _) = items[2].payload { #expect(followUp == "") }
         guard case .prose(let markdown, _, _, let showCopy, _, _) = items[1].payload else {
             Issue.record("not prose")
             return

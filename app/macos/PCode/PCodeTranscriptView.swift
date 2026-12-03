@@ -5343,7 +5343,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             .paragraphStyle: labelStyle,
         ]
         // Main prompts carry no label: the card and accent bar already say
-        // whose turn it is. `/btw` keeps one because it names the model.
+        // whose turn it is. A `/btw` inline in the main transcript keeps one
+        // to set it apart; the /btw drawer's own prompts drop it.
         if trimmedText.isEmpty {
             out.append(NSAttributedString(string: label, attributes: labelAttrs))
         } else {
