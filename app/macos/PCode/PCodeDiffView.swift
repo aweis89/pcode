@@ -198,6 +198,7 @@ struct PCodeDiffViewer: View {
     let foregroundColor: NSColor?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var syntaxStore: PCodeDiffSyntaxStore
 
     @State private var selection: PCodeDiffSelection?
@@ -383,10 +384,12 @@ struct PCodeDiffViewer: View {
                         floatingSelectionBar(for: selection)
                             .padding(.trailing, 14)
                             .padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                            .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
                     }
                 }
-                .animation(.easeOut(duration: 0.16), value: selection)
+                .animation(
+                    PCodeMotion.toast(isVisible: selection != nil, reduceMotion: reduceMotion),
+                    value: selection)
             }
         }
         .onChange(of: state.diffScope) { _ in

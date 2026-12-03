@@ -99,6 +99,7 @@ struct PCodeToastLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var toast: PCodeToast
     @ObservedObject private var typography = PCodeTypography.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let margin: CGFloat = 6
     static let cornerRadius: CGFloat = 8
@@ -115,7 +116,7 @@ struct PCodeToastLayer: View {
                 if let shown = toast.shown {
                     pill(shown.text)
                         .id(shown.id)
-                        .transition(.opacity.combined(with: .offset(y: 6)))
+                        .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
                 }
                 Color.clear.frame(
                     height: Self.bottomGap(
@@ -123,7 +124,9 @@ struct PCodeToastLayer: View {
             }
             .frame(width: place.width, height: size.height)
             .offset(x: place.minX)
-            .animation(.easeOut(duration: 0.18), value: toast.shown)
+            .animation(
+                PCodeMotion.toast(isVisible: toast.shown != nil, reduceMotion: reduceMotion),
+                value: toast.shown)
         }
         .allowsHitTesting(false)
     }

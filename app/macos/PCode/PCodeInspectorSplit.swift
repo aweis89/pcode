@@ -356,6 +356,7 @@ enum PCodeHostControlRPC {
 struct PCodeInspectorSplit<MainContent: View>: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWorkspace) private var workspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var changesStore: PCodeSessionChangesStore
@@ -746,7 +747,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         let selected = inspectorState.activeTab == tab
         let isDark = colorScheme == .dark
         return Button {
-            withAnimation(.easeOut(duration: 0.12)) {
+            withAnimation(PCodeMotion.micro(reduceMotion: reduceMotion)) {
                 inspectorState.activeTab = tab
             }
         } label: {
@@ -992,6 +993,7 @@ struct PCodeSidebarSessionChangeStats: View {
     @ObservedObject var changesStore: PCodeSessionChangesStore
     var action: (() -> Void)? = nil
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let stats = changesStore.sessionStats
@@ -1021,7 +1023,7 @@ struct PCodeSidebarSessionChangeStats: View {
             .buttonStyle(.plain)
             .fixedSize()
             .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: hovering)
             .help(Self.summary(added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
             .accessibilityLabel(Self.summary(
                 added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))

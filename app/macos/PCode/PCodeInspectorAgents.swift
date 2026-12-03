@@ -1385,7 +1385,7 @@ extension PCodeInspectorActivityView {
                 elapsedLabel(for: agent)
             },
             action: {
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                     selectedEntryID = PCodeActivityEntry.id(agent: agent.id)
                     if state.focusedAgentID != agent.id {
                         state.focusedAgentID = agent.id
@@ -1409,7 +1409,7 @@ extension PCodeInspectorActivityView {
         let isOpen = expandedPromptAgentIDs.contains(agentID)
         return VStack(alignment: .leading, spacing: 4) {
             Button {
-                withAnimation(.easeInOut(duration: 0.14)) {
+                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                     if isOpen {
                         expandedPromptAgentIDs.remove(agentID)
                     } else {
@@ -1874,7 +1874,7 @@ extension PCodeInspectorActivityView {
         return VStack(alignment: .leading, spacing: 4) {
             if shouldFoldSettled {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                         if expandedToolListAgentIDs.contains(agentID) {
                             expandedToolListAgentIDs.remove(agentID)
                         } else {
@@ -1953,7 +1953,7 @@ extension PCodeInspectorActivityView {
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 guard hasDetails else { return }
-                withAnimation(.easeInOut(duration: 0.14)) {
+                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                     if expandedNestedCallKeys.contains(key) {
                         expandedNestedCallKeys.remove(key)
                     } else {

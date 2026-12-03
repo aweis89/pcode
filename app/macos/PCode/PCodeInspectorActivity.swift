@@ -348,6 +348,7 @@ struct PCodeInspectorActivityView: View {
     let foregroundColor: NSColor?
 
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     /// The entry last clicked or focused from the transcript (`PCodeActivityEntry.id`).
     @State var selectedEntryID: String?
@@ -462,7 +463,7 @@ struct PCodeInspectorActivityView: View {
     private var workerCommandsFilterBar: some View {
         HStack(spacing: 6) {
             Button {
-                withAnimation(.easeOut(duration: 0.14)) {
+                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                     includeWorkerCommands.toggle()
                 }
             } label: {
@@ -522,7 +523,7 @@ struct PCodeInspectorActivityView: View {
             if !visibleEntries.isEmpty {
                 Menu {
                     Button("Expand All") {
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                             for entry in visibleEntries {
                                 switch entry.kind {
                                 case .agent:
@@ -534,7 +535,7 @@ struct PCodeInspectorActivityView: View {
                         }
                     }
                     Button("Collapse All") {
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                             for entry in visibleEntries {
                                 switch entry.kind {
                                 case .agent:
@@ -561,7 +562,7 @@ struct PCodeInspectorActivityView: View {
         }
         .padding(.leading, 8)
         .padding(.trailing, 8)
-        .animation(.easeOut(duration: 0.14), value: activeCount > 0)
+        .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: activeCount > 0)
     }
 
     // MARK: - List
@@ -668,7 +669,7 @@ struct PCodeInspectorActivityView: View {
         guard let id else { return }
         // A nested agent's row carries its own id inside its parent's card.
         if animated {
-            withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(id, anchor: .top) }
+            withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(id, anchor: .top) }
         } else {
             proxy.scrollTo(id, anchor: .top)
         }
@@ -742,7 +743,7 @@ struct PCodeInspectorActivityView: View {
     }
 
     private func toggleCommand(_ item: PCodeInspectorCommandItem) {
-        withAnimation(.easeOut(duration: 0.14)) {
+        withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
             selectedEntryID = PCodeActivityEntry.id(command: item.id)
             if expandedCommandIDs.contains(item.id) {
                 expandedCommandIDs.remove(item.id)

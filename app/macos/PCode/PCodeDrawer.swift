@@ -149,6 +149,7 @@ struct PCodeDrawerSurface: View {
 
     /// `drawer.fraction` when the current drag began: drags report distance from their start.
     @State private var dragStart: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let minHeight: CGFloat = 120
     /// Terminal rows left uncovered at the bottom so pcode's inline editor and status bar stay visible.
     private static let bottomLines: CGFloat = 6
@@ -177,15 +178,15 @@ struct PCodeDrawerSurface: View {
                             )
                             // Keep the view mounted across `pcode;hide` and `pcode;show` so its
                             // scroll offset and selection survive while a popup covers the pane.
-                            .offset(x: drawer.visible ? 0 : drawerWidth + 16)
+                            .offset(x: drawer.visible || reduceMotion ? 0 : drawerWidth + 16)
                             .opacity(drawer.visible ? 1 : 0)
                             .allowsHitTesting(drawer.visible)
-                            .transition(.move(edge: .trailing))
+                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                             .zIndex(1)
                         }
                     }
                     .clipped()
-                    .animation(.easeOut(duration: 0.18), value: drawer.visible)
+                    .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: drawer.visible)
                 }
         }
     }

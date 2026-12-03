@@ -2222,7 +2222,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private static let collapseAnimationDuration: CFTimeInterval = 0.20
+    private static var collapseAnimationDuration: CFTimeInterval {
+        PCodeMotion.scaled(PCodeMotion.foldDuration)
+    }
 
     private func clearActiveFoldGhostLayers() {
         for ghost in activeFoldGhostLayers {
@@ -2283,7 +2285,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         activeFoldGhostLayers.append(clipLayer)
 
         let duration = Self.collapseAnimationDuration
-        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let timing = PCodeMotion.easeOutCubic
 
         let clipBoundsAnim = CABasicAnimation(keyPath: "bounds.size.height")
         clipBoundsAnim.fromValue = collapseHeight
@@ -2338,7 +2340,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         tailShift: CGFloat,
         maxShift: CGFloat
     ) {
-        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let timing = PCodeMotion.easeOutCubic
         for (id, view) in mountedViews {
             let oldY: CGFloat
             if let known = previousRowFrames[id] {
@@ -2366,7 +2368,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     private func animateExpandedGroupChildren(_ entries: [PCodeToolGroupEntry]) {
-        let timing = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        let timing = PCodeMotion.easeOutCubic
         for (idx, entry) in entries.prefix(12).enumerated() {
             guard let view = mountedViews[entry.id], let viewLayer = view.layer else { continue }
             let fade = CABasicAnimation(keyPath: "opacity")
@@ -2379,8 +2381,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
             let group = CAAnimationGroup()
             group.animations = [fade, slide]
-            group.duration = 0.18
-            group.beginTime = CACurrentMediaTime() + Double(idx) * 0.012
+            group.duration = PCodeMotion.scaled(PCodeMotion.chevronDuration)
+            group.beginTime = CACurrentMediaTime() + Double(idx) * PCodeMotion.scaled(0.012)
             group.timingFunction = timing
             group.fillMode = .backwards
             viewLayer.add(group, forKey: "pcode.group.childReveal")
@@ -3203,8 +3205,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let anim = CABasicAnimation(keyPath: "opacity")
         anim.fromValue = 1.0
         anim.toValue = 0.0
-        anim.duration = 0.65
-        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        anim.duration = PCodeMotion.scaled(0.65)
+        anim.timingFunction = PCodeMotion.easeOut
         overlay.add(anim, forKey: "pcode.row.revealFlash")
         CATransaction.commit()
     }
@@ -5539,10 +5541,13 @@ private final class PCodeBottomDissolveView: NSView {
     }
 
     func setActive(_ active: Bool) {
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(active ? 0.12 : 0.25)
-        gradientLayer.opacity = active ? 1.0 : 0.0
-        CATransaction.commit()
+        PCodeMotion.runLayerTransaction(
+            animated: true,
+            duration: active ? PCodeMotion.microDuration : 0.24,
+            timing: PCodeMotion.easeOut
+        ) {
+            gradientLayer.opacity = active ? 1.0 : 0.0
+        }
     }
 
     override func layout() {

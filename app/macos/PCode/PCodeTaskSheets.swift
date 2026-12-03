@@ -23,6 +23,7 @@ struct PCodeQuickAddTaskOverlay: View {
     @State private var markReady: Bool = false
     @State private var selectedProject: String
     @FocusState private var titleFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         workspace: PCodeWorkspace,
@@ -54,12 +55,7 @@ struct PCodeQuickAddTaskOverlay: View {
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Color.black.opacity(0.32)
-                .ignoresSafeArea()
-                .onTapGesture { onDismiss() }
-
-            VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
                     Image(systemName: "plus.square.on.square")
                         .foregroundStyle(Color.accentColor)
@@ -121,7 +117,7 @@ struct PCodeQuickAddTaskOverlay: View {
 
                 HStack(spacing: 10) {
                     Button {
-                        withAnimation(.easeOut(duration: 0.12)) { showNotes.toggle() }
+                        withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) { showNotes.toggle() }
                     } label: {
                         Label(showNotes ? "Hide notes" : "Add notes", systemImage: "text.alignleft")
                             .font(.caption)
@@ -154,9 +150,8 @@ struct PCodeQuickAddTaskOverlay: View {
                 RoundedRectangle(cornerRadius: 12)
                     .stroke(Color.primary.opacity(0.14), lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
-            .padding(.top, 76)
-        }
+        .shadow(color: .black.opacity(0.28), radius: 22, y: 10)
+        .padding(.top, 76)
         .onAppear {
             DispatchQueue.main.async {
                 titleFocused = true
@@ -249,6 +244,7 @@ struct PCodeTaskDetailSheet: View {
     @State private var copiedID: Bool = false
     @State private var copiedBody: Bool = false
     @State private var transientNotice: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         workspace: PCodeWorkspace,
@@ -570,7 +566,7 @@ struct PCodeTaskDetailSheet: View {
                 if !candidateBlockers.isEmpty {
                     let activeCount = activeBlockedByIDs.count
                     Button {
-                        withAnimation(.easeOut(duration: 0.14)) {
+                        withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                             showBlockersEditor.toggle()
                         }
                     } label: {
@@ -740,11 +736,11 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private func flashNotice(_ message: String) {
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(PCodeMotion.toast(isVisible: true, reduceMotion: reduceMotion)) {
             transientNotice = message
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-            withAnimation(.easeOut(duration: 0.18)) {
+            withAnimation(PCodeMotion.toast(isVisible: false, reduceMotion: reduceMotion)) {
                 if transientNotice == message {
                     transientNotice = nil
                 }
@@ -965,6 +961,7 @@ struct PCodeTaskPeekCard: View {
     @State private var copiedID = false
     @State private var copiedBody = false
     @State private var transientNotice: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var task: PCodeTask {
         workspace.tasks(for: projectPath).first(where: { $0.id == taskID }) ?? fallbackTask
@@ -1170,11 +1167,11 @@ struct PCodeTaskPeekCard: View {
     }
 
     private func flashNotice(_ message: String) {
-        withAnimation(.easeOut(duration: 0.12)) {
+        withAnimation(PCodeMotion.toast(isVisible: true, reduceMotion: reduceMotion)) {
             transientNotice = message
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-            withAnimation(.easeOut(duration: 0.18)) {
+            withAnimation(PCodeMotion.toast(isVisible: false, reduceMotion: reduceMotion)) {
                 if transientNotice == message {
                     transientNotice = nil
                 }

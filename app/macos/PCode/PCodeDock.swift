@@ -474,6 +474,7 @@ private struct PCodeDockedDrawerLayer: View {
 /// tree stays put, so the terminal keeps its focus when it shrinks to the card.
 private struct PCodeDockCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var docked: Ghostty.SurfaceView
     @ObservedObject var dock: PCodeDock
     var fallbackCell: CGFloat
@@ -519,7 +520,7 @@ private struct PCodeDockCard: View {
                 .allowsHitTesting(dock.ready || !dock.bootCovered)
         }
         // Only the card's clip animates as `dock.rows` changes, never its width.
-        .animation(.easeOut(duration: 0.12), value: dock.rows)
+        .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: dock.rows)
     }
 
     private func card(cell: CGFloat, surfaceRows: Int?) -> some View {

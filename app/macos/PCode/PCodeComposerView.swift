@@ -419,6 +419,7 @@ struct PCodeNativeSessionPaneContent: View {
     var interactive = true
     /// Set only in the workspace's own detail pane, where the empty-pane block shows.
     @Environment(\.pcodeWorkspace) private var workspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var contentHeight: CGFloat = 40
     @State private var isFocused = false
     @State private var sandboxPopoverShown = false
@@ -527,7 +528,9 @@ struct PCodeNativeSessionPaneContent: View {
                                 .transition(.opacity)
                         }
                     }
-                    .animation(.easeOut(duration: 0.18), value: pane.isBlank)
+                    .animation(
+                        PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
+                        value: pane.isBlank)
                     .overlay(alignment: .topTrailing) {
                         if interactive {
                             PCodeNativeBtwDrawer(
@@ -577,7 +580,7 @@ struct PCodeNativeSessionPaneContent: View {
                             toastPill(toast)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .allowsHitTesting(false)
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                                .transition(PCodeMotion.toastTransition(reduceMotion: reduceMotion))
                         }
                     }
                     .alignmentGuide(.top) { $0[.bottom] + 8 }
@@ -590,10 +593,12 @@ struct PCodeNativeSessionPaneContent: View {
             }
             .background(ghostty.config.backgroundColor)
             .environment(\.colorScheme, colorScheme)
-            .animation(.easeOut(duration: 0.12), value: contentHeight)
-            .animation(.easeOut(duration: 0.15), value: session.toast)
-            .animation(.easeOut(duration: 0.14), value: isFocused)
-            .animation(.easeOut(duration: 0.14), value: draftMode)
+            .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: contentHeight)
+            .animation(
+                PCodeMotion.toast(isVisible: session.toast != nil, reduceMotion: reduceMotion),
+                value: session.toast)
+            .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isFocused)
+            .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: draftMode)
             .onChange(of: session.mcpState.shouldShowIndicator) { _, visible in
                 if !visible { mcpPopoverShown = false }
             }
@@ -1700,6 +1705,7 @@ private struct PCodeNativeBtwDrawer: View {
     @ObservedObject var drawer: PCodeDrawer
     let size: CGSize
     @State private var dragStart: CGFloat?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -1733,14 +1739,14 @@ private struct PCodeNativeBtwDrawer: View {
                 }
                 .frame(width: width, height: size.height)
                 .background(ghostty.config.backgroundColor.shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2))
-                .offset(x: drawer.visible ? 0 : width + 16)
+                .offset(x: drawer.visible || reduceMotion ? 0 : width + 16)
                 .opacity(drawer.visible ? 1 : 0)
                 .allowsHitTesting(drawer.visible)
             }
         }
         .frame(width: size.width, height: size.height, alignment: .topTrailing)
         .clipped()
-        .animation(.easeOut(duration: 0.18), value: drawer.visible)
+        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: drawer.visible)
     }
 }
 

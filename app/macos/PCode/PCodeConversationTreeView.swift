@@ -139,6 +139,7 @@ struct PCodeConversationTreeView: View {
     let initialSelectedNodeID: String?
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText: String = ""
     @State private var activeBranchOnly: Bool = false
     @State private var includeAsides: Bool = true
@@ -453,13 +454,13 @@ struct PCodeConversationTreeView: View {
                       hoveredRowID == nil,
                       selectedNodeID == nil
                 else { return }
-                withAnimation(.easeInOut(duration: 0.16)) {
+                withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) {
                     proxy.scrollTo(newID, anchor: .center)
                 }
             }
             .onChange(of: scrollToSelectedRequest) { _, _ in
                 guard let newID = selectedNodeID else { return }
-                withAnimation(.easeInOut(duration: 0.12)) {
+                withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) {
                     proxy.scrollTo(newID, anchor: .center)
                 }
             }

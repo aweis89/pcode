@@ -17,6 +17,7 @@ struct PCodeSourceViewer: View {
     let foregroundColor: NSColor
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editorStatesByPath: [String: SourceEditorState] = [:]
     @State private var jumpCoordinator = PCodeSourceEditorJumpCoordinator()
     @State private var lastAppliedJumpToken: UUID?
@@ -113,7 +114,7 @@ struct PCodeSourceViewer: View {
             .frame(height: 26)
             .onChange(of: store.activeFilePath) { path in
                 guard let path else { return }
-                withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo(path) }
+                withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(path) }
             }
         }
         .accessibilityElement(children: .contain)
@@ -448,6 +449,7 @@ private struct PCodeSourceTab: View {
     let onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
     var body: some View {
@@ -504,20 +506,15 @@ struct PCodeQuickOpenOverlay: View {
     let onOpen: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query: String = ""
     @State private var selectionIndex: Int = 0
     @State private var matches: [String] = []
 
     var body: some View {
         let isDark = colorScheme == .dark
-        ZStack(alignment: .top) {
-            Color.black.opacity(isDark ? 0.35 : 0.18)
-                .onTapGesture {
-                    state.isQuickOpenPresented = false
-                }
-
-            VStack(spacing: 0) {
-                HStack(spacing: 6) {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -624,20 +621,19 @@ struct PCodeQuickOpenOverlay: View {
                         }
                     }
                 }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(surfaceBackground)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
-                    )
-                    .shadow(color: Color.black.opacity(0.32), radius: 14, y: 6)
-            )
-            .padding(.horizontal, 16)
-            .padding(.top, 20)
-            .frame(maxWidth: 460)
         }
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(surfaceBackground)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.32), radius: 14, y: 6)
+        )
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .frame(maxWidth: 460)
         .onAppear {
             store.ensureTreeAndIndexLoaded()
             matches = store.filteredQuickOpenFiles(query: "", limit: 80)

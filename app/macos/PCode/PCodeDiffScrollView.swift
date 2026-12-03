@@ -901,7 +901,7 @@ private final class PCodeDiffPulsingDotLayerView: NSView {
             coreLayer.backgroundColor = color.cgColor
             haloLayer.backgroundColor = color.withAlphaComponent(0.35).cgColor
         }
-        if haloLayer.animation(forKey: "pulse") == nil {
+        if haloLayer.animation(forKey: "pulse") == nil && !PCodeMotion.appKitReduceMotion {
             let scale = CABasicAnimation(keyPath: "transform.scale")
             scale.fromValue = 0.75
             scale.toValue = 1.35
@@ -910,9 +910,9 @@ private final class PCodeDiffPulsingDotLayerView: NSView {
             opacity.toValue = 0.0
             let group = CAAnimationGroup()
             group.animations = [scale, opacity]
-            group.duration = 1.1
+            group.duration = PCodeMotion.scaled(PCodeMotion.pulseDuration)
             group.repeatCount = .infinity
-            group.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            group.timingFunction = PCodeMotion.easeInOut
             haloLayer.add(group, forKey: "pulse")
         }
     }
@@ -2161,13 +2161,13 @@ final class PCodeDiffDocumentView: NSView {
         stopDisplayLink()
         let maxOriginY = max(0, bounds.height - scrollView.contentView.bounds.height)
         let clampedY = max(0, min(maxOriginY, targetY))
-        if animated && window != nil {
+        if animated && window != nil && !PCodeMotion.appKitReduceMotion {
             scrollAnimationGeneration += 1
             let generation = scrollAnimationGeneration
             isAnimatingScrollToFile = true
             NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.duration = PCodeMotion.scaled(PCodeMotion.scrollDuration)
+                ctx.timingFunction = PCodeMotion.easeOutCubic
                 scrollView.contentView.animator().setBoundsOrigin(NSPoint(x: 0, y: clampedY))
             } completionHandler: { [weak self] in
                 Task { @MainActor in

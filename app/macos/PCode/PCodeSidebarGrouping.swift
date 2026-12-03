@@ -939,7 +939,9 @@ private struct PCodeSidebarTransactionTransition: Transition {
 /// Coordinated timing and transitions for sidebar status-group reorders.
 enum PCodeSidebarMotion {
     /// Crisp, critically-damped spring: immediate launch with smooth landing and zero bounce.
-    static let reorder: Animation = .snappy(duration: 0.17, extraBounce: 0)
+    static var reorder: Animation {
+        .snappy(duration: PCodeMotion.scaled(PCodeMotion.listReorderDuration), extraBounce: 0)
+    }
 
     /// Section headers clear out faster than surviving rows glide into their slot so ghost
     /// labels never overlap rising titles, and appear once the opened gap is clear.
@@ -950,8 +952,8 @@ enum PCodeSidebarMotion {
             exitOffsetY: 0,
             enterScale: 1,
             exitScale: 1,
-            enterAnimation: .easeOut(duration: 0.11).delay(0.035),
-            exitAnimation: .easeOut(duration: 0.055)
+            enterAnimation: .easeOut(duration: PCodeMotion.scaled(0.11)).delay(PCodeMotion.scaled(0.035)),
+            exitAnimation: .easeOut(duration: PCodeMotion.scaled(0.055))
         ))
     }
 
@@ -973,11 +975,11 @@ enum PCodeSidebarMotion {
         case .fromAbove:
             enterOffsetY = -5
             enterScale = 0.985
-            enterAnimation = .easeOut(duration: 0.125).delay(0.03)
+            enterAnimation = .easeOut(duration: PCodeMotion.scaled(0.125)).delay(PCodeMotion.scaled(0.03))
         case .fromBelow:
             enterOffsetY = 5
             enterScale = 0.985
-            enterAnimation = .easeOut(duration: 0.125).delay(0.03)
+            enterAnimation = .easeOut(duration: PCodeMotion.scaled(0.125)).delay(PCodeMotion.scaled(0.03))
         case .neutral:
             enterOffsetY = 0
             enterScale = 1
@@ -989,7 +991,7 @@ enum PCodeSidebarMotion {
             enterScale: enterScale,
             exitScale: 0.985,
             enterAnimation: enterAnimation,
-            exitAnimation: .easeOut(duration: 0.065)
+            exitAnimation: .easeOut(duration: PCodeMotion.scaled(0.065))
         ))
     }
 }

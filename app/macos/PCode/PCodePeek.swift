@@ -14,6 +14,17 @@ struct PCodePeekTarget: Equatable {
     let info: PCodeSessionInfo?
     var taskTarget: PCodeTaskEditTarget? = nil
 
+    /// True when `paneID` or `sessionID` refers to the same session this target peeks.
+    func matches(paneID otherPaneID: UUID?, sessionID otherSessionID: String?) -> Bool {
+        guard taskTarget == nil else { return false }
+        if let paneID, let otherPaneID, paneID == otherPaneID { return true }
+        if let sessionID, !sessionID.isEmpty, let otherSessionID, !otherSessionID.isEmpty,
+           sessionID == otherSessionID {
+            return true
+        }
+        return false
+    }
+
     static func task(_ task: PCodeTask, projectPath: String) -> PCodePeekTarget {
         PCodePeekTarget(
             sessionID: nil,
@@ -523,6 +534,21 @@ final class PCodeTranscriptLoader {
     }
 }
 
+/// Captures the visual handoff when a peeked session is clicked/opened into the active scrollback.
+struct PCodePeekPromotion: Equatable {
+    let token: UUID
+    let paneID: UUID?
+    let sessionID: String?
+    let wasLiveCard: Bool
+    let wasTerminalPane: Bool
+
+    func matches(pane: PCodeSessionPane) -> Bool {
+        if let paneID, paneID == pane.id { return true }
+        if let sessionID, !sessionID.isEmpty, pane.sessionID == sessionID { return true }
+        return false
+    }
+}
+
 /// Manages hover and menu-triggered Peek state for `PCodeWorkspaceView`. Resting the
 /// pointer on a sidebar row opens Peek; holding `⌥` skips most of the wait.
 final class PCodePeekController: ObservableObject {
@@ -533,9 +559,15 @@ final class PCodePeekController: ObservableObject {
         case failed(String)
     }
 
+    enum DismissStyle {
+        case fadeOut
+        case expandIntoActive
+    }
+
     @Published private(set) var target: PCodePeekTarget?
     @Published private(set) var state: LoadState = .idle
     @Published private(set) var pinned: Bool = false
+    @Published private(set) var lastDismissStyle: DismissStyle = .fadeOut
     @Published var isReplaying: Bool = false
     @Published var replaySpeed: Double = 1.0
 
@@ -675,6 +707,42 @@ final class PCodePeekController: ObservableObject {
         show(menuTarget, pinned: true)
     }
 
+    /// Promote the active Peek into the main detail scrollback if `target` matches
+    /// the session being selected/opened; otherwise performs a normal quiet dismiss.
+    func promoteToActive(
+        paneID: UUID? = nil,
+        sessionID: String? = nil,
+        isTerminalPane: Bool = false
+    ) -> PCodePeekPromotion? {
+        guard let current = target,
+              current.matches(paneID: paneID, sessionID: sessionID)
+        else {
+            dismiss(restoreFocus: false)
+            return nil
+        }
+        let promotion = PCodePeekPromotion(
+            token: UUID(),
+            paneID: paneID ?? current.paneID,
+            sessionID: sessionID ?? current.sessionID,
+            wasLiveCard: current.isOpen,
+            wasTerminalPane: current.isOpen && isTerminalPane
+        )
+        openWork?.cancel()
+        openWork = nil
+        closeWork?.cancel()
+        closeWork = nil
+        loadToken = UUID()
+        lastDismissStyle = .expandIntoActive
+        target = nil
+        state = .idle
+        pinned = false
+        isReplaying = false
+        hoveredRow = nil
+        hoveringOverlay = false
+        onTargetChange?()
+        return promotion
+    }
+
     func dismiss(restoreFocus: Bool = true) {
         openWork?.cancel()
         openWork = nil
@@ -682,6 +750,7 @@ final class PCodePeekController: ObservableObject {
         closeWork = nil
         loadToken = UUID()
         let hadTarget = target != nil
+        lastDismissStyle = .fadeOut
         target = nil
         state = .idle
         pinned = false
@@ -800,6 +869,7 @@ final class PCodePeekController: ObservableObject {
 
     private func show(_ newTarget: PCodePeekTarget, pinned: Bool) {
         self.pinned = pinned
+        self.lastDismissStyle = .fadeOut
         if target == newTarget {
             if newTarget.isOpen || newTarget.taskTarget != nil { return }
             if case .loaded = state { return }
@@ -939,6 +1009,7 @@ struct PCodePeekOverlay: View {
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
     @ObservedObject private var transcriptPrefs = PCodeTranscriptPreferences.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let resolveLivePane: (UUID) -> PCodeSessionPane?
     /// Fork a saved session into a new one from a turn (turn ID, turn number, prompt excerpt).
     let onForkFromTurn: (PCodePeekTarget, String, Int?, String) -> Void
@@ -961,16 +1032,51 @@ struct PCodePeekOverlay: View {
             foreground: NSColor(ghostty.config.foregroundColor))
     }
 
+    private func showsBackdrop(for target: PCodePeekTarget) -> Bool {
+        if target.taskTarget != nil { return true }
+        if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
+            return livePane.surface == nil
+        }
+        return !target.isOpen
+    }
+
     var body: some View {
-        if let target = peek.target {
-            if let taskTarget = target.taskTarget {
-                taskPeekView(taskTarget)
-            } else if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
-                livePeekView(target: target, pane: livePane)
-            } else if !target.isOpen {
-                transcriptPeekView(target: target)
+        let isOpen = peek.target != nil
+        let isExpanding = peek.lastDismissStyle == .expandIntoActive
+        let animation = isExpanding
+            ? PCodeMotion.peekExpand(reduceMotion: reduceMotion)
+            : PCodeMotion.peek(isOpen: isOpen, reduceMotion: reduceMotion)
+
+        ZStack(alignment: .leading) {
+            if let target = peek.target, showsBackdrop(for: target) {
+                Color.black.opacity(0.28)
+                    .contentShape(Rectangle())
+                    .onTapGesture { peek.dismiss() }
+                    .transition(.opacity)
+            }
+
+            if let target = peek.target {
+                if let taskTarget = target.taskTarget {
+                    taskPeekView(taskTarget)
+                        .transition(PCodeMotion.peekTransition(expanding: false, reduceMotion: reduceMotion))
+                } else if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
+                    // When promoting a live pane to active, unmount the peek's copy immediately
+                    // so the active detail pane owns the NSView without dual-mount flicker while
+                    // `PCodePeekRevealModifier` smoothly expands it from this card's bounds.
+                    livePeekView(target: target, pane: livePane)
+                        .transition(
+                            isExpanding
+                                ? AnyTransition.identity
+                                : AnyTransition(PCodeMotion.peekTransition(expanding: false, reduceMotion: reduceMotion))
+                        )
+                } else if !target.isOpen {
+                    transcriptPeekView(target: target)
+                        .transition(PCodeMotion.peekTransition(expanding: isExpanding, reduceMotion: reduceMotion))
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .animation(animation, value: isOpen)
     }
 
     private func taskPeekView(_ taskTarget: PCodeTaskEditTarget) -> some View {
@@ -1000,30 +1106,24 @@ struct PCodePeekOverlay: View {
         .environment(\.colorScheme, transcriptColorScheme)
     }
 
-    /// Dimmed backdrop (click to dismiss) with `content` as a leading floating card.
+    /// Floating card beside the sidebar (backdrop is managed separately so it fades edge-to-edge).
     private func floatingCard<Content: View>(
         border: Color,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
-        ZStack(alignment: .leading) {
-            Color.black.opacity(0.28)
-                .contentShape(Rectangle())
-                .onTapGesture { peek.dismiss() }
-
-            content()
-                .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(border, lineWidth: 1)
-                        .allowsHitTesting(false)
-                )
-                .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
-                .padding(.leading, 8)
-                .padding(.trailing, 16)
-                .padding(.vertical, 14)
-                .onHover { peek.overlayHoverChanged($0) }
-        }
+        content()
+            .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(border, lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+            .padding(.leading, 8)
+            .padding(.trailing, 16)
+            .padding(.vertical, 14)
+            .onHover { peek.overlayHoverChanged($0) }
     }
 
     @ViewBuilder

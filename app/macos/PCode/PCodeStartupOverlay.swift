@@ -11,6 +11,7 @@ import SwiftUI
 struct PCodeStartupOverlay: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let isReady: Bool
     let label: String?
@@ -24,8 +25,8 @@ struct PCodeStartupOverlay: View {
     @State private var hiding = false
     @State private var dismissed: Bool
 
-    private static let fadeInDuration: Double = 0.16
-    private static let fadeOutDuration: Double = 0.20
+    private static var fadeInDuration: Double { PCodeMotion.scaled(PCodeMotion.startupFadeInDuration) }
+    private static var fadeOutDuration: Double { PCodeMotion.scaled(PCodeMotion.startupFadeOutDuration) }
 
     init(isReady: Bool, label: String?, resuming: Bool, compactCardHeight: CGFloat? = nil) {
         self.isReady = isReady
@@ -47,16 +48,17 @@ struct PCodeStartupOverlay: View {
                     dismissed = true
                     return
                 }
-                withAnimation(.easeOut(duration: Self.fadeInDuration)) {
+                withAnimation(reduceMotion ? .easeOut(duration: PCodeMotion.scaled(0.10)) : .easeOut(duration: Self.fadeInDuration)) {
                     appeared = true
                 }
             }
             .onChange(of: isReady) { ready in
                 guard ready, !hiding else { return }
-                withAnimation(.easeOut(duration: Self.fadeOutDuration)) {
+                let duration = reduceMotion ? PCodeMotion.scaled(0.10) : Self.fadeOutDuration
+                withAnimation(.easeOut(duration: duration)) {
                     hiding = true
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + Self.fadeOutDuration + 0.04) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.04) {
                     if hiding { dismissed = true }
                 }
             }

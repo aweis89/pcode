@@ -22,6 +22,7 @@ struct PCodeInspectorFilesTabView: View {
     static let toolbarHeight: CGFloat = 32
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copiedPath = false
     @State private var suppressModeSync = false
 
@@ -109,7 +110,7 @@ struct PCodeInspectorFilesTabView: View {
                         fileList
                             .frame(width: listWidth)
                             .background(Color.primary.opacity(isDark ? 0.025 : 0.02))
-                            .transition(.move(edge: .leading).combined(with: .opacity))
+                            .transition(reduceMotion ? .opacity : .move(edge: .leading).combined(with: .opacity))
                         Rectangle()
                             .fill(dividerColor.opacity(0.75))
                             .frame(width: 1)
@@ -126,21 +127,38 @@ struct PCodeInspectorFilesTabView: View {
                 .clipped()
 
                 if collapses && state.isFileListDropdownPresented {
-                    listDropdown(tabSize: geometry.size)
+                    Color.black.opacity(isDark ? 0.28 : 0.12)
+                        .onTapGesture { state.isFileListDropdownPresented = false }
+                        .accessibilityHidden(true)
                         .transition(.opacity)
+
+                    listDropdownCard(tabSize: geometry.size)
+                        .transition(PCodeMotion.popoverTransition(anchor: .topLeading, upward: false, reduceMotion: reduceMotion))
                 }
 
+                if state.isQuickOpenPresented {
+                    Color.black.opacity(isDark ? 0.35 : 0.18)
+                        .onTapGesture { state.isQuickOpenPresented = false }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+            }
+            .overlay(alignment: .top) {
                 if state.isQuickOpenPresented {
                     PCodeQuickOpenOverlay(
                         state: state, store: filesStore, surfaceBackground: surfaceBackground,
                         onOpen: { path in openSource(path) }
                     )
-                    .transition(.opacity)
+                    .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
                 }
             }
-            .animation(.easeOut(duration: 0.14), value: showsColumn)
-            .animation(.easeOut(duration: 0.12), value: state.isFileListDropdownPresented)
-            .animation(.easeOut(duration: 0.12), value: state.isQuickOpenPresented)
+            .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: showsColumn)
+            .animation(
+                PCodeMotion.popover(isOpen: state.isFileListDropdownPresented, reduceMotion: reduceMotion),
+                value: state.isFileListDropdownPresented)
+            .animation(
+                PCodeMotion.overlay(isOpen: state.isQuickOpenPresented, reduceMotion: reduceMotion),
+                value: state.isQuickOpenPresented)
             .onChange(of: collapses) { collapsed in
                 if !collapsed { state.isFileListDropdownPresented = false }
             }
@@ -183,28 +201,22 @@ struct PCodeInspectorFilesTabView: View {
         )
     }
 
-    private func listDropdown(tabSize: CGSize) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.black.opacity(isDark ? 0.28 : 0.12)
-                .onTapGesture { state.isFileListDropdownPresented = false }
-                .accessibilityHidden(true)
-
-            fileList
-                .frame(width: min(320, max(240, tabSize.width - 16)))
-                .frame(height: min(440, max(200, tabSize.height * 0.72)))
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(surfaceBackground)
-                        .shadow(color: .black.opacity(isDark ? 0.5 : 0.22), radius: 14, y: 6)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(isDark ? 0.16 : 0.12), lineWidth: 1)
-                )
-                .padding(.leading, 8)
-                .padding(.top, Self.toolbarHeight + 2)
-        }
+    private func listDropdownCard(tabSize: CGSize) -> some View {
+        fileList
+            .frame(width: min(320, max(240, tabSize.width - 16)))
+            .frame(height: min(440, max(200, tabSize.height * 0.72)))
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(surfaceBackground)
+                    .shadow(color: .black.opacity(isDark ? 0.5 : 0.22), radius: 14, y: 6)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isDark ? 0.16 : 0.12), lineWidth: 1)
+            )
+            .padding(.leading, 8)
+            .padding(.top, Self.toolbarHeight + 2)
     }
 
     // MARK: - Toolbar
@@ -297,9 +309,9 @@ struct PCodeInspectorFilesTabView: View {
         }
         .padding(.leading, 6)
         .padding(.trailing, 8)
-        .animation(.easeOut(duration: 0.12), value: viewerMode)
-        .animation(.easeOut(duration: 0.12), value: filesStore.activeBuffer?.isDirty)
-        .animation(.easeOut(duration: 0.12), value: filesStore.markdownReaderMode)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: viewerMode)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: filesStore.activeBuffer?.isDirty)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: filesStore.markdownReaderMode)
     }
 
     private var markdownModeToggleButton: some View {

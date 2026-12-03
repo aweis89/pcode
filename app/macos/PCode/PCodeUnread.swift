@@ -304,6 +304,7 @@ struct PCodeUnreadCountPill: View {
 
 /// The sidebar's `Unread` filter toggle with its count.
 struct PCodeUnreadFilterToggle: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let count: Int
     let isOn: Bool
     let action: () -> Void
@@ -344,8 +345,8 @@ struct PCodeUnreadFilterToggle: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: isOn)
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: isOn)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: hovering)
         .help(isOn ? "Show all sessions" : (count > 0 ? "Show only unread sessions" : "No unread sessions"))
         .accessibilityLabel("Unread filter")
         .accessibilityValue("\(isOn ? "On" : "Off"), \(PCodeUnread.countDescription(count))")

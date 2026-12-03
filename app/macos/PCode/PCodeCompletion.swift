@@ -149,23 +149,7 @@ final class PCodeCompletion: ObservableObject {
 }
 
 /// Anchored spring pop-in/out transition for completion menus (`/` commands, `@` files).
-struct PCodeCompletionPopupTransition: Transition {
-    let anchor: UnitPoint
-    let upward: Bool
-    let reduceMotion: Bool
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        let hidden = !phase.isIdentity
-        let yOffset: CGFloat = reduceMotion ? 0 : (hidden ? (upward ? 6 : -6) : 0)
-        let scale: CGFloat = reduceMotion ? 1 : (hidden ? 0.94 : 1)
-        let blur: CGFloat = reduceMotion ? 0 : (hidden ? 1.5 : 0)
-        content
-            .opacity(hidden ? 0 : 1)
-            .scaleEffect(scale, anchor: anchor)
-            .offset(y: yOffset)
-            .blur(radius: blur)
-    }
-}
+typealias PCodeCompletionPopupTransition = PCodeAnchoredPopoverTransition
 
 /// The rows of a completion menu, shared by the terminal editor's list
 /// (`PCodeCompletionLayer`) and the native composer's (`PCodeComposerCompletionLayer`).
@@ -197,7 +181,7 @@ struct PCodeCompletionList: View {
                 }
                 .padding(PCodeCompletionLayer.listPadding)
                 .animation(
-                    reduceMotion ? nil : .spring(duration: 0.16, bounce: 0.0),
+                    PCodeMotion.selectionGlide(reduceMotion: reduceMotion),
                     value: selected)
             }
             .onAppear { proxy.scrollTo(selected ?? 0) }
@@ -256,16 +240,11 @@ struct PCodeCompletionLayer: View {
     static let maxMetaColumns = 56
 
     static func visibilityAnimation(isOpen: Bool, reduceMotion: Bool) -> Animation {
-        if reduceMotion {
-            return .easeOut(duration: isOpen ? 0.14 : 0.10)
-        }
-        return isOpen
-            ? .spring(duration: 0.22, bounce: 0.16)
-            : .easeOut(duration: 0.12)
+        PCodeMotion.popover(isOpen: isOpen, reduceMotion: reduceMotion)
     }
 
     static func resizeAnimation(reduceMotion: Bool) -> Animation? {
-        reduceMotion ? nil : .snappy(duration: 0.18, extraBounce: 0.04)
+        PCodeMotion.popoverResize(reduceMotion: reduceMotion)
     }
 
     /// The layer's coordinate size: the full pane unless the Ghostty inspector

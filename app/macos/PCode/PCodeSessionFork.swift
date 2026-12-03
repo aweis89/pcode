@@ -614,6 +614,7 @@ struct PCodeSidebarForkRail: View {
     var elbowOffsetY: CGFloat = 12.5
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Half of the 2pt VStack row spacing so adjacent rows' canvases meet edge-to-edge
     /// at the gap midpoint with zero overlap (avoiding double-composited semi-transparent seams).
@@ -898,6 +899,7 @@ struct PCodeForkSheetView: View {
     @State private var focusTrigger = 0
     @State private var workspaceStatus: PCodeForkWorkspaceStatus = .checking
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         target: PCodeForkTarget,
@@ -1169,7 +1171,7 @@ struct PCodeForkSheetView: View {
                         .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.1), lineWidth: 1)
                 )
                 .onChange(of: selectedID) { id in
-                    withAnimation(.easeOut(duration: 0.12)) {
+                    withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) {
                         proxy.scrollTo(id, anchor: .center)
                     }
                 }

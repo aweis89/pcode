@@ -3096,20 +3096,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            CATransaction.begin()
-            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                CATransaction.setAnimationDuration(0.12)
-                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            } else {
-                CATransaction.setDisableActions(true)
+            PCodeMotion.runLayerTransaction(animated: animated) {
+                layer?.backgroundColor = bgColor?.cgColor
+                layer?.cornerRadius = 6
+                layer?.maskedCorners = effectiveStack.maskedCorners
+                layer?.borderWidth = borderWidth
+                layer?.borderColor = borderColor?.cgColor
+                bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
             }
-            layer?.backgroundColor = bgColor?.cgColor
-            layer?.cornerRadius = 6
-            layer?.maskedCorners = effectiveStack.maskedCorners
-            layer?.borderWidth = borderWidth
-            layer?.borderColor = borderColor?.cgColor
-            bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
-            CATransaction.commit()
         }
     }
 
@@ -3598,8 +3592,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         let anim = CABasicAnimation(keyPath: "opacity")
         anim.fromValue = 1.0
         anim.toValue = 0.0
-        anim.duration = 0.22
-        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        anim.duration = PCodeMotion.scaled(0.22)
+        anim.timingFunction = PCodeMotion.easeOut
         pulseLayer.add(anim, forKey: "pcode.group.absorbPulse")
     }
 
@@ -3623,8 +3617,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             let anim = CABasicAnimation(keyPath: "transform.rotation.z")
             anim.fromValue = isExpanded ? 0 : (CGFloat.pi / 2)
             anim.toValue = targetAngle
-            anim.duration = 0.18
-            anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+            anim.duration = PCodeMotion.scaled(PCodeMotion.chevronDuration)
+            anim.timingFunction = PCodeMotion.easeOutCubic
             chevLayer.add(anim, forKey: "pcode.group.chevron")
         }
         CATransaction.begin()
@@ -3657,19 +3651,13 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            CATransaction.begin()
-            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                CATransaction.setAnimationDuration(0.12)
-                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            } else {
-                CATransaction.setDisableActions(true)
+            PCodeMotion.runLayerTransaction(animated: animated) {
+                layer?.backgroundColor = bgColor?.cgColor
+                layer?.cornerRadius = 6
+                layer?.maskedCorners = effectiveStack.maskedCorners
+                layer?.borderWidth = borderWidth
+                layer?.borderColor = borderColor?.cgColor
             }
-            layer?.backgroundColor = bgColor?.cgColor
-            layer?.cornerRadius = 6
-            layer?.maskedCorners = effectiveStack.maskedCorners
-            layer?.borderWidth = borderWidth
-            layer?.borderColor = borderColor?.cgColor
-            CATransaction.commit()
         }
     }
 
@@ -4278,23 +4266,17 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         }
         let effectiveStack: PCodeToolStackPosition = expanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            CATransaction.begin()
-            if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                CATransaction.setAnimationDuration(0.12)
-                CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeOut))
-            } else {
-                CATransaction.setDisableActions(true)
+            PCodeMotion.runLayerTransaction(animated: animated) {
+                layer?.backgroundColor = bgColor.cgColor
+                layer?.cornerRadius = expanded ? 8 : 6
+                layer?.maskedCorners = effectiveStack.maskedCorners
+                layer?.borderWidth = expanded ? 1 : 0
+                layer?.borderColor = expanded
+                    ? theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
+                    : nil
+                dividerLayer.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.10).cgColor
+                bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
             }
-            layer?.backgroundColor = bgColor.cgColor
-            layer?.cornerRadius = expanded ? 8 : 6
-            layer?.maskedCorners = effectiveStack.maskedCorners
-            layer?.borderWidth = expanded ? 1 : 0
-            layer?.borderColor = expanded
-                ? theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
-                : nil
-            dividerLayer.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.08 : 0.10).cgColor
-            bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
-            CATransaction.commit()
         }
     }
 
@@ -4465,14 +4447,14 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     private func setPulsing(_ pulsing: Bool) {
         guard let layer = rule.layer else { return }
         let animating = layer.animation(forKey: Self.pulseKey) != nil
-        if pulsing && !animating && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if pulsing && !animating && !PCodeMotion.appKitReduceMotion {
             let pulse = CABasicAnimation(keyPath: "opacity")
             pulse.fromValue = 1.0
             pulse.toValue = 0.25
-            pulse.duration = 0.9
+            pulse.duration = PCodeMotion.scaled(PCodeMotion.pulseDuration)
             pulse.autoreverses = true
             pulse.repeatCount = .infinity
-            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            pulse.timingFunction = PCodeMotion.easeInOut
             layer.add(pulse, forKey: Self.pulseKey)
         } else if !pulsing && animating {
             layer.removeAnimation(forKey: Self.pulseKey)

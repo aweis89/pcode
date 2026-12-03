@@ -1266,6 +1266,7 @@ struct PCodeMainWindowTranscriptView: View {
     var nativePane: PCodeSessionPane? = nil
     @ObservedObject private var typography = PCodeTypography.shared
     @StateObject private var controller: PCodeLiveTranscriptController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         sessionID: String?,
@@ -1374,8 +1375,10 @@ struct PCodeMainWindowTranscriptView: View {
             }
             .padding(.bottom, max(12, bottomContentInset + 10))
         }
-        .animation(.easeOut(duration: 0.15), value: controller.connectionState)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: controller.visiblePendingPrompts)
+        .animation(
+            PCodeMotion.overlay(isOpen: showsConnectionCard, reduceMotion: reduceMotion),
+            value: controller.connectionState)
+        .animation(PCodeMotion.promptQueue(reduceMotion: reduceMotion), value: controller.visiblePendingPrompts)
         .onChange(of: controller.visiblePendingPrompts.isEmpty) { _, isEmpty in
             if isEmpty { pendingOverlayHeight = 0 }
         }
@@ -1570,8 +1573,8 @@ private struct PCodePendingPromptBubble: View {
                     .foregroundStyle(accentColor)
                     .opacity(pulse ? 0.45 : 1.0)
                     .onAppear {
-                        guard !reduceMotion else { return }
-                        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                        guard let pulseAnimation = PCodeMotion.pulse(reduceMotion: reduceMotion) else { return }
+                        withAnimation(pulseAnimation) {
                             pulse = true
                         }
                     }

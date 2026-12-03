@@ -268,6 +268,7 @@ struct PCodeInspectorSegments<Value: Hashable>: View {
     let accessibilityLabel: String
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let isDark = colorScheme == .dark
@@ -276,7 +277,7 @@ struct PCodeInspectorSegments<Value: Hashable>: View {
                 let selected = segment.value == selection
                 Button {
                     guard segment.isEnabled, !selected else { return }
-                    withAnimation(.easeOut(duration: 0.12)) { selection = segment.value }
+                    withAnimation(PCodeMotion.selectionGlide(reduceMotion: reduceMotion)) { selection = segment.value }
                 } label: {
                     HStack(spacing: 4) {
                         Text(segment.title)
@@ -377,6 +378,7 @@ struct PCodeInspectorFileListView: View {
     let onRefresh: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredRow: String?
 
     private var isDark: Bool { colorScheme == .dark }
@@ -491,7 +493,7 @@ struct PCodeInspectorFileListView: View {
                 }
                 .onChange(of: selectedChangedPath) { path in
                     guard let path else { return }
-                    withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo(path) }
+                    withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(path) }
                 }
             }
         }
@@ -606,7 +608,7 @@ struct PCodeInspectorFileListView: View {
             }
             .onChange(of: filesStore.activeFilePath) { path in
                 guard let path else { return }
-                withAnimation(.easeOut(duration: 0.14)) { proxy.scrollTo(path) }
+                withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(path) }
             }
         }
     }
@@ -749,6 +751,7 @@ struct PCodeDiffStatText: View {
 struct PCodeInspectorPulseDot: View {
     let pulsing: Bool
     @State private var dimmed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Circle()
@@ -756,8 +759,8 @@ struct PCodeInspectorPulseDot: View {
             .frame(width: 5.5, height: 5.5)
             .opacity(pulsing && dimmed ? 0.35 : 1)
             .onAppear {
-                guard pulsing else { return }
-                withAnimation(.easeInOut(duration: 0.7).repeatForever(autoreverses: true)) { dimmed = true }
+                guard pulsing, let pulse = PCodeMotion.pulse(reduceMotion: reduceMotion) else { return }
+                withAnimation(pulse) { dimmed = true }
             }
             .accessibilityHidden(true)
     }

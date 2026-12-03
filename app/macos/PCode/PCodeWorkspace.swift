@@ -1832,7 +1832,15 @@ final class PCodeWorkspace: ObservableObject {
 
     let ghostty: Ghostty.App
     let peek = PCodePeekController()
+    /// Transient handoff when a peeked session is clicked/opened into the active scrollback.
+    @Published private(set) var peekPromotion: PCodePeekPromotion?
     let usageStore = PCodeUsageStore()
+
+    func clearPeekPromotion(token: UUID) {
+        if peekPromotion?.token == token {
+            peekPromotion = nil
+        }
+    }
     let sessionSearch = PCodeSessionSearchModel()
     /// The sidebar shows session search instead of the project list.
     @Published private(set) var sessionSearchActive = false
@@ -3884,11 +3892,12 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func openPeekTarget(_ target: PCodePeekTarget) {
-        peek.dismiss(restoreFocus: false)
         if let paneID = target.paneID, let pane = panes.first(where: { $0.id == paneID }) {
             select(pane)
         } else if let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) {
             open(info)
+        } else {
+            peek.dismiss(restoreFocus: false)
         }
     }
 
@@ -4053,13 +4062,21 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func open(_ info: PCodeSessionInfo, select shouldSelect: Bool = true) {
-        if shouldSelect {
-            peek.dismiss(restoreFocus: false)
-            showingDirectoryPicker = false
-        }
         if let pane = panes.first(where: { $0.sessionID == info.id }) {
-            if shouldSelect { select(pane) }
+            if shouldSelect {
+                showingDirectoryPicker = false
+                select(pane)
+            }
             return
+        }
+        var promoted: PCodePeekPromotion?
+        if shouldSelect {
+            promoted = peek.promoteToActive(
+                paneID: nil,
+                sessionID: info.id,
+                isTerminalPane: !PCodeNativeComposer.enabled
+            )
+            showingDirectoryPicker = false
         }
         guard PCode.valid(info.id, length: 1...64) else { return }
         let project = info.normalizedProjectPath
@@ -4081,7 +4098,20 @@ final class PCodeWorkspace: ObservableObject {
             if dormant.contains(where: { $0.id == info.id }) { dormant.removeAll { $0.id == info.id } }
             schedulePresize()
             saveOpen()
-            if shouldSelect { select(pane) }
+            if shouldSelect {
+                if let promoted {
+                    peekPromotion = PCodePeekPromotion(
+                        token: promoted.token,
+                        paneID: pane.id,
+                        sessionID: info.id,
+                        wasLiveCard: promoted.wasLiveCard,
+                        wasTerminalPane: pane.surface != nil
+                    )
+                    select(pane, preservePeekPromotion: true)
+                } else {
+                    select(pane)
+                }
+            }
         }
     }
 
@@ -5736,8 +5766,14 @@ final class PCodeWorkspace: ObservableObject {
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }
 
-    func select(_ pane: PCodeSessionPane) {
-        peek.dismiss(restoreFocus: false)
+    func select(_ pane: PCodeSessionPane, preservePeekPromotion: Bool = false) {
+        if !preservePeekPromotion {
+            peekPromotion = peek.promoteToActive(
+                paneID: pane.id,
+                sessionID: pane.sessionID,
+                isTerminalPane: pane.surface != nil
+            )
+        }
         showingGlobalBrowser = false
         showingBoard = false
         let previous = selectedPane
@@ -6440,9 +6476,14 @@ struct PCodeWorkspaceView: View {
     @State private var sidebarMounted = false
     @State private var projectSettingsGroup: PCodeProjectGroup?
     @State private var sidebarUnmountWork: DispatchWorkItem?
+    @State private var animatedPeekPromotionToken: UUID?
+    @State private var peekRevealProgress: CGFloat = 1
+    @State private var peekRevealCleanupWork: DispatchWorkItem?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var experimental = PCodeExperimental.shared
-    private static let sidebarAnimationDuration: TimeInterval = 0.2
+    private static var sidebarAnimationDuration: TimeInterval {
+        PCodeMotion.scaled(PCodeMotion.panelDuration)
+    }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
     // those lay glass (blur sampled every frame) over the terminal, which is
@@ -6451,7 +6492,7 @@ struct PCodeWorkspaceView: View {
         VStack(spacing: 0) {
             PCodeWindowTitleBar(workspace: workspace)
                 .zIndex(10)
-            ZStack {
+            ZStack(alignment: .top) {
                 GeometryReader { geometry in
                     let totalWidth = geometry.size.width
                     let sidebarWidth = workspace.effectiveSidebarWidth(in: totalWidth)
@@ -6502,8 +6543,8 @@ struct PCodeWorkspaceView: View {
                         .allowsHitTesting(sidebarVisible)
                         .accessibilityHidden(!sidebarVisible)
                         .zIndex(2)
-                        .animation(.easeOut(duration: Self.sidebarAnimationDuration), value: sidebarVisible)
-                        .animation(.easeOut(duration: Self.sidebarAnimationDuration), value: workspace.sessionSearchActive)
+                        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: sidebarVisible)
+                        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: workspace.sessionSearchActive)
                         .onAppear {
                             sidebarMounted = sidebarVisible
                         }
@@ -6567,41 +6608,67 @@ struct PCodeWorkspaceView: View {
                     .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
                 }
 
-                if workspace.showingDirectoryPicker && workspace.selectedPane != nil {
-                    PCodeProjectLauncher(workspace: workspace, mode: .overlay)
+                let showingDirectoryOverlay = workspace.showingDirectoryPicker && workspace.selectedPane != nil
+
+                if showingDirectoryOverlay {
+                    Color.black.opacity(0.32)
+                        .ignoresSafeArea()
+                        .onTapGesture { workspace.dismissDirectoryPicker() }
                         .transition(.opacity)
+                        .zIndex(22)
+
+                    PCodeProjectLauncher(workspace: workspace, mode: .overlay)
+                        .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
+                        .zIndex(23)
                 }
 
                 if workspace.showingQuickAddTask {
+                    Color.black.opacity(0.32)
+                        .ignoresSafeArea()
+                        .onTapGesture { workspace.showingQuickAddTask = false }
+                        .transition(.opacity)
+                        .zIndex(24)
+
                     PCodeQuickAddTaskOverlay(
                         workspace: workspace,
                         initialProjectPath: workspace.quickAddProjectPath ?? workspace.effectiveBoardProjectPath,
                         initialReady: workspace.quickAddInitialReady,
                         onDismiss: { workspace.showingQuickAddTask = false }
                     )
-                    .transition(.opacity)
+                    .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
                     .zIndex(25)
                 }
 
                 if workspace.usagePopoverShown {
-                    GeometryReader { geo in
-                        ZStack(alignment: .topTrailing) {
-                            Color.black.opacity(0.001)
-                                .contentShape(Rectangle())
-                                .onTapGesture { workspace.usagePopoverShown = false }
-
-                            PCodeUsageCardHost(
-                                workspace: workspace,
-                                pane: workspace.selectedPane,
-                                maxBodyHeight: max(180, geo.size.height - 90))
-                                .padding(.top, 6)
-                                .padding(.trailing, 12)
-                        }
-                    }
-                    .transition(.opacity)
-                    .zIndex(20)
+                    Color.black.opacity(0.001)
+                        .contentShape(Rectangle())
+                        .onTapGesture { workspace.usagePopoverShown = false }
+                        .zIndex(19)
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if workspace.usagePopoverShown {
+                    PCodeUsageCardHost(
+                        workspace: workspace,
+                        pane: workspace.selectedPane,
+                        maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
+                        .padding(.top, 6)
+                        .padding(.trailing, 12)
+                        .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
+                }
+            }
+            .animation(
+                PCodeMotion.overlay(isOpen: workspace.showingDirectoryPicker && workspace.selectedPane != nil, reduceMotion: reduceMotion),
+                value: workspace.showingDirectoryPicker && workspace.selectedPane != nil
+            )
+            .animation(
+                PCodeMotion.overlay(isOpen: workspace.showingQuickAddTask, reduceMotion: reduceMotion),
+                value: workspace.showingQuickAddTask
+            )
+            .animation(
+                PCodeMotion.popover(isOpen: workspace.usagePopoverShown, reduceMotion: reduceMotion),
+                value: workspace.usagePopoverShown
+            )
         }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
@@ -6721,6 +6788,26 @@ struct PCodeWorkspaceView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let pane = workspace.selectedPane {
+                let activePromotion = workspace.peekPromotion.flatMap { $0.matches(pane: pane) ? $0 : nil }
+                let revealProgress: CGFloat = {
+                    guard let promo = activePromotion else { return 1 }
+                    return animatedPeekPromotionToken == promo.token ? peekRevealProgress : 0
+                }()
+                let detailWidth = max(1, workspace.detailSize.width)
+                let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, detailWidth - 24))
+                let trailingInset = max(16, detailWidth - 8 - cardWidth)
+                let startInsets: EdgeInsets = activePromotion?.wasTerminalPane == true
+                    ? EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
+                    : EdgeInsets(top: 14, leading: 8, bottom: 14, trailing: trailingInset)
+                let startRadius: CGFloat = activePromotion?.wasTerminalPane == true ? 4 : 12
+                let borderColor: Color = activePromotion?.wasLiveCard == true
+                    ? Color.accentColor
+                    : Color.primary.opacity(0.35)
+
+                Color.black
+                    .opacity(reduceMotion ? 0 : 0.26 * (1 - revealProgress))
+                    .allowsHitTesting(false)
+
                 // Keep `PCodeInspectorSplit` outside `.id(pane.id)` so hosted inspector views
                 // stay mounted in the window cleanly across session switches.
                 PCodeInspectorSplit(pane: pane) {
@@ -6730,6 +6817,13 @@ struct PCodeWorkspaceView: View {
                 }
                 .environment(\.pcodeWorkspace, workspace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .modifier(PCodePeekRevealModifier(
+                    progress: revealProgress,
+                    borderColor: borderColor,
+                    startInsets: startInsets,
+                    startCornerRadius: startRadius,
+                    reduceMotion: reduceMotion
+                ))
             } else {
                 PCodeProjectLauncher(workspace: workspace, mode: .inline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -6759,6 +6853,39 @@ struct PCodeWorkspaceView: View {
                 .onAppear { workspace.detailSize = proxy.size }
                 .onChange(of: proxy.size) { workspace.detailSize = $0 }
         })
+        .onChange(of: workspace.peekPromotion) { promotion in
+            peekRevealCleanupWork?.cancel()
+            peekRevealCleanupWork = nil
+            guard let promotion else {
+                animatedPeekPromotionToken = nil
+                peekRevealProgress = 1
+                return
+            }
+            var snap = Transaction()
+            snap.disablesAnimations = true
+            withTransaction(snap) {
+                animatedPeekPromotionToken = promotion.token
+                peekRevealProgress = 0
+            }
+            DispatchQueue.main.async {
+                guard animatedPeekPromotionToken == promotion.token else { return }
+                withAnimation(PCodeMotion.peekExpand(reduceMotion: reduceMotion)) {
+                    peekRevealProgress = 1
+                }
+                let cleanup = DispatchWorkItem {
+                    guard animatedPeekPromotionToken == promotion.token else { return }
+                    peekRevealCleanupWork = nil
+                    workspace.clearPeekPromotion(token: promotion.token)
+                }
+                peekRevealCleanupWork = cleanup
+                let delay = PCodeMotion.scaled(PCodeMotion.peekExpandDuration) + 0.08
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: cleanup)
+            }
+        }
+        .onDisappear {
+            peekRevealCleanupWork?.cancel()
+            peekRevealCleanupWork = nil
+        }
     }
 
     private var sidebarBackground: Color {
@@ -7228,14 +7355,16 @@ struct PCodeWorkspaceView: View {
 private struct PCodeNudge: ViewModifier {
     let trigger: Int
     @State private var offset: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
             .offset(x: offset)
             .onChange(of: trigger) { _ in
-                withAnimation(.easeOut(duration: 0.07)) { offset = 4 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) {
-                    withAnimation(.spring(response: 0.22, dampingFraction: 0.45)) { offset = 0 }
+                guard !reduceMotion else { return }
+                withAnimation(.easeOut(duration: PCodeMotion.scaled(0.07))) { offset = 4 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + PCodeMotion.scaled(0.07)) {
+                    withAnimation(.spring(response: PCodeMotion.scaled(0.22), dampingFraction: 0.45)) { offset = 0 }
                 }
             }
     }
@@ -7475,7 +7604,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 sectionHeight: sectionHeight,
                 dragState: folderDrag,
                 onMove: { moving, target, edge, isActive in
-                    withAnimation(.easeInOut(duration: 0.16)) {
+                    withAnimation(PCodeMotion.listReorder(reduceMotion: reduceMotion)) {
                         workspace.moveFolder(moving, relativeTo: target, edge: edge, isActive: isActive)
                     }
                 }
@@ -8200,6 +8329,7 @@ private struct PCodeSessionRow<Actions: View>: View {
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var forkHelpText: String {
         if let parent = forkEntry?.parentTitle, !parent.isEmpty {
@@ -8324,7 +8454,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 )
             }
         }
-        .animation(.easeOut(duration: 0.15), value: unread)
+        .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: unread)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
@@ -8594,16 +8724,10 @@ private struct PCodeProjectLauncher: View {
         Group {
             switch mode {
             case .overlay:
-                ZStack(alignment: .top) {
-                    Color.black.opacity(0.32)
-                        .ignoresSafeArea()
-                        .onTapGesture { workspace.dismissDirectoryPicker() }
-
-                    launcherCard(items: items, activeIndex: activeIndex)
-                        .frame(width: 500)
-                        .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
-                        .padding(.top, 72)
-                }
+                launcherCard(items: items, activeIndex: activeIndex)
+                    .frame(width: 500)
+                    .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+                    .padding(.top, 72)
 
             case .inline:
                 VStack(spacing: 18) {

@@ -13,6 +13,7 @@ struct PCodeInspectorPlanSection: View {
     let tabHeight: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var headerHovered = false
 
     private var isDark: Bool { colorScheme == .dark }
@@ -44,7 +45,7 @@ struct PCodeInspectorPlanSection: View {
     private func header(_ items: [PCodePlanItem]) -> some View {
         let complete = PCodePlanProgress.isComplete(items)
         return Button {
-            withAnimation(.easeOut(duration: 0.14)) { state.isPlanExpanded.toggle() }
+            withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) { state.isPlanExpanded.toggle() }
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right")
@@ -117,7 +118,7 @@ struct PCodeInspectorPlanSection: View {
     ) {
         guard let id, !id.isEmpty, rows.contains(where: { $0.item.id == id }) else { return }
         if animated {
-            withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(id, anchor: .center) }
+            withAnimation(PCodeMotion.scroll(reduceMotion: reduceMotion)) { proxy.scrollTo(id, anchor: .center) }
         } else {
             proxy.scrollTo(id, anchor: .center)
         }

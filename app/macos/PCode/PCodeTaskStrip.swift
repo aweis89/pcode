@@ -249,6 +249,7 @@ private struct PCodeCappedWidthLayout: Layout {
 
 struct PCodePlanProgressBar: View {
     let fraction: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
@@ -258,7 +259,7 @@ struct PCodePlanProgressBar: View {
                     .frame(width: max(0, min(1, fraction)) * geometry.size.width)
             }
         }
-        .animation(.easeOut(duration: 0.25), value: fraction)
+        .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: fraction)
     }
 }
 

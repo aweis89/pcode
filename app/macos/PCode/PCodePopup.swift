@@ -72,6 +72,9 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
     /// The open popup: its terminal is mounted, unseen until `ready` (a picker
     /// is ready once pcode sent its list).
     @Published private(set) var slot: Slot?
+    /// Previous slot kept mounted briefly during fade-out so closing popups fade away
+    /// smoothly with their scrim instead of snapping out on frame 1.
+    @Published private(set) var closingSlot: Slot?
     /// pcode holds the popup's tty: it is shown and has the keyboard.
     @Published private(set) var ready = false
     /// The popup's title, from pcode in its terminal: empty for none.
@@ -84,12 +87,14 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
 
     weak var surfaceView: Ghostty.SurfaceView?
     private var closeObserver: NSObjectProtocol?
+    private var retireWork: DispatchWorkItem?
 
     init(surfaceView: Ghostty.SurfaceView) {
         self.surfaceView = surfaceView
     }
 
     deinit {
+        retireWork?.cancel()
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
     }
 
@@ -147,8 +152,22 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
         }
     }
 
+    private func flushClosingSlot() {
+        retireWork?.cancel()
+        retireWork = nil
+        guard let old = closingSlot else { return }
+        closingSlot = nil
+        if case .terminal(let surface) = old.content {
+            PCode.retire(surface)
+        }
+    }
+
     func close() {
-        guard let slot else { return }
+        guard let slot else {
+            flushClosingSlot()
+            return
+        }
+        let wasReady = ready
         let hadFocus: Bool
         switch slot.content {
         case .terminal(let surface): hadFocus = Self.hasFocus(surface)
@@ -156,16 +175,34 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
         }
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         closeObserver = nil
+        flushClosingSlot()
         ready = false
-        title = ""
-        hints = []
         self.slot = nil
-        // Hung up now, whatever still holds the view: pcode's cancel.
-        switch slot.content {
-        case .terminal(let surface): PCode.retire(surface)
-        case .picker(let picker): picker.stop()
+        // Hang up a picker's socket immediately (its rows stay intact for fade-out).
+        if case .picker(let picker) = slot.content {
+            picker.stop()
         }
         if hadFocus, let surfaceView { Ghostty.moveFocus(to: surfaceView) }
+
+        if wasReady {
+            closingSlot = slot
+            let delay = PCodeMotion.scaled(PCodeMotion.overlayExitDuration) + 0.04
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.retireWork = nil
+                self.title = ""
+                self.hints = []
+                self.flushClosingSlot()
+            }
+            retireWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        } else {
+            title = ""
+            hints = []
+            if case .terminal(let surface) = slot.content {
+                PCode.retire(surface)
+            }
+        }
     }
 
     /// True if `surface` is this popup's terminal and is shown.
@@ -187,6 +224,8 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
 
     private func open(token: String, layout: Layout, title: String) {
         close()
+        flushClosingSlot()
+        self.hints = []
         guard let python = PCode.entryPython(PCode.statePath("popups/\(token).json")) else { return }
         // The token is plain by now.
         let command = PCode.pythonCommand(python, module: "pcode.popup_bridge", args: [token])
@@ -215,6 +254,9 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
 
     private func openPicker(token: String, layout: Layout) {
         close()
+        flushClosingSlot()
+        self.title = ""
+        self.hints = []
         let picker = PCodePicker()
         // Each list pcode sends: the first shows the picker (its search field
         // takes the keyboard as it mounts), and each titles the header.
@@ -285,6 +327,7 @@ struct PCodePopupLayer: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var popup: PCodePopup
     @ObservedObject private var typography = PCodeTypography.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let cornerRadius: CGFloat = 10
     /// Keeps the terminal's square corners inside the rounded ones.
@@ -301,8 +344,9 @@ struct PCodePopupLayer: View {
                         .onTapGesture { popup.close() }
                         .transition(.opacity)
                 }
-                if let slot = popup.slot {
+                if let slot = popup.slot ?? popup.closingSlot {
                     let size = Self.size(slot.layout, in: geometry.size)
+                    let isClosing = popup.slot == nil
                     VStack(spacing: 0) {
                         if !popup.title.isEmpty {
                             header(popup.title, fonts: PCodePickFonts(typography: typography.snapshot))
@@ -322,8 +366,9 @@ struct PCodePopupLayer: View {
                                 .environment(\.colorScheme, colorScheme)
                             }
                         case .picker(let picker):
-                            // Mounted once pcode sent its list, so its field takes the keyboard then.
-                            if popup.ready {
+                            // Mounted once pcode sent its list, so its field takes the keyboard then;
+                            // stays mounted briefly while fading out on close.
+                            if popup.ready || isClosing {
                                 PCodePickerView(picker: picker, config: ghostty.config, fonts: slot.fonts)
                                     .id(ObjectIdentifier(picker))
                                     .environment(\.colorScheme, colorScheme)
@@ -340,11 +385,13 @@ struct PCodePopupLayer: View {
                     )
                     .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 6)
                     .opacity(popup.ready ? 1 : 0)
+                    .scaleEffect(popup.ready || reduceMotion ? 1 : (isClosing ? 0.975 : 0.96))
+                    .offset(y: popup.ready || reduceMotion ? 0 : (isClosing ? 4 : 8))
                     .allowsHitTesting(popup.ready)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            .animation(.easeOut(duration: 0.12), value: popup.ready)
+            .animation(PCodeMotion.overlay(isOpen: popup.ready, reduceMotion: reduceMotion), value: popup.ready)
         }
         // Clicks reach the terminal underneath until the popup is shown.
         .allowsHitTesting(popup.ready)
