@@ -129,6 +129,7 @@ final class PCodeDrawer: NSObject, ObservableObject {
 
     /// Close triggered by UI in a terminal-backed drawer: ask Python in the PTY to close
     /// `activity.btw_thread` (which replies with `pcode;close`) so the editor stays in sync.
+    @MainActor
     func requestClose() {
         if let surfaceView, thread?.note.isEmpty ?? true {
             focusTerminal()
