@@ -535,7 +535,13 @@ struct PCodeNativeSessionPaneContent: View {
                         if interactive {
                             PCodeNativeBtwDrawer(
                                 drawer: session.btwDrawer,
-                                size: transcriptGeo.size)
+                                size: transcriptGeo.size,
+                                onInspectFile: { [weak pane] path, startLine, endLine in
+                                    guard let pane else { return }
+                                    MainActor.assumeIsolated {
+                                        pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                                    }
+                                })
                         }
                     }
                 }
@@ -1704,6 +1710,7 @@ private struct PCodeNativeBtwDrawer: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var drawer: PCodeDrawer
     let size: CGSize
+    var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
     @State private var dragStart: CGFloat?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1734,6 +1741,7 @@ private struct PCodeNativeBtwDrawer: View {
                         fonts: drawer.fonts,
                         onFocusTerminal: { drawer.focusTerminal() },
                         onClose: { drawer.close() },
+                        onInspectFile: onInspectFile,
                         onContentView: { drawer.contentView = $0 })
                         .id(ObjectIdentifier(thread))
                 }

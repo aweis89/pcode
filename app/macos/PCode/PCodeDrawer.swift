@@ -258,6 +258,7 @@ struct PCodeDrawerSurface: View {
                         fonts: drawer.fonts,
                         onFocusTerminal: { drawer.focusTerminal() },
                         onClose: { drawer.close() },
+                        onInspectFile: inspectFileHandler,
                         onContentView: { drawer.contentView = $0 })
                     .id(ObjectIdentifier(thread))
                     if let dockFootprint {
@@ -287,6 +288,24 @@ struct PCodeDrawerSurface: View {
             ghostty.config.backgroundColor
                 .shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2)
         )
+    }
+
+    /// Opens local text file links in this pane's inspector editor when the drawer belongs to a
+    /// session pane; standalone terminal windows leave `onInspectFile` nil so links fall through
+    /// to the external editor / system handler.
+    private var inspectFileHandler: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
+        guard surfaceView.pcodeIsSessionPane else { return nil }
+        return { [weak surfaceView] path, startLine, endLine in
+            if let surfaceView,
+               let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surfaceView)
+            {
+                MainActor.assumeIsolated {
+                    pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                }
+            } else if !PCodeExternalEditor.open(path: path, line: startLine) {
+                NSSound.beep()
+            }
+        }
     }
 
     /// The drawer's own scheme: its background is the terminal's, not the system's.

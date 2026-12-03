@@ -277,6 +277,96 @@ struct PCodeBtwDrawerTests {
         #expect(returnedFocus == 2)
         #expect(spy.forwarded == ["a"])
     }
+
+    @MainActor
+    @Test func drawerFileLinkClickInvokesOnInspectFileInsteadOfExternalEditor() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-btw-link-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("implementation_plan.md")
+        try "# Plan\nline 2\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let linkTarget = "\(fileURL.absoluteString)#L10-L20"
+        let items = PCodeBtwThread.items(
+            for: [Self.aside("a", answer: "See [implementation_plan.md](\(linkTarget)).")],
+            docked: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let hostView = PCodeBtwTranscriptHostView(typography: .shared, theme: theme)
+        hostView.frame = NSRect(x: 0, y: 0, width: 420, height: 280)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 280),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hostView
+
+        var inspected: [(path: String, startLine: Int?, endLine: Int?)] = []
+        var focusReturned = 0
+        let representable = PCodeBtwTranscriptRepresentable(
+            items: items,
+            theme: theme,
+            typography: .shared,
+            onFocusTerminal: { focusReturned += 1 },
+            onClose: {},
+            onInspectFile: { path, startLine, endLine in
+                inspected.append((path, startLine, endLine))
+            })
+        representable.wire(hostView)
+
+        let doc = hostView.scrollView.transcriptDocumentView
+        doc.setItems(items, pinToBottom: true)
+        hostView.layoutSubtreeIfNeeded()
+        doc.layoutSubtreeIfNeeded()
+
+        func findLinkBlock(in view: NSView) -> PCodeTextKit2BlockView? {
+            if let block = view as? PCodeTextKit2BlockView,
+               let text = block.textContentStorage.attributedString?.string,
+               text.contains("implementation_plan.md")
+            {
+                return block
+            }
+            for child in view.subviews {
+                if let found = findLinkBlock(in: child) { return found }
+            }
+            return nil
+        }
+
+        let blockView = try #require(findLinkBlock(in: doc))
+        let text = try #require(blockView.textContentStorage.attributedString?.string) as NSString
+        let range = text.range(of: "implementation_plan.md")
+        #expect(range.location != NSNotFound)
+        let linkRect = try #require(blockView.boundingRect(forUTF16: range))
+        let localMid = CGPoint(x: linkRect.midX, y: linkRect.midY)
+        let windowPoint = blockView.convert(localMid, to: nil)
+
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: windowPoint, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1))
+        let up = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: windowPoint, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 2, clickCount: 1, pressure: 0))
+        doc.mouseDown(with: down)
+        doc.mouseUp(with: up)
+
+        #expect(inspected.count == 1)
+        #expect(inspected.first?.path == fileURL.path)
+        #expect(inspected.first?.startLine == 10)
+        #expect(inspected.first?.endLine == 20)
+        #expect(focusReturned == 0)
+
+        // Re-wiring without an inspector handler clears onInspectFile cleanly.
+        let unwired = PCodeBtwTranscriptRepresentable(
+            items: items,
+            theme: theme,
+            typography: .shared,
+            onFocusTerminal: {},
+            onClose: {},
+            onInspectFile: nil)
+        unwired.wire(hostView)
+        #expect(doc.onInspectFile == nil)
+    }
 }
 
 /// Collects events delivered on the main queue.
