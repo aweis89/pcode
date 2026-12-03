@@ -6822,12 +6822,13 @@ struct PCodeWorkspaceView: View {
                                 let startRadius: CGFloat = activePromotion.wasTerminalPane ? 4 : 12
                                 let borderColor: Color = activePromotion.wasLiveCard
                                     ? Color.accentColor.opacity(0.75)
-                                    : Color.primary.opacity(0.18)
+                                    : Color.primary.opacity(0.15)
 
                                 PCodePeekRevealOverlay(
                                     progress: revealProgress,
                                     borderColor: borderColor,
                                     surfaceBackground: ghostty.config.backgroundColor,
+                                    showsOuterVeil: !activePromotion.wasTerminalPane,
                                     softInnerVeil: !activePromotion.wasLiveCard,
                                     startInsets: startInsets,
                                     startCornerRadius: startRadius,

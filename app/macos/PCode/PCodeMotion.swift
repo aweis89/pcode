@@ -405,6 +405,7 @@ struct PCodePeekRevealOverlay: View, Animatable {
     var progress: CGFloat
     let borderColor: Color
     let surfaceBackground: Color
+    let showsOuterVeil: Bool
     let softInnerVeil: Bool
     let startInsets: EdgeInsets
     let startCornerRadius: CGFloat
@@ -446,12 +447,14 @@ struct PCodePeekRevealOverlay: View, Animatable {
                 surfaceBackground
                     .opacity(0.22 * inv)
             } else if active {
-                PCodePeekRevealOuterVeilShape(
-                    progress: t,
-                    startInsets: startInsets,
-                    startCornerRadius: startCornerRadius
-                )
-                .fill(Color.black.opacity(0.28 * fade), style: FillStyle(eoFill: true))
+                if showsOuterVeil {
+                    PCodePeekRevealOuterVeilShape(
+                        progress: t,
+                        startInsets: startInsets,
+                        startCornerRadius: startCornerRadius
+                    )
+                    .fill(Color.black.opacity(0.28 * fade), style: FillStyle(eoFill: true))
+                }
 
                 let frameShape = PCodePeekRevealClipShape(
                     progress: t,

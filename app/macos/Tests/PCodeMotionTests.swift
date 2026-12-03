@@ -137,6 +137,23 @@ struct PCodeMotionTests {
         )
         #expect(empty.leading == 0)
         #expect(empty.trailing == 0)
+
+        // Fallback to containerWidth when detailWidth is not yet measured, and leading clamp on tiny widths.
+        let unmeasuredDetail = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 900,
+            detailWidth: 0,
+            wasTerminalPane: false
+        )
+        #expect(abs(unmeasuredDetail.leading - 8) < 0.01)
+        #expect(abs(unmeasuredDetail.trailing - 112) < 0.01)
+
+        let tiny = PCodePeekRevealOverlay.startInsets(
+            containerWidth: 4,
+            detailWidth: 4,
+            wasTerminalPane: false
+        )
+        #expect(abs(tiny.leading - 4) < 0.01)
+        #expect(abs(tiny.trailing - 0) < 0.01)
     }
 
     @Test func peekControllerPromotesMatchingLiveSessionAndExpands() {
