@@ -682,8 +682,10 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             let topPad: CGFloat = 11
             let bottomPad: CGFloat = 11
             // Text sits in the transcript's prose column; without one, the full row.
-            let columnX = max(0, bandColumn?.originX ?? 0)
-            let textWidth = max(1, min(bandColumn?.width ?? width, width - columnX))
+            // Inset like prose rows so the prompt's first glyph lines up with the answer's.
+            let inset = PCodeProseRowView.textInsetX
+            let columnX = max(0, bandColumn?.originX ?? 0) + inset
+            let textWidth = max(1, min((bandColumn?.width ?? width) - inset * 2, width - columnX))
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
             textView.selectedRange = selectedRange
             textView.frame = CGRect(x: columnX, y: topPad, width: textWidth, height: textHeight)

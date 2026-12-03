@@ -811,7 +811,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         defer { animateShowThinkingChanges = previous }
         showThinking = shown
     }
-    /// Framing for prompt rows; changing it re-measures, since padding and `.bar` weight differ per style.
+    /// Framing for prompt rows; changing it re-measures, since padding and the `.bar`/`.band` weight differ per style.
     var promptStyle: PCodePromptStyle = PCodeTranscriptPreferences.shared.promptStyle {
         didSet {
             guard promptStyle != oldValue else { return }
@@ -5348,19 +5348,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             if !label.isEmpty {
                 out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
             }
-            let bodyWeight: NSFont.Weight?
-            if promptStyle == .bar {
-                switch typography.weight {
-                case .regular: bodyWeight = .medium
-                case .medium: bodyWeight = .semibold
-                case .semibold: bodyWeight = .bold
-                case .bold: bodyWeight = .heavy
-                }
-            } else {
-                bodyWeight = nil
-            }
             let bodyAttrs: [NSAttributedString.Key: Any] = [
-                .font: typography.proseNSFont(weight: bodyWeight),
+                .font: typography.proseNSFont(weight: promptStyle.bodyWeight(base: typography.weight)),
                 .foregroundColor: theme.foreground,
                 .paragraphStyle: paragraph,
             ]

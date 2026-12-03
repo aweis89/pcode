@@ -1404,7 +1404,7 @@ struct PCodePendingPromptsOverlay: View {
         let alignment: HorizontalAlignment = style == .rightPill ? .trailing : .leading
         let columnWidth = PCodeTranscriptDocumentView.readingMeasures(for: typography.snapshot).prose
 
-        let barWeight: NSFont.Weight? = Self.promptBodyWeight(for: style, baseWeight: typography.snapshot.weight)
+        let bodyWeight = style.bodyWeight(base: typography.snapshot.weight)
 
         VStack(alignment: alignment, spacing: style == .band ? 0 : 8) {
             ForEach(visible) { item in
@@ -1412,7 +1412,7 @@ struct PCodePendingPromptsOverlay: View {
                     prompt: item,
                     style: style,
                     theme: theme,
-                    bodyFont: Font(typography.snapshot.proseNSFont(weight: barWeight)),
+                    bodyFont: Font(typography.snapshot.proseNSFont(weight: bodyWeight)),
                     columnWidth: columnWidth)
                     .transition(Self.transition(for: style))
             }
@@ -1420,6 +1420,7 @@ struct PCodePendingPromptsOverlay: View {
             if overflow > 0 {
                 overflowLabel(count: overflow)
                     .padding(.top, style == .band ? 6 : 0)
+                    .padding(.leading, style == .band ? PCodeProseRowView.textInsetX : 0)
                     .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
                                                     width: columnWidth, enabled: style == .band))
                     .transition(Self.transition(for: style))
@@ -1428,19 +1429,6 @@ struct PCodePendingPromptsOverlay: View {
         // A band spans the pane like the transcript's; the rest sit in its text column.
         .modifier(PCodeTranscriptColumn(alignment: style == .rightPill ? .trailing : .leading,
                                         width: columnWidth, enabled: style != .band))
-    }
-
-    private static func promptBodyWeight(
-        for style: PCodePromptStyle,
-        baseWeight: PCodeTypography.Weight
-    ) -> NSFont.Weight? {
-        guard style == .bar else { return nil }
-        switch baseWeight {
-        case .regular: return .medium
-        case .medium: return .semibold
-        case .semibold: return .bold
-        case .bold: return .heavy
-        }
     }
 
     private func overflowLabel(count: Int) -> some View {
@@ -1605,6 +1593,8 @@ private struct PCodePendingPromptBubble: View {
     private var band: some View {
         content
             .padding(.vertical, 10)
+            // Inset like the transcript's band and prose, so a landing prompt doesn't shift.
+            .padding(.horizontal, PCodeProseRowView.textInsetX)
             .modifier(PCodeTranscriptColumn(alignment: .leading, width: columnWidth, enabled: true))
             .background(
                 ZStack {
