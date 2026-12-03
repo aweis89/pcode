@@ -684,7 +684,7 @@ struct PCodeSidebarBacklogSection: View {
 
     var body: some View {
         if experimental.enabled, !pendingTasks.isEmpty {
-            let collapsed = workspace.collapsedBacklogFolders.contains(projectPath)
+            let collapsed = workspace.isBacklogCollapsed(projectPath)
             let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
             VStack(alignment: .leading, spacing: 2) {
