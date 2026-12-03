@@ -125,40 +125,46 @@ struct PCodeInspectorFilesTabView: View {
                     }
                 }
                 .clipped()
+                .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: showsColumn)
 
-                if collapses && state.isFileListDropdownPresented {
-                    Color.black.opacity(isDark ? 0.28 : 0.12)
-                        .onTapGesture { state.isFileListDropdownPresented = false }
-                        .accessibilityHidden(true)
-                        .transition(.opacity)
+                let dropdownOpen = collapses && state.isFileListDropdownPresented
+                ZStack(alignment: .topLeading) {
+                    if dropdownOpen {
+                        Color.black.opacity(isDark ? 0.28 : 0.12)
+                            .onTapGesture { state.isFileListDropdownPresented = false }
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
 
-                    listDropdownCard(tabSize: geometry.size)
-                        .transition(PCodeMotion.popoverTransition(anchor: .topLeading, upward: false, reduceMotion: reduceMotion))
+                        listDropdownCard(tabSize: geometry.size)
+                            .transition(PCodeMotion.popoverTransition(anchor: .topLeading, upward: false, reduceMotion: reduceMotion))
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(dropdownOpen)
+                .animation(
+                    PCodeMotion.popover(isOpen: dropdownOpen, reduceMotion: reduceMotion),
+                    value: dropdownOpen)
 
-                if state.isQuickOpenPresented {
-                    Color.black.opacity(isDark ? 0.35 : 0.18)
-                        .onTapGesture { state.isQuickOpenPresented = false }
-                        .accessibilityHidden(true)
-                        .transition(.opacity)
+                ZStack(alignment: .top) {
+                    if state.isQuickOpenPresented {
+                        Color.black.opacity(isDark ? 0.35 : 0.18)
+                            .onTapGesture { state.isQuickOpenPresented = false }
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+
+                        PCodeQuickOpenOverlay(
+                            state: state, store: filesStore, surfaceBackground: surfaceBackground,
+                            onOpen: { path in openSource(path) }
+                        )
+                        .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(state.isQuickOpenPresented)
+                .animation(
+                    PCodeMotion.overlay(isOpen: state.isQuickOpenPresented, reduceMotion: reduceMotion),
+                    value: state.isQuickOpenPresented)
             }
-            .overlay(alignment: .top) {
-                if state.isQuickOpenPresented {
-                    PCodeQuickOpenOverlay(
-                        state: state, store: filesStore, surfaceBackground: surfaceBackground,
-                        onOpen: { path in openSource(path) }
-                    )
-                    .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
-                }
-            }
-            .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: showsColumn)
-            .animation(
-                PCodeMotion.popover(isOpen: state.isFileListDropdownPresented, reduceMotion: reduceMotion),
-                value: state.isFileListDropdownPresented)
-            .animation(
-                PCodeMotion.overlay(isOpen: state.isQuickOpenPresented, reduceMotion: reduceMotion),
-                value: state.isQuickOpenPresented)
             .onChange(of: collapses) { collapsed in
                 if !collapsed { state.isFileListDropdownPresented = false }
             }

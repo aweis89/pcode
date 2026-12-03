@@ -1739,7 +1739,9 @@ private struct PCodeNativeBtwDrawer: View {
                 }
                 .frame(width: width, height: size.height)
                 .background(ghostty.config.backgroundColor.shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2))
-                .offset(x: drawer.visible || reduceMotion ? 0 : width + 16)
+                // Park off-screen even under Reduce Motion so the AppKit scroll view inside
+                // the hidden drawer never intercepts clicks or scroll events over the transcript.
+                .offset(x: drawer.visible ? 0 : width + 16)
                 .opacity(drawer.visible ? 1 : 0)
                 .allowsHitTesting(drawer.visible)
             }

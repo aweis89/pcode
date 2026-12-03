@@ -4105,7 +4105,7 @@ final class PCodeWorkspace: ObservableObject {
                         paneID: pane.id,
                         sessionID: info.id,
                         wasLiveCard: promoted.wasLiveCard,
-                        wasTerminalPane: pane.surface != nil
+                        wasTerminalPane: promoted.wasTerminalPane
                     )
                     select(pane, preservePeekPromotion: true)
                 } else {
@@ -6610,65 +6610,76 @@ struct PCodeWorkspaceView: View {
 
                 let showingDirectoryOverlay = workspace.showingDirectoryPicker && workspace.selectedPane != nil
 
-                if showingDirectoryOverlay {
-                    Color.black.opacity(0.32)
-                        .ignoresSafeArea()
-                        .onTapGesture { workspace.dismissDirectoryPicker() }
-                        .transition(.opacity)
-                        .zIndex(22)
+                // Each overlay owns its own ZStack, hit-testing gate, and scoped animation so
+                // dismissing overlays never leak animations into `sidebar`/`detailPane`, never
+                // swallow clicks during fade-out, and preserve strict z-ordering.
+                ZStack(alignment: .topTrailing) {
+                    if workspace.usagePopoverShown {
+                        Color.black.opacity(0.001)
+                            .contentShape(Rectangle())
+                            .onTapGesture { workspace.usagePopoverShown = false }
+                            .transition(.opacity)
 
-                    PCodeProjectLauncher(workspace: workspace, mode: .overlay)
+                        PCodeUsageCardHost(
+                            workspace: workspace,
+                            pane: workspace.selectedPane,
+                            maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
+                            .padding(.top, 6)
+                            .padding(.trailing, 12)
+                            .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .allowsHitTesting(workspace.usagePopoverShown)
+                .animation(
+                    PCodeMotion.popover(isOpen: workspace.usagePopoverShown, reduceMotion: reduceMotion),
+                    value: workspace.usagePopoverShown
+                )
+                .zIndex(20)
+
+                ZStack(alignment: .top) {
+                    if showingDirectoryOverlay {
+                        Color.black.opacity(0.32)
+                            .ignoresSafeArea()
+                            .onTapGesture { workspace.dismissDirectoryPicker() }
+                            .transition(.opacity)
+
+                        PCodeProjectLauncher(workspace: workspace, mode: .overlay)
+                            .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(showingDirectoryOverlay)
+                .animation(
+                    PCodeMotion.overlay(isOpen: showingDirectoryOverlay, reduceMotion: reduceMotion),
+                    value: showingDirectoryOverlay
+                )
+                .zIndex(22)
+
+                ZStack(alignment: .top) {
+                    if workspace.showingQuickAddTask {
+                        Color.black.opacity(0.32)
+                            .ignoresSafeArea()
+                            .onTapGesture { workspace.showingQuickAddTask = false }
+                            .transition(.opacity)
+
+                        PCodeQuickAddTaskOverlay(
+                            workspace: workspace,
+                            initialProjectPath: workspace.quickAddProjectPath ?? workspace.effectiveBoardProjectPath,
+                            initialReady: workspace.quickAddInitialReady,
+                            onDismiss: { workspace.showingQuickAddTask = false }
+                        )
                         .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
-                        .zIndex(23)
+                    }
                 }
-
-                if workspace.showingQuickAddTask {
-                    Color.black.opacity(0.32)
-                        .ignoresSafeArea()
-                        .onTapGesture { workspace.showingQuickAddTask = false }
-                        .transition(.opacity)
-                        .zIndex(24)
-
-                    PCodeQuickAddTaskOverlay(
-                        workspace: workspace,
-                        initialProjectPath: workspace.quickAddProjectPath ?? workspace.effectiveBoardProjectPath,
-                        initialReady: workspace.quickAddInitialReady,
-                        onDismiss: { workspace.showingQuickAddTask = false }
-                    )
-                    .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
-                    .zIndex(25)
-                }
-
-                if workspace.usagePopoverShown {
-                    Color.black.opacity(0.001)
-                        .contentShape(Rectangle())
-                        .onTapGesture { workspace.usagePopoverShown = false }
-                        .zIndex(19)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(workspace.showingQuickAddTask)
+                .animation(
+                    PCodeMotion.overlay(isOpen: workspace.showingQuickAddTask, reduceMotion: reduceMotion),
+                    value: workspace.showingQuickAddTask
+                )
+                .zIndex(24)
             }
-            .overlay(alignment: .topTrailing) {
-                if workspace.usagePopoverShown {
-                    PCodeUsageCardHost(
-                        workspace: workspace,
-                        pane: workspace.selectedPane,
-                        maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
-                        .padding(.top, 6)
-                        .padding(.trailing, 12)
-                        .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
-                }
-            }
-            .animation(
-                PCodeMotion.overlay(isOpen: workspace.showingDirectoryPicker && workspace.selectedPane != nil, reduceMotion: reduceMotion),
-                value: workspace.showingDirectoryPicker && workspace.selectedPane != nil
-            )
-            .animation(
-                PCodeMotion.overlay(isOpen: workspace.showingQuickAddTask, reduceMotion: reduceMotion),
-                value: workspace.showingQuickAddTask
-            )
-            .animation(
-                PCodeMotion.popover(isOpen: workspace.usagePopoverShown, reduceMotion: reduceMotion),
-                value: workspace.usagePopoverShown
-            )
         }
         .ignoresSafeArea(.container, edges: .top)
         // Keep workspace keyboard shortcuts mounted even when the sidebar is auto-hidden.
@@ -6788,28 +6799,9 @@ struct PCodeWorkspaceView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let pane = workspace.selectedPane {
-                let activePromotion = workspace.peekPromotion.flatMap { $0.matches(pane: pane) ? $0 : nil }
-                let revealProgress: CGFloat = {
-                    guard let promo = activePromotion else { return 1 }
-                    return animatedPeekPromotionToken == promo.token ? peekRevealProgress : 0
-                }()
-                let detailWidth = max(1, workspace.detailSize.width)
-                let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, detailWidth - 24))
-                let trailingInset = max(16, detailWidth - 8 - cardWidth)
-                let startInsets: EdgeInsets = activePromotion?.wasTerminalPane == true
-                    ? EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
-                    : EdgeInsets(top: 14, leading: 8, bottom: 14, trailing: trailingInset)
-                let startRadius: CGFloat = activePromotion?.wasTerminalPane == true ? 4 : 12
-                let borderColor: Color = activePromotion?.wasLiveCard == true
-                    ? Color.accentColor
-                    : Color.primary.opacity(0.35)
-
-                Color.black
-                    .opacity(reduceMotion ? 0 : 0.26 * (1 - revealProgress))
-                    .allowsHitTesting(false)
-
-                // Keep `PCodeInspectorSplit` outside `.id(pane.id)` so hosted inspector views
-                // stay mounted in the window cleanly across session switches.
+                // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
+                // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
+                // shadow compositor overhead.
                 PCodeInspectorSplit(pane: pane) {
                     PCodeSessionPaneView(pane: pane, showInspector: false)
                         .environment(\.pcodeWorkspace, workspace)
@@ -6817,13 +6809,33 @@ struct PCodeWorkspaceView: View {
                 }
                 .environment(\.pcodeWorkspace, workspace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .modifier(PCodePeekRevealModifier(
-                    progress: revealProgress,
-                    borderColor: borderColor,
-                    startInsets: startInsets,
-                    startCornerRadius: startRadius,
-                    reduceMotion: reduceMotion
-                ))
+
+                if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
+                    let revealProgress: CGFloat = animatedPeekPromotionToken == activePromotion.token
+                        ? peekRevealProgress
+                        : 0
+                    let detailWidth = max(1, workspace.detailSize.width)
+                    let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, detailWidth - 24))
+                    let trailingInset = max(16, detailWidth - 8 - cardWidth)
+                    let startInsets: EdgeInsets = activePromotion.wasTerminalPane
+                        ? EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
+                        : EdgeInsets(top: 14, leading: 8, bottom: 14, trailing: trailingInset)
+                    let startRadius: CGFloat = activePromotion.wasTerminalPane ? 4 : 12
+                    let borderColor: Color = activePromotion.wasLiveCard
+                        ? Color.accentColor
+                        : Color.primary.opacity(0.35)
+
+                    PCodePeekRevealOverlay(
+                        progress: revealProgress,
+                        borderColor: borderColor,
+                        surfaceBackground: ghostty.config.backgroundColor,
+                        softInnerVeil: !activePromotion.wasLiveCard,
+                        startInsets: startInsets,
+                        startCornerRadius: startRadius,
+                        reduceMotion: reduceMotion
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
                 PCodeProjectLauncher(workspace: workspace, mode: .inline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

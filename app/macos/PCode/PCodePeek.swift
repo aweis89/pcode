@@ -1043,8 +1043,11 @@ struct PCodePeekOverlay: View {
     var body: some View {
         let isOpen = peek.target != nil
         let isExpanding = peek.lastDismissStyle == .expandIntoActive
-        let animation = isExpanding
-            ? PCodeMotion.peekExpand(reduceMotion: reduceMotion)
+        // When promoting Peek into the active scrollback, disable the exit animation here so
+        // `livePeekView`, `transcriptPeekView`, and the backdrop unmount on frame 0 with zero
+        // NSView dual-mount or double scrim; `PCodePeekRevealOverlay` handles the expansion.
+        let animation: Animation? = isExpanding
+            ? nil
             : PCodeMotion.peek(isOpen: isOpen, reduceMotion: reduceMotion)
 
         ZStack(alignment: .leading) {
@@ -1058,24 +1061,27 @@ struct PCodePeekOverlay: View {
             if let target = peek.target {
                 if let taskTarget = target.taskTarget {
                     taskPeekView(taskTarget)
-                        .transition(PCodeMotion.peekTransition(expanding: false, reduceMotion: reduceMotion))
+                        .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
                 } else if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
-                    // When promoting a live pane to active, unmount the peek's copy immediately
-                    // so the active detail pane owns the NSView without dual-mount flicker while
-                    // `PCodePeekRevealModifier` smoothly expands it from this card's bounds.
+                    // Terminal panes wrap a single `Ghostty.SurfaceView`, so never hold them
+                    // mounted during an exit transition where another selection could mount them.
                     livePeekView(target: target, pane: livePane)
                         .transition(
-                            isExpanding
-                                ? AnyTransition.identity
-                                : AnyTransition(PCodeMotion.peekTransition(expanding: false, reduceMotion: reduceMotion))
+                            livePane.surface != nil
+                                ? .asymmetric(
+                                    insertion: AnyTransition(PCodeMotion.peekTransition(reduceMotion: reduceMotion)),
+                                    removal: .identity
+                                )
+                                : AnyTransition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
                         )
                 } else if !target.isOpen {
                     transcriptPeekView(target: target)
-                        .transition(PCodeMotion.peekTransition(expanding: isExpanding, reduceMotion: reduceMotion))
+                        .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .allowsHitTesting(isOpen)
         .animation(animation, value: isOpen)
     }
 

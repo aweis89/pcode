@@ -72,8 +72,9 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
     /// The open popup: its terminal is mounted, unseen until `ready` (a picker
     /// is ready once pcode sent its list).
     @Published private(set) var slot: Slot?
-    /// Previous slot kept mounted briefly during fade-out so closing popups fade away
-    /// smoothly with their scrim instead of snapping out on frame 1.
+    /// Previous picker slot kept mounted briefly during fade-out so closing pickers fade
+    /// smoothly with their scrim instead of snapping out on frame 1. Terminal popups are
+    /// always retired immediately so `pcode` sees the PTY hangup without delay.
     @Published private(set) var closingSlot: Slot?
     /// pcode holds the popup's tty: it is shown and has the keyboard.
     @Published private(set) var ready = false
@@ -155,11 +156,7 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
     private func flushClosingSlot() {
         retireWork?.cancel()
         retireWork = nil
-        guard let old = closingSlot else { return }
         closingSlot = nil
-        if case .terminal(let surface) = old.content {
-            PCode.retire(surface)
-        }
     }
 
     func close() {
@@ -178,13 +175,14 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
         flushClosingSlot()
         ready = false
         self.slot = nil
-        // Hang up a picker's socket immediately (its rows stay intact for fade-out).
-        if case .picker(let picker) = slot.content {
-            picker.stop()
+        // Hang up immediately: pcode sees a terminal PTY hangup or picker cancel at once.
+        switch slot.content {
+        case .terminal(let surface): PCode.retire(surface)
+        case .picker(let picker): picker.stop()
         }
         if hadFocus, let surfaceView { Ghostty.moveFocus(to: surfaceView) }
 
-        if wasReady {
+        if wasReady, case .picker = slot.content {
             closingSlot = slot
             let delay = PCodeMotion.scaled(PCodeMotion.overlayExitDuration) + 0.04
             let work = DispatchWorkItem { [weak self] in
@@ -199,9 +197,6 @@ final class PCodePopup: NSObject, ObservableObject, PCodeOverlayOwner {
         } else {
             title = ""
             hints = []
-            if case .terminal(let surface) = slot.content {
-                PCode.retire(surface)
-            }
         }
     }
 

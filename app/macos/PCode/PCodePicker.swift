@@ -123,6 +123,8 @@ final class PCodePicker: ObservableObject {
     @Published private(set) var busy = false
     /// Some item is marked `current`, worked out once per list, not per redraw.
     private(set) var hasCurrentRow = false
+    /// Set once `stop()` runs so a fading-out picker field never steals focus or clicks.
+    private(set) var isStopped = false
     /// The shortcut that opened this picker, which closes it again while its search
     /// field has the keyboard (⌘⇧A for the composer's `@` popover).
     var closeChord: (key: String, modifiers: NSEvent.ModifierFlags)?
@@ -173,6 +175,7 @@ final class PCodePicker: ObservableObject {
 
     /// Close the connection and stop taking keys; pcode takes it as a cancel.
     func stop() {
+        isStopped = true
         connection?.close()
         connection = nil
         localPick = nil
@@ -180,6 +183,11 @@ final class PCodePicker: ObservableObject {
         pendingFilter = nil
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
+        if let field {
+            field.isEnabled = false
+            field.isSelectable = false
+            field.refusesFirstResponder = true
+        }
     }
 
     private func connectionClosed() {
@@ -438,7 +446,7 @@ final class PCodePicker: ObservableObject {
     }
 
     func focus() {
-        guard let field, let window = field.window else { return }
+        guard !isStopped, let field, let window = field.window else { return }
         window.makeFirstResponder(field)
     }
 }
@@ -614,12 +622,17 @@ final class PCodePickField: NSTextField, NSTextFieldDelegate {
     /// This field's own field editor, never the window's shared one.
     var editor: NSTextView? { (cell as? PCodePickFieldCell)?.editor }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if picker?.isStopped == true { return nil }
+        return super.hitTest(point)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // Mounted once the first list arrived: take the keyboard then.
         if window != nil {
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.picker?.isStopped == false else { return }
                 if self.takesWindowKey { self.window?.makeKey() }
                 self.picker?.focus()
             }

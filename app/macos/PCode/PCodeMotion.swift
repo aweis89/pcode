@@ -117,10 +117,8 @@ enum PCodeMotion {
     }
 
     /// Structural panels and drawers (sidebar, `/btw` drawer, file list column).
-    static func panel(reduceMotion: Bool = false) -> Animation {
-        reduceMotion
-            ? .easeOut(duration: scaled(0.10))
-            : .snappy(duration: scaled(panelDuration), extraBounce: 0)
+    static func panel(reduceMotion: Bool = false) -> Animation? {
+        reduceMotion ? nil : .snappy(duration: scaled(panelDuration), extraBounce: 0)
     }
 
     /// Modal overlays and centered cards (livelier pop-in, crisp fast fade-away).
@@ -216,9 +214,9 @@ enum PCodeMotion {
         PCodeToastTransition(reduceMotion: reduceMotion)
     }
 
-    /// Peek card slide-in from the sidebar edge, with distinct normal tuck vs. expand-into-active exit.
-    static func peekTransition(expanding: Bool = false, reduceMotion: Bool) -> PCodePeekCardTransition {
-        PCodePeekCardTransition(expanding: expanding, reduceMotion: reduceMotion)
+    /// Peek card slide-in from the sidebar edge and quiet tuck-back fade-away on dismiss.
+    static func peekTransition(reduceMotion: Bool) -> PCodePeekCardTransition {
+        PCodePeekCardTransition(reduceMotion: reduceMotion)
     }
 }
 
@@ -308,11 +306,8 @@ struct PCodeToastTransition: Transition {
 /// Floating Peek card transition beside the sidebar.
 ///
 /// - Entering: glides out from the sidebar edge (`-14pt -> 0`) with a subtle leading-anchored scale.
-/// - Normal dismiss (`expanding == false`): tucks softly back toward the sidebar (`-8pt`) and fades.
-/// - Expanding into active scrollback (`expanding == true`): opens forward (`+14pt`, `scale 1.025`)
-///   while dissolving into the full-bleed session pane underneath.
+/// - Normal dismiss: tucks softly back toward the sidebar (`-8pt`) and fades away.
 struct PCodePeekCardTransition: Transition {
-    let expanding: Bool
     let reduceMotion: Bool
 
     func body(content: Content, phase: TransitionPhase) -> some View {
@@ -328,8 +323,8 @@ struct PCodePeekCardTransition: Transition {
                 xOffset = -14
                 scale = 0.975
             case .didDisappear:
-                xOffset = expanding ? 14 : -8
-                scale = expanding ? 1.025 : 0.985
+                xOffset = -8
+                scale = 0.985
             case .identity:
                 xOffset = 0
                 scale = 1
@@ -344,7 +339,7 @@ struct PCodePeekCardTransition: Transition {
 
 // MARK: - Peek -> Active Scrollback Morph
 
-/// Animatable clip shape that expands a floating Peek card rectangle smoothly to full-bleed bounds.
+/// Animatable rounded rectangle that expands from a floating Peek card's bounds to full-bleed.
 struct PCodePeekRevealClipShape: Shape {
     var progress: CGFloat
     let startInsets: EdgeInsets
@@ -375,13 +370,41 @@ struct PCodePeekRevealClipShape: Shape {
     }
 }
 
-/// GPU-composited reveal that smoothly morphs a newly selected session from the Peek card's
-/// rounded footprint straight into the full-bleed active scrollback pane, with zero TextKit2 reflow
-/// and immediate keyboard focus.
-struct PCodePeekRevealModifier: ViewModifier, Animatable {
-    /// Drives `0 -> 1` when a pane is promoted from Peek; `1` at rest.
+/// Inverse even-odd mask matching the area *outside* the expanding Peek card bounds.
+private struct PCodePeekRevealOuterVeilShape: Shape {
+    var progress: CGFloat
+    let startInsets: EdgeInsets
+    let startCornerRadius: CGFloat
+
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addRect(rect)
+        path.addPath(
+            PCodePeekRevealClipShape(
+                progress: progress,
+                startInsets: startInsets,
+                startCornerRadius: startCornerRadius
+            ).path(in: rect)
+        )
+        return path
+    }
+}
+
+/// Transient, hit-test-free overlay rendered *only* during a Peek -> Active Scrollback handoff.
+///
+/// Expands the floating Peek card's rounded outline and dimmed outer backdrop smoothly to the
+/// full detail bounds without wrapping `PCodeInspectorSplit` or its AppKit/Metal subviews in
+/// permanent `.clipShape`/`.shadow` layers.
+struct PCodePeekRevealOverlay: View, Animatable {
     var progress: CGFloat
     let borderColor: Color
+    let surfaceBackground: Color
+    let softInnerVeil: Bool
     let startInsets: EdgeInsets
     let startCornerRadius: CGFloat
     let reduceMotion: Bool
@@ -391,33 +414,38 @@ struct PCodePeekRevealModifier: ViewModifier, Animatable {
         set { progress = newValue }
     }
 
-    func body(content: Content) -> some View {
+    var body: some View {
         let t = max(0, min(1, progress))
         let inv = 1 - t
         let active = inv > 0.001
-        let clipShape = PCodePeekRevealClipShape(
-            progress: active && !reduceMotion ? t : 1,
-            startInsets: startInsets,
-            startCornerRadius: startCornerRadius
-        )
 
-        content
-            .opacity(reduceMotion && active ? (0.45 + 0.55 * t) : 1)
-            .scaleEffect(
-                active && !reduceMotion ? (0.988 + 0.012 * t) : 1,
-                anchor: .leading
-            )
-            .offset(x: active && !reduceMotion ? (-6 * inv) : 0)
-            .clipShape(clipShape)
-            .overlay {
-                clipShape
-                    .stroke(borderColor.opacity(active && !reduceMotion ? 0.65 * inv : 0), lineWidth: 1.5)
-                    .allowsHitTesting(false)
+        ZStack {
+            if active && reduceMotion {
+                surfaceBackground
+                    .opacity(0.28 * inv)
+            } else if active {
+                PCodePeekRevealOuterVeilShape(
+                    progress: t,
+                    startInsets: startInsets,
+                    startCornerRadius: startCornerRadius
+                )
+                .fill(Color.black.opacity(0.28 * inv), style: FillStyle(eoFill: true))
+
+                let frameShape = PCodePeekRevealClipShape(
+                    progress: t,
+                    startInsets: startInsets,
+                    startCornerRadius: startCornerRadius
+                )
+
+                if softInnerVeil {
+                    frameShape
+                        .fill(surfaceBackground.opacity(0.16 * inv))
+                }
+
+                frameShape
+                    .stroke(borderColor.opacity(0.75 * inv), lineWidth: 1.5)
             }
-            .shadow(
-                color: .black.opacity(active && !reduceMotion ? 0.34 * inv : 0),
-                radius: active && !reduceMotion ? 20 * inv : 0,
-                y: active && !reduceMotion ? 8 * inv : 0
-            )
+        }
+        .allowsHitTesting(false)
     }
 }

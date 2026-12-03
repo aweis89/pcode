@@ -177,11 +177,13 @@ struct PCodeDrawerSurface: View {
                                 totalHeight: geometry.size.height
                             )
                             // Keep the view mounted across `pcode;hide` and `pcode;show` so its
-                            // scroll offset and selection survive while a popup covers the pane.
-                            .offset(x: drawer.visible || reduceMotion ? 0 : drawerWidth + 16)
+                            // scroll offset and selection survive while a popup covers the pane,
+                            // parked off-screen even under Reduce Motion so its AppKit scroll view
+                            // never intercepts clicks or scroll events over the pane.
+                            .offset(x: drawer.visible ? 0 : drawerWidth + 16)
                             .opacity(drawer.visible ? 1 : 0)
                             .allowsHitTesting(drawer.visible)
-                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                            .transition(reduceMotion ? .identity : .move(edge: .trailing))
                             .zIndex(1)
                         }
                     }

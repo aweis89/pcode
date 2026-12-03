@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Testing
@@ -22,6 +23,9 @@ struct PCodeMotionTests {
 
         #expect(PCodeMotion.scroll(reduceMotion: false) != nil)
         #expect(PCodeMotion.scroll(reduceMotion: true) == nil)
+
+        #expect(PCodeMotion.panel(reduceMotion: false) != nil)
+        #expect(PCodeMotion.panel(reduceMotion: true) == nil)
 
         #expect(PCodeMotion.popoverResize(reduceMotion: false) != nil)
         #expect(PCodeMotion.popoverResize(reduceMotion: true) == nil)
@@ -121,13 +125,29 @@ struct PCodeMotionTests {
         )
 
         controller.peekFromMenu(target)
-        let promotion = controller.promoteToActive(paneID: nil, sessionID: "sess-saved-42")
+        let promotion = controller.promoteToActive(paneID: nil, sessionID: "sess-saved-42", isTerminalPane: true)
         #expect(promotion != nil)
         #expect(promotion?.sessionID == "sess-saved-42")
         #expect(promotion?.wasLiveCard == false)
+        // Saved sessions always peek in the floating card, even when terminal mode is active.
         #expect(promotion?.wasTerminalPane == false)
         #expect(!controller.isShowing)
         #expect(controller.lastDismissStyle == .expandIntoActive)
+    }
+
+    @MainActor @Test func stoppedPickerDisablesFieldAndIgnoresFocus() {
+        let picker = PCodePicker()
+        let field = PCodePickField()
+        field.picker = picker
+        picker.field = field
+        #expect(!picker.isStopped)
+
+        picker.stop()
+        #expect(picker.isStopped)
+        #expect(!field.isEnabled)
+        #expect(!field.isSelectable)
+        #expect(field.refusesFirstResponder)
+        #expect(field.hitTest(NSPoint(x: 4, y: 4)) == nil)
     }
 
     @Test func peekControllerFadesOutInsteadOfExpandingWhenDifferentSessionSelected() {
