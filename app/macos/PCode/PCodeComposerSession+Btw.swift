@@ -24,7 +24,7 @@ extension PCodeComposerSession {
     /// `read_asides`: show `wanted` or the newest thread (Ctrl+\ steps to the others).
     func openBtw(thread wanted: String? = nil, focusInput: Bool = true) {
         let current = asideList
-        guard let host = hostID, let thread = wanted ?? Self.latestThread(current) else {
+        guard let host = hostID ?? existingHostID, let thread = wanted ?? Self.latestThread(current) else {
             return showToast("No side questions yet: ask one with /btw QUESTION.")
         }
         btwError = nil

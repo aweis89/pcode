@@ -816,9 +816,9 @@ struct PCodeComposerTests {
         let session = PCodeComposerSession(
             directory: FileManager.default.temporaryDirectory.path,
             resumeSessionID: nil,
-            launchHostID: "deadbeef")
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
         defer { session.stop() }
-        session.hostID = "deadbeef"
         session.asideOrder = ["a1", "a2"]
         session.asides = [
             "a1": ["id": "a1", "thread": "t1", "question": "First?", "status": "answered", "read": true],
