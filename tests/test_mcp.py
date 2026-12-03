@@ -21,6 +21,7 @@ from pcode.commands import SlashCompleter
 from pcode.live import AgentRuntime
 from pcode.mcp import (
     MCPState,
+    _mcp_toolset,
     _stdio_dead,
     build_toolset,
     config_path,
@@ -497,6 +498,42 @@ def test_a_held_stdio_server_that_dies_reconnects_next_call(stdio_server):
         assert str(runtime.history).count("alive") >= 2
         assert len(server_pids(stdio_server)) == 2
         await assert_closed_with_session(runtime, stdio_server)
+
+    asyncio.run(run())
+
+
+def test_session_holds_ignore_stale_wrappers_and_a_closed_session(stdio_server):
+    async def run():
+        state = MCPState()
+        await state.enable("local")
+        stale = state.enabled["local"]
+        # Concurrent cold connects share one process.
+        assert await asyncio.gather(state.hold("local", stale), state.hold("local", stale)) == [
+            True,
+            True,
+        ]
+        assert len(server_pids(stdio_server)) == 1
+        # FastMCP private state the hold reads: pinned so an upgrade fails here.
+        transport = mcp_transport(stale)
+        client = _mcp_toolset(stale).client
+        assert transport._connect_task is not None and callable(transport._is_session_dead)
+        assert client._session_state.session_task is not None
+        assert isinstance(client._context_session_tasks, dict)
+        assert asyncio.current_task() not in client._context_session_tasks
+        state.disable("local")
+        await state.enable("local")
+        fresh = state.enabled["local"]
+        assert await state.hold("local", fresh)
+        live = server_pids(stdio_server)[-1]
+        # A run still holding the replaced wrapper neither spawns nor stops anything.
+        assert not await state.hold("local", stale)
+        os.kill(live, 0)
+        assert len(server_pids(stdio_server)) == 2
+        await state.aclose()
+        # A run that outlives the session cannot start a server nobody will stop.
+        assert not await state.hold("local", fresh)
+        assert len(server_pids(stdio_server)) == 2
+        assert_processes_closed(stdio_server)
 
     asyncio.run(run())
 

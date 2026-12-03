@@ -125,6 +125,23 @@ def _no_run_context():
     return set_current_run_context(None)
 
 
+def _forget_entering_task(toolset: Any) -> None:
+    """Drop FastMCP's record of the task that entered a held server.
+
+    FastMCP files each hold under the entering task until that task's own
+    exit; a held server is exited by another task, so the finished run task
+    (and the context it keeps) would stay referenced until the next connect.
+    Exiting from another task without the record still releases the hold.
+    The connect itself must stay in the caller's task: the turn's anyio cancel
+    scope keeps cancelling it, whereas a single cancel of a separate task can be
+    swallowed partway through FastMCP's connect.
+    """
+    client = getattr(_mcp_toolset(toolset), "client", None)
+    holds = getattr(client, "_context_session_tasks", None)
+    if isinstance(holds, dict):
+        holds.pop(asyncio.current_task(), None)
+
+
 async def _exit_quietly(name: str, toolset: Any) -> None:
     try:
         await toolset.__aexit__(None, None, None)
@@ -910,6 +927,7 @@ def _isolated() -> type:
         _closed: bool = field(default=False, init=False, compare=False, repr=False)
         _failed_this_turn: bool = field(default=False, init=False, compare=False, repr=False)
         _synced_live_catalog: bool = field(default=False, init=False, compare=False, repr=False)
+        _reconnected_this_turn: bool = field(default=False, init=False, compare=False, repr=False)
         _enter_lock: asyncio.Lock = field(
             default_factory=asyncio.Lock, init=False, compare=False, repr=False
         )
@@ -931,9 +949,16 @@ def _isolated() -> type:
                 if self._entered:
                     if not (self._session_held and _stdio_dead(self.wrapped)):
                         return True
-                    # The subprocess died: reconnect below, once per turn.
                     self._entered = False
                     self._raw_tools_cache = None
+                    # The subprocess died. Respawn it once per turn, not on every
+                    # retry of a call that keeps crashing it.
+                    if self._reconnected_this_turn:
+                        self._failed_this_turn = True
+                        self.state.connect_failed(
+                            self.server, ConnectionError("the server process exited")
+                        )
+                    self._reconnected_this_turn = True
                 if self._failed_this_turn:
                     if raise_on_error:
                         raise ModelRetry(
@@ -1249,6 +1274,7 @@ class MCPState:
         # Stdio servers this session has entered, by name: one subprocess for
         # every turn and concurrent run, until disabled or the session closes.
         self._held: dict[str, Any] = {}
+        self._closed = False
         self._hold_locks: dict[str, asyncio.Lock] = {}
         self._releasing: set[asyncio.Task] = set()
 
@@ -1260,18 +1286,33 @@ class MCPState:
         lock = self._hold_locks.setdefault(name, asyncio.Lock())
         async with lock:
             server = _mcp_toolset(toolset)
+
+            def current() -> bool:
+                return not self._closed and _mcp_toolset(self.enabled.get(name)) is server
+
+            # A run still holding a replaced wrapper must not touch the live server.
+            if not current():
+                return False
             if (held := self._held.get(name)) is not None:
                 if _mcp_toolset(held) is server and not _stdio_dead(held):
                     return True
                 del self._held[name]
-                await _exit_quietly(name, held)
+                await self._stop(name, held)
             with _no_run_context():
                 await toolset.__aenter__()
-            if _mcp_toolset(self.enabled.get(name)) is not server:
-                await _exit_quietly(name, toolset)
+            _forget_entering_task(toolset)
+            if not current():  # Disabled, or the session closed, while it connected.
+                await self._stop(name, toolset)
                 return False
             self._held[name] = toolset
             return True
+
+    async def _stop(self, name: str, toolset: Any) -> None:
+        """Exit `toolset`; a cancelled caller does not cut the exit short."""
+        task = asyncio.ensure_future(_exit_quietly(name, toolset))
+        self._releasing.add(task)
+        task.add_done_callback(self._releasing.discard)
+        await asyncio.shield(task)
 
     def _release(self, name: str) -> None:
         """Stop a held server in the background; callers here are synchronous."""
@@ -1287,7 +1328,12 @@ class MCPState:
         task.add_done_callback(self._releasing.discard)
 
     def close(self) -> None:
-        """Stop every held server, as when the session ends or is replaced."""
+        """Stop every held server, as when the session ends or is replaced.
+
+        Final: a run that outlives the session (a background worker after
+        `/new`) can no longer start one here.
+        """
+        self._closed = True
         for name in list(self._held):
             self._release(name)
 
