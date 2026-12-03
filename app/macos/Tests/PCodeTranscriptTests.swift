@@ -869,7 +869,7 @@ struct PCodeTranscriptTests {
         ]
         let items = PCodeTranscriptItem.flatten(turns: turns)
         let prose = items.filter { if case .prose = $0.payload { return true } else { return false } }
-        #expect(prose.map(\.spacingAfter).prefix(3) == [11, 20, 6])
+        #expect(prose.map(\.spacingAfter).prefix(3) == [12, 21, 6])
     }
 
     @Test func inlineCodePillHugsGlyphsInsideItsLine() {

@@ -551,7 +551,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     static let horizontalPadding: CGFloat = 24
     /// Reference transcript width the dock and composer cards size against. The reading
     /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
-    static let maxContentWidth: CGFloat = 800
+    static let maxContentWidth: CGFloat = 700
     /// Prose measure, in average characters of real text (spaces included).
     static let proseCharactersPerLine: CGFloat = 84
     /// Code columns a wide row (code, table, diff) fits before wrapping or scrolling.

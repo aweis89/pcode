@@ -425,7 +425,7 @@ struct PCodeNativeSessionPaneContent: View {
     @State private var effortPopoverShown = false
     @State private var mcpPopoverShown = false
 
-    /// An `800pt` text column (`14pt` inset each side), centered like the transcript's
+    /// A `700pt` text column (`14pt` inset each side), centered like the transcript's
     /// prose column, which sits inside it at its narrower reading measure.
     static let maxCardWidth: CGFloat = PCodeTranscriptDocumentView.maxContentWidth + 28
     static let horizontalPadding: CGFloat = 16

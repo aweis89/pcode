@@ -282,7 +282,7 @@ final class PCodeTypography: ObservableObject {
 
     /// Bundled default monospace font family.
     static let defaultCodeFamily = "JetBrains Mono"
-    static let defaultSize: Double = 14
+    static let defaultSize: Double = 15
     static let minSize: Double = 11
     static let maxSize: Double = 22
 

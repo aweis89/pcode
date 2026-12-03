@@ -101,10 +101,9 @@ final class PCodeDock: NSObject, ObservableObject {
     /// The card's top and bottom margins, inside `footprint`.
     static let topMargin: CGFloat = 2
     static let bottomMargin: CGFloat = 8
-    /// Maximum visible width of the docked editor card in points.
-    /// Wider than `PCodeTranscriptDocumentView.maxContentWidth` (800pt) by ~20
-    /// monospace characters on each side (~160pt) so the composer stays roomy
-    /// under the reading column while stopping on wide windows.
+    /// Maximum visible width of the docked terminal editor card in points.
+    /// Wider than the reading column so the terminal composer stays roomy while
+    /// stopping on wide windows.
     static let maxCardWidth: CGFloat = 1120
 
     /// The card's own height for `rows` terminal rows of `cell` points.
