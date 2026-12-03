@@ -318,6 +318,11 @@ struct PCodeTaskStoreTests {
         #expect(controller.target == targetA1)
         #expect(controller.pinned == true)
 
+        // Row disappearing while pinned (e.g. Mark Done / list collapse) keeps the pinned card open.
+        controller.rowHoverEnded(taskID: taskA.id, projectPath: "/tmp/proj")
+        #expect(controller.target == targetA1)
+
+        // Explicit deletion clears the peek.
         controller.clearHover(taskID: taskA.id, projectPath: "/tmp/proj")
         #expect(controller.target == nil)
     }

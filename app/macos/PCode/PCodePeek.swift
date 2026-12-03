@@ -726,16 +726,36 @@ final class PCodePeekController: ObservableObject {
         }
     }
 
+    /// Called when a sidebar task row disappears (e.g. list collapsed, scrolled, or moved out of
+    /// `pendingTasks`). Leaves pinned peeks and actively hovered cards open; only cancels pending
+    /// hover dwell or schedules close if the pointer is no longer on the card.
+    func rowHoverEnded(taskID: String, projectPath: String) {
+        let targetID = "\(projectPath)::\(taskID)"
+        if hoveredRow?.taskTarget?.id == targetID {
+            hoveredRow = nil
+        }
+        if pendingOpenRow?.taskTarget?.id == targetID {
+            openWork?.cancel()
+            openWork = nil
+            pendingOpenRow = nil
+        }
+        if target?.taskTarget?.id == targetID, !pinned, !hoveringOverlay, hoveredRow == nil {
+            scheduleClose()
+        }
+    }
+
     func clearHover(taskID: String, projectPath: String) {
         let targetID = "\(projectPath)::\(taskID)"
         if hoveredRow?.taskTarget?.id == targetID {
             hoveredRow = nil
+        }
+        if pendingOpenRow?.taskTarget?.id == targetID {
             openWork?.cancel()
             openWork = nil
             pendingOpenRow = nil
         }
         if target?.taskTarget?.id == targetID {
-            dismiss(restoreFocus: false)
+            dismiss(restoreFocus: true)
         }
     }
 
@@ -970,11 +990,14 @@ struct PCodePeekOverlay: View {
                         startInEditMode: startInEditMode
                     )
                 },
-                onDismiss: { peek.dismiss() }
+                onDismiss: { restoreFocus in
+                    peek.dismiss(restoreFocus: restoreFocus)
+                }
             )
+            .id(taskTarget.id)
             .environmentObject(ghostty)
         }
-        .preferredColorScheme(transcriptColorScheme)
+        .environment(\.colorScheme, transcriptColorScheme)
     }
 
     /// Dimmed backdrop (click to dismiss) with `content` as a leading floating card.

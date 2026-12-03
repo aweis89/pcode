@@ -268,7 +268,12 @@ struct PCodeTaskDetailSheet: View {
         _done = State(initialValue: task.done)
         _blockedBy = State(initialValue: Set(task.blockedBy))
         _isEditing = State(initialValue: startInEditMode)
-        _showBlockersEditor = State(initialValue: !task.blockedBy.isEmpty)
+        let candidateIDs = Set(
+            workspace.tasks(for: projectPath)
+                .filter { $0.id != task.id && !$0.done }
+                .map(\.id)
+        )
+        _showBlockersEditor = State(initialValue: task.blockedBy.contains { candidateIDs.contains($0) })
     }
 
     private var surfaceBackground: Color {
@@ -299,6 +304,15 @@ struct PCodeTaskDetailSheet: View {
 
     private var candidateBlockers: [PCodeTask] {
         workspace.tasks(for: projectPath).filter { $0.id != original.id && !$0.done }
+    }
+
+    private var activeBlockedByIDs: Set<String> {
+        let candidateIDs = Set(candidateBlockers.map(\.id))
+        return blockedBy.intersection(candidateIDs)
+    }
+
+    private var liveTask: PCodeTask? {
+        workspace.tasks(for: projectPath).first(where: { $0.id == savedTask.id })
     }
 
     private var activeBlockerTitles: [String] {
@@ -364,6 +378,13 @@ struct PCodeTaskDetailSheet: View {
             idealHeight: 660,
             maxHeight: .infinity
         )
+        .onChange(of: liveTask) { updated in
+            guard let updated, !isEditing, !hasUnsavedChanges else { return }
+            syncFromSavedTask(updated)
+        }
+        .onChange(of: done) { isDone in
+            if isDone { ready = false }
+        }
     }
 
     // MARK: - Header
@@ -463,7 +484,7 @@ struct PCodeTaskDetailSheet: View {
             }
             .buttonStyle(.plain)
             .help("Close (Esc)")
-            .modifier(CancelShortcutIf(enabled: !isEditing))
+            .modifier(CancelShortcutIf(enabled: !isEditing && !hasUnsavedChanges))
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
@@ -547,6 +568,7 @@ struct PCodeTaskDetailSheet: View {
                     .toggleStyle(.checkbox)
                 Spacer()
                 if !candidateBlockers.isEmpty {
+                    let activeCount = activeBlockedByIDs.count
                     Button {
                         withAnimation(.easeOut(duration: 0.14)) {
                             showBlockersEditor.toggle()
@@ -555,10 +577,10 @@ struct PCodeTaskDetailSheet: View {
                         HStack(spacing: 4) {
                             Image(systemName: showBlockersEditor ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text(blockedBy.isEmpty ? "Blocked by…" : "Blocked by (\(blockedBy.count))")
+                            Text(activeCount == 0 ? "Blocked by…" : "Blocked by (\(activeCount))")
                                 .font(.system(size: 12, weight: .medium))
                         }
-                        .foregroundStyle(blockedBy.isEmpty ? Color.secondary : Color.orange)
+                        .foregroundStyle(activeCount == 0 ? Color.secondary : Color.orange)
                     }
                     .buttonStyle(.plain)
                 }
@@ -635,12 +657,15 @@ struct PCodeTaskDetailSheet: View {
                     isEditing = false
                 }
                 .controlSize(.regular)
-                .modifier(CancelShortcutIf(enabled: isEditing))
+                .modifier(CancelShortcutIf(enabled: isEditing && !hasUnsavedChanges))
 
                 Button("Save") {
-                    _ = persist()
-                    isEditing = false
-                    flashNotice("Saved")
+                    if persist() != nil {
+                        isEditing = false
+                        flashNotice("Saved")
+                    } else {
+                        flashNotice("Could not save")
+                    }
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.regular)
@@ -649,23 +674,26 @@ struct PCodeTaskDetailSheet: View {
             } else {
                 if savedTask.sessionID.isEmpty && !done {
                     Button(ready ? "Move to Backlog" : "Mark Ready") {
-                        ready.toggle()
-                        _ = persist()
+                        workspace.setTaskReady(!savedTask.ready, id: savedTask.id, projectPath: projectPath)
+                        if let latest = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) {
+                            syncFromSavedTask(latest)
+                        }
                     }
                     .controlSize(.regular)
                 }
 
                 Button(done ? "Reopen" : "Mark Done") {
-                    done.toggle()
-                    if done { ready = false }
-                    _ = persist()
+                    workspace.setTaskDone(!savedTask.done, id: savedTask.id, projectPath: projectPath)
+                    if let latest = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) {
+                        syncFromSavedTask(latest)
+                    }
                 }
                 .controlSize(.regular)
 
                 if savedTask.sessionID.isEmpty && !done {
                     Button {
-                        let saved = persist()
-                        workspace.startTask(saved, projectPath: projectPath)
+                        let latest = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? savedTask
+                        workspace.startTask(latest, projectPath: projectPath)
                         onDismiss()
                     } label: {
                         Label("Start Session", systemImage: "play.fill")
@@ -698,12 +726,17 @@ struct PCodeTaskDetailSheet: View {
         return copy
     }
 
+    private func syncFromSavedTask(_ task: PCodeTask) {
+        savedTask = task
+        title = task.title
+        bodyText = task.body
+        ready = task.ready
+        done = task.done
+        blockedBy = Set(task.blockedBy)
+    }
+
     private func revertDraft() {
-        title = savedTask.title
-        bodyText = savedTask.body
-        ready = savedTask.ready
-        done = savedTask.done
-        blockedBy = Set(savedTask.blockedBy)
+        syncFromSavedTask(savedTask)
     }
 
     private func flashNotice(_ message: String) {
@@ -720,17 +753,20 @@ struct PCodeTaskDetailSheet: View {
     }
 
     @discardableResult
-    private func persist() -> PCodeTask {
+    private func persist() -> PCodeTask? {
         // Re-read the latest file on disk so concurrent session bindings or extra fields are preserved.
         var updated = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? savedTask
         updated.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.body = bodyText
-        updated.ready = ready
+        updated.ready = done ? false : ready
         updated.done = done
-        updated.blockedBy = Array(blockedBy).sorted()
-        workspace.saveTask(updated, projectPath: projectPath)
-        savedTask = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? updated
-        return savedTask
+        updated.blockedBy = Array(activeBlockedByIDs).sorted()
+        guard let saved = workspace.saveTask(updated, projectPath: projectPath) else {
+            return nil
+        }
+        let latest = PCodeTaskStore.get(id: saved.id, projectPath: projectPath) ?? saved
+        syncFromSavedTask(latest)
+        return latest
     }
 }
 
@@ -924,7 +960,7 @@ struct PCodeTaskPeekCard: View {
     let taskID: String
     let fallbackTask: PCodeTask
     let onOpenDetail: (_ startInEditMode: Bool) -> Void
-    let onDismiss: () -> Void
+    let onDismiss: (_ restoreFocus: Bool) -> Void
 
     @State private var copiedID = false
     @State private var copiedBody = false
@@ -1014,7 +1050,7 @@ struct PCodeTaskPeekCard: View {
 
                 if !current.discoveredFrom.isEmpty {
                     Button {
-                        onDismiss()
+                        onDismiss(false)
                         workspace.openSessionByID(current.discoveredFrom)
                     } label: {
                         Label("From \(String(current.discoveredFrom.prefix(8)))", systemImage: "sparkle")
@@ -1047,7 +1083,9 @@ struct PCodeTaskPeekCard: View {
                 .buttonStyle(.plain)
                 .help("Edit task")
 
-                Button(action: onDismiss) {
+                Button {
+                    onDismiss(true)
+                } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
@@ -1109,7 +1147,7 @@ struct PCodeTaskPeekCard: View {
 
                 if current.sessionID.isEmpty && !current.done {
                     Button {
-                        onDismiss()
+                        onDismiss(false)
                         workspace.startTask(current, projectPath: projectPath)
                     } label: {
                         Label("Start Session", systemImage: "play.fill")
@@ -1190,7 +1228,18 @@ private struct PCodeTaskSheetWindowSizer: NSViewRepresentable {
                     target.width = min(target.width, maxW)
                     target.height = min(target.height, maxH)
                 }
-                window.setContentSize(target)
+                let current = window.contentRect(forFrameRect: window.frame).size
+                if abs(current.width - target.width) > 1 || abs(current.height - target.height) > 1 {
+                    let oldFrame = window.frame
+                    var newFrame = window.frameRect(forContentRect: NSRect(origin: .zero, size: target))
+                    if let parent = window.sheetParent {
+                        newFrame.origin.x = round(parent.frame.midX - newFrame.width / 2)
+                    } else {
+                        newFrame.origin.x = round(oldFrame.midX - newFrame.width / 2)
+                    }
+                    newFrame.origin.y = oldFrame.maxY - newFrame.height
+                    window.setFrame(newFrame, display: true)
+                }
             }
         }
     }

@@ -868,6 +868,7 @@ struct PCodeMarkdownReaderView: View {
         )
         PCodeTextKit2ProseView(
             attributedText: nsAttr,
+            isDark: isDark,
             onOpenURL: handleLinkURL
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -878,16 +879,17 @@ struct PCodeMarkdownReaderView: View {
 /// drag/double/triple-click selection, `⌘C`/`⌘A`, and clickable links.
 private struct PCodeTextKit2ProseView: NSViewRepresentable {
     let attributedText: NSAttributedString
+    let isDark: Bool
     let onOpenURL: (URL) -> Void
 
     func makeNSView(context: Context) -> PCodeSelectableProseView {
         let view = PCodeSelectableProseView()
-        view.update(attributedText: attributedText, onOpenURL: onOpenURL)
+        view.update(attributedText: attributedText, isDark: isDark, onOpenURL: onOpenURL)
         return view
     }
 
     func updateNSView(_ nsView: PCodeSelectableProseView, context: Context) {
-        nsView.update(attributedText: attributedText, onOpenURL: onOpenURL)
+        nsView.update(attributedText: attributedText, isDark: isDark, onOpenURL: onOpenURL)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PCodeSelectableProseView, context: Context) -> CGSize? {
@@ -900,12 +902,15 @@ private struct PCodeTextKit2ProseView: NSViewRepresentable {
 
 private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations {
     private let blockView = PCodeTextKit2BlockView()
+    private let measureView = PCodeTextKit2BlockView()
     private var attributedText = NSAttributedString()
+    private var isDark = true
     private var onOpenURL: ((URL) -> Void)?
     private var selectionAnchor: Int?
     private var pendingLinkURL: URL?
     private var mouseDownPoint: CGPoint = .zero
     private var hoverTrackingArea: NSTrackingArea?
+    private var isPointerInside = false
     private var contextMenuLinkURL: URL?
 
     override var isFlipped: Bool { true }
@@ -926,11 +931,25 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(attributedText: NSAttributedString, onOpenURL: ((URL) -> Void)?) {
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityValue() -> Any? { attributedText.string }
+
+    func update(attributedText: NSAttributedString, isDark: Bool, onOpenURL: ((URL) -> Void)?) {
         self.onOpenURL = onOpenURL
+        let targetAppearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        if self.isDark != isDark || appearance?.name != targetAppearance?.name {
+            self.isDark = isDark
+            appearance = targetAppearance
+            blockView.appearance = targetAppearance
+            blockView.needsDisplay = true
+        }
         guard !self.attributedText.isEqual(to: attributedText) else { return }
         self.attributedText = (attributedText.copy() as? NSAttributedString) ?? attributedText
         blockView.selectedRange = nil
+        selectionAnchor = nil
+        pendingLinkURL = nil
+        contextMenuLinkURL = nil
         if bounds.width > 1 {
             blockView.configure(attributedText: self.attributedText, width: bounds.width)
         }
@@ -939,7 +958,11 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
 
     func measureHeight(forWidth width: CGFloat) -> CGFloat {
         guard width > 1 else { return 0 }
-        return blockView.measureHeight(for: attributedText, width: width)
+        // Keep speculative SwiftUI width probes from mutating the live blockView's container width.
+        if bounds.width > 1, abs(width - bounds.width) <= 0.5 {
+            return blockView.measureHeight(for: attributedText, width: width)
+        }
+        return measureView.measureHeight(for: attributedText, width: width)
     }
 
     override func layout() {
@@ -948,6 +971,14 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         if bounds.width > 1 {
             blockView.configure(attributedText: attributedText, width: bounds.width)
         }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, isPointerInside {
+            isPointerInside = false
+            NSCursor.arrow.set()
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     override func updateTrackingAreas() {
@@ -965,7 +996,7 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         hoverTrackingArea = area
     }
 
-    override func mouseMoved(with event: NSEvent) {
+    private func updateCursor(for event: NSEvent) {
         let pt = blockView.convert(event.locationInWindow, from: nil)
         if blockView.linkURL(at: pt) != nil {
             NSCursor.pointingHand.set()
@@ -974,7 +1005,20 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         }
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        isPointerInside = true
+        updateCursor(for: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        isPointerInside = true
+        updateCursor(for: event)
+    }
+
     override func mouseExited(with event: NSEvent) {
+        guard isPointerInside else { return }
+        isPointerInside = false
+        window?.invalidateCursorRects(for: self)
         NSCursor.arrow.set()
     }
 
@@ -1020,9 +1064,14 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         }
         guard pendingLinkURL == nil else { return }
         let length = attributedText.length
+        guard length > 0 else {
+            blockView.selectedRange = nil
+            return
+        }
+        let clampedAnchor = min(max(0, anchor), length)
         let current = min(max(0, blockView.utf16Offset(at: pt)), length)
-        let lo = min(anchor, current)
-        let hi = max(anchor, current)
+        let lo = min(clampedAnchor, current)
+        let hi = max(clampedAnchor, current)
         blockView.selectedRange = hi > lo ? NSRange(location: lo, length: hi - lo) : nil
     }
 
@@ -1074,11 +1123,14 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
     func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)):
-            return (blockView.selectedRange?.length ?? 0) > 0
+            guard let range = blockView.selectedRange else { return false }
+            return range.length > 0 && NSMaxRange(range) <= attributedText.length
         case #selector(selectAll(_:)):
             return attributedText.length > 0
+        case #selector(openContextLink(_:)), #selector(copyContextLink(_:)):
+            return contextMenuLinkURL != nil
         default:
-            return true
+            return false
         }
     }
 
@@ -1086,17 +1138,21 @@ private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations
         let pt = blockView.convert(event.locationInWindow, from: nil)
         contextMenuLinkURL = blockView.linkURL(at: pt)
         let menu = NSMenu()
-        if let range = blockView.selectedRange, range.length > 0 {
-            menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        if let range = blockView.selectedRange, range.length > 0, NSMaxRange(range) <= attributedText.length {
+            let item = menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+            item.target = self
         }
         if contextMenuLinkURL != nil {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
-            menu.addItem(withTitle: "Open Link", action: #selector(openContextLink(_:)), keyEquivalent: "")
-            menu.addItem(withTitle: "Copy Link", action: #selector(copyContextLink(_:)), keyEquivalent: "")
+            let openItem = menu.addItem(withTitle: "Open Link", action: #selector(openContextLink(_:)), keyEquivalent: "")
+            openItem.target = self
+            let copyLinkItem = menu.addItem(withTitle: "Copy Link", action: #selector(copyContextLink(_:)), keyEquivalent: "")
+            copyLinkItem.target = self
         }
         if attributedText.length > 0 {
             if !menu.items.isEmpty { menu.addItem(.separator()) }
-            menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
+            let selectItem = menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
+            selectItem.target = self
         }
         return menu.items.isEmpty ? nil : menu
     }

@@ -4163,10 +4163,12 @@ final class PCodeWorkspace: ObservableObject {
         return created
     }
 
-    func saveTask(_ task: PCodeTask, projectPath: String) {
+    @discardableResult
+    func saveTask(_ task: PCodeTask, projectPath: String) -> PCodeTask? {
         let normalized = Self.normalizePath(projectPath)
-        _ = try? PCodeTaskStore.save(task, projectPath: normalized)
+        let saved = try? PCodeTaskStore.save(task, projectPath: normalized)
         taskWatcher.reload(projectPath: normalized)
+        return saved
     }
 
     func setTaskReady(_ ready: Bool, id: String, projectPath: String) {

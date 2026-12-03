@@ -604,6 +604,7 @@ private struct PCodeBoardCardView: View {
         if card.column == .running || card.column == .needsYou {
             workspace.openBoardCard(card)
         } else if let task = card.task {
+            workspace.peek.dismiss(restoreFocus: false)
             workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task)
         } else if card.sessionID != nil {
             workspace.openBoardCard(card)
@@ -614,6 +615,7 @@ private struct PCodeBoardCardView: View {
     private var cardMenu: some View {
         if let task = card.task {
             Button("Edit Task…") {
+                workspace.peek.dismiss(restoreFocus: false)
                 workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
             }
             if task.sessionID.isEmpty && !task.done {
@@ -799,7 +801,8 @@ struct PCodeSidebarBacklogSection: View {
                             workspace.peek.rowHoverChanged(.task(task, projectPath: projectPath), hovering: hovering)
                         }
                         .onDisappear {
-                            workspace.peek.clearHover(taskID: task.id, projectPath: projectPath)
+                            if hoveredTaskID == task.id { hoveredTaskID = nil }
+                            workspace.peek.rowHoverEnded(taskID: task.id, projectPath: projectPath)
                         }
                         .onTapGesture {
                             workspace.peek.dismiss(restoreFocus: false)
@@ -823,7 +826,6 @@ struct PCodeSidebarBacklogSection: View {
                             .disabled(isBlocked)
                             Divider()
                             Button("Mark Done") {
-                                workspace.peek.clearHover(taskID: task.id, projectPath: projectPath)
                                 workspace.setTaskDone(true, id: task.id, projectPath: projectPath)
                             }
                             Button("Delete Task", role: .destructive) {
