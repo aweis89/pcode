@@ -729,9 +729,14 @@ struct PCodeConversationTreeTests {
                 isBusy: false,
                 onSelectTarget: { _ in }))
         row.frame = CGRect(x: 0, y: 0, width: 500, height: h)
+        // hitTest takes a point in the superview's coordinates. With no superview AppKit
+        // converts from window space, which flips y for this flipped row, so host it the way
+        // the document view does and convert explicitly.
+        let container = NSView(frame: row.frame)
+        container.addSubview(row)
 
         let editRect = row.convert(row.editButton.bounds, from: row.editButton)
-        let editCenter = CGPoint(x: editRect.midX, y: editRect.midY)
+        let editCenter = container.convert(CGPoint(x: editRect.midX, y: editRect.midY), from: row)
         // Action bar must fit cleanly inside row bounds (no vertical overflow).
         #expect(editRect.maxY <= row.bounds.maxY)
         // While unhovered (alpha == 0), hitTest must NOT return the invisible button.
