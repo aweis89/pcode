@@ -124,7 +124,10 @@ def _connection_count(log) -> int:
     return len(log.read_text().splitlines())
 
 
-def _assert_processes_closed(log):
+async def _assert_processes_closed(log, *states):
+    """Stdio servers run until their session lets go of them."""
+    for state in states:
+        await state.aclose()
     if not log.exists():
         return
     for line in log.read_text().splitlines():
@@ -217,7 +220,7 @@ def test_proxy_keeps_tool_declarations_byte_identical_across_enable_search_call_
             async for _ in runtime.stream("turn 2"):
                 pass
             assert _connection_count(log) == 1
-            _assert_processes_closed(log)
+            await _assert_processes_closed(log, runtime.mcp)
 
             # Disable mid-session; Turn 3 keeps identical [tools], 0 spawns.
             runtime.mcp.disable("docs")
@@ -267,7 +270,7 @@ def test_no_proxy_tools_when_unconfigured_or_on_wire_deferring_models(tmp_path):
         with agent2.override(model=_deferring_model(model)):
             async for _ in runtime2.stream("hi"):
                 pass
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, runtime2.mcp)
 
     asyncio.run(run_deferring())
     assert "mcp_search" not in seen[-1] and "mcp_call" not in seen[-1]
@@ -327,7 +330,7 @@ def test_lazy_connect_and_disk_catalog_cache_avoid_spawning_unused_servers(tmp_p
         async for _ in r1_search.stream("find echo"):
             pass
         assert _connection_count(log) == 1
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r1_search.mcp)
 
         # Session 2 (fresh MCPState simulating restart): `mcp_search` hits disk cache -> 0 spawns!
         r2 = AgentRuntime(Agent(_non_deferring_model(search_only_model)))
@@ -344,7 +347,7 @@ def test_lazy_connect_and_disk_catalog_cache_avoid_spawning_unused_servers(tmp_p
         async for _ in r3.stream("warm direct"):
             pass
         assert _connection_count(log) == 2
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r1_search.mcp, r3.mcp)
 
         r4 = AgentRuntime(Agent(_non_deferring_model(idle_model)))
         await r4.mcp.enable("direct_srv")
@@ -358,7 +361,7 @@ def test_lazy_connect_and_disk_catalog_cache_avoid_spawning_unused_servers(tmp_p
             pass
         assert _connection_count(log) == 3  # Connected lazily on call_tool.
         assert "echo:hello" in str(r5.history)
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r2.mcp, r4.mcp, r5.mcp)
 
         # Disabling invalidates the disk cache so the next enable refreshes.
         r2.mcp.disable("docs")
@@ -367,7 +370,7 @@ def test_lazy_connect_and_disk_catalog_cache_avoid_spawning_unused_servers(tmp_p
         async for _ in r6.stream("fresh search"):
             pass
         assert _connection_count(log) == 4
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r2.mcp, r6.mcp)
 
     asyncio.run(run())
 
@@ -423,7 +426,7 @@ def test_stale_disk_cache_refreshes_automatically_when_new_tool_is_called(tmp_pa
             pass
         assert 'brandNew:{"x": "1"}' in str(r2.history)
         assert _connection_count(log) == 2
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r1.mcp, r2.mcp)
 
     asyncio.run(run())
 
@@ -473,7 +476,7 @@ def test_mcp_call_validates_arguments_and_accepts_prefixed_tool_name(tmp_path):
         assert any("Invalid arguments for docs/echo" in c for c in part_contents)
         assert any("'value' is a required property" in c for c in part_contents)
         assert any("echo:ok" in c for c in part_contents)
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r.mcp)
 
     asyncio.run(run())
 
@@ -522,7 +525,7 @@ def test_broken_proxied_server_is_lazy_and_isolated_during_search(tmp_path):
         assert len(warnings) == 1 and "broken" in warnings[0]
         assert search_payload[0]["tools"][0]["server"] == "docs"
         assert "broken" in search_payload[0]["unavailable"]
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r.mcp)
 
     asyncio.run(run())
 
@@ -619,7 +622,7 @@ def test_mcp_call_accepts_null_arguments_and_latches_proxy_used(tmp_path):
         r.mcp.disable("docs")
         async for _ in r.stream("turn 2"):
             pass
-        _assert_processes_closed(log)
+        await _assert_processes_closed(log, r.mcp)
 
     asyncio.run(run())
     assert {"mcp_search", "mcp_call"} <= seen_tools[-1]

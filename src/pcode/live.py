@@ -426,6 +426,9 @@ class AgentRuntime:
             cache_write=info.cache_write_tokens if info else 0,
         )
         self.recovery_blocked = ""
+        # A new conversation starts without the old one's servers or their processes.
+        if (previous := getattr(self, "mcp", None)) is not None:
+            previous.close()
         self.mcp = MCPState()
         self.mcp.on_connect_failure = self._mcp_connect_failed
 
@@ -982,6 +985,7 @@ class AgentRuntime:
     def close(self) -> None:
         if self.session:
             self.session.close()
+        self.mcp.close()
         # `/resume` closes this runtime rather than replacing its agent.
         retire = getattr(self.agent.model, "retire", None)
         if callable(retire):

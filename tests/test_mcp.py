@@ -19,7 +19,14 @@ from rich.console import Console
 from pcode.app import PreviewApp
 from pcode.commands import SlashCompleter
 from pcode.live import AgentRuntime
-from pcode.mcp import MCPState, build_toolset, config_path, configured_servers, mcp_transport
+from pcode.mcp import (
+    MCPState,
+    _stdio_dead,
+    build_toolset,
+    config_path,
+    configured_servers,
+    mcp_transport,
+)
 
 
 def write_config(servers):
@@ -406,11 +413,21 @@ def native_deferral_model(stream_function):
     )
 
 
+def server_pids(log):
+    return [json.loads(line)["pid"] for line in log.read_text().splitlines()]
+
+
 def assert_processes_closed(log):
-    for line in log.read_text().splitlines():
-        pid = json.loads(line)["pid"]
+    for pid in server_pids(log):
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
+
+
+async def assert_closed_with_session(runtime, log):
+    """A stdio server outlives its turns and stops when the session lets it go."""
+    os.kill(server_pids(log)[-1], 0)
+    await runtime.mcp.aclose()
+    assert_processes_closed(log)
 
 
 def test_real_stdio_tools_only_on_enabled_turns(stdio_server):
@@ -442,14 +459,65 @@ def test_real_stdio_tools_only_on_enabled_turns(stdio_server):
         await turn()
         assert requests[-2:] == [{"mcp_local_echo"}, {"mcp_local_echo"}]
         assert "mcp-result" in str(runtime.history)
-        assert_processes_closed(stdio_server)
         await turn()
-        assert len(stdio_server.read_text().splitlines()) == 2
-        assert_processes_closed(stdio_server)
+        # One process for the session, not one per turn.
+        [pid] = server_pids(stdio_server)
+        os.kill(pid, 0)
         runtime.mcp.disable("local")
+        await asyncio.gather(*runtime.mcp._releasing)
+        assert_processes_closed(stdio_server)
         await turn()
         assert requests[-1] == set()
-        assert len(stdio_server.read_text().splitlines()) == 2
+        assert len(server_pids(stdio_server)) == 1
+
+    asyncio.run(run())
+
+
+def test_a_held_stdio_server_that_dies_reconnects_next_call(stdio_server):
+    import signal
+
+    async def model(messages, info):
+        if not isinstance(messages[-1].parts[0], ToolReturnPart):
+            yield {0: DeltaToolCall(name="mcp_local_echo", json_args='{"value":"alive"}')}
+        else:
+            yield "done"
+
+    runtime = AgentRuntime(Agent(FunctionModel(stream_function=model)))
+
+    async def run():
+        await runtime.mcp.enable("local")
+        await _collect(runtime.stream("one"))
+        [first] = server_pids(stdio_server)
+        os.kill(first, signal.SIGKILL)
+        async with asyncio.timeout(10):
+            while not _stdio_dead(runtime.mcp._held["local"]):
+                await asyncio.sleep(0.01)
+        await _collect(runtime.stream("two"))
+        assert runtime.mcp.unavailable == {}
+        assert str(runtime.history).count("alive") >= 2
+        assert len(server_pids(stdio_server)) == 2
+        await assert_closed_with_session(runtime, stdio_server)
+
+    asyncio.run(run())
+
+
+def test_a_new_conversation_stops_held_stdio_servers(stdio_server):
+    async def model(messages, info):
+        if not isinstance(messages[-1].parts[0], ToolReturnPart):
+            yield {0: DeltaToolCall(name="mcp_local_echo", json_args='{"value":"x"}')}
+        else:
+            yield "done"
+
+    runtime = AgentRuntime(Agent(FunctionModel(stream_function=model)))
+
+    async def run():
+        old = runtime.mcp
+        await old.enable("local")
+        await _collect(runtime.stream("hello"))
+        runtime.reset()
+        assert runtime.mcp is not old
+        await asyncio.gather(*old._releasing)
+        assert_processes_closed(stdio_server)
 
     asyncio.run(run())
 
@@ -492,7 +560,7 @@ def test_tools_are_deferred_until_searched(stdio_server):
         assert requests[0][1] == set()
         assert "mcp_local_echo" in requests[1][1]
         assert "mcp-result" in str(runtime.history)
-        assert_processes_closed(stdio_server)
+        await assert_closed_with_session(runtime, stdio_server)
 
     asyncio.run(run())
 
@@ -548,7 +616,7 @@ def test_a_provider_that_rejects_hidden_schemas_keeps_the_session_working(stdio_
             pass
         assert requests[-1]["mcp_local_echo"].defer_loading is False
         assert len(notices) == 1
-        assert_processes_closed(stdio_server)
+        await assert_closed_with_session(runtime, stdio_server)
 
     asyncio.run(run())
 
@@ -626,7 +694,9 @@ def test_worker_inherits_real_stdio_tools_and_discovery(tmp_path, stdio_server, 
         with agent.override(model=test_model):
             async for _ in runtime.stream("Delegate"):
                 pass
-        assert_processes_closed(stdio_server)
+        # The worker borrowed the parent session's process.
+        assert len(server_pids(stdio_server)) == 1
+        await assert_closed_with_session(runtime, stdio_server)
 
     asyncio.run(run())
     assert child_calls == (2 if mode == "direct" else 3)
@@ -677,7 +747,7 @@ def test_real_stdio_cleanup_on_error_or_cancel(stdio_server, cancel):
         else:
             with pytest.raises(RuntimeError, match="model failed"):
                 await turn()
-        assert_processes_closed(stdio_server)
+        await assert_closed_with_session(runtime, stdio_server)
 
     asyncio.run(run())
 
@@ -694,7 +764,7 @@ def test_real_stdio_cleanup_on_early_stream_close(stdio_server):
         stream = runtime.stream("hello")
         await anext(stream)
         await stream.aclose()
-        assert_processes_closed(stdio_server)
+        await assert_closed_with_session(runtime, stdio_server)
 
     asyncio.run(run())
 
@@ -754,7 +824,10 @@ def test_cancel_during_mcp_work(stdio_server, phase):
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert_processes_closed(stdio_server)
+        if phase == "initialize":
+            assert_processes_closed(stdio_server)  # Never held.
+        else:
+            await assert_closed_with_session(runtime, stdio_server)
 
     asyncio.run(run())
 
