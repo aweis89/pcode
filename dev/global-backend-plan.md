@@ -1,9 +1,10 @@
 # Global backend plan: one warm pcode process behind Pcode.app
 
-Status: proposed design (2026-12-02). Nothing here is built. The numbers were
-measured once, on one machine that was also running an Xcode build, so treat
-them as rough. Phase 0 is a spike that can still change the plan; do not start
-phase 1 before it.
+Status: proposed design (2026-12-02). Only the phase 0 spike is built
+(`dev/fork_spike.py`); its results are below and the answer is go, for startup.
+It also showed that fork does not save memory, so the memory part of the goal
+rests on hibernation and the `claude` budget. The numbers were measured on one
+machine that was also running an Xcode build, so treat them as rough.
 
 ## Goal
 
@@ -121,39 +122,72 @@ main reason this shape is cheap to build.
 
 ### Why fork, and what can go wrong
 
-Measured with a parent holding the host's imports and `gc.freeze()` called:
+Fork is for startup. A fork takes about 2 ms, against 1.2 to 1.7 s of imports,
+and one warm parent serves any number of sessions where a spare serves one.
 
-| Forked child | Fork | Memory it owns |
-| --- | --- | --- |
-| Idle | 2 ms | 8 MB |
-| After one agent turn on the `test` model | 2 ms | 71 MB |
-| After touching every module-level object and a full GC | 2 ms | 73 MB (111 MB without `gc.freeze()`) |
-
-So a session that works ends up owning about 75 MB of the 125 MB it would have
-imported, because CPython writes reference counts into shared pages. Fork
-saves roughly a third of a live host, not most of it.
+It is not for memory. A forked child that only sleeps owns 8 MB, but one that
+has booted a host owns about as much as a host started the normal way (see the
+spike results). Using an object writes its reference count, and running a
+function writes its bytecode caches, so the pages shared with the parent are
+copied as soon as the code on them runs. The parent costs about what today's
+spare does (~125 MB), so this is no worse than now, and no better.
 
 macOS only promises that a forked child may call `exec`. In practice a child is
-fine when the parent had one thread and never initialised a system framework,
-and that is the rule the backend has to keep:
+fine when the parent had one thread and never used a system framework, and
+that is the rule the backend has to keep:
 
 - It never runs an event loop, starts a thread, or makes a network client.
-  After its imports it checks `threading.active_count() == 1` and refuses to
-  fork otherwise.
-- It never loads CoreFoundation or Security. `pcode.appearance` and
-  `pcode.proctitle` use `ctypes` on system libraries and must stay out of it.
+  After its imports it checks that it has one thread, Python and native, and
+  refuses to fork otherwise.
+- It never calls into CoreFoundation or Security. `pcode.appearance` and
+  `pcode.proctitle` do, through `ctypes`, and must stay out of it. Having
+  `_scproxy` and `_ctypes` loaded but unused turned out to be harmless.
 - It imports only the default provider's SDK, as the spare does. An SDK that
   starts a thread on import (gRPC is the likely one) stays out of the prewarm
   list.
 
-If the spike finds a provider that misbehaves in a forked child, the backend
-can hand that session to a pre-started `exec`ed spare instead. That keeps the
-startup win and gives up the shared memory, for that provider only.
+If a provider is later found to misbehave in a forked child, the backend can
+hand that session to a pre-started `exec`ed spare instead.
+
+### Spike results (2026-12-02)
+
+`dev/fork_spike.py` runs a fork server that speaks the spare's claim protocol
+on the spare's socket, so `spawn_host` used it with no change. Each scenario
+ran against a host started the normal way and a forked one: real config and
+credentials, a throwaway host directory and workspace, unsaved sessions.
+
+| | Normal start | Forked |
+| --- | --- | --- |
+| `spawn_host` to a client attached and the host booted | 630 to 1000 ms (2.3 s once) | 85 to 125 ms (220 ms once) |
+| Eight hosts started at once, until the last is attached | 1760 ms | 260 ms |
+| Memory once booted, idle | 98 to 115 MB | 87 to 98 MB |
+| Memory after two turns and an MCP server | 155 to 223 MB | 156 to 213 MB |
+
+What worked the same in both, with the reply checked:
+
+- A plain turn and a turn that runs a shell command, on `claude:` (the SDK and
+  its bundled CLI), `openai-codex:`, `google:` and `antigravity:` models.
+- A turn that delegates to a worker sub-agent (`claude:`).
+- `/mcp enable` of a stdio server, on every model.
+- The server after its imports: one Python thread, one native thread.
+
+Not covered:
+
+- `anthropic:` (no API key in the environment the spike ran in) and
+  `google-cloud:` (its login had expired). Both failed the same way in both
+  modes, before or at authentication, so neither says anything about fork.
+- The MCP check is that enabling the server succeeded. No turn called one of
+  its tools.
+- Pcode.app attaching to a forked host. The socket and protocol are the same,
+  so this is expected to work, but it was driven from Python (`pcode.gateway`).
+- Hours-long sessions, `/restart`, and permission prompts from a forked host.
+- The `PCodeStartupTrace` milestones were left for phase 2, which is where the
+  Swift side changes.
 
 ## Why not one process for every session
 
-It would save the most memory: the whole ~125 MB baseline per session instead
-of ~50 MB, so about 1 GB across eight sessions against about 0.4 GB.
+It is the only way to share the imported code: about 100 MB a session, so
+roughly 0.7 GB across eight live sessions. Fork shares none of it in practice.
 
 Against it:
 
@@ -172,16 +206,17 @@ Against it:
 - A crash, an out-of-memory kill or `/restart` to pick up new code would take
   every session with it.
 
-The memory this leaves on the table is better won the other two ways below.
+That 0.7 GB is less than what idle sessions hold today: a host and its
+`claude` children are 400 MB or more per session, and hibernating frees all of
+it. So the memory goal is pursued the two ways below instead.
 
-## Memory beyond sharing
+## Memory
 
 - **Idle sessions should cost nothing.** The app already hibernates a pane
   hidden for ten minutes (`hibernateIdlePanes`) and restores lazily. Waking
-  one is a cold start today unless the spare happens to be free. With a 2 ms
-  fork, waking is the session's own boot (under 0.1 s by `spare_host`'s notes,
-  to be confirmed in the spike), so the default can drop to a couple of
-  minutes.
+  one is a cold start today unless the spare happens to be free. From a fork
+  it is about 0.1 s to a booted host (measured on new sessions; replaying a
+  long history comes on top), so the default can drop to a couple of minutes.
 - **A total budget for idle `claude` processes.** This is the largest number
   in the table and the fork server does nothing for it. Hosts would ask a small
   shared ledger (a lock file and a directory of entries under the host
@@ -192,11 +227,12 @@ The memory this leaves on the table is better won the other two ways below.
 
 | | Today | After |
 | --- | --- | --- |
-| New session, spare waiting | ~320 ms + direnv | ~2 ms + direnv |
-| New session, spare gone | 0.6 to 1.7 s + direnv | ~2 ms + direnv |
-| Reopen the app with N sessions | one warm, N-1 cold | all warm |
-| `pcode config` and friends from the app | 300 ms and a login shell | a few ms plus the work |
-| Eight live hosts | ~1.8 GB | ~1.4 GB, less with shorter hibernation |
+| New session until attached, spare waiting | ~320 ms CLI + ~0.1 s + direnv | ~0.1 s + direnv |
+| New session until attached, spare gone | ~320 ms CLI + 0.6 to 1 s + direnv | ~0.1 s + direnv |
+| Reopen the app with eight sessions | ~1.8 s plus eight CLI runs | ~0.3 s |
+| `pcode config` and friends from the app | 300 ms and a login shell | a few ms plus the work (not measured) |
+| Memory of a live host | ~230 MB | the same |
+| Memory of an idle session | the same, for ten minutes | none, after a couple of minutes |
 
 direnv becomes the largest fixed cost. The child can run `direnv export json`
 itself in phase 2. Caching it per directory comes last, and carefully: the key
@@ -207,12 +243,9 @@ environment here means the wrong account's credentials.
 
 Each one merges on its own and leaves the app working.
 
-0. **Spike.** Turn `spare_host.serve` into a loop that forks. In forked
-   children on macOS, run a real turn per provider (claude SDK, Anthropic API
-   and OAuth, OpenAI, Google), an MCP server, a shell job and a sub-agent.
-   Measure what a child owns after a long real session, and time host boot from
-   fork to `attach` answered. Add those milestones to `PCodeStartupTrace`.
-   Decide go or no-go, and which providers need the `exec` fallback.
+0. **Spike (done).** Go, for startup. No provider needed the `exec` fallback.
+   Before phase 1 ships, run the two providers the spike could not
+   (`anthropic:`, `google-cloud:`) through `dev/fork_spike.py`.
 1. **Backend replaces the spare.** `spawn_host` asks the backend instead of
    `spare_host.claim`. No Swift change. Every spawn is warm, for terminals too.
 2. **The app calls `spawn` directly.** `PCodeComposerSession.runSpawn` tries
@@ -239,5 +272,6 @@ Each one merges on its own and leaves the app working.
 - `src/pcode/spare_host.py`: the handoff this generalises.
 - `src/pcode/app_spawn.py`: what a `spawn` request runs.
 - [native-app-plan.md](native-app-plan.md): how the app came to talk to hosts.
-- `dev/startup_bench.py`: times the older terminal-pane path; phase 0 should
-  teach it the `--spawn-only` and backend paths.
+- `dev/fork_spike.py`: the spike, kept to rerun for other providers. Delete it
+  when phase 1 lands.
+- `dev/startup_bench.py`: times the older terminal-pane path.
