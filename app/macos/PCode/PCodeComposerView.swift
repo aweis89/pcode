@@ -571,13 +571,16 @@ struct PCodeNativeSessionPaneContent: View {
                 }
                 .frame(width: cardWidth)
                 .overlay(alignment: .top) {
-                    if let toast = session.toast {
-                        toastPill(toast)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .alignmentGuide(.top) { $0[.bottom] + 8 }
-                            .allowsHitTesting(false)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    // The guide sits on the ZStack: SwiftUI drops one on content inside an `if`.
+                    ZStack {
+                        if let toast = session.toast {
+                            toastPill(toast)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .allowsHitTesting(false)
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
                     }
+                    .alignmentGuide(.top) { $0[.bottom] + 8 }
                 }
                 .padding(.top, 6)
                 .padding(.bottom, 12)
@@ -1662,7 +1665,8 @@ private struct PCodeComposerCompletionLayer: View {
                         .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: boxSize)
                         .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: x)
                         .transition(PCodeCompletionPopupTransition(
-                            anchor: .bottomLeading,
+                            anchor: PCodeCompletionLayer.anchor(
+                                CGPoint(x: x, y: -PCodeCompletionLayer.margin), in: boxSize),
                             upward: true,
                             reduceMotion: reduceMotion))
                 }

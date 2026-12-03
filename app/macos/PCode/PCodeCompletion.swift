@@ -307,7 +307,9 @@ struct PCodeCompletionLayer: View {
                             .offset(x: frame.minX, y: frame.minY)
                             .animation(Self.resizeAnimation(reduceMotion: reduceMotion), value: frame)
                             .transition(PCodeCompletionPopupTransition(
-                                anchor: isAbove ? .bottomLeading : .topLeading,
+                                anchor: Self.anchor(
+                                    CGPoint(x: frame.minX, y: isAbove ? frame.maxY : frame.minY),
+                                    in: frame.size),
                                 upward: isAbove,
                                 reduceMotion: reduceMotion))
                     }
@@ -329,6 +331,15 @@ struct PCodeCompletionLayer: View {
     /// The widest of `texts` in terminal columns (characters, near enough), up to `max`.
     static func columns(_ texts: [String], max limit: Int) -> CGFloat {
         CGFloat(min(texts.map(\.count).max() ?? 0, limit))
+    }
+
+    /// `point`, in the coordinates the list is offset in, as a unit point of the
+    /// list's unoffset frame of `size`: a scale anchored there grows from that
+    /// spot on screen, since `.offset` moves the drawing but not the frame.
+    static func anchor(_ point: CGPoint, in size: CGSize) -> UnitPoint {
+        UnitPoint(
+            x: size.width > 0 ? point.x / size.width : 0,
+            y: size.height > 0 ? point.y / size.height : 0)
     }
 
     static func rowHeight(cursor: CGRect) -> CGFloat {
