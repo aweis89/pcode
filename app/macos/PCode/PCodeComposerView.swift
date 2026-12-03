@@ -804,29 +804,35 @@ struct PCodeNativeSessionPaneContent: View {
             if ratio >= 0.75 { return .orange.opacity(0.9) }
             return .secondary
         }()
-        return HStack(spacing: 5) {
-            if let ratio {
-                let barWidth: CGFloat = 22
-                let fillWidth: CGFloat = ratio > 0 ? max(2, barWidth * ratio) : 0
-                ZStack(alignment: .leading) {
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.10))
-                    if fillWidth > 0 {
-                        Capsule(style: .continuous)
-                            .fill(tint.opacity(0.85))
-                            .frame(width: fillWidth)
+        let barHeight: CGFloat = 2.5
+        // The bar hangs under the numbers, as wide as they are, rather than
+        // beside them. It is an overlay so the text stays on the toolbar's
+        // centre line with the pills around it.
+        return Text(text)
+            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            .foregroundStyle(tint.opacity(0.85))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .overlay(alignment: .bottom) {
+                if let ratio {
+                    GeometryReader { proxy in
+                        let fillWidth: CGFloat = ratio > 0 ? max(2, proxy.size.width * ratio) : 0
+                        ZStack(alignment: .leading) {
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.10))
+                            if fillWidth > 0 {
+                                Capsule(style: .continuous)
+                                    .fill(tint.opacity(0.85))
+                                    .frame(width: fillWidth)
+                            }
+                        }
                     }
+                    .frame(height: barHeight)
+                    .offset(y: barHeight + 2)
                 }
-                .frame(width: barWidth, height: 3.5)
             }
-            Text(text)
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(tint.opacity(0.85))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .padding(.horizontal, 4)
-        .help("Context window usage")
+            .padding(.horizontal, 4)
+            .help("Context window usage")
     }
 
     @ViewBuilder
