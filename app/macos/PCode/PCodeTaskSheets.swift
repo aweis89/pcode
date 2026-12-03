@@ -5,6 +5,7 @@ import SwiftUI
 struct PCodeTaskEditTarget: Identifiable, Equatable {
     let projectPath: String
     let task: PCodeTask
+    var startInEditMode: Bool = false
     var id: String { "\(projectPath)::\(task.id)" }
 }
 
@@ -178,33 +179,122 @@ struct PCodeQuickAddTaskOverlay: View {
 
 // MARK: - Task Detail / Edit Sheet
 
+enum PCodeTaskDateFormatter {
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoStandard: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    static func parse(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return isoFractional.date(from: trimmed) ?? isoStandard.date(from: trimmed)
+    }
+
+    static func relativeSummary(createdAt: String, updatedAt: String, now: Date = Date()) -> (label: String, tooltip: String)? {
+        let updated = parse(updatedAt)
+        let created = parse(createdAt)
+        guard let primary = updated ?? created else { return nil }
+        let prefix = (updated != nil && created != nil && abs(updated!.timeIntervalSince(created!)) >= 60)
+            ? "Updated"
+            : "Created"
+
+        let relative = relativePhrase(for: primary, now: now)
+        let absolute = DateFormatter.localizedString(from: primary, dateStyle: .medium, timeStyle: .short)
+        var tooltipParts: [String] = []
+        if let created {
+            tooltipParts.append("Created \(DateFormatter.localizedString(from: created, dateStyle: .medium, timeStyle: .short))")
+        }
+        if let updated, created == nil || abs(updated.timeIntervalSince(created!)) >= 60 {
+            tooltipParts.append("Updated \(DateFormatter.localizedString(from: updated, dateStyle: .medium, timeStyle: .short))")
+        }
+        return ("\(prefix) \(relative)", tooltipParts.isEmpty ? absolute : tooltipParts.joined(separator: " · "))
+    }
+
+    static func relativePhrase(for date: Date, now: Date = Date()) -> String {
+        let elapsed = now.timeIntervalSince(date)
+        if elapsed < 45 {
+            return "just now"
+        }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+}
+
 struct PCodeTaskDetailSheet: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject private var typography = PCodeTypography.shared
+
     let projectPath: String
     let original: PCodeTask
     let onDismiss: () -> Void
 
+    @State private var savedTask: PCodeTask
     @State private var title: String
     @State private var bodyText: String
     @State private var ready: Bool
     @State private var done: Bool
     @State private var blockedBy: Set<String>
+    @State private var isEditing: Bool
+    @State private var showBlockersEditor: Bool = false
+    @State private var copiedID: Bool = false
+    @State private var copiedBody: Bool = false
+    @State private var transientNotice: String?
 
     init(
         workspace: PCodeWorkspace,
         projectPath: String,
         task: PCodeTask,
+        startInEditMode: Bool = false,
         onDismiss: @escaping () -> Void
     ) {
         self.workspace = workspace
         self.projectPath = projectPath
         self.original = task
         self.onDismiss = onDismiss
+        _savedTask = State(initialValue: task)
         _title = State(initialValue: task.title)
         _bodyText = State(initialValue: task.body)
         _ready = State(initialValue: task.ready)
         _done = State(initialValue: task.done)
         _blockedBy = State(initialValue: Set(task.blockedBy))
+        _isEditing = State(initialValue: startInEditMode)
+        _showBlockersEditor = State(initialValue: !task.blockedBy.isEmpty)
+    }
+
+    private var surfaceBackground: Color {
+        ghostty.config.backgroundColor
+    }
+
+    private var foregroundColor: NSColor {
+        NSColor(ghostty.config.foregroundColor)
+    }
+
+    private var isDark: Bool {
+        !NSColor(surfaceBackground).isLightColor
+    }
+
+    private var chromeBackground: Color {
+        Color.primary.opacity(isDark ? 0.04 : 0.025)
+    }
+
+    private var hairlineColor: Color {
+        Color.primary.opacity(isDark ? 0.11 : 0.09)
+    }
+
+    private var projectDisplayName: String {
+        let norm = PCodeWorkspace.normalizePath(projectPath)
+        let last = (norm as NSString).lastPathComponent
+        return last.isEmpty ? norm : last
     }
 
     private var candidateBlockers: [PCodeTask] {
@@ -220,125 +310,359 @@ struct PCodeTaskDetailSheet: View {
     }
 
     private var canStart: Bool {
-        original.sessionID.isEmpty && !done && activeBlockerTitles.isEmpty
+        savedTask.sessionID.isEmpty && !done && activeBlockerTitles.isEmpty
+    }
+
+    private var hasUnsavedChanges: Bool {
+        title.trimmingCharacters(in: .whitespacesAndNewlines) != savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            || bodyText != savedTask.body
+            || ready != savedTask.ready
+            || done != savedTask.done
+            || blockedBy != Set(savedTask.blockedBy)
+    }
+
+    private var statusBadge: (label: String, color: Color, icon: String?) {
+        PCodeTaskVisuals.statusBadge(
+            done: done,
+            hasSession: !savedTask.sessionID.isEmpty,
+            isBlocked: !activeBlockerTitles.isEmpty,
+            ready: ready
+        )
+    }
+
+    private var dateSummary: (label: String, tooltip: String)? {
+        PCodeTaskDateFormatter.relativeSummary(
+            createdAt: savedTask.createdAt,
+            updatedAt: savedTask.updatedAt
+        )
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("Task \(original.id)")
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.primary.opacity(0.07), in: Capsule())
+        let snap = typography.snapshot
 
-                if !original.discoveredFrom.isEmpty {
-                    Button {
-                        workspace.openSessionByID(original.discoveredFrom)
-                        onDismiss()
-                    } label: {
-                        Label("From \(String(original.discoveredFrom.prefix(8)))", systemImage: "sparkle")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .help("Open the session that filed this task")
-                }
+        VStack(spacing: 0) {
+            headerBar
+            Divider().overlay(hairlineColor)
 
-                if !original.sessionID.isEmpty {
-                    Button {
-                        workspace.openSessionByID(original.sessionID)
-                        onDismiss()
-                    } label: {
-                        Label("Session \(String(original.sessionID.prefix(8)))", systemImage: "bubble.left.and.bubble.right")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                }
-
-                Spacer()
-                Button("Close", action: onDismiss)
-                    .keyboardShortcut(.cancelAction)
-                    .controlSize(.small)
+            if isEditing {
+                editBody(snap: snap)
+            } else {
+                readerBody(snap: snap)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            Divider().overlay(hairlineColor)
+            footerBar
+        }
+        .background(surfaceBackground)
+        .background(PCodeTaskSheetWindowSizer(idealSize: NSSize(width: 780, height: 660), minSize: NSSize(width: 580, height: 460)))
+        .preferredColorScheme(isDark ? .dark : .light)
+        .frame(
+            minWidth: 580,
+            idealWidth: 780,
+            maxWidth: .infinity,
+            minHeight: 460,
+            idealHeight: 660,
+            maxHeight: .infinity
+        )
+    }
+
+    // MARK: - Header
+
+    private var headerBar: some View {
+        let status = statusBadge
+
+        return HStack(spacing: 8) {
+            PCodeTaskStatusPill(status: status, isDark: isDark)
+
+            Button {
+                PCodeWorkspace.copy(savedTask.id)
+                copiedID = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    copiedID = false
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(copiedID ? "Copied" : savedTask.id)
+                        .font(.system(size: 11, design: .monospaced))
+                    Image(systemName: copiedID ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 9))
+                }
+                .foregroundStyle(copiedID ? Color.accentColor : .secondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Copy task ID")
+
+            Text(projectDisplayName)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if !savedTask.discoveredFrom.isEmpty {
+                Button {
+                    workspace.openSessionByID(savedTask.discoveredFrom)
+                    onDismiss()
+                } label: {
+                    Label("From \(String(savedTask.discoveredFrom.prefix(8)))", systemImage: "sparkle")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .help("Open the session that filed this task")
+            }
+
+            if !savedTask.sessionID.isEmpty {
+                Button {
+                    workspace.openSessionByID(savedTask.sessionID)
+                    onDismiss()
+                } label: {
+                    Label("Session \(String(savedTask.sessionID.prefix(8)))", systemImage: "bubble.left.and.bubble.right")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .help("Open linked session")
+            }
+
+            Spacer(minLength: 8)
+
+            if let notice = transientNotice {
+                Text(notice)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .transition(.opacity)
+            }
+
+            Button {
+                isEditing.toggle()
+            } label: {
+                Label(isEditing ? "Preview" : "Edit", systemImage: isEditing ? "doc.richtext" : "pencil")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        isEditing ? Color.accentColor.opacity(isDark ? 0.20 : 0.14) : Color.primary.opacity(isDark ? 0.08 : 0.06),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    )
+                    .foregroundStyle(isEditing ? Color.accentColor : Color.primary)
+            }
+            .buttonStyle(.plain)
+            .keyboardShortcut("e", modifiers: .command)
+            .help(isEditing ? "Preview formatted Markdown (⌘E)" : "Edit task (⌘E)")
+
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Color.primary.opacity(isDark ? 0.07 : 0.05), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Close (Esc)")
+            .modifier(CancelShortcutIf(enabled: !isEditing))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(chromeBackground)
+    }
+
+    // MARK: - Reader Mode
+
+    private func readerBody(snap: PCodeTypographySnapshot) -> some View {
+        PCodeTaskDocumentBody(
+            title: title,
+            bodyText: bodyText,
+            dateSummary: dateSummary,
+            hasUnsavedChanges: hasUnsavedChanges,
+            activeBlockerTitles: activeBlockerTitles,
+            typography: snap,
+            surfaceBackground: surfaceBackground,
+            foregroundColor: foregroundColor,
+            isDark: isDark,
+            onAddDetails: { isEditing = true },
+            onCopyCode: { code in
+                PCodeWorkspace.copy(code)
+                flashNotice("Code copied")
+            }
+        )
+    }
+
+    // MARK: - Edit Mode
+
+    private func editBody(snap: PCodeTypographySnapshot) -> some View {
+        let editorFont = snap.codeNSFont(scale: 0.96)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Title")
-                    .font(.caption.weight(.medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 TextField("Task title", text: $title)
-                    .textFieldStyle(.roundedBorder)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Details (Markdown)")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $bodyText)
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .frame(minHeight: 130, maxHeight: 220)
-                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 6))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: CGFloat(snap.size) * 1.24, weight: .semibold))
+                    .foregroundStyle(Color(nsColor: foregroundColor))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.primary.opacity(isDark ? 0.06 : 0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(isDark ? 0.14 : 0.12), lineWidth: 1)
                     )
             }
 
-            HStack(spacing: 16) {
-                Toggle("Ready for pickup", isOn: $ready)
-                    .disabled(!original.sessionID.isEmpty || done)
-                Toggle("Done", isOn: $done)
-            }
-            .font(.callout)
-
-            if !candidateBlockers.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Blocked by")
-                        .font(.caption.weight(.medium))
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text("Details (Markdown)")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                    ScrollView(.vertical) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(candidateBlockers) { candidate in
-                                Toggle(isOn: Binding(
-                                    get: { blockedBy.contains(candidate.id) },
-                                    set: { isOn in
-                                        if isOn { blockedBy.insert(candidate.id) }
-                                        else { blockedBy.remove(candidate.id) }
-                                    }
-                                )) {
-                                    HStack(spacing: 6) {
-                                        Text(candidate.id)
-                                            .font(.system(.caption2, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                        Text(candidate.title)
-                                            .font(.caption)
-                                            .lineLimit(1)
-                                    }
+                    Spacer()
+                    Text("⌘E preview · ⌘S save")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                }
+                TextEditor(text: $bodyText)
+                    .font(Font(editorFont))
+                    .lineSpacing(4)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.primary.opacity(isDark ? 0.055 : 0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(isDark ? 0.14 : 0.12), lineWidth: 1)
+                    )
+            }
+            .frame(maxHeight: .infinity)
+
+            HStack(spacing: 18) {
+                Toggle("Ready for pickup", isOn: $ready)
+                    .toggleStyle(.checkbox)
+                    .disabled(!savedTask.sessionID.isEmpty || done)
+                Toggle("Done", isOn: $done)
+                    .toggleStyle(.checkbox)
+                Spacer()
+                if !candidateBlockers.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            showBlockersEditor.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showBlockersEditor ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(blockedBy.isEmpty ? "Blocked by…" : "Blocked by (\(blockedBy.count))")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(blockedBy.isEmpty ? Color.secondary : Color.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .font(.system(size: 12.5))
+
+            if showBlockersEditor && !candidateBlockers.isEmpty {
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(candidateBlockers) { candidate in
+                            Toggle(isOn: Binding(
+                                get: { blockedBy.contains(candidate.id) },
+                                set: { isOn in
+                                    if isOn { blockedBy.insert(candidate.id) }
+                                    else { blockedBy.remove(candidate.id) }
                                 }
-                                .toggleStyle(.checkbox)
+                            )) {
+                                HStack(spacing: 7) {
+                                    Text(candidate.id)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                    Text(candidate.title)
+                                        .font(.system(size: 12))
+                                        .lineLimit(1)
+                                }
                             }
+                            .toggleStyle(.checkbox)
                         }
                     }
-                    .frame(maxHeight: 96)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
                 }
+                .frame(height: min(116, CGFloat(candidateBlockers.count) * 24 + 22))
+                .background(Color.primary.opacity(isDark ? 0.045 : 0.035), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(isDark ? 0.10 : 0.09), lineWidth: 1)
+                )
             }
+        }
+        .padding(.horizontal, 24)
+        .padding(.vertical, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-            Divider()
+    // MARK: - Footer
 
-            HStack {
-                Button("Delete", role: .destructive) {
-                    workspace.deleteTask(id: original.id, projectPath: projectPath)
-                    onDismiss()
+    private var footerBar: some View {
+        HStack(spacing: 10) {
+            Button("Delete", role: .destructive) {
+                workspace.deleteTask(id: savedTask.id, projectPath: projectPath)
+                onDismiss()
+            }
+            .controlSize(.regular)
+
+            Button {
+                let draft = draftTask
+                PCodeWorkspace.copy(draft.promptText)
+                copiedBody = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    copiedBody = false
                 }
-                .controlSize(.small)
+            } label: {
+                Label(copiedBody ? "Copied" : "Copy", systemImage: copiedBody ? "checkmark" : "doc.on.doc")
+            }
+            .controlSize(.regular)
+            .help("Copy task title and Markdown body")
 
-                Spacer()
+            Spacer()
 
-                if original.sessionID.isEmpty && !done {
+            if isEditing || hasUnsavedChanges {
+                Button("Cancel") {
+                    revertDraft()
+                    isEditing = false
+                }
+                .controlSize(.regular)
+                .modifier(CancelShortcutIf(enabled: isEditing))
+
+                Button("Save") {
+                    _ = persist()
+                    isEditing = false
+                    flashNotice("Saved")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .keyboardShortcut("s", modifiers: .command)
+                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } else {
+                if savedTask.sessionID.isEmpty && !done {
+                    Button(ready ? "Move to Backlog" : "Mark Ready") {
+                        ready.toggle()
+                        _ = persist()
+                    }
+                    .controlSize(.regular)
+                }
+
+                Button(done ? "Reopen" : "Mark Done") {
+                    done.toggle()
+                    if done { ready = false }
+                    _ = persist()
+                }
+                .controlSize(.regular)
+
+                if savedTask.sessionID.isEmpty && !done {
                     Button {
                         let saved = persist()
                         workspace.startTask(saved, projectPath: projectPath)
@@ -346,7 +670,8 @@ struct PCodeTaskDetailSheet: View {
                     } label: {
                         Label("Start Session", systemImage: "play.fill")
                     }
-                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
                     .disabled(!canStart)
                     .help(
                         activeBlockerTitles.isEmpty
@@ -354,30 +679,520 @@ struct PCodeTaskDetailSheet: View {
                             : "Blocked by: \(activeBlockerTitles.joined(separator: ", "))"
                     )
                 }
-
-                Button("Save") {
-                    _ = persist()
-                    onDismiss()
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(18)
-        .frame(width: 520)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .background(chromeBackground)
     }
 
+    // MARK: - Persistence & Draft Helpers
+
+    private var draftTask: PCodeTask {
+        var copy = savedTask
+        copy.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.body = bodyText
+        copy.ready = ready
+        copy.done = done
+        copy.blockedBy = Array(blockedBy).sorted()
+        return copy
+    }
+
+    private func revertDraft() {
+        title = savedTask.title
+        bodyText = savedTask.body
+        ready = savedTask.ready
+        done = savedTask.done
+        blockedBy = Set(savedTask.blockedBy)
+    }
+
+    private func flashNotice(_ message: String) {
+        withAnimation(.easeOut(duration: 0.12)) {
+            transientNotice = message
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            withAnimation(.easeOut(duration: 0.18)) {
+                if transientNotice == message {
+                    transientNotice = nil
+                }
+            }
+        }
+    }
+
+    @discardableResult
     private func persist() -> PCodeTask {
         // Re-read the latest file on disk so concurrent session bindings or extra fields are preserved.
-        var updated = PCodeTaskStore.get(id: original.id, projectPath: projectPath) ?? original
+        var updated = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? savedTask
         updated.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.body = bodyText
         updated.ready = ready
         updated.done = done
         updated.blockedBy = Array(blockedBy).sorted()
         workspace.saveTask(updated, projectPath: projectPath)
-        return updated
+        savedTask = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? updated
+        return savedTask
+    }
+}
+
+/// Conditionally attaches `.keyboardShortcut(.cancelAction)` so Esc closes in Read mode
+/// and cancels the draft in Edit mode without colliding.
+private struct CancelShortcutIf: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.keyboardShortcut(.cancelAction)
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Shared Task Reader Components & Hover Peek Card
+
+enum PCodeTaskVisuals {
+    static func statusBadge(
+        done: Bool,
+        hasSession: Bool,
+        isBlocked: Bool,
+        ready: Bool
+    ) -> (label: String, color: Color, icon: String?) {
+        if done {
+            return ("Done", .secondary, "checkmark.circle.fill")
+        }
+        if hasSession {
+            return ("In Session", .accentColor, "bolt.fill")
+        }
+        if isBlocked {
+            return ("Blocked", .orange, "lock.fill")
+        }
+        if ready {
+            return ("Ready", .green, nil)
+        }
+        return ("Backlog", .secondary, nil)
+    }
+}
+
+struct PCodeTaskStatusPill: View {
+    let status: (label: String, color: Color, icon: String?)
+    let isDark: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let icon = status.icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+            } else {
+                Circle()
+                    .fill(status.color)
+                    .frame(width: 6.5, height: 6.5)
+            }
+            Text(status.label)
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(status.color)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(status.color.opacity(isDark ? 0.16 : 0.12), in: Capsule())
+    }
+}
+
+/// Shared formatted task reader body (hero title, timestamp, blocker banner, and TextKit 2
+/// Markdown renderer) used by both `PCodeTaskDetailSheet` and `PCodeTaskPeekCard`.
+struct PCodeTaskDocumentBody: View {
+    let title: String
+    let bodyText: String
+    let dateSummary: (label: String, tooltip: String)?
+    var hasUnsavedChanges: Bool = false
+    let activeBlockerTitles: [String]
+    let typography: PCodeTypographySnapshot
+    let surfaceBackground: Color
+    let foregroundColor: NSColor
+    let isDark: Bool
+    var onAddDetails: (() -> Void)? = nil
+    let onCopyCode: (String) -> Void
+
+    var body: some View {
+        let displayTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "Untitled task"
+            : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedBody = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleFont = typography.proseNSFont(scale: 1.48, weight: .semibold)
+
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(displayTitle)
+                    .font(Font(titleFont))
+                    .foregroundStyle(Color(nsColor: foregroundColor))
+                    .lineSpacing(3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+
+                if dateSummary != nil || hasUnsavedChanges {
+                    HStack(spacing: 10) {
+                        if let date = dateSummary {
+                            Text(date.label)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .help(date.tooltip)
+                        }
+                        if hasUnsavedChanges {
+                            Text("Unsaved draft")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.orange.opacity(isDark ? 0.18 : 0.12), in: Capsule())
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+
+                if !activeBlockerTitles.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Blocked by")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.orange)
+                            Text(activeBlockerTitles.joined(separator: " · "))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary.opacity(0.88))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(isDark ? 0.12 : 0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(isDark ? 0.28 : 0.22), lineWidth: 1)
+                    )
+                    .padding(.top, 14)
+                }
+
+                Divider()
+                    .opacity(0.45)
+                    .padding(.top, 18)
+                    .padding(.bottom, 18)
+
+                if trimmedBody.isEmpty {
+                    HStack(spacing: 10) {
+                        Text("No details yet.")
+                            .font(Font(typography.proseNSFont(scale: 0.96)))
+                            .foregroundStyle(.secondary)
+                        if let onAddDetails {
+                            Button("Add details…", action: onAddDetails)
+                                .controlSize(.small)
+                        }
+                    }
+                    .padding(.vertical, 8)
+                } else {
+                    PCodeMarkdownReaderView(
+                        markdown: bodyText,
+                        typography: typography,
+                        surfaceBackground: surfaceBackground,
+                        foregroundColor: foregroundColor,
+                        isDark: isDark,
+                        embedInScrollView: false,
+                        maxContentWidth: nil,
+                        contentPadding: EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0),
+                        onCopyCode: onCopyCode
+                    )
+                }
+            }
+            .frame(maxWidth: 720, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.top, 24)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Floating hover-peek card for sidebar backlog items, mounted inside `PCodePeekOverlay`.
+struct PCodeTaskPeekCard: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject private var typography = PCodeTypography.shared
+
+    let projectPath: String
+    let taskID: String
+    let fallbackTask: PCodeTask
+    let onOpenDetail: (_ startInEditMode: Bool) -> Void
+    let onDismiss: () -> Void
+
+    @State private var copiedID = false
+    @State private var copiedBody = false
+    @State private var transientNotice: String?
+
+    private var task: PCodeTask {
+        workspace.tasks(for: projectPath).first(where: { $0.id == taskID }) ?? fallbackTask
+    }
+
+    private var surfaceBackground: Color {
+        ghostty.config.backgroundColor
+    }
+
+    private var foregroundColor: NSColor {
+        NSColor(ghostty.config.foregroundColor)
+    }
+
+    private var isDark: Bool {
+        !NSColor(surfaceBackground).isLightColor
+    }
+
+    private var chromeBackground: Color {
+        Color.primary.opacity(isDark ? 0.04 : 0.025)
+    }
+
+    private var hairlineColor: Color {
+        Color.primary.opacity(isDark ? 0.11 : 0.09)
+    }
+
+    private var projectDisplayName: String {
+        let norm = PCodeWorkspace.normalizePath(projectPath)
+        let last = (norm as NSString).lastPathComponent
+        return last.isEmpty ? norm : last
+    }
+
+    private var activeBlockerTitles: [String] {
+        let all = Dictionary(workspace.tasks(for: projectPath).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return PCodeTaskBoard.activeBlockers(for: task, in: all).map(\.title).sorted()
+    }
+
+    private var canStart: Bool {
+        task.sessionID.isEmpty && !task.done && activeBlockerTitles.isEmpty
+    }
+
+    var body: some View {
+        let current = task
+        let status = PCodeTaskVisuals.statusBadge(
+            done: current.done,
+            hasSession: !current.sessionID.isEmpty,
+            isBlocked: !activeBlockerTitles.isEmpty,
+            ready: current.ready
+        )
+        let dateSummary = PCodeTaskDateFormatter.relativeSummary(
+            createdAt: current.createdAt,
+            updatedAt: current.updatedAt
+        )
+
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                PCodeTaskStatusPill(status: status, isDark: isDark)
+
+                Button {
+                    PCodeWorkspace.copy(current.id)
+                    copiedID = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        copiedID = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(copiedID ? "Copied" : current.id)
+                            .font(.system(size: 11, design: .monospaced))
+                        Image(systemName: copiedID ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9))
+                    }
+                    .foregroundStyle(copiedID ? Color.accentColor : .secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Copy task ID")
+
+                Text(projectDisplayName)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                if !current.discoveredFrom.isEmpty {
+                    Button {
+                        onDismiss()
+                        workspace.openSessionByID(current.discoveredFrom)
+                    } label: {
+                        Label("From \(String(current.discoveredFrom.prefix(8)))", systemImage: "sparkle")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .help("Open the session that filed this task")
+                }
+
+                Spacer(minLength: 8)
+
+                if let notice = transientNotice {
+                    Text(notice)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.accentColor)
+                        .transition(.opacity)
+                }
+
+                Button {
+                    onOpenDetail(true)
+                } label: {
+                    Label("Edit", systemImage: "pencil")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Color.primary.opacity(isDark ? 0.08 : 0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .foregroundStyle(Color.primary)
+                }
+                .buttonStyle(.plain)
+                .help("Edit task")
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(isDark ? 0.07 : 0.05), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Close preview (Esc)")
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 11)
+            .background(chromeBackground)
+
+            Divider().overlay(hairlineColor)
+
+            PCodeTaskDocumentBody(
+                title: current.title,
+                bodyText: current.body,
+                dateSummary: dateSummary,
+                activeBlockerTitles: activeBlockerTitles,
+                typography: typography.snapshot,
+                surfaceBackground: surfaceBackground,
+                foregroundColor: foregroundColor,
+                isDark: isDark,
+                onAddDetails: { onOpenDetail(true) },
+                onCopyCode: { code in
+                    PCodeWorkspace.copy(code)
+                    flashNotice("Code copied")
+                }
+            )
+
+            Divider().overlay(hairlineColor)
+
+            HStack(spacing: 10) {
+                Button {
+                    PCodeWorkspace.copy(current.promptText)
+                    copiedBody = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                        copiedBody = false
+                    }
+                } label: {
+                    Label(copiedBody ? "Copied" : "Copy", systemImage: copiedBody ? "checkmark" : "doc.on.doc")
+                }
+                .controlSize(.regular)
+
+                Spacer()
+
+                if current.sessionID.isEmpty && !current.done {
+                    Button(current.ready ? "Move to Backlog" : "Mark Ready") {
+                        workspace.setTaskReady(!current.ready, id: current.id, projectPath: projectPath)
+                    }
+                    .controlSize(.regular)
+                }
+
+                Button(current.done ? "Reopen" : "Mark Done") {
+                    workspace.setTaskDone(!current.done, id: current.id, projectPath: projectPath)
+                }
+                .controlSize(.regular)
+
+                if current.sessionID.isEmpty && !current.done {
+                    Button {
+                        onDismiss()
+                        workspace.startTask(current, projectPath: projectPath)
+                    } label: {
+                        Label("Start Session", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .disabled(!canStart)
+                    .help(
+                        activeBlockerTitles.isEmpty
+                            ? "Start this task in a new worktree session"
+                            : "Blocked by: \(activeBlockerTitles.joined(separator: ", "))"
+                    )
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 11)
+            .background(chromeBackground)
+        }
+        .background(surfaceBackground)
+    }
+
+    private func flashNotice(_ message: String) {
+        withAnimation(.easeOut(duration: 0.12)) {
+            transientNotice = message
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            withAnimation(.easeOut(duration: 0.18)) {
+                if transientNotice == message {
+                    transientNotice = nil
+                }
+            }
+        }
+    }
+}
+
+/// Configures the SwiftUI sheet window once on attach so it opens at a generous, readable
+/// size (clamped to the parent window) and can be drag-resized by the user.
+private struct PCodeTaskSheetWindowSizer: NSViewRepresentable {
+    let idealSize: NSSize
+    let minSize: NSSize
+
+    func makeNSView(context: Context) -> SizerView {
+        SizerView(idealSize: idealSize, minSize: minSize)
+    }
+
+    func updateNSView(_ nsView: SizerView, context: Context) {}
+
+    final class SizerView: NSView {
+        private let idealSize: NSSize
+        private let minSize: NSSize
+        private var configuredWindow: ObjectIdentifier?
+
+        init(idealSize: NSSize, minSize: NSSize) {
+            self.idealSize = idealSize
+            self.minSize = minSize
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            let id = ObjectIdentifier(window)
+            guard configuredWindow != id else { return }
+            configuredWindow = id
+            DispatchQueue.main.async { [weak window, idealSize, minSize] in
+                guard let window else { return }
+                window.styleMask.insert(.resizable)
+                window.contentMinSize = minSize
+                var target = idealSize
+                if let parent = window.sheetParent {
+                    let maxW = max(minSize.width, parent.frame.width - 72)
+                    let maxH = max(minSize.height, parent.frame.height - 72)
+                    target.width = min(target.width, maxW)
+                    target.height = min(target.height, maxH)
+                }
+                window.setContentSize(target)
+            }
+        }
     }
 }
 

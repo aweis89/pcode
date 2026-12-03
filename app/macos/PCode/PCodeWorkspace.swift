@@ -6522,8 +6522,10 @@ struct PCodeWorkspaceView: View {
                 workspace: workspace,
                 projectPath: target.projectPath,
                 task: target.task,
+                startInEditMode: target.startInEditMode,
                 onDismiss: { workspace.editingTask = nil }
             )
+            .environmentObject(ghostty)
         }
     }
 
@@ -6555,6 +6557,7 @@ struct PCodeWorkspaceView: View {
             }
 
             PCodePeekOverlay(
+                workspace: workspace,
                 peek: workspace.peek,
                 resolveLivePane: { paneID in
                     guard paneID != workspace.selected else { return nil }

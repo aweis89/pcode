@@ -659,16 +659,23 @@ struct PCodeQuickOpenOverlay: View {
 
 // MARK: - Markdown Reader View
 
-/// Formatted Markdown reader for `.md` files in the Inspector Files tab, powered by
-/// `PCodeTranscriptMarkdown` (`apple/swift-markdown`) and `PCodePrismSyntaxHighlighter`.
-private struct PCodeMarkdownReaderView: View {
+/// Formatted Markdown reader powered by `PCodeTranscriptMarkdown` (`apple/swift-markdown`),
+/// TextKit 2 (`PCodeTextKit2BlockView` for inline-code pills, blockquote bars, hanging list
+/// indents, and exact line heights), and `PCodePrismSyntaxHighlighter`.
+///
+/// Used by both the Inspector Files tab (`.md` Reader view) and the Task Detail sheet.
+struct PCodeMarkdownReaderView: View {
     let markdown: String
     let typography: PCodeTypographySnapshot
     let surfaceBackground: Color
     let foregroundColor: NSColor
     let isDark: Bool
+    var embedInScrollView: Bool = true
+    var maxContentWidth: CGFloat? = 760
+    var contentPadding: EdgeInsets = EdgeInsets(top: 16, leading: 20, bottom: 16, trailing: 20)
+    var emptyMessage: String = "Empty Markdown file"
     let onCopyCode: (String) -> Void
-    let onOpenFileLink: (_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void
+    var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
 
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
@@ -685,13 +692,30 @@ private struct PCodeMarkdownReaderView: View {
     }
 
     /// Coalesce chunked code blocks back into single cards so long fenced blocks stay contiguous.
-    private static func parseReaderBlocks(_ markdown: String) -> [PCodeMarkdownBlock] {
+    static func parseReaderBlocks(_ markdown: String) -> [PCodeMarkdownBlock] {
         PCodeTranscriptMarkdown.parseBlocks(markdown).filter { block in
             if case .codeBlock(_, _, _, let chunkIndex, _, _) = block {
                 return chunkIndex == 0
             }
             return true
         }
+    }
+
+    /// Vertical gap after `block` before `next`, matching the main transcript's typographic rhythm
+    /// (headings sit closer to their own section than to the paragraph above).
+    static func blockSpacing(after block: PCodeMarkdownBlock, before next: PCodeMarkdownBlock?) -> CGFloat {
+        guard let next else { return 0 }
+        let after: CGFloat
+        switch block {
+        case .prose:
+            after = PCodeTranscriptMarkdown.rowSpacingAfter(block)
+        case .codeBlock, .table:
+            after = 12
+        }
+        if let headingBefore = PCodeTranscriptMarkdown.rowSpacingBefore(next) {
+            return max(after, headingBefore)
+        }
+        return after
     }
 
     private static func isThematicBreak(_ markdown: String) -> Bool {
@@ -704,63 +728,108 @@ private struct PCodeMarkdownReaderView: View {
         return stripped.allSatisfy { $0 == first }
     }
 
-    var body: some View {
+    private func handleLinkURL(_ url: URL) {
+        guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else { return }
+        if url.scheme?.lowercased() == "file" {
+            if let onOpenFileLink,
+               let target = PCodeExternalEditor.inspectorFileTarget(for: url),
+               PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
+            {
+                onOpenFileLink(target.path, target.startLine, target.endLine)
+                return
+            }
+            if !PCodeExternalEditor.open(fileURL: url) {
+                NSSound.beep()
+            }
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    @ViewBuilder
+    private func blockListView(resolvedBlocks: [PCodeMarkdownBlock], resolvedTheme: PCodeTranscriptTheme) -> some View {
+        ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { index, block in
+            let nextBlock: PCodeMarkdownBlock? = index + 1 < resolvedBlocks.count ? resolvedBlocks[index + 1] : nil
+            let spacing = Self.blockSpacing(after: block, before: nextBlock)
+            Group {
+                switch block {
+                case .prose(let slice, let refDefs, let indent, _):
+                    if Self.isThematicBreak(slice) {
+                        Divider()
+                            .opacity(0.45)
+                            .padding(.vertical, 6)
+                    } else {
+                        proseBlockView(
+                            markdown: slice,
+                            referenceDefinitions: refDefs,
+                            indent: indent,
+                            theme: resolvedTheme
+                        )
+                    }
+                case .codeBlock(let language, _, let fullCode, _, _, let indent):
+                    PCodeMarkdownReaderCodeBlock(
+                        language: language,
+                        code: fullCode,
+                        typography: typography,
+                        foregroundColor: foregroundColor,
+                        surfaceBackground: NSColor(surfaceBackground),
+                        isDark: isDark,
+                        onCopy: { onCopyCode(fullCode) }
+                    )
+                    .padding(.leading, indent.leadingInset(typography: typography))
+                case .table(let table):
+                    PCodeMarkdownReaderTableBlock(
+                        table: table,
+                        typography: typography,
+                        theme: resolvedTheme,
+                        isDark: isDark
+                    )
+                }
+            }
+            .padding(.bottom, spacing)
+        }
+    }
+
+    @ViewBuilder
+    private var readerContent: some View {
         let resolvedBlocks = blocks
         let resolvedTheme = theme
 
-        ScrollView(.vertical) {
-            if resolvedBlocks.isEmpty {
-                Text("Empty Markdown file")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(20)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { _, block in
-                        switch block {
-                        case .prose(let slice, let refDefs, let indent, _):
-                            if Self.isThematicBreak(slice) {
-                                Divider()
-                                    .opacity(0.45)
-                                    .padding(.vertical, 4)
-                            } else {
-                                proseBlockView(
-                                    markdown: slice,
-                                    referenceDefinitions: refDefs,
-                                    indent: indent,
-                                    theme: resolvedTheme
-                                )
-                            }
-                        case .codeBlock(let language, _, let fullCode, _, _, let indent):
-                            PCodeMarkdownReaderCodeBlock(
-                                language: language,
-                                code: fullCode,
-                                typography: typography,
-                                foregroundColor: foregroundColor,
-                                surfaceBackground: NSColor(surfaceBackground),
-                                isDark: isDark,
-                                onCopy: { onCopyCode(fullCode) }
-                            )
-                            .padding(.leading, indent.leadingInset(typography: typography))
-                        case .table(let table):
-                            PCodeMarkdownReaderTableBlock(
-                                table: table,
-                                typography: typography,
-                                theme: resolvedTheme,
-                                isDark: isDark
-                            )
-                        }
-                    }
-                }
-                .textSelection(.enabled)
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+        if resolvedBlocks.isEmpty {
+            Text(emptyMessage)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(contentPadding)
+        } else if embedInScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                blockListView(resolvedBlocks: resolvedBlocks, resolvedTheme: resolvedTheme)
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
+            .padding(contentPadding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                blockListView(resolvedBlocks: resolvedBlocks, resolvedTheme: resolvedTheme)
+            }
+            .textSelection(.enabled)
+            .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
+            .padding(contentPadding)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if embedInScrollView {
+                ScrollView(.vertical) {
+                    readerContent
+                }
+                .background(surfaceBackground)
+            } else {
+                readerContent
             }
         }
-        .background(surfaceBackground)
         .onAppear {
             if cachedMarkdown != markdown {
                 cachedMarkdown = markdown
@@ -776,15 +845,7 @@ private struct PCodeMarkdownReaderView: View {
                 return .discarded
             }
             if url.scheme?.lowercased() == "file" {
-                if let target = PCodeExternalEditor.inspectorFileTarget(for: url),
-                   PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
-                {
-                    onOpenFileLink(target.path, target.startLine, target.endLine)
-                    return .handled
-                }
-                if !PCodeExternalEditor.open(fileURL: url) {
-                    NSSound.beep()
-                }
+                handleLinkURL(url)
                 return .handled
             }
             return .systemAction
@@ -805,17 +866,239 @@ private struct PCodeMarkdownReaderView: View {
             typography: typography,
             theme: theme
         )
-        if let swiftAttr = try? AttributedString(nsAttr, including: \.appKit) {
-            Text(swiftAttr)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(nsAttr.string)
-                .font(.system(size: CGFloat(typography.size)))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        PCodeTextKit2ProseView(
+            attributedText: nsAttr,
+            onOpenURL: handleLinkURL
+        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// SwiftUI wrapper around `PCodeTextKit2BlockView` with exact TextKit 2 height sizing,
+/// drag/double/triple-click selection, `⌘C`/`⌘A`, and clickable links.
+private struct PCodeTextKit2ProseView: NSViewRepresentable {
+    let attributedText: NSAttributedString
+    let onOpenURL: (URL) -> Void
+
+    func makeNSView(context: Context) -> PCodeSelectableProseView {
+        let view = PCodeSelectableProseView()
+        view.update(attributedText: attributedText, onOpenURL: onOpenURL)
+        return view
+    }
+
+    func updateNSView(_ nsView: PCodeSelectableProseView, context: Context) {
+        nsView.update(attributedText: attributedText, onOpenURL: onOpenURL)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PCodeSelectableProseView, context: Context) -> CGSize? {
+        let width = proposal.width ?? nsView.bounds.width
+        guard width.isFinite, width > 1 else { return nil }
+        let height = nsView.measureHeight(forWidth: width)
+        return CGSize(width: width, height: max(1, ceil(height)))
+    }
+}
+
+private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations {
+    private let blockView = PCodeTextKit2BlockView()
+    private var attributedText = NSAttributedString()
+    private var onOpenURL: ((URL) -> Void)?
+    private var selectionAnchor: Int?
+    private var pendingLinkURL: URL?
+    private var mouseDownPoint: CGPoint = .zero
+    private var hoverTrackingArea: NSTrackingArea?
+    private var contextMenuLinkURL: URL?
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        clipsToBounds = false
+        layer?.masksToBounds = false
+        blockView.clipsToBounds = false
+        blockView.layer?.masksToBounds = false
+        addSubview(blockView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func update(attributedText: NSAttributedString, onOpenURL: ((URL) -> Void)?) {
+        self.onOpenURL = onOpenURL
+        guard !self.attributedText.isEqual(to: attributedText) else { return }
+        self.attributedText = (attributedText.copy() as? NSAttributedString) ?? attributedText
+        blockView.selectedRange = nil
+        if bounds.width > 1 {
+            blockView.configure(attributedText: self.attributedText, width: bounds.width)
         }
+        invalidateIntrinsicContentSize()
+    }
+
+    func measureHeight(forWidth width: CGFloat) -> CGFloat {
+        guard width > 1 else { return 0 }
+        return blockView.measureHeight(for: attributedText, width: width)
+    }
+
+    override func layout() {
+        super.layout()
+        blockView.frame = bounds
+        if bounds.width > 1 {
+            blockView.configure(attributedText: attributedText, width: bounds.width)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea {
+            removeTrackingArea(hoverTrackingArea)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = blockView.convert(event.locationInWindow, from: nil)
+        if blockView.linkURL(at: pt) != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.iBeam.set()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        NSCursor.arrow.set()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let pt = blockView.convert(event.locationInWindow, from: nil)
+        mouseDownPoint = pt
+        let length = attributedText.length
+        guard length > 0 else { return }
+
+        let offset = min(max(0, blockView.utf16Offset(at: pt)), length)
+        if event.clickCount == 1, let url = blockView.linkURL(at: pt) {
+            pendingLinkURL = url
+            selectionAnchor = offset
+            blockView.selectedRange = nil
+            window?.makeFirstResponder(self)
+            return
+        }
+
+        pendingLinkURL = nil
+        window?.makeFirstResponder(self)
+
+        if event.clickCount == 2 {
+            let clamped = min(offset, length - 1)
+            let range = attributedText.doubleClick(at: clamped)
+            blockView.selectedRange = range.length > 0 ? range : nil
+            selectionAnchor = nil
+        } else if event.clickCount >= 3 {
+            let clamped = min(offset, length - 1)
+            let range = (attributedText.string as NSString).paragraphRange(for: NSRange(location: clamped, length: 0))
+            blockView.selectedRange = range.length > 0 ? range : nil
+            selectionAnchor = nil
+        } else {
+            selectionAnchor = offset
+            blockView.selectedRange = nil
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let anchor = selectionAnchor else { return }
+        let pt = blockView.convert(event.locationInWindow, from: nil)
+        if pendingLinkURL != nil, hypot(pt.x - mouseDownPoint.x, pt.y - mouseDownPoint.y) >= 3 {
+            pendingLinkURL = nil
+        }
+        guard pendingLinkURL == nil else { return }
+        let length = attributedText.length
+        let current = min(max(0, blockView.utf16Offset(at: pt)), length)
+        let lo = min(anchor, current)
+        let hi = max(anchor, current)
+        blockView.selectedRange = hi > lo ? NSRange(location: lo, length: hi - lo) : nil
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if let url = pendingLinkURL {
+            pendingLinkURL = nil
+            selectionAnchor = nil
+            blockView.selectedRange = nil
+            onOpenURL?(url)
+            return
+        }
+        selectionAnchor = nil
+    }
+
+    override func resignFirstResponder() -> Bool {
+        blockView.selectedRange = nil
+        return super.resignFirstResponder()
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard let range = blockView.selectedRange,
+              range.length > 0,
+              NSMaxRange(range) <= attributedText.length
+        else { return }
+        let text = (attributedText.string as NSString).substring(with: range)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+
+    @objc override func selectAll(_ sender: Any?) {
+        guard attributedText.length > 0 else { return }
+        window?.makeFirstResponder(self)
+        blockView.selectedRange = NSRange(location: 0, length: attributedText.length)
+    }
+
+    @objc private func openContextLink(_ sender: Any?) {
+        guard let url = contextMenuLinkURL else { return }
+        onOpenURL?(url)
+    }
+
+    @objc private func copyContextLink(_ sender: Any?) {
+        guard let url = contextMenuLinkURL else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(url.absoluteString, forType: .string)
+    }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(copy(_:)):
+            return (blockView.selectedRange?.length ?? 0) > 0
+        case #selector(selectAll(_:)):
+            return attributedText.length > 0
+        default:
+            return true
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let pt = blockView.convert(event.locationInWindow, from: nil)
+        contextMenuLinkURL = blockView.linkURL(at: pt)
+        let menu = NSMenu()
+        if let range = blockView.selectedRange, range.length > 0 {
+            menu.addItem(withTitle: "Copy", action: #selector(copy(_:)), keyEquivalent: "")
+        }
+        if contextMenuLinkURL != nil {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(withTitle: "Open Link", action: #selector(openContextLink(_:)), keyEquivalent: "")
+            menu.addItem(withTitle: "Copy Link", action: #selector(copyContextLink(_:)), keyEquivalent: "")
+        }
+        if attributedText.length > 0 {
+            if !menu.items.isEmpty { menu.addItem(.separator()) }
+            menu.addItem(withTitle: "Select All", action: #selector(selectAll(_:)), keyEquivalent: "")
+        }
+        return menu.items.isEmpty ? nil : menu
     }
 }
 
