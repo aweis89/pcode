@@ -784,6 +784,41 @@ def test_asking_btw_opens_the_new_thread_right_away_without_scrollback_note(tmp_
     asyncio.run(run())
 
 
+def test_headless_asking_btw_starts_without_needing_an_interactive_viewer(tmp_path, host_dir):
+    from pcode.gateway import HeadlessView
+
+    async def run():
+        errors: list[str] = []
+        view = HeadlessView()
+        view.command = True
+        view.scrollback = lambda name, args, kwargs: errors.append(name)
+        assert await view.read_asides(thread="t1") is None
+        assert errors == []
+        assert await view.read_asides() is None
+        assert errors == ["error"]
+
+        answered = asyncio.Event()
+
+        class AsideScript(Script):
+            async def aside(self, question, report):
+                await answered.wait()
+                report("ok", "")
+                return "ok"
+
+        host = await start_host("aaaa1113", tmp_path, AsideScript())
+        try:
+            # No attached terminal: asking `/btw QUESTION` starts the aside without error.
+            host.controller.command("/btw headless?")
+            await until(lambda: len(host.controller.asides.items) == 1)
+            assert not any(call[0] == "note" for call in host.buffer)
+            answered.set()
+            await until(lambda: host.controller.asides.items[0].status == "answered")
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_an_open_side_answer_viewer_does_not_hold_other_terminals_commands(tmp_path, host_dir):
     """One terminal reading /btw answers must not stall another's commands behind it."""
     from pcode.aside import Aside, Bridge

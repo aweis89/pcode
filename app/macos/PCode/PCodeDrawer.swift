@@ -120,6 +120,24 @@ final class PCodeDrawer: NSObject, ObservableObject {
         }
     }
 
+    /// Consume the initial-mount focus flag once honored, so switching panes back never steals focus.
+    func consumePendingInputFocus() -> Bool {
+        guard wantsInputFocusOnOpen else { return false }
+        wantsInputFocusOnOpen = false
+        return true
+    }
+
+    /// Close triggered by UI in a terminal-backed drawer: ask Python in the PTY to close
+    /// `activity.btw_thread` (which replies with `pcode;close`) so the editor stays in sync.
+    func requestClose() {
+        if let surfaceView, thread?.note.isEmpty ?? true {
+            focusTerminal()
+            surfaceView.surfaceModel?.sendText("\u{1b}")
+        } else {
+            close()
+        }
+    }
+
     func close() {
         let hadFocus = contentHasFocus
         wantsInputFocusOnOpen = false
@@ -275,7 +293,7 @@ struct PCodeDrawerSurface: View {
                         docked: dockFootprint != nil,
                         fonts: drawer.fonts,
                         onFocusTerminal: { drawer.focusTerminal() },
-                        onClose: { drawer.close() },
+                        onClose: { drawer.requestClose() },
                         onContentView: { drawer.contentView = $0 })
                     .id(ObjectIdentifier(thread))
                     if let dockFootprint {

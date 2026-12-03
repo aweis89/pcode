@@ -736,6 +736,10 @@ final class PCodeComposerSession: ObservableObject {
         next.applyAsides(asides)
         btwThreadCount = Self.threads(asideList).count
         setState(next)
+        // After `/restart`, reconnect an open `/btw` side chat to the new host socket.
+        if btwDrawer.isOpen, let shown = btwDrawer.thread?.thread, let hostID, btwDrawer.thread?.host != hostID {
+            openBtw(thread: shown, focusInput: false)
+        }
         // The buffered calls: only the session-state ones matter here; the transcript
         // draws the rest from its own observer welcome.
         for call in (welcome["calls"] as? [[Any]]) ?? [] {

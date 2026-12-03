@@ -69,13 +69,18 @@ extension PCodeComposerSession {
         return true
     }
 
+    /// Whether a background settled side answer should auto-open (`btw_auto_open`, default on).
+    static func shouldAutoOpen(preferences: [String: Any] = PCodePreferences.load()) -> Bool {
+        (preferences["btw_auto_open"] as? String) != "off"
+    }
+
     /// A side question changed: keep the shown thread marked read, and open the side chat
-    /// for a fresh answer without stealing the main composer's focus.
+    /// for a fresh answer (when `btw_auto_open` is on) without stealing the main composer's focus.
     func asideChanged(_ aside: [String: Any], answered: Bool) {
         guard let thread = aside["thread"] as? String else { return }
         if btwDrawer.isOpen, btwDrawer.thread?.thread == thread {
             markThreadRead(thread)
-        } else if answered, !btwDrawer.isOpen {
+        } else if answered, !btwDrawer.isOpen, Self.shouldAutoOpen() {
             openBtw(thread: thread, focusInput: false)
         }
     }

@@ -23,8 +23,18 @@ enum PCodeBtwSideChatLayout {
         totalWidth < splitThreshold
     }
 
-    static func cardWidth(in totalWidth: CGFloat, fraction: CGFloat, isOverlay: Bool) -> CGFloat {
+    static func cardWidth(
+        in totalWidth: CGFloat,
+        fraction: CGFloat,
+        isOverlay: Bool,
+        inspectorWidth: CGFloat? = nil
+    ) -> CGFloat {
         let usable = max(200, totalWidth - trailingInset - 12)
+        if let inspectorWidth {
+            // Fit inside the open right-hand inspector column without crossing onto the main chat.
+            let target = inspectorWidth - trailingInset - splitGap
+            return min(usable, max(200, target))
+        }
         let floor = min(usable, minCardWidth)
         if isOverlay {
             let ceiling = max(floor, min(maxCardWidth, totalWidth * maxOverlayFraction))
@@ -56,17 +66,16 @@ final class PCodeBtwInputTextView: NSTextView {
     var onAction: ((Action) -> Bool)?
     var onTextChange: ((String) -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    var onWidthChange: (() -> Void)?
     var placeholder = "Ask a follow-up…" { didSet { needsDisplay = true } }
     var placeholderColor = NSColor.placeholderTextColor { didSet { needsDisplay = true } }
     private var pendingFocus = false
+    private var lastFrameWidth: CGFloat = 0
 
     func requestFocus() {
         if let window {
             pendingFocus = false
-            DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.window === window else { return }
-                window.makeFirstResponder(self)
-            }
+            window.makeFirstResponder(self)
         } else {
             pendingFocus = true
         }
@@ -80,6 +89,14 @@ final class PCodeBtwInputTextView: NSTextView {
                 guard let self, let window, self.window === window else { return }
                 window.makeFirstResponder(self)
             }
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if abs(newSize.width - lastFrameWidth) > 0.5 {
+            lastFrameWidth = newSize.width
+            onWidthChange?()
         }
     }
 
@@ -183,6 +200,11 @@ final class PCodeBtwInputTextView: NSTextView {
     }
 }
 
+/// Reference box holding the focus callback without mutating SwiftUI `@State` during `makeNSView`.
+private final class PCodeBtwFocusBox {
+    var focus: (() -> Void)?
+}
+
 /// Auto-growing SwiftUI bridge for `PCodeBtwInputTextView`.
 private struct PCodeBtwInputEditor: NSViewRepresentable {
     @Binding var text: String
@@ -191,12 +213,13 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
     let placeholder: String
     let foreground: NSColor
     let accent: NSColor
-    let wantsFocusOnMount: Bool
+    let consumeFocusOnMount: () -> Bool
     let focusGeneration: Int
+    let focusBox: PCodeBtwFocusBox
+    let onUserEdit: () -> Void
     let onSubmit: () -> Void
     let onClose: () -> Void
     let onNextThread: () -> Void
-    let onFocusRef: ((@escaping () -> Void) -> Void)
 
     private static let minHeight: CGFloat = 22
     private static let maxHeight: CGFloat = 96
@@ -233,10 +256,10 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
         wire(textView, coordinator: context.coordinator)
         applyStyle(textView)
 
-        onFocusRef { [weak textView] in
+        focusBox.focus = { [weak textView] in
             textView?.requestFocus()
         }
-        if wantsFocusOnMount {
+        if consumeFocusOnMount() {
             textView.requestFocus()
         }
         return scroll
@@ -244,6 +267,9 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let textView = context.coordinator.textView else { return }
+        focusBox.focus = { [weak textView] in
+            textView?.requestFocus()
+        }
         wire(textView, coordinator: context.coordinator)
         applyStyle(textView)
         if textView.string != text {
@@ -253,6 +279,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
         }
         if context.coordinator.lastFocusGeneration != focusGeneration {
             context.coordinator.lastFocusGeneration = focusGeneration
+            _ = consumeFocusOnMount()
             textView.requestFocus()
         }
     }
@@ -270,7 +297,11 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
 
     private func wire(_ textView: PCodeBtwInputTextView, coordinator: Coordinator) {
         textView.onTextChange = { [weak textView] updated in
+            onUserEdit()
             if text != updated { text = updated }
+            if let textView { recomputeHeight(textView) }
+        }
+        textView.onWidthChange = { [weak textView] in
             if let textView { recomputeHeight(textView) }
         }
         textView.onFocusChange = { focused in
@@ -323,16 +354,19 @@ struct PCodeBtwSideChatCard: View {
     @ObservedObject var drawer: PCodeDrawer
     @ObservedObject var model: PCodeBtwThreadModel
     @ObservedObject private var typography = PCodeTypography.shared
-    let isOverlay: Bool
+    let elevatedShadow: Bool
+    let usesOverlayClamp: Bool
     let totalWidth: CGFloat
     let cardWidth: CGFloat
+    /// When `/btw` occupies an open split inspector column, dragging its left edge resizes that split.
+    var onResizeInspector: ((CGFloat) -> Void)? = nil
 
     @State private var draft = ""
     @State private var inputHeight: CGFloat = 22
     @State private var inputFocused = false
     @State private var showThreadPicker = false
     @State private var dragStart: CGFloat?
-    @State private var focusInputAction: (() -> Void)?
+    @State private var focusBox = PCodeBtwFocusBox()
 
     private var isDark: Bool {
         !NSColor(ghostty.config.backgroundColor).isLightColor
@@ -402,8 +436,11 @@ struct PCodeBtwSideChatCard: View {
                     items: PCodeBtwThread.items(for: asides, docked: false),
                     theme: theme,
                     typography: typography,
+                    swallowsQToReturnFocus: false,
+                    handlesCtrlQ: true,
                     onFocusTerminal: { focusInput() },
                     onClose: { dismissAndRefocusMain() },
+                    onNextThread: { _ = session.nextBtwThread() },
                     onMake: { drawer.contentView = $0 }
                 )
                 .padding(.top, 4)
@@ -437,10 +474,10 @@ struct PCodeBtwSideChatCard: View {
                 .allowsHitTesting(false)
         )
         .shadow(
-            color: Color.black.opacity(isOverlay ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
-            radius: isOverlay ? 22 : 12,
+            color: Color.black.opacity(elevatedShadow ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
+            radius: elevatedShadow ? 22 : 12,
             x: -2,
-            y: isOverlay ? 8 : 3
+            y: elevatedShadow ? 8 : 3
         )
         .overlay(alignment: .leading) {
             resizeStrip
@@ -448,9 +485,6 @@ struct PCodeBtwSideChatCard: View {
         .environment(\.colorScheme, colorScheme)
         .onChange(of: model.thread) { _, _ in
             session.btwError = nil
-        }
-        .onChange(of: draft) { _, _ in
-            if session.btwError != nil { session.btwError = nil }
         }
     }
 
@@ -613,12 +647,13 @@ struct PCodeBtwSideChatCard: View {
                     placeholder: isThreadRunning ? "Draft a follow-up…" : "Ask a follow-up…",
                     foreground: NSColor(foreground),
                     accent: theme.accent,
-                    wantsFocusOnMount: drawer.wantsInputFocusOnOpen,
+                    consumeFocusOnMount: { drawer.consumePendingInputFocus() },
                     focusGeneration: drawer.focusInputGeneration,
+                    focusBox: focusBox,
+                    onUserEdit: { if session.btwError != nil { session.btwError = nil } },
                     onSubmit: { submitDraft() },
                     onClose: { dismissAndRefocusMain() },
-                    onNextThread: { _ = session.nextBtwThread() },
-                    onFocusRef: { focusInputAction = $0 }
+                    onNextThread: { _ = session.nextBtwThread() }
                 )
                 .frame(height: inputHeight)
 
@@ -757,11 +792,15 @@ struct PCodeBtwSideChatCard: View {
                         let start = dragStart ?? (cardWidth / totalWidth)
                         dragStart = start
                         let next = start - gesture.translation.width / totalWidth
-                        let minFrac = min(1, PCodeBtwSideChatLayout.minCardWidth / totalWidth)
-                        let maxFrac = isOverlay
-                            ? PCodeBtwSideChatLayout.maxOverlayFraction
-                            : PCodeBtwSideChatLayout.maxSplitFraction
-                        drawer.sideChatFraction = min(max(minFrac, maxFrac), max(minFrac, next))
+                        if let onResizeInspector {
+                            onResizeInspector(next)
+                        } else {
+                            let minFrac = min(1, PCodeBtwSideChatLayout.minCardWidth / totalWidth)
+                            let maxFrac = usesOverlayClamp
+                                ? PCodeBtwSideChatLayout.maxOverlayFraction
+                                : PCodeBtwSideChatLayout.maxSplitFraction
+                            drawer.sideChatFraction = min(max(minFrac, maxFrac), max(minFrac, next))
+                        }
                     }
                     .onEnded { _ in dragStart = nil }
             )
@@ -784,7 +823,7 @@ struct PCodeBtwSideChatCard: View {
     }
 
     private func focusInput() {
-        focusInputAction?()
+        focusBox.focus?()
     }
 
     private func dismissAndRefocusMain() {

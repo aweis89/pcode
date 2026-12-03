@@ -805,6 +805,38 @@ struct PCodeComposerTests {
         #expect(action(12, "q", .control) == .toggleBtw)
     }
 
+    @Test func btwAutoOpenRespectsPreference() {
+        #expect(PCodeComposerSession.shouldAutoOpen(preferences: [:]))
+        #expect(PCodeComposerSession.shouldAutoOpen(preferences: ["btw_auto_open": "on"]))
+        #expect(!PCodeComposerSession.shouldAutoOpen(preferences: ["btw_auto_open": "off"]))
+    }
+
+    @Test func btwNextThreadAndToggleOrderNewestFirst() {
+        let session = PCodeComposerSession(directory: "/tmp")
+        session.hostID = "deadbeef"
+        session.asideOrder = ["a1", "a2"]
+        session.asides = [
+            "a1": ["id": "a1", "thread": "t1", "question": "First?", "status": "answered", "read": true],
+            "a2": ["id": "a2", "thread": "t2", "question": "Second?", "status": "answered", "read": true],
+        ]
+        session.openBtw(thread: "t2", focusInput: false)
+        #expect(session.btwDrawer.thread?.thread == "t2")
+        #expect(session.nextBtwThread())
+        #expect(session.btwDrawer.thread?.thread == "t1")
+        #expect(session.nextBtwThread())
+        #expect(session.btwDrawer.thread?.thread == "t2")
+        // Unknown slash command sets inline error and keeps draft (returns false).
+        var restored = ""
+        #expect(!session.submitBtw("/nope") { restored = $0 })
+        #expect(session.btwError == "Unknown side command: /nope")
+        #expect(restored.isEmpty)
+        session.toggleBtw()
+        #expect(!session.btwDrawer.isOpen)
+        session.toggleBtw()
+        #expect(session.btwDrawer.thread?.thread == "t2")
+        session.closeBtw()
+    }
+
     // MARK: Blank pane
 
     @Test func newPaneWithNothingSentIsBlank() {

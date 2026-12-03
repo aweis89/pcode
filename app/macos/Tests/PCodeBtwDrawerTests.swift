@@ -122,6 +122,31 @@ struct PCodeBtwDrawerTests {
         let overlayWidth = PCodeBtwSideChatLayout.cardWidth(in: 700, fraction: 0.55, isOverlay: true)
         #expect(overlayWidth >= PCodeBtwSideChatLayout.minCardWidth)
         #expect(overlayWidth <= 700 * PCodeBtwSideChatLayout.maxOverlayFraction)
+
+        // When covering an open split inspector, fit inside inspectorWidth without overflowing main chat.
+        let overInspector = PCodeBtwSideChatLayout.cardWidth(in: 1200, fraction: 0.55, isOverlay: false, inspectorWidth: 380)
+        #expect(overInspector + PCodeBtwSideChatLayout.trailingInset <= 380)
+    }
+
+    @Test func drawerConsumesPendingInputFocusOnce() {
+        let drawer = PCodeDrawer(onFocusInput: {})
+        drawer.show(host: "deadbeef", thread: "t1", focusInput: true)
+        #expect(drawer.consumePendingInputFocus())
+        #expect(!drawer.consumePendingInputFocus())
+        drawer.show(host: "deadbeef", thread: "t2", focusInput: false)
+        #expect(!drawer.consumePendingInputFocus())
+        drawer.close()
+    }
+
+    @MainActor
+    @Test func miniChatInputFocusesSynchronouslyWhenInWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        let input = PCodeBtwInputTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 40))
+        window.contentView = input
+        input.requestFocus()
+        #expect(window.firstResponder === input)
     }
 
     @Test func miniChatInputMapsEnterNewlineCloseAndNextThread() {

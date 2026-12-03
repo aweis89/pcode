@@ -710,12 +710,14 @@ class HostView:
         return None
 
     async def _read_asides(self, client: "_Client", tag, thread: str | None = None) -> None:
+        from pcode.rpc import RemoteError
+
         # The tag goes along: the command has finished by the time the viewer
         # opens, and the terminal needs it to tell an auto-open (see `PreviewApp.read_asides`).
         args = (tag, thread) if thread is not None else (tag,)
         try:
             request = await client.peer.request("read_asides", *args)
-        except ConnectionError:
+        except ConnectionError, RemoteError:
             return
         if request is None:
             return

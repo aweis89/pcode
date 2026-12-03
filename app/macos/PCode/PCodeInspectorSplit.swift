@@ -529,7 +529,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             let btwCardWidth = PCodeBtwSideChatLayout.cardWidth(
                 in: totalWidth,
                 fraction: btwDrawer.sideChatFraction,
-                isOverlay: btwIsFloatingOverlay
+                isOverlay: btwIsFloatingOverlay,
+                inspectorWidth: btwCoversInspector ? inspectorWidth : nil
             )
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
@@ -597,14 +598,24 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         .zIndex(6)
                 }
 
-                if let btwSession, let thread = btwDrawer.thread {
+                if let btwSession, let thread = btwDrawer.thread, btwDrawer.visible {
                     PCodeBtwSideChatCard(
                         session: btwSession,
                         drawer: btwDrawer,
                         model: thread,
-                        isOverlay: btwIsFloatingOverlay || btwCoversInspector,
+                        elevatedShadow: btwIsFloatingOverlay || btwCoversInspector,
+                        usesOverlayClamp: btwIsFloatingOverlay,
                         totalWidth: totalWidth,
-                        cardWidth: btwCardWidth
+                        cardWidth: btwCardWidth,
+                        onResizeInspector: btwCoversInspector
+                            ? { nextFraction in
+                                let clamped = min(
+                                    PCodeInspectorState.maxSplitFraction,
+                                    max(PCodeInspectorState.minSplitFraction, nextFraction)
+                                )
+                                inspectorState.splitFraction = clamped
+                            }
+                            : nil
                     )
                     .id(ObjectIdentifier(thread))
                     .frame(width: btwCardWidth)
@@ -612,19 +623,18 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     .padding(.top, PCodeBtwSideChatLayout.verticalTopInset)
                     .padding(.bottom, PCodeBtwSideChatLayout.verticalBottomInset)
                     .padding(.trailing, PCodeBtwSideChatLayout.trailingInset)
-                    .offset(x: btwDrawer.visible ? 0 : btwCardWidth + 24)
-                    .opacity(btwDrawer.visible ? 1 : 0)
-                    .allowsHitTesting(btwDrawer.visible)
                     .zIndex(7)
                 }
             }
-            .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: btwDrawer.visible)
             .background(
                 PCodeInspectorEscapeMonitor(
-                    enabled: isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive,
-                    allowInTextView: isFileListDropdownActive
+                    enabled: btwOpen || isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive,
+                    allowInTextView: !btwOpen && isFileListDropdownActive
                 ) {
-                    if isQuickOpenActive {
+                    if btwOpen {
+                        btwSession?.closeBtw()
+                        btwSession?.focus()
+                    } else if isQuickOpenActive {
                         inspectorState.isQuickOpenPresented = false
                     } else if isFileListDropdownActive {
                         inspectorState.isFileListDropdownPresented = false

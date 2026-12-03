@@ -360,7 +360,6 @@ struct PCodeBtwDrawerContent: View {
             Spacer(minLength: 0)
             PCodeBtwCloseButton(color: ghostty.config.foregroundColor, isDark: colorScheme == .dark) {
                 onClose()
-                onFocusTerminal()
             }
         }
         .padding(.horizontal, 12)
@@ -419,6 +418,8 @@ struct PCodeBtwCloseButton: View {
 final class PCodeBtwTranscriptHostView: NSView {
     let scrollView: PCodeTranscriptScrollView
     var onClose: (() -> Void)?
+    var onNextThread: (() -> Void)?
+    var handlesCtrlQ = false
 
     init(typography: PCodeTypography, theme: PCodeTranscriptTheme) {
         scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
@@ -446,9 +447,15 @@ final class PCodeBtwTranscriptHostView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased()
-        if ((flags == .command && key == "w") || (flags == .control && key == "q")), hasKeyboard, let onClose {
-            onClose()
-            return true
+        if hasKeyboard {
+            if (flags == .command && key == "w") || (handlesCtrlQ && flags == .control && key == "q"), let onClose {
+                onClose()
+                return true
+            }
+            if flags == .control, key == "\\", let onNextThread {
+                onNextThread()
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
@@ -458,8 +465,11 @@ struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
     let items: [PCodeTranscriptItem]
     let theme: PCodeTranscriptTheme
     let typography: PCodeTypography
+    var swallowsQToReturnFocus = true
+    var handlesCtrlQ = false
     var onFocusTerminal: () -> Void
     var onClose: () -> Void
+    var onNextThread: (() -> Void)? = nil
     var onMake: (NSView) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -489,10 +499,11 @@ struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
 
     private func wire(_ view: PCodeBtwTranscriptHostView) {
         view.onClose = onClose
-        // Esc, `q`, a plain click or typing in the drawer give the keyboard back
-        // to pcode's editor (`q` is swallowed as in `btw_tail`; other typed keys
-        // go on to it), so it never strands focus.
-        view.scrollView.transcriptDocumentView.swallowsQToReturnFocus = true
+        view.onNextThread = onNextThread
+        view.handlesCtrlQ = handlesCtrlQ
+        // Esc, plain click or typing in the drawer give the keyboard back
+        // (`q` is swallowed in the terminal drawer as in `btw_tail`, not in the native side chat).
+        view.scrollView.transcriptDocumentView.swallowsQToReturnFocus = swallowsQToReturnFocus
         view.scrollView.transcriptDocumentView.onReturnFocusToComposer = onFocusTerminal
     }
 
