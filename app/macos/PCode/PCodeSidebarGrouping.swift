@@ -428,6 +428,34 @@ enum PCodeSidebarGrouping {
     static func shouldShowSectionHeaders<ID>(for sections: [FamilySection<ID>]) -> Bool {
         sections.contains { $0.kind == .needsYou || $0.kind == .running }
     }
+
+    /// How one status section's header renders, given the folder's collapsed sections.
+    struct HeaderState: Equatable {
+        let showsHeader: Bool
+        let isCollapsed: Bool
+        /// Badge count: the section's active members, or every hidden row once collapsed.
+        let count: Int
+    }
+
+    /// A collapsed section keeps its header even in a quiet folder (which otherwise shows
+    /// none), so its hidden rows always have a way back. Untitled sections never collapse.
+    static func headerState(
+        kind: PCodeSidebarSectionKind,
+        showHeaders: Bool,
+        collapsedKinds: Set<PCodeSidebarSectionKind>,
+        activeCount: Int,
+        rowCount: Int
+    ) -> HeaderState {
+        guard kind.title != nil else {
+            return HeaderState(showsHeader: false, isCollapsed: false, count: activeCount)
+        }
+        let isCollapsed = collapsedKinds.contains(kind)
+        return HeaderState(
+            showsHeader: showHeaders || isCollapsed,
+            isCollapsed: isCollapsed,
+            count: isCollapsed ? rowCount : activeCount
+        )
+    }
 }
 
 /// Tracks when each sidebar row entered `.running` or `.waiting` so the conveyor-belt
@@ -494,13 +522,13 @@ struct PCodeSidebarActivityTracker: Equatable {
 
 /// One visual item inside a folder's `ForEach`.
 enum PCodeSidebarFolderItem: Identifiable {
-    case header(section: PCodeSidebarSectionKind, count: Int, isFirst: Bool)
+    case header(section: PCodeSidebarSectionKind, count: Int, isFirst: Bool, isCollapsed: Bool = false)
     case row(PCodeSidebarForkTree.Entry, section: PCodeSidebarSectionKind? = nil)
     case quietForksToggle(PCodeSidebarForkTree.QuietToggle, section: PCodeSidebarSectionKind)
 
     var id: String {
         switch self {
-        case .header(let section, _, _): return "section-\(section.rawValue)"
+        case .header(let section, _, _, _): return "section-\(section.rawValue)"
         case .row(let entry, _): return entry.id
         case .quietForksToggle(let toggle, _): return "quiet-forks-\(toggle.parentSessionID)"
         }
@@ -510,7 +538,7 @@ enum PCodeSidebarFolderItem: Identifiable {
     /// clicking an inactive session in place snaps selection immediately without re-animating.
     var orderKey: String {
         switch self {
-        case .header(let section, _, _): return "section-\(section.rawValue)"
+        case .header(let section, _, _, _): return "section-\(section.rawValue)"
         case .row(let entry, _): return entry.row.key
         case .quietForksToggle(let toggle, _): return "quiet-forks-\(toggle.parentSessionID)"
         }
@@ -1020,38 +1048,58 @@ struct PCodeSidebarSortControl: View {
 }
 
 /// Subtle dim divider and label separating conveyor-belt sections inside an active folder.
+/// Clicking it collapses or expands the section's rows.
 struct PCodeSidebarStatusSectionHeader: View {
     let section: PCodeSidebarSectionKind
     let count: Int
     let isFirst: Bool
+    var isCollapsed: Bool = false
+    var onToggle: () -> Void = {}
 
     var body: some View {
         if let title = section.title {
-            HStack(spacing: 5) {
-                Text(title.uppercased())
-                    .font(.system(size: 9, weight: .semibold))
-                    .kerning(0.45)
-                    .foregroundStyle(labelColor)
-                    .lineLimit(1)
-                    .fixedSize()
-                if section.showsCount, count > 0 {
-                    Text("\(count)")
-                        .font(.system(size: 9, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                        .contentTransition(.numericText())
-                        .fixedSize()
-                }
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 0.5)
+            Button(action: onToggle) {
+                label(title)
             }
-            .padding(.leading, PCodeSidebarLayout.rowPadding)
-            .padding(.trailing, 6)
-            .padding(.top, isFirst ? 2 : 6)
-            .padding(.bottom, 2)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(section.showsCount ? "\(title), \(count)" : title)
+            .buttonStyle(.plain)
+            .help(isCollapsed ? "Show \(title)" : "Hide \(title)")
+            .accessibilityLabel(showsCount ? "\(title), \(count)" : title)
+            .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
         }
+    }
+
+    private var showsCount: Bool {
+        (section.showsCount || isCollapsed) && count > 0
+    }
+
+    private func label(_ title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                .font(.system(size: 7, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 8)
+            Text(title.uppercased())
+                .font(.system(size: 9, weight: .semibold))
+                .kerning(0.45)
+                .foregroundStyle(labelColor)
+                .lineLimit(1)
+                .fixedSize()
+            if showsCount {
+                Text("\(count)")
+                    .font(.system(size: 9, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                    .contentTransition(.numericText())
+                    .fixedSize()
+            }
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(height: 0.5)
+        }
+        .padding(.leading, PCodeSidebarLayout.rowPadding)
+        .padding(.trailing, 6)
+        .padding(.top, isFirst ? 2 : 6)
+        .padding(.bottom, 2)
+        .contentShape(Rectangle())
     }
 
     private var labelColor: Color {

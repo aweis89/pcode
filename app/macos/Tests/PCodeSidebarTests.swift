@@ -1095,6 +1095,30 @@ struct PCodeSidebarTests {
         #expect(PCodeSidebarGrouping.shouldShowSectionHeaders(for: runningOnly))
     }
 
+    @Test func collapsedStatusSectionKeepsItsHeaderAndCountsHiddenRows() {
+        func state(
+            _ kind: PCodeSidebarSectionKind,
+            showHeaders: Bool,
+            collapsed: Set<PCodeSidebarSectionKind>
+        ) -> PCodeSidebarGrouping.HeaderState {
+            PCodeSidebarGrouping.headerState(
+                kind: kind, showHeaders: showHeaders, collapsedKinds: collapsed,
+                activeCount: 1, rowCount: 3)
+        }
+        #expect(state(.running, showHeaders: true, collapsed: [])
+            == .init(showsHeader: true, isCollapsed: false, count: 1))
+        #expect(state(.running, showHeaders: true, collapsed: [.running])
+            == .init(showsHeader: true, isCollapsed: true, count: 3))
+        // A quiet folder shows no headers, except for a section whose rows are hidden.
+        #expect(state(.inactive, showHeaders: false, collapsed: [])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+        #expect(state(.inactive, showHeaders: false, collapsed: [.inactive])
+            == .init(showsHeader: true, isCollapsed: true, count: 3))
+        // Drafts have no header, so they can never be collapsed out of reach.
+        #expect(state(.drafts, showHeaders: true, collapsed: [.drafts])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+    }
+
     @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
