@@ -2723,6 +2723,21 @@ struct PCodeTranscriptTests {
         #expect(!barRow.hasVisibleSurface)
     }
 
+    @Test @MainActor func bandPromptTextLinesUpWithProseAndIsFirmer() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let row = PCodePromptRowView()
+        _ = row.configure(
+            attributedText: NSAttributedString(string: "Hello"), isSidePrompt: false, style: .band,
+            width: 800, theme: theme, selectedRange: nil, bandColumn: (originX: 100, width: 600))
+        #expect(row.textView.frame.minX == 100 + PCodeProseRowView.textInsetX)
+        #expect(row.textView.frame.width == 600 - PCodeProseRowView.textInsetX * 2)
+
+        #expect(PCodePromptStyle.band.bodyWeight(base: .regular) == .medium)
+        #expect(PCodePromptStyle.bar.bodyWeight(base: .semibold) == .bold)
+        #expect(PCodePromptStyle.leftWash.bodyWeight(base: .regular) == nil)
+        #expect(PCodePromptStyle.rightPill.bodyWeight(base: .regular) == nil)
+    }
+
     @Test @MainActor func columnMetricsCentersProseAndSlidesWideRowsInside() {
         typealias Doc = PCodeTranscriptDocumentView
         let pad = Doc.horizontalPadding

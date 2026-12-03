@@ -5348,21 +5348,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             if !label.isEmpty {
                 out.append(NSAttributedString(string: label + "\n", attributes: labelAttrs))
             }
-            let bodyWeight: NSFont.Weight?
-            // Band and bar have no surface hugging the text, so a weight step
-            // marks the prompt apart from the answer prose below it.
-            if promptStyle == .bar || promptStyle == .band {
-                switch typography.weight {
-                case .regular: bodyWeight = .medium
-                case .medium: bodyWeight = .semibold
-                case .semibold: bodyWeight = .bold
-                case .bold: bodyWeight = .heavy
-                }
-            } else {
-                bodyWeight = nil
-            }
             let bodyAttrs: [NSAttributedString.Key: Any] = [
-                .font: typography.proseNSFont(weight: bodyWeight),
+                .font: typography.proseNSFont(weight: promptStyle.bodyWeight(base: typography.weight)),
                 .foregroundColor: theme.foreground,
                 .paragraphStyle: paragraph,
             ]

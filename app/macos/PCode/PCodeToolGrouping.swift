@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -161,6 +162,18 @@ enum PCodePromptStyle: String, CaseIterable, Identifiable {
         case "right-pill", "rightpill": self = .rightPill
         case "bar": self = .bar
         default: return nil
+        }
+    }
+
+    /// Prompt body weight, or nil for the prose weight. Band and bar have no
+    /// surface hugging the text, so one weight step sets the prompt apart from the answer.
+    func bodyWeight(base: PCodeTypography.Weight) -> NSFont.Weight? {
+        guard self == .bar || self == .band else { return nil }
+        switch base {
+        case .regular: return .medium
+        case .medium: return .semibold
+        case .semibold: return .bold
+        case .bold: return .heavy
         }
     }
 
