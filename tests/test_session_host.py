@@ -2553,7 +2553,8 @@ def test_spawned_host_inherits_the_terminal_environment_and_its_own_session(host
     assert options["start_new_session"] is True
     assert options["cwd"] == tmp_path
     argv = popen.call_args.args[0]
-    assert argv[:3] == [sys.executable, "-m", "pcode.host"]
+    # `-P`: a file in the workspace must not shadow a module the host imports.
+    assert argv[:4] == [sys.executable, "-P", "-m", "pcode.host"]
     assert "--no-worktree" in argv and identity in argv
     assert log.parent == host_dir
 

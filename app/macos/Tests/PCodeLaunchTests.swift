@@ -254,8 +254,13 @@ struct PCodeLaunchTests {
         #expect(PCodeProcess.isPCode(arguments: ["/usr/bin/python3", "/Users/me/.local/bin/pcode"]))
         #expect(PCodeProcess.isPCode(arguments: [framework, "-m", "pcode"]))
         #expect(!PCodeProcess.isPCode(arguments: [framework, "-m", "pcode.host"]))
-        // Hosts run as `<python> -m pcode.host`; a uv tool install runs them on Homebrew's framework Python.
+        // Hosts run as `<python> -P -m pcode.host`; a uv tool install runs them on Homebrew's framework Python.
+        #expect(PCodeProcess.isPCodeOrHost(arguments: ["/w/.venv/bin/python3", "-P", "-m", "pcode.host", "--id", "h"]))
+        #expect(PCodeProcess.isPCodeOrHost(arguments: [framework, "-P", "-m", "pcode.host", "--spare"]))
+        // Hosts started before `-P` was added.
         #expect(PCodeProcess.isPCodeOrHost(arguments: ["/w/.venv/bin/python3", "-m", "pcode.host", "--id", "h"]))
+        #expect(!PCodeProcess.isPCodeOrHost(arguments: [framework, "-P", "-m", "http.server"]))
+        #expect(!PCodeProcess.isPCodeOrHost(arguments: [framework, "-P", "pcode.host"]))
         #expect(PCodeProcess.isPCodeOrHost(arguments: [framework, "-m", "pcode.host", "--id", "h"]))
         #expect(!PCodeProcess.isPCodeOrHost(arguments: ["/bin/zsh", "-m", "pcode.host"]))
         #expect(!PCodeProcess.isPCodeOrHost(arguments: [framework, "-m", "http.server"]))

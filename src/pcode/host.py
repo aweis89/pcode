@@ -6,7 +6,7 @@ terminals over `pcode.rpc`, and keeps the calls since the running turn began
 so a terminal attaching mid-turn can catch up. Terminals come and go; the host
 stops when told to, when the session ends itself, or after an idle timeout.
 
-Started by `pcode.remote.spawn_host`, which runs `python -m pcode.host` from the
+Started by `pcode.remote.spawn_host`, which runs `python -P -m pcode.host` from the
 terminal that asked for it, so the host inherits that terminal's environment
 (direnv credentials, `PATH`) the way a local session would.
 
