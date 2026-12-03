@@ -5005,6 +5005,28 @@ struct PCodeTranscriptTests {
         #expect(completedErrors.isEmpty)
     }
 
+    @Test func peekTurnsCarryForkableTurnIDs() {
+        // Main turns keep their `/tree` node (the last continuation's, so a fork keeps the
+        // whole turn); `/btw` side turns have none. Prompt rows carry it for turn actions.
+        let jsonl = """
+        {"kind": "turn_started", "prompt": "first", "run_id": "r1"}
+        {"kind": "turn_completed", "run_id": "r1"}
+        {"kind": "turn_started", "prompt": "aside?", "side": true, "run_id": "s1"}
+        {"kind": "turn_completed", "run_id": "s1"}
+        {"kind": "turn_started", "prompt": "second", "run_id": "r2"}
+        {"kind": "turn_cancelled", "run_id": "r2"}
+        {"kind": "turn_started", "prompt": "second", "continuation": true, "run_id": "r3"}
+        {"kind": "turn_completed", "run_id": "r3"}
+        """
+        let turns = PCodeTranscriptLoader.parseTranscript(Data(jsonl.utf8))
+        #expect(turns.map(\.turnID) == ["r1", nil, "r3"])
+        let promptIDs = PCodeTranscriptItem.flatten(turns: turns).compactMap { item -> String?? in
+            if case .prompt = item.payload { return .some(item.turnID) }
+            return nil
+        }
+        #expect(promptIDs == ["r1", nil, "r3"])
+    }
+
     @Test @MainActor func toolGrouperSingleSettledStaysUngroupedAndSingleCategorySummaryOmitsToolCount() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot

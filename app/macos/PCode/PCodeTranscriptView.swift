@@ -406,7 +406,8 @@ struct PCodeTranscriptItem: Identifiable {
                     label: turn.side ? "/btw" : "",
                     text: turn.prompt,
                     isSide: turn.side),
-                spacingAfter: 12))
+                spacingAfter: 12,
+                turnID: turn.turnID))
 
             let lastBlockIndex = turn.blocks.indices.last
             for (blockIdx, block) in turn.blocks.enumerated() {
@@ -944,6 +945,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     var onSwitchBranchTarget: ((String) -> Void)?
     /// Opens the Fork-into-new-session sheet anchored to `turnID`.
     var onForkSessionFromTurn: ((_ turnID: String, _ turnNumber: Int?, _ promptExcerpt: String) -> Void)?
+    /// False while a live Peek shows this transcript: a click there must not take the
+    /// keyboard from the selected session.
+    var focusesOnClick = true
     /// Opens the Conversation Tree popup focused on `turnID`.
     var onShowTurnInTree: ((String) -> Void)?
     /// Latest conversation-tree snapshot (active head, sibling switchers, busy flag).
@@ -4599,7 +4603,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
     override func mouseDown(with event: NSEvent) {
         let wasDwelling = (stickyBottom.mode == .resumingDwell)
-        window?.makeFirstResponder(self)
+        if focusesOnClick { window?.makeFirstResponder(self) }
         if wasDwelling {
             unpinFromBottom()
         }
@@ -5913,6 +5917,8 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
     let replayActive: Bool
     let replaySpeed: Double
     let onReplayFinished: (() -> Void)?
+    /// Offers "Fork into New Session…" on each turn (turn ID, turn number, prompt excerpt).
+    let onForkSessionFromTurn: ((String, Int?, String) -> Void)?
 
     init(
         sessionID: String,
@@ -5922,8 +5928,10 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
         pinToBottom: Bool = false,
         replayActive: Bool = false,
         replaySpeed: Double = 1.0,
-        onReplayFinished: (() -> Void)? = nil
+        onReplayFinished: (() -> Void)? = nil,
+        onForkSessionFromTurn: ((String, Int?, String) -> Void)? = nil
     ) {
+        self.onForkSessionFromTurn = onForkSessionFromTurn
         self.sessionID = sessionID
         self.turns = turns
         self.theme = theme
@@ -5940,6 +5948,7 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PCodeTranscriptScrollView {
         let scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
+        scrollView.transcriptDocumentView.onForkSessionFromTurn = onForkSessionFromTurn
         let initialThinking = PCodeThinkingVisibility.initialVisibility(
             sessionID: sessionID.isEmpty ? nil : sessionID,
             hostID: nil)
@@ -5969,6 +5978,7 @@ struct PCodeTranscriptRepresentable: NSViewRepresentable {
         let coord = context.coordinator
         let snap = typography.snapshot
         let typoID = ObjectIdentifier(typography)
+        nsView.transcriptDocumentView.onForkSessionFromTurn = onForkSessionFromTurn
 
         if coord.lastTypographyObjectID != typoID {
             coord.lastTypographyObjectID = typoID

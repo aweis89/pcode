@@ -2027,9 +2027,12 @@ final class PCodeWorkspace: ObservableObject {
             self.syncOcclusion()
             if !self.peek.isShowing {
                 self.scheduleSidebarHideIfPointerOutside()
+                // Put a peeked pane back at the size it will have when shown.
+                self.schedulePresize()
             }
         }
         peek.windowProvider = { [weak self] in self?.window }
+        peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
         peek.onRestoreFocus = { [weak self] in
             guard let self, !self.showingDirectoryPicker,
                   self.window?.isKeyWindow == true,
@@ -3918,6 +3921,29 @@ final class PCodeWorkspace: ObservableObject {
             directory: directory,
             projectPath: info.normalizedProjectPath
         )
+    }
+
+    /// Fork the session a transcript Peek shows from one of its turns.
+    @MainActor
+    func presentForkSheet(
+        forPeek target: PCodePeekTarget,
+        turnID: String,
+        turnNumber: Int?,
+        promptExcerpt: String
+    ) {
+        guard let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) else {
+            NSSound.beep()
+            return
+        }
+        let base = forkTarget(for: info)
+        presentForkSheet(PCodeForkTarget(
+            sourceSessionID: base.sourceSessionID,
+            sourceTitle: base.sourceTitle,
+            directory: base.directory,
+            projectPath: base.projectPath,
+            turnID: turnID,
+            turnNumber: turnNumber,
+            turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt))
     }
 
     /// Build a fork target for an open pane (optionally pinned to a specific turn ID from `/tree`).
@@ -6486,6 +6512,12 @@ struct PCodeWorkspaceView: View {
                 resolveLivePane: { paneID in
                     guard paneID != workspace.selected else { return nil }
                     return workspace.panes.first { $0.id == paneID }
+                },
+                onForkFromTurn: { target, turnID, turnNumber, excerpt in
+                    MainActor.assumeIsolated {
+                        workspace.presentForkSheet(
+                            forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                    }
                 }
             ) { target in
                 workspace.openPeekTarget(target)
@@ -6841,7 +6873,7 @@ struct PCodeWorkspaceView: View {
             Button {
                 workspace.peek.peekFromMenu(workspace.peekTarget(for: pane))
             } label: {
-                Label("Peek (⌥ Hover)", systemImage: "eye")
+                Label("Peek", systemImage: "eye")
             }
             Divider()
         }
@@ -6878,7 +6910,7 @@ struct PCodeWorkspaceView: View {
         Button {
             workspace.peek.peekFromMenu(workspace.peekTarget(for: info))
         } label: {
-            Label("Peek (⌥ Hover)", systemImage: "eye")
+            Label("Peek", systemImage: "eye")
         }
         Divider()
         readStateItem(.dormant(info))
@@ -6906,7 +6938,7 @@ struct PCodeWorkspaceView: View {
         Button {
             workspace.peek.peekFromMenu(workspace.peekTarget(for: hosted))
         } label: {
-            Label("Peek (⌥ Hover)", systemImage: "eye")
+            Label("Peek", systemImage: "eye")
         }
         Button("Attach") { workspace.open(hosted.info) }
         Divider()
@@ -6932,7 +6964,7 @@ struct PCodeWorkspaceView: View {
         Button {
             workspace.peek.peekFromMenu(workspace.peekTarget(for: info))
         } label: {
-            Label("Peek (⌥ Hover)", systemImage: "eye")
+            Label("Peek", systemImage: "eye")
         }
         Button("Open") { workspace.open(info) }
         Divider()
