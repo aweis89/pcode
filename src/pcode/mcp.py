@@ -1,5 +1,7 @@
 """Explicit, conversation-scoped MCP activation; configuration alone does nothing."""
 
+import asyncio
+import contextlib
 import functools
 import json
 import logging
@@ -83,6 +85,51 @@ def _mcp_toolset(toolset: Any) -> Any | None:
             return current
         current = getattr(current, "wrapped", None)
     return None
+
+
+def _is_stdio(toolset: Any) -> bool:
+    """Whether `toolset` is a configured stdio server (a subprocess the session holds)."""
+    config = _server_config(toolset)
+    return config is not None and bool(config.command)
+
+
+def _stdio_dead(toolset: Any) -> bool:
+    """Whether an entered stdio server's subprocess or client session has ended.
+
+    Reads FastMCP's private state, as its own reconnect check does; anything
+    missing reads as alive so an API change costs a reconnect path, not a server.
+    """
+    transport = mcp_transport(toolset)
+    connect_task = getattr(transport, "_connect_task", False)
+    if connect_task is None or (connect_task and connect_task.done()):
+        return True
+    is_dead = getattr(transport, "_is_session_dead", None)
+    if callable(is_dead) and is_dead():
+        return True
+    client = getattr(_mcp_toolset(toolset), "client", None)
+    session_task = getattr(getattr(client, "_session_state", None), "session_task", None)
+    return session_task is not None and session_task.done()
+
+
+def _no_run_context():
+    """Clear Pydantic AI's ambient run context while a held server connects.
+
+    The connection's background tasks snapshot the context they start in, so
+    a connection outliving its turn would otherwise pin that run's agent and
+    messages until the server stops.
+    """
+    try:
+        from pydantic_ai._run_context import set_current_run_context
+    except ImportError:
+        return contextlib.nullcontext()
+    return set_current_run_context(None)
+
+
+async def _exit_quietly(name: str, toolset: Any) -> None:
+    try:
+        await toolset.__aexit__(None, None, None)
+    except Exception:
+        logging.getLogger(__name__).debug("MCP server %r failed to disconnect", name, exc_info=True)
 
 
 def _is_mcp_server(toolset: Any) -> bool:
@@ -838,7 +885,8 @@ def _isolated() -> type:
     Real `MCPToolset` servers connect lazily: `get_tools()` and `catalog()`
     serve cached schemas without spawning or handshaking, and the underlying
     server is entered only on a catalog miss or on the first tool call in the
-    turn, then closed cleanly when the run exits.
+    turn. An HTTP server is closed when the run exits; a stdio server is held by
+    `MCPState` for the session, since spawning one costs seconds and memory.
     """
     import asyncio
     from dataclasses import dataclass, field
@@ -881,7 +929,11 @@ def _isolated() -> type:
                         raise ModelRetry(f"MCP server '{self.server}' is no longer enabled.")
                     return False
                 if self._entered:
-                    return True
+                    if not (self._session_held and _stdio_dead(self.wrapped)):
+                        return True
+                    # The subprocess died: reconnect below, once per turn.
+                    self._entered = False
+                    self._raw_tools_cache = None
                 if self._failed_this_turn:
                     if raise_on_error:
                         raise ModelRetry(
@@ -891,7 +943,10 @@ def _isolated() -> type:
                         )
                     return False
                 try:
-                    await self.wrapped.__aenter__()
+                    if not self._session_held:
+                        await self.wrapped.__aenter__()
+                    elif not await self.state.hold(self.server, self.wrapped):
+                        self._closed = True  # Disabled while connecting.
                 except Exception as error:  # CancelledError is not an Exception.
                     if (raise_on_error or raise_on_auth_error) and find_cause(
                         error, _from_packages(OAUTH_PACKAGES)
@@ -902,9 +957,17 @@ def _isolated() -> type:
                     if raise_on_error:
                         raise ModelRetry(self.state.unavailable[self.server]) from error
                     return False
+                if self._closed:
+                    if raise_on_error:
+                        raise ModelRetry(f"MCP server '{self.server}' is no longer enabled.")
+                    return False
                 self._entered = True
                 self.state.unavailable.pop(self.server, None)
                 return True
+
+        @property
+        def _session_held(self) -> bool:
+            return isinstance(self.state, MCPState) and _is_stdio(self.wrapped)
 
         async def __aenter__(self):
             await self.ensure_connected()
@@ -917,6 +980,8 @@ def _isolated() -> type:
                     return None
                 self._entered = False
                 self._raw_tools_cache = None
+                if self._session_held:
+                    return None  # The session's hold keeps it running.
                 try:
                     return await self.wrapped.__aexit__(*args)
                 except Exception:
@@ -1181,6 +1246,55 @@ class MCPState:
         self.proxy_used: bool = False
         # Set by the runtime to surface a failure and save its frames.
         self.on_connect_failure: Callable[[str, BaseException], None] = lambda name, error: None
+        # Stdio servers this session has entered, by name: one subprocess for
+        # every turn and concurrent run, until disabled or the session closes.
+        self._held: dict[str, Any] = {}
+        self._hold_locks: dict[str, asyncio.Lock] = {}
+        self._releasing: set[asyncio.Task] = set()
+
+    async def hold(self, name: str, toolset: Any) -> bool:
+        """Connect a stdio server once for the session, reconnecting a dead one.
+
+        False when the server was disabled (or replaced) while it connected.
+        """
+        lock = self._hold_locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            server = _mcp_toolset(toolset)
+            if (held := self._held.get(name)) is not None:
+                if _mcp_toolset(held) is server and not _stdio_dead(held):
+                    return True
+                del self._held[name]
+                await _exit_quietly(name, held)
+            with _no_run_context():
+                await toolset.__aenter__()
+            if _mcp_toolset(self.enabled.get(name)) is not server:
+                await _exit_quietly(name, toolset)
+                return False
+            self._held[name] = toolset
+            return True
+
+    def _release(self, name: str) -> None:
+        """Stop a held server in the background; callers here are synchronous."""
+        if (held := self._held.pop(name, None)) is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # No loop: it has closed, and its shutdown already stopped the server.
+            return
+        task = loop.create_task(_exit_quietly(name, held))
+        self._releasing.add(task)
+        task.add_done_callback(self._releasing.discard)
+
+    def close(self) -> None:
+        """Stop every held server, as when the session ends or is replaced."""
+        for name in list(self._held):
+            self._release(name)
+
+    async def aclose(self) -> None:
+        """`close`, then wait for the servers to stop."""
+        self.close()
+        await asyncio.gather(*self._releasing)
 
     def connect_failed(self, name: str, error: BaseException) -> None:
         self.unavailable[name] = (
@@ -1286,6 +1400,7 @@ class MCPState:
     async def forget(self, name: str) -> None:
         """Drop stored OAuth credentials for a server, and its toolset if enabled."""
         toolset = self.enabled.pop(name, None)
+        self._release(name)
         self.descriptions.pop(name, None)
         self.unavailable.pop(name, None)
         self.invalidate_catalog(name, toolset=toolset)
@@ -1310,6 +1425,7 @@ class MCPState:
         if name not in self.enabled:
             raise ValueError(f"MCP server '{name}' is not enabled.")
         toolset = self.enabled.pop(name)
+        self._release(name)
         self.descriptions.pop(name, None)
         self.unavailable.pop(name, None)
         self.invalidate_catalog(name, toolset=toolset)
