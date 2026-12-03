@@ -265,13 +265,16 @@ enum PCodeProcess {
     }
 
     /// Whether `pid` is pcode or one of its background hosts, which run as
-    /// `…/python3 -m pcode.host ARGS`.
+    /// `…/python3 -P -m pcode.host ARGS` (older ones without `-P`, which may
+    /// still be running).
     static func isPCodeOrHost(_ pid: pid_t) -> Bool { isPCodeOrHost(arguments: arguments(pid)) }
 
     static func isPCodeOrHost(arguments argv: [String]) -> Bool {
         if isPCode(arguments: argv) { return true }
         guard argv.count > 2, isPython(argv[0]) else { return false }
-        return argv[1] == "-m" && argv[2] == "pcode.host"
+        // Interpreter flags such as `-P` may come before `-m`.
+        let rest = argv.dropFirst().drop { $0 != "-m" && $0.hasPrefix("-") }
+        return rest.count > 1 && rest.first == "-m" && rest.dropFirst().first == "pcode.host"
     }
 
     /// `python3`, `python3.15`, or a framework build's `…/Python.app/Contents/MacOS/Python`

@@ -161,8 +161,6 @@ def test_only_one_spare_waits_at_a_time(host_dir):
     env = {**os.environ, "PCODE_HOST_DIR": str(host_dir)}
     import subprocess
 
-    second = subprocess.run(
-        [sys.executable, "-m", "pcode.host", spare_host.SPARE_FLAG], env=env, timeout=30
-    )
+    second = subprocess.run([*spare_host.HOST_COMMAND, spare_host.SPARE_FLAG], env=env, timeout=30)
     assert second.returncode == 0
     assert first.poll() is None

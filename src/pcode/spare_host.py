@@ -5,7 +5,7 @@ a second; the rest of boot is under 0.1s). `spawn_host` hands its next session
 to a waiting spare instead of starting a process, then starts the next spare,
 so each new session skips that wait.
 
-The spare runs as `python -m pcode.host --spare` (so Pcode.app's liveness
+The spare runs as `python -P -m pcode.host --spare` (so Pcode.app's liveness
 checks, which look for `-m pcode.host`, see a host either way) with an
 environment scrubbed of everything but the basics: it holds no credentials
 while it waits. A claim sends what `spawn_host` would have given a fresh
@@ -44,6 +44,10 @@ from pathlib import Path
 from pcode.host_protocol import code_fingerprint
 
 SPARE_FLAG = "--spare"
+# How every host starts, fresh or spare. `-P` keeps the working directory off
+# sys.path: `-m` would put it first, so a workspace's `anthropic.py` could
+# shadow a lazily imported SDK in a host started there.
+HOST_COMMAND = (sys.executable, "-P", "-m", "pcode.host")
 # Set to 0 to never use or start a spare (the test suite does).
 ENV_SWITCH = "PCODE_SPARE_HOST"
 # Which spare a started one is: chosen by the process starting it, whose
@@ -178,7 +182,7 @@ def _start(directory: Path) -> None:
     fd = os.open(log, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "ab") as output:
         process = subprocess.Popen(
-            [sys.executable, "-m", "pcode.host", SPARE_FLAG],
+            [*HOST_COMMAND, SPARE_FLAG],
             stdin=subprocess.DEVNULL,
             stdout=output,
             stderr=output,
@@ -218,7 +222,7 @@ def claim(
 ) -> "subprocess.Popen | AdoptedProcess | None":  # noqa: UP037 - defined below
     """Hand a session to the waiting spare; its process, or None to spawn instead.
 
-    `argv` is what follows `python -m pcode.host`.
+    `argv` is what follows `HOST_COMMAND`.
     """
     try:
         if not enabled() or _python_env(env):

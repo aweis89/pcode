@@ -18,7 +18,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -694,9 +693,7 @@ def spawn_host(
     socket_path(identity, directory)  # Fail here, not in the child, on a too-long path.
     log = directory / f"{identity}.log"
     argv = [
-        sys.executable,
-        "-m",
-        "pcode.host",
+        *spare_host.HOST_COMMAND,
         "--id",
         identity,
         "--model",
@@ -740,7 +737,8 @@ def spawn_host(
         "PCODE_HOST_DIR": str(directory),
     }
     if profile is None:
-        adopted = spare_host.claim(argv[3:], env, workspace, log, directory)
+        host_argv = argv[len(spare_host.HOST_COMMAND) :]
+        adopted = spare_host.claim(host_argv, env, workspace, log, directory)
         spare_host.start(directory)
         if adopted is not None:
             return identity, adopted, log
