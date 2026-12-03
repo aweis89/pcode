@@ -1656,8 +1656,9 @@ private struct PCodeComposerCompletionLayer: View {
                         .overlay(shape.strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
                         .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
                         .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
-                        .alignmentGuide(.leading) { _ in -x }
-                        .alignmentGuide(.top) { $0[.bottom] + PCodeCompletionLayer.margin }
+                        // Not alignment guides: SwiftUI drops them on content inside
+                        // an `if`, which hung the list down from the card's top-left.
+                        .offset(x: x, y: -boxSize.height - PCodeCompletionLayer.margin)
                         .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: boxSize)
                         .animation(PCodeCompletionLayer.resizeAnimation(reduceMotion: reduceMotion), value: x)
                         .transition(PCodeCompletionPopupTransition(

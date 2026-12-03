@@ -302,8 +302,9 @@ struct PCodeCompletionLayer: View {
                             .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
                             .simultaneousGesture(TapGesture().onEnded { completion.restoreFocus() })
                             .environment(\.colorScheme, colorScheme)
-                            .alignmentGuide(.leading) { _ in -frame.minX }
-                            .alignmentGuide(.top) { _ in -frame.minY }
+                            // Not alignment guides: SwiftUI drops them on content
+                            // inside an `if`, leaving the list at the pane's corner.
+                            .offset(x: frame.minX, y: frame.minY)
                             .animation(Self.resizeAnimation(reduceMotion: reduceMotion), value: frame)
                             .transition(PCodeCompletionPopupTransition(
                                 anchor: isAbove ? .bottomLeading : .topLeading,
