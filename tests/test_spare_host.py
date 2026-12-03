@@ -141,6 +141,12 @@ def test_each_new_session_is_forked_from_the_spare_with_its_own_environment(host
             assert "serving" in log.read_text()
             # Its own session, so signals for the spare's group never reach it.
             assert os.getsid(process.pid) == process.pid
+            # Told apart from the spare in `ps`, still matched as a host.
+            command = subprocess.run(
+                ["ps", "-o", "command=", "-p", str(process.pid)], capture_output=True, text=True
+            ).stdout
+            if sys.platform == "darwin":
+                assert command.split()[1:] == ["-m", "pcode.host", identity]
         # The spare is still the one waiting, and nobody started another.
         assert spare.poll() is None and sock.exists()
         assert list(spare_host._started) == [spare.pid]
@@ -151,6 +157,57 @@ def test_each_new_session_is_forked_from_the_spare_with_its_own_environment(host
         for process in hosts:
             process.terminate()
             process.wait(10)
+
+
+def test_a_new_spare_can_start_while_hosts_forked_from_the_old_one_run(host_dir, tmp_path):
+    """No forked host may keep the spare's lock or socket once the spare has gone."""
+    spare, sock = _waiting_spare(host_dir)
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _, process, _ = spawn_host(model="test", workspace=workspace, no_worktree=True, no_save=True)
+    try:
+        spare.terminate()
+        spare.wait(10)
+        spare_host._started.clear()
+        assert process.poll() is None
+        _, lock, _ = spare_host._paths(host_dir)
+        assert not spare_host._locked(lock)
+        replacement, _ = _waiting_spare(host_dir)
+        assert replacement.pid != spare.pid
+    finally:
+        process.terminate()
+        process.wait(10)
+
+
+def test_without_forking_the_spare_runs_the_first_claim_itself(tmp_path):
+    """The fallback for a spare with a thread running after its imports."""
+    import threading
+
+    directory = Path(tempfile.mkdtemp(prefix="pcs-", dir="/tmp"))
+    sock = directory / "spare.sock"
+    released = []
+    answers = []
+
+    def claimer() -> None:
+        _wait_for(sock.exists, "never listened")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.connect(str(sock))
+            client.sendall(spare_host._line(_job(argv=["--id", "abcd1234"])))
+            answers.append(json.loads(client.makefile("rb").readline()))
+            client.sendall(spare_host._line({"go": True}))
+
+    thread = threading.Thread(target=claimer)
+    thread.start()
+    try:
+        job = spare_host._wait_for_claim(
+            sock, spare_host._fingerprint(), lambda: released.append(True), fork=False
+        )
+    finally:
+        thread.join(10)
+        shutil.rmtree(directory, ignore_errors=True)
+    assert job["argv"] == ["--id", "abcd1234"]
+    assert answers == [{"ok": True, "pid": os.getpid()}]
+    assert released
 
 
 def test_an_abandoned_claim_ends_its_child_rather_than_running_the_session(host_dir):

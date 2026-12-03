@@ -337,7 +337,7 @@ def serve() -> None:
     released = False
 
     def release() -> None:
-        """Off the socket and the lock, so the claimer can start the next spare.
+        """Off the socket and the lock, so a new spare can start.
 
         In a forked child, only its copy of the lock goes: the socket is still
         the spare's, and the lock must not outlive the spare in a host.
@@ -363,15 +363,43 @@ def serve() -> None:
 
 
 def _single_threaded() -> bool:
-    """Whether forking is safe: nothing else running that a child would inherit mid-step."""
-    return threading.active_count() == 1
+    """Whether forking is safe: nothing else running that a child would inherit mid-step.
+
+    Native threads count too (an SDK's gRPC or tokenizer pool), which
+    `threading` does not see.
+    """
+    if threading.active_count() != 1:
+        return False
+    try:
+        import psutil
+
+        return psutil.Process().num_threads() == 1
+    except Exception:  # noqa: BLE001 - unsure means unsafe.
+        return False
 
 
-def _forked_child() -> None:
+def _forked_child(job: dict) -> None:
     """Make the child a process of its own, as `spawn_host`'s `start_new_session` would."""
     # Ignored in the spare so the kernel reaps its children; a host must see its own.
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     os.setsid()
+    _retitle(job)
+
+
+def _retitle(job: dict) -> None:
+    """Show the host as `python -m pcode.host ID` in `ps`, not as another `--spare`.
+
+    Otherwise the spare and every session it started look the same, and
+    killing "the spare" by its command line would end them all. Still
+    `-m pcode.host`, which Pcode.app's liveness check looks for. Best effort.
+    """
+    argv = job.get("argv") or []
+    identity = argv[argv.index("--id") + 1] if "--id" in argv[:-1] else ""
+    if identity and sys.orig_argv[1:] == [*HOST_COMMAND[1:], SPARE_FLAG]:
+        from pcode import proctitle
+
+        with contextlib.suppress(Exception):
+            proctitle._overwrite([sys.orig_argv[0], "-m", "pcode.host", identity])
 
 
 def _prewarm_modules() -> tuple[str, ...]:
@@ -476,7 +504,7 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
                         reader.close()
                         idle_until = time.monotonic() + MAX_IDLE_SECONDS
                         continue
-                    _forked_child()
+                    _forked_child(job)
                 # Gone from the socket before saying yes, so no second claimer gets
                 # one. A forked child only lets go of its copy of the lock.
                 release()
@@ -489,6 +517,9 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
                 if not (isinstance(go, dict) and go.get("go")):
                     # The claimer gave up and spawns its own; this process is done.
                     print("spare: claim abandoned; exiting", file=sys.stderr, flush=True)
+                    if fork:
+                        # A forked child: none of the spare's exit handlers are its own.
+                        os._exit(0)
                     return None
                 return job
 
