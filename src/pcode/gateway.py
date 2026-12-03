@@ -158,11 +158,16 @@ class HeadlessView:
         # Terminal commands never reach the host from here, so this is one it lacks.
         self.error(f"Unknown command {text.split(maxsplit=1)[0]}.")
 
-    async def _popup(self, *args):
+    async def _popup(self, *args, **kwargs):
         self.error("This command opens a picker, which needs the interactive terminal.")
         return None
 
-    choose_model = read_asides = browse_jobs = _popup
+    async def read_asides(self, thread: str | None = None):
+        if thread is not None:
+            return None
+        return await self._popup()
+
+    choose_model = browse_jobs = _popup
 
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}

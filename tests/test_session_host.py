@@ -750,6 +750,40 @@ def test_an_answer_read_in_one_terminal_is_read_in_every_terminal(tmp_path, host
     asyncio.run(run())
 
 
+def test_asking_btw_opens_the_new_thread_right_away_without_scrollback_note(tmp_path, host_dir):
+    async def run():
+        answered = asyncio.Event()
+
+        class AsideScript(Script):
+            async def aside(self, question, report):
+                report("", "Waiting for model…")
+                await answered.wait()
+                report(f"Answer: {question}", "")
+                return f"Answer: {question}"
+
+        host = await start_host("aaaa1112", tmp_path, AsideScript())
+        try:
+            reader, view, _ = await attach(host)
+            opened: list[str | None] = []
+
+            async def read_asides(thread=None):
+                opened.append(thread)
+
+            view.read_asides = read_asides
+            reader.command("/btw why this?")
+            await until(lambda: len(opened) == 1)
+            assert opened[0] is not None
+            assert reader.asides.items[-1].thread == opened[0]
+            assert not any(call[0] == "note" for call in view.calls)
+            answered.set()
+            await until(lambda: reader.asides.items[-1].status == "answered")
+            reader.close()
+        finally:
+            await stop_host(host)
+
+    asyncio.run(run())
+
+
 def test_an_open_side_answer_viewer_does_not_hold_other_terminals_commands(tmp_path, host_dir):
     """One terminal reading /btw answers must not stall another's commands behind it."""
     from pcode.aside import Aside, Bridge

@@ -71,6 +71,70 @@ struct PCodeBtwDrawerTests {
         #expect(store.threadCount == 2)
     }
 
+    @Test func threadModelSeedsInitialAsidesWithoutOverwritingObserverUpdates() throws {
+        let first = try #require(PCodeAsideState(json: Self.stateJSON(["id": "a", "thread": "t1", "answer": "Fresh."])))
+        let second = try #require(PCodeAsideState(json: Self.stateJSON(["id": "b", "thread": "t2", "status": "running", "answer": ""])))
+        let model = PCodeBtwThreadModel(host: "deadbeef", thread: "t1", initialAsides: [first])
+        defer { model.stop() }
+        #expect(model.asides.map(\.id) == ["a"])
+        #expect(model.asides.first?.answer == "Fresh.")
+        var stale = first
+        stale.answer = "Stale."
+        model.seed([stale, second])
+        #expect(model.asides.first?.answer == "Fresh.")
+        model.thread = "t2"
+        #expect(model.asides.map(\.id) == ["b"])
+    }
+
+    @Test func storeThreadSummariesOrderNewestFirstWithStatusAndBridged() throws {
+        var store = PCodeAsideStore()
+        let first = try #require(PCodeAsideState(json: Self.stateJSON([
+            "id": "a1", "thread": "t1", "question": "First?", "read": true, "bridged": "merged",
+        ])))
+        let follow = try #require(PCodeAsideState(json: Self.stateJSON([
+            "id": "a2", "thread": "t1", "question": "Follow?", "read": false, "status": "answered",
+        ])))
+        let running = try #require(PCodeAsideState(json: Self.stateJSON([
+            "id": "b1", "thread": "t2", "question": "Second?", "status": "running", "read": false,
+        ])))
+        store.apply(.asides([first, follow, running]))
+        let summaries = store.threadSummaries
+        #expect(summaries.map(\.id) == ["t2", "t1"])
+        #expect(summaries[0].isRunning)
+        #expect(!summaries[0].hasUnread)
+        #expect(summaries[0].followUpCount == 0)
+        #expect(!summaries[1].isRunning)
+        #expect(summaries[1].hasUnread)
+        #expect(summaries[1].followUpCount == 1)
+        #expect(summaries[1].bridged == "merged")
+    }
+
+    @Test func sideChatLayoutSplitsOnWidePanesAndFloatsOnNarrowOnes() {
+        #expect(PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: 760))
+        #expect(!PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: 950))
+
+        let splitWidth = PCodeBtwSideChatLayout.cardWidth(in: 950, fraction: 0.42, isOverlay: false)
+        #expect(splitWidth >= PCodeBtwSideChatLayout.minCardWidth)
+        #expect(splitWidth <= PCodeBtwSideChatLayout.maxCardWidth)
+        // Main conversation keeps at least `minMainWidth` in split mode.
+        #expect(950 - PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: splitWidth) >= PCodeBtwSideChatLayout.minMainWidth)
+
+        let overlayWidth = PCodeBtwSideChatLayout.cardWidth(in: 700, fraction: 0.55, isOverlay: true)
+        #expect(overlayWidth >= PCodeBtwSideChatLayout.minCardWidth)
+        #expect(overlayWidth <= 700 * PCodeBtwSideChatLayout.maxOverlayFraction)
+    }
+
+    @Test func miniChatInputMapsEnterNewlineCloseAndNextThread() {
+        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: []) == .submit)
+        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .shift) == .newline)
+        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .option) == .newline)
+        #expect(PCodeBtwInputTextView.action(keyCode: 38, characters: "j", modifiers: .control) == .newline)
+        #expect(PCodeBtwInputTextView.action(keyCode: 53, characters: nil, modifiers: []) == .close)
+        #expect(PCodeBtwInputTextView.action(keyCode: 12, characters: "q", modifiers: .control) == .close)
+        #expect(PCodeBtwInputTextView.action(keyCode: 13, characters: "w", modifiers: .command) == .close)
+        #expect(PCodeBtwInputTextView.action(keyCode: 42, characters: "\\", modifiers: .control) == .nextThread)
+    }
+
     // MARK: - Aside → transcript items
 
     private static func aside(

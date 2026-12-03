@@ -364,6 +364,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var agentsStore: PCodeInspectorAgentsStore
     @ObservedObject var commandsStore: PCodeInspectorCommandsStore
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
+    @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject private var typography = PCodeTypography.shared
     let mainContent: () -> MainContent
 
@@ -382,6 +383,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         self.agentsStore = pane.agentsStore
         self.commandsStore = pane.commandsStore
         self.browserStore = pane.browserStore
+        self.btwDrawer = pane.composer?.btwDrawer ?? PCodeDrawer.empty
         self.mainContent = mainContent
     }
 
@@ -515,6 +517,20 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // expanded, changing only its width. Rebuilding it elsewhere pulls hosted AppKit views
             // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
             let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
+            let btwSession = pane.composer
+            let btwOpen = btwSession != nil && btwDrawer.isOpen
+            let btwUseOverlay = PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
+            // Keep `/btw` all the way on the far right: side-by-side when the inspector is
+            // closed and there is room, over the inspector column when the inspector is split
+            // open (leaving the main conversation unblocked), or floating when narrow.
+            let btwIsSplit = btwOpen && !inspectorState.isOpen && !btwUseOverlay
+            let btwCoversInspector = btwOpen && isSplit
+            let btwIsFloatingOverlay = btwOpen && !btwIsSplit && !btwCoversInspector
+            let btwCardWidth = PCodeBtwSideChatLayout.cardWidth(
+                in: totalWidth,
+                fraction: btwDrawer.sideChatFraction,
+                isOverlay: btwIsFloatingOverlay
+            )
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     mainContent()
@@ -535,6 +551,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         Color.clear
                             .frame(width: inspectorWidth)
                             .frame(maxHeight: .infinity)
+                    } else if btwIsSplit {
+                        Color.clear
+                            .frame(width: PCodeBtwSideChatLayout.reservedSplitWidth(cardWidth: btwCardWidth))
+                            .frame(maxHeight: .infinity)
+                            .allowsHitTesting(false)
                     }
                 }
 
@@ -554,7 +575,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                         .shadow(color: Color.black.opacity(isOverlay ? 0.28 : 0), radius: 14, x: -4, y: 0)
                 }
 
-                if isSplit || isOverlay {
+                if (isSplit || isOverlay) && !btwCoversInspector {
                     resizeHandle(
                         totalWidth: totalWidth,
                         displayedWidth: panelWidth,
@@ -564,7 +585,40 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     .offset(x: -(panelWidth - 5))
                     .zIndex(5)
                 }
+
+                if btwIsFloatingOverlay {
+                    Color.black.opacity(colorScheme == .dark ? 0.24 : 0.10)
+                        .ignoresSafeArea()
+                        .onTapGesture {
+                            btwSession?.closeBtw()
+                            btwSession?.focus()
+                        }
+                        .transition(.opacity)
+                        .zIndex(6)
+                }
+
+                if let btwSession, let thread = btwDrawer.thread {
+                    PCodeBtwSideChatCard(
+                        session: btwSession,
+                        drawer: btwDrawer,
+                        model: thread,
+                        isOverlay: btwIsFloatingOverlay || btwCoversInspector,
+                        totalWidth: totalWidth,
+                        cardWidth: btwCardWidth
+                    )
+                    .id(ObjectIdentifier(thread))
+                    .frame(width: btwCardWidth)
+                    .frame(maxHeight: .infinity)
+                    .padding(.top, PCodeBtwSideChatLayout.verticalTopInset)
+                    .padding(.bottom, PCodeBtwSideChatLayout.verticalBottomInset)
+                    .padding(.trailing, PCodeBtwSideChatLayout.trailingInset)
+                    .offset(x: btwDrawer.visible ? 0 : btwCardWidth + 24)
+                    .opacity(btwDrawer.visible ? 1 : 0)
+                    .allowsHitTesting(btwDrawer.visible)
+                    .zIndex(7)
+                }
             }
+            .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: btwDrawer.visible)
             .background(
                 PCodeInspectorEscapeMonitor(
                     enabled: isOverlay || isExpanded || isQuickOpenActive || isFileListDropdownActive,

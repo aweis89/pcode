@@ -301,6 +301,10 @@ final class PCodeComposerSession: ObservableObject {
     /// The side questions (`aside_state` dicts) by id, and their ids oldest first.
     var asides: [String: [String: Any]] = [:]
     var asideOrder: [String] = []
+    /// Number of distinct `/btw` threads known for this session (drives the strip toggle pill).
+    @Published private(set) var btwThreadCount = 0
+    /// Inline refusal or error shown inside the `/btw` side chat card.
+    @Published var btwError: String?
     private var successor: String?
     private var connectDeadline = Date.distantFuture
     private var spawnAttempts = 0
@@ -730,6 +734,7 @@ final class PCodeComposerSession: ObservableObject {
             }
         }
         next.applyAsides(asides)
+        btwThreadCount = Self.threads(asideList).count
         setState(next)
         // The buffered calls: only the session-state ones matter here; the transcript
         // draws the rest from its own observer welcome.
@@ -880,6 +885,8 @@ final class PCodeComposerSession: ObservableObject {
         var next = state
         next.applyAsides(asides)
         setState(next)
+        let count = Self.threads(asideList).count
+        if btwThreadCount != count { btwThreadCount = count }
     }
 
     /// A host intent, sent only while attached (dropped otherwise).
@@ -925,9 +932,6 @@ final class PCodeComposerSession: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
         onUserSubmit?()
-        // With a /btw thread open, Enter answers the thread (`PreviewApp.btw_submit`).
-        if !interrupt, let taken = btwSubmit(text) { return taken }
-        if interrupt { closeBtw() }
         if text.hasPrefix("/"), !Self.isPathPrompt(text, catalog: completion.catalog) {
             switch completion.catalog.handling(for: text) {
             case .session: send(.command(text))
@@ -1368,6 +1372,9 @@ final class PCodeComposerSession: ObservableObject {
             return true
         case .nextThread:
             return nextBtwThread()
+        case .toggleBtw:
+            toggleBtw()
+            return true
         case .complete:
             completion.reopen(text: textView.string, caret: textView.selectedRange().location)
             // One candidate: take it, as prompt_toolkit inserts the common part.

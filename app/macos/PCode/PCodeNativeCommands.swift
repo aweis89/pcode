@@ -34,8 +34,8 @@ enum PCodeNativeCommands {
         case forkSession(prompt: String?)
         /// Restart this pane's host on the pcode installed now (`/restart`).
         case restartHost
-        /// The `/btw` drawer on the latest side thread (`read_asides`).
-        case btw
+        /// The `/btw` drawer on `thread`, or the latest side thread when nil (`read_asides`).
+        case btw(thread: String? = nil)
         /// The native Plan Usage popover (`/usage`).
         case usage
         /// A text file in the Session Inspector's built-in editor (`/links`).
@@ -371,9 +371,9 @@ enum PCodeNativeCommands {
         })
     }
 
-    /// `read_asides(tag)`: open the `/btw` drawer. The host's command doesn't wait on it.
-    static func readAsides(context: Context) {
-        context.perform(.btw)
+    /// `read_asides(tag[, thread])`: open the `/btw` drawer. The host's command doesn't wait on it.
+    static func readAsides(context: Context, thread: String? = nil) {
+        context.perform(.btw(thread: thread))
     }
 
     // MARK: Sheets and lists

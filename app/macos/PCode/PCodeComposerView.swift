@@ -16,7 +16,8 @@ import SwiftUI
 /// | Tab | open completion (with the menu open: take the selected or first row) |
 /// | Cmd+Shift+A | insert a file reference from a picker |
 /// | Cmd+Shift+K | show the plan's checklist |
-/// | Ctrl+\ | next /btw thread (Escape closes the drawer) |
+/// | Ctrl+Q | open or close the /btw side chat |
+/// | Ctrl+\ | next /btw thread (Escape closes the side chat) |
 ///
 /// Ctrl+D is left to `NSTextView` (delete forward): the terminal's "exit on an empty
 /// prompt" has no place in a pane you close with ⌘W, and its busy-cancel is Ctrl+C's.
@@ -44,10 +45,12 @@ final class PCodeComposerTextView: NSTextView {
         case complete
         /// Cmd+Shift+K: show or hide the plan's checklist.
         case showPlan
-        /// Escape with the menu closed: close the checklist or the /btw drawer, else `NSTextView`'s.
+        /// Escape with the menu closed: close the checklist or the /btw side chat, else `NSTextView`'s.
         case escape
-        /// Ctrl+\: the next /btw thread, while the drawer shows one.
+        /// Ctrl+\: the next /btw thread, while the side chat shows one.
         case nextThread
+        /// Ctrl+Q: open or close the /btw side chat.
+        case toggleBtw
     }
 
     var onAction: ((Action) -> Bool)?
@@ -105,6 +108,7 @@ final class PCodeComposerTextView: NSTextView {
             case "j": return .newline
             case "c": return .clearOrCancel
             case "s": return .cycleSendMode
+            case "q": return .toggleBtw
             case "\\": return .nextThread
             default: return nil
             }
@@ -481,6 +485,7 @@ struct PCodeNativeSessionPaneContent: View {
             || status.jobs > 0
             || status.btwRunning > 0
             || status.btwReady > 0
+            || session.btwThreadCount > 0
     }
 
     private var activeModel: String {
@@ -501,44 +506,35 @@ struct PCodeNativeSessionPaneContent: View {
             let cardWidth = min(max(0, geometry.size.width - 2 * Self.horizontalPadding), Self.maxCardWidth)
             VStack(spacing: 0) {
                 // Upper region: transcript, ending cleanly above the composer tray.
-                GeometryReader { transcriptGeo in
-                    ZStack(alignment: .bottom) {
-                        PCodeMainWindowTranscriptView(
-                            sessionID: pane.sessionID,
-                            hostID: session.hostID,
-                            bottomContentInset: 0,
-                            nativePane: pane)
+                ZStack(alignment: .bottom) {
+                    PCodeMainWindowTranscriptView(
+                        sessionID: pane.sessionID,
+                        hostID: session.hostID,
+                        bottomContentInset: 0,
+                        nativePane: pane)
 
-                        // Soft bottom dissolve so scrolled lines melt into the composer tray.
-                        LinearGradient(
-                            colors: [
-                                ghostty.config.backgroundColor.opacity(0),
-                                ghostty.config.backgroundColor,
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom)
-                            .frame(height: 14)
-                            .allowsHitTesting(false)
+                    // Soft bottom dissolve so scrolled lines melt into the composer tray.
+                    LinearGradient(
+                        colors: [
+                            ghostty.config.backgroundColor.opacity(0),
+                            ghostty.config.backgroundColor,
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom)
+                        .frame(height: 14)
+                        .allowsHitTesting(false)
 
-                        // An empty state, not transcript content: it fades as the pane
-                        // stops being blank and never scrolls into history.
-                        if interactive, pane.isBlank, let workspace {
-                            PCodeEmptyPaneView(
-                                workspace: workspace, pane: pane, transcript: session.transcript, theme: theme)
-                                .transition(.opacity)
-                        }
-                    }
-                    .animation(
-                        PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
-                        value: pane.isBlank)
-                    .overlay(alignment: .topTrailing) {
-                        if interactive {
-                            PCodeNativeBtwDrawer(
-                                drawer: session.btwDrawer,
-                                size: transcriptGeo.size)
-                        }
+                    // An empty state, not transcript content: it fades as the pane
+                    // stops being blank and never scrolls into history.
+                    if interactive, pane.isBlank, let workspace {
+                        PCodeEmptyPaneView(
+                            workspace: workspace, pane: pane, transcript: session.transcript, theme: theme)
+                            .transition(.opacity)
                     }
                 }
+                .animation(
+                    PCodeMotion.overlay(isOpen: pane.isBlank, reduceMotion: reduceMotion),
+                    value: pane.isBlank)
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
@@ -554,6 +550,7 @@ struct PCodeNativeSessionPaneContent: View {
                         mcpPopoverShown: $mcpPopoverShown,
                         interactive: interactive,
                         session: session,
+                        btwDrawer: session.btwDrawer,
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
                         onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
@@ -1090,7 +1087,8 @@ private struct PCodeNativeActivityStrip: View {
     var mcp: PCodeMCPState = PCodeMCPState()
     @Binding var mcpPopoverShown: Bool
     var interactive: Bool = true
-    let session: PCodeComposerSession
+    @ObservedObject var session: PCodeComposerSession
+    @ObservedObject var btwDrawer: PCodeDrawer
     /// Whether the transcript shows thinking, for the trailing toggle.
     let showsThinking: Bool
     let colorScheme: ColorScheme
@@ -1101,13 +1099,15 @@ private struct PCodeNativeActivityStrip: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
+    private var showsBtwPill: Bool {
+        status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen
+    }
+
     private var activityBadges: [String] {
         var items: [String] = []
         if status.steeringPending > 0 { items.append("\(status.steeringPending) steering") }
         if status.queued > 0 { items.append("\(status.queued) queued") }
         if status.jobs > 0 { items.append("\(status.jobs) \(status.jobs == 1 ? "job" : "jobs")") }
-        if status.btwRunning > 0 { items.append("\(status.btwRunning) btw running") }
-        if status.btwReady > 0 { items.append("\(status.btwReady) btw ready") }
         return items
     }
 
@@ -1145,7 +1145,7 @@ private struct PCodeNativeActivityStrip: View {
 
             Spacer(minLength: 8)
 
-            if !activityBadges.isEmpty || !tasks.isEmpty || mcp.shouldShowIndicator {
+            if !activityBadges.isEmpty || showsBtwPill || !tasks.isEmpty || mcp.shouldShowIndicator {
                 HStack(spacing: 6) {
                     ForEach(Array(activityBadges.enumerated()), id: \.offset) { _, badge in
                         Text(badge)
@@ -1156,6 +1156,18 @@ private struct PCodeNativeActivityStrip: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.06)))
+                    }
+
+                    if showsBtwPill {
+                        PCodeBtwStripPill(
+                            running: status.btwRunning,
+                            ready: status.btwReady,
+                            threadCount: session.btwThreadCount,
+                            isOpen: btwDrawer.isOpen
+                        ) {
+                            session.toggleBtw()
+                        }
+                        .allowsHitTesting(interactive)
                     }
 
                     if !tasks.isEmpty {
@@ -1695,60 +1707,6 @@ private struct PCodeComposerCompletionLayer: View {
         let width = max(text + meta + 2 * (PCodeCompletionLayer.textInset + PCodeCompletionLayer.listPadding) + 4, 160)
         let height = CGFloat(min(rows.count, PCodeCompletionLayer.maxRows)) * rowHeight + 2 * PCodeCompletionLayer.listPadding
         return CGSize(width: width, height: height)
-    }
-}
-
-/// A native pane's `/btw` drawer (`PCodeDrawer` driven by the composer), drawn as the
-/// terminal path draws it (`PCodeDrawerSurface`) but over the pane above the composer.
-private struct PCodeNativeBtwDrawer: View {
-    @EnvironmentObject var ghostty: Ghostty.App
-    @ObservedObject var drawer: PCodeDrawer
-    let size: CGSize
-    @State private var dragStart: CGFloat?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.clear.allowsHitTesting(false)
-            if let thread = drawer.thread {
-                let width = PCodeDrawer.width(in: size.width, fraction: drawer.fraction)
-                HStack(spacing: 0) {
-                    Rectangle()
-                        .fill(ghostty.config.splitDividerColor)
-                        .frame(width: 1)
-                        .overlay(
-                            Color.clear.frame(width: 8).contentShape(Rectangle())
-                                .gesture(DragGesture(coordinateSpace: .global)
-                                    .onChanged { gesture in
-                                        guard size.width > 0 else { return }
-                                        let start = dragStart ?? (width / size.width)
-                                        dragStart = start
-                                        let minFraction = min(1, PCodeDrawer.minWidth / size.width)
-                                        drawer.fraction = min(PCodeDrawer.maxFraction,
-                                                              max(minFraction, start - gesture.translation.width / size.width))
-                                    }
-                                    .onEnded { _ in dragStart = nil }))
-                    PCodeBtwDrawerContent(
-                        model: thread,
-                        docked: false,
-                        fonts: drawer.fonts,
-                        onFocusTerminal: { drawer.focusTerminal() },
-                        onClose: { drawer.close() },
-                        onContentView: { drawer.contentView = $0 })
-                        .id(ObjectIdentifier(thread))
-                }
-                .frame(width: width, height: size.height)
-                .background(ghostty.config.backgroundColor.shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2))
-                // Park off-screen even under Reduce Motion so the AppKit scroll view inside
-                // the hidden drawer never intercepts clicks or scroll events over the transcript.
-                .offset(x: drawer.visible ? 0 : width + 16)
-                .opacity(drawer.visible ? 1 : 0)
-                .allowsHitTesting(drawer.visible)
-            }
-        }
-        .frame(width: size.width, height: size.height, alignment: .topTrailing)
-        .clipped()
-        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: drawer.visible)
     }
 }
 

@@ -235,7 +235,8 @@ struct PCodeNativeCommandsTests {
     @Test func readAsidesOpensTheDrawer() {
         let recorder = Recorder()
         PCodeNativeCommands.readAsides(context: Self.context(recorder))
-        #expect(recorder.actions == [.btw])
+        PCodeNativeCommands.readAsides(context: Self.context(recorder), thread: "t1")
+        #expect(recorder.actions == [.btw(thread: nil), .btw(thread: "t1")])
     }
 
     // MARK: Lists

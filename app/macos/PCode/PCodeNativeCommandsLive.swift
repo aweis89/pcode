@@ -137,8 +137,8 @@ extension PCodeNativeCommands {
             ))
         case .restartHost:
             _ = session.requestRelaunch(isManual: true)
-        case .btw:
-            session.openBtw()
+        case .btw(let thread):
+            session.openBtw(thread: thread)
         case .usage:
             MainActor.assumeIsolated { workspace?.showUsagePopover() }
         case .inspectFile(let path, let startLine, let endLine):

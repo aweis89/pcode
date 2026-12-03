@@ -524,7 +524,7 @@ class SessionView(Protocol):
     # Popups the session's commands open, in the terminal that sent them.
     async def browse_jobs(self) -> None: ...
     async def choose_model(self, values, providers, current: str | None) -> str | None: ...
-    async def read_asides(self): ...
+    async def read_asides(self, thread: str | None = None): ...
     async def read_secret(self, title: str, prompt: str, detail: str = "") -> str | None: ...
     async def confirm(
         self,
@@ -5529,6 +5529,14 @@ class SessionController:
             settings=chosen.get("settings"),
         )
 
+    async def _apply_aside_request(self, request) -> None:
+        if request is None:
+            return
+        if request.action == "merge":
+            await self.merge_thread(request.thread)
+        else:
+            self.start_summary(request)
+
     async def aside(self, argument: str) -> None:
         """`/btw [$MODEL[+EFFORT] | +EFFORT ...] QUESTION` asks beside the turn.
 
@@ -5541,13 +5549,7 @@ class SessionController:
                     "No side questions yet. Ask one with /btw QUESTION; "
                     "it runs beside the conversation without interrupting it."
                 )
-            request = await self.view.read_asides()
-            if request is None:
-                return
-            if request.action == "merge":
-                await self.merge_thread(request.thread)
-            else:
-                self.start_summary(request)
+            await self._apply_aside_request(await self.view.read_asides())
             return
         if not self.model:
             raise ValueError("/btw needs a model; this is a local UI preview.")
@@ -5555,7 +5557,9 @@ class SessionController:
             raise ValueError("/btw is unavailable until the agent has started.")
         for target in models:
             self.check_effort(target)
-        await self.start_aside(question, models)
+        started = await self.start_aside(question, models)
+        if isinstance(started, list) and started:
+            await self._apply_aside_request(await self.view.read_asides(thread=started[-1].thread))
 
     def qualified(self, target: SideTarget) -> SideTarget:
         """`target` with a bare model name put under this session's provider.
@@ -5610,7 +5614,9 @@ class SessionController:
             "settings": with_effort(self.model, agent.model, agent.model_settings, target.effort)
         }
 
-    async def start_aside(self, question: str, models: list[SideTarget] | None = None) -> None:
+    async def start_aside(
+        self, question: str, models: list[SideTarget] | None = None
+    ) -> list[Aside]:
         """Run a side question in the background, on the context available now.
 
         With `models`, one side question starts per target. The conversation's
@@ -5620,33 +5626,23 @@ class SessionController:
         that path, with the effort applied to its settings for that question.
         """
         models = models or [SideTarget()]
-        others = [target for target in models if target.model not in ("", self.model)]
         options = [await self.target_options(target) for target in models]
         labels = model_labels(models)
         tree = getattr(self.runtime, "tree", None)
+        started: list[Aside] = []
         for target, chosen in zip(models, options):
-            self.asides.start(
-                question,
-                self._aside_work(question, chosen),
-                model=target.model,
-                label=labels[target],
-                effort=target.effort,
-                conversation=getattr(self.runtime, "conversation_id", ""),
-                base=tree.active if tree is not None else None,
+            started.append(
+                self.asides.start(
+                    question,
+                    self._aside_work(question, chosen),
+                    model=target.model,
+                    label=labels[target],
+                    effort=target.effort,
+                    conversation=getattr(self.runtime, "conversation_id", ""),
+                    base=tree.active if tree is not None else None,
+                )
             )
-        if others:
-            names = ", ".join(dict.fromkeys(target.model for target in others))
-            self.view.note(
-                f"Asking beside the conversation on {names}: the turn keeps running and "
-                "this question does not join it. Another model starts without the "
-                "conversation's prompt cache, so it pays for the whole prompt. "
-                "/btw opens the answers."
-            )
-        else:
-            self.view.note(
-                "Asking beside the conversation: the turn keeps running and "
-                "this question does not join it. /btw opens the answer."
-            )
+        return started
 
     def _aside_work(
         self,

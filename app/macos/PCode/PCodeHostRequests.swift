@@ -68,7 +68,8 @@ enum PCodeHostRequests {
             PCodeNativeCommands.browseJobs(context: .live(session: session, client: client))
             client.reply(id: id, result: nil)
         case "read_asides":
-            PCodeNativeCommands.readAsides(context: .live(session: session, client: client))
+            let thread = (args.count > 1 ? args[1] as? String : nil).flatMap { $0.isEmpty ? nil : $0 }
+            PCodeNativeCommands.readAsides(context: .live(session: session, client: client), thread: thread)
             client.reply(id: id, result: nil)
         case "browser_action":
             let action = (args.first as? String) ?? (kwargs["action"] as? String) ?? ""

@@ -802,6 +802,7 @@ struct PCodeComposerTests {
 
     @Test func nextThreadKeyIsCtrlBackslash() {
         #expect(action(42, "\\", .control) == .nextThread)
+        #expect(action(12, "q", .control) == .toggleBtw)
     }
 
     // MARK: Blank pane

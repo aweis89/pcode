@@ -230,9 +230,12 @@ final class PCodeBtwThreadModel: ObservableObject {
     /// Only the newest `refreshHints` may set the keycap.
     private var hintsGeneration = 0
 
-    init(host: String, thread: String) {
+    init(host: String, thread: String, initialAsides: [PCodeAsideState] = []) {
         self.host = host
         self.thread = thread
+        if !initialAsides.isEmpty {
+            store.apply(.asides(initialAsides))
+        }
         let observer = PCodeAsideObserver(
             host: host, socketPath: PCodeAsideObserver.socketPath(host: host)
         ) { [weak self] event in
@@ -241,6 +244,13 @@ final class PCodeBtwThreadModel: ObservableObject {
         self.observer = observer
         observer.start()
         refreshHints()
+    }
+
+    /// Seed known side questions so opening or switching threads draws immediately without an empty flash.
+    func seed(_ states: [PCodeAsideState]) {
+        for state in states where !store.asides.contains(where: { $0.id == state.id }) {
+            store.apply(.changed(state))
+        }
     }
 
     deinit { observer?.stop() }
@@ -325,11 +335,11 @@ struct PCodeBtwDrawerContent: View {
         .environment(\.colorScheme, colorScheme)
     }
 
-    /// `Tail._heading`: the badge, the thread's first question, its label.
+    /// `Tail._heading`: the badge, the thread's first question, its label, and a subtle close button.
     @ViewBuilder
     private func heading(_ first: PCodeAsideState?, fonts: PCodePickFonts) -> some View {
-        if let first {
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            if let first {
                 Text("btw")
                     .font(PCodePickFonts.small(fonts, fallbackSize: 11, weight: .semibold))
                     .foregroundStyle(Color.black.opacity(0.85))
@@ -346,11 +356,15 @@ struct PCodeBtwDrawerContent: View {
                         .lineLimit(1)
                         .layoutPriority(-1)
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            Spacer(minLength: 0)
+            PCodeBtwCloseButton(color: ghostty.config.foregroundColor, isDark: colorScheme == .dark) {
+                onClose()
+                onFocusTerminal()
+            }
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
     }
 
     /// The question's first line, cut to 80 characters (`conversation_tree.excerpt`).
@@ -370,6 +384,33 @@ struct PCodeBtwDrawerContent: View {
 
     private var colorScheme: ColorScheme {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+    }
+}
+
+/// Subtle double-chevron dismiss button in the `/btw` header.
+struct PCodeBtwCloseButton: View {
+    let color: Color
+    let isDark: Bool
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.right.2")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(color.opacity(hovered ? 0.85 : 0.42))
+                .frame(width: 22, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(color.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Close drawer (Esc)")
+        .accessibilityLabel("Close /btw drawer")
     }
 }
 
@@ -404,7 +445,8 @@ final class PCodeBtwTranscriptHostView: NSView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w", hasKeyboard, let onClose {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if ((flags == .command && key == "w") || (flags == .control && key == "q")), hasKeyboard, let onClose {
             onClose()
             return true
         }

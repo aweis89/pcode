@@ -684,7 +684,7 @@ class HostView:
         with self._host.awaiting_user():
             return await self._ask("choose_model", list(values), sorted(providers), current)
 
-    async def read_asides(self):
+    async def read_asides(self, thread: str | None = None):
         """Open the side-answer viewer in the asking terminal, without waiting for it.
 
         The viewer stays open as long as its reader likes, and the host runs
@@ -695,19 +695,26 @@ class HostView:
         """
         client = self._host.running_command
         if client is None or client.headless:
+            # Asking a side question from a headless caller starts it without
+            # trying to open an interactive viewer; bare `/btw` still reports why.
+            if thread is not None:
+                return None
             # A headless caller only says it cannot show the viewer, at once
             # and while its command still runs, so `run` reports it failed.
             return await self._ask("read_asides")
-        task = asyncio.create_task(self._read_asides(client, self._command_tag))
+        if thread is not None:
+            self._host.flush_observers()
+        task = asyncio.create_task(self._read_asides(client, self._command_tag, thread))
         self.viewers.add(task)
         task.add_done_callback(self.viewers.discard)
         return None
 
-    async def _read_asides(self, client: "_Client", tag) -> None:
+    async def _read_asides(self, client: "_Client", tag, thread: str | None = None) -> None:
         # The tag goes along: the command has finished by the time the viewer
         # opens, and the terminal needs it to tell an auto-open (see `PreviewApp.read_asides`).
+        args = (tag, thread) if thread is not None else (tag,)
         try:
-            request = await client.peer.request("read_asides", tag)
+            request = await client.peer.request("read_asides", *args)
         except ConnectionError:
             return
         if request is None:
@@ -1141,6 +1148,13 @@ class SessionHost:
                 self.connections += 1
             self.transcript_observers.discard(peer)
             peer.close()
+
+    def flush_observers(self) -> None:
+        if self._observe_flush is not None:
+            self._observe_flush.cancel()
+            self._observe_flush = None
+        if self._observed:
+            self._notify_observers()
 
     def _notify_observers(self) -> None:
         self._observe_flush = None

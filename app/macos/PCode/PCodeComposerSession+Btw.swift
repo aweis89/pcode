@@ -1,9 +1,10 @@
+import AppKit
 import Foundation
 
-/// The `/btw` drawer for a native-composer pane, which has no terminal to send it
-/// `pcode;btw;...` APCs: the composer opens it on `read_asides` (bare `/btw`) and when
-/// an answer arrives, and while it shows a thread Enter answers that thread, as
-/// `PreviewApp.btw_submit` does in the terminal editor.
+/// The `/btw` side chat for a native-composer pane: opens immediately on `/btw QUESTION`,
+/// on `read_asides` (bare `/btw`), on Ctrl+Q, or when an answer arrives in the background.
+/// Follow-ups go through the side chat's dedicated mini-composer so the main composer
+/// always stays dedicated to the main conversation.
 extension PCodeComposerSession {
     /// The side questions oldest first, as the host keeps them.
     var asideList: [[String: Any]] { asideOrder.compactMap { asides[$0] } }
@@ -20,37 +21,62 @@ extension PCodeComposerSession {
         return asides.compactMap { $0["thread"] as? String }.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
-    /// `read_asides`: show the newest thread (Ctrl+\ steps to the others).
-    func openBtw(thread wanted: String? = nil) {
-        guard let host = hostID, let thread = wanted ?? Self.latestThread(asideList) else {
+    /// `read_asides`: show `wanted` or the newest thread (Ctrl+\ steps to the others).
+    func openBtw(thread wanted: String? = nil, focusInput: Bool = true) {
+        let current = asideList
+        guard let host = hostID, let thread = wanted ?? Self.latestThread(current) else {
             return showToast("No side questions yet: ask one with /btw QUESTION.")
         }
-        btwDrawer.show(host: host, thread: thread)
+        btwError = nil
+        btwDrawer.show(
+            host: host,
+            thread: thread,
+            initialAsides: current.compactMap(PCodeAsideState.init(json:)),
+            focusInput: focusInput
+        )
         markThreadRead(thread)
     }
 
+    /// Switch the open side chat directly to `thread`.
+    func selectBtwThread(_ thread: String) {
+        openBtw(thread: thread, focusInput: true)
+    }
+
+    /// Ctrl+Q or clicking the activity strip pill: toggle the side chat open/closed.
+    func toggleBtw() {
+        if btwDrawer.isOpen {
+            closeBtw()
+            focus()
+            return
+        }
+        let all = Self.threads(asideList)
+        let preferred = btwDrawer.lastThread.flatMap { all.contains($0) ? $0 : nil }
+        openBtw(thread: preferred ?? Self.latestThread(asideList), focusInput: true)
+    }
+
     func closeBtw() {
+        btwError = nil
         if btwDrawer.thread != nil { btwDrawer.close() }
     }
 
-    /// Ctrl+\: the next thread, wrapping. False when no drawer is open.
+    /// Ctrl+\: the next older thread (newest first, wrapping), matching `btw_view.next_thread`.
     func nextBtwThread() -> Bool {
         guard btwDrawer.isOpen, let current = btwDrawer.thread?.thread else { return false }
-        let all = Self.threads(asideList)
-        guard all.count > 1 else { return true }
-        let next = all[((all.firstIndex(of: current) ?? -1) + 1) % all.count]
-        openBtw(thread: next)
+        let newestFirst = Array(Self.threads(asideList).reversed())
+        guard newestFirst.count > 1 else { return true }
+        let next = newestFirst[((newestFirst.firstIndex(of: current) ?? -1) + 1) % newestFirst.count]
+        openBtw(thread: next, focusInput: true)
         return true
     }
 
-    /// A side question changed: keep the shown thread marked read, and open the drawer
-    /// for a fresh answer when nothing is being typed (it would take the next Enter).
+    /// A side question changed: keep the shown thread marked read, and open the side chat
+    /// for a fresh answer without stealing the main composer's focus.
     func asideChanged(_ aside: [String: Any], answered: Bool) {
         guard let thread = aside["thread"] as? String else { return }
         if btwDrawer.isOpen, btwDrawer.thread?.thread == thread {
             markThreadRead(thread)
-        } else if answered, !btwDrawer.isOpen, textView?.string.isEmpty ?? true {
-            openBtw(thread: thread)
+        } else if answered, !btwDrawer.isOpen {
+            openBtw(thread: thread, focusInput: false)
         }
     }
 
@@ -65,59 +91,95 @@ extension PCodeComposerSession {
         refreshAsideCounts()
     }
 
-    /// What Enter does with `text` while a thread is open (`btw_submit`): nil leaves it to
-    /// the conversation, true takes it, false keeps the draft (refused with a toast).
-    func btwSubmit(_ text: String) -> Bool? {
-        guard btwDrawer.isOpen, let thread = btwDrawer.thread?.thread else { return nil }
+    /// Submit from the dedicated `/btw` mini-composer. Returns true when the draft
+    /// should clear; on host failure `onRestore` puts the draft back.
+    func submitBtw(_ raw: String, onRestore: @escaping (String) -> Void) -> Bool {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, btwDrawer.isOpen, let thread = btwDrawer.thread?.thread else { return false }
+        btwError = nil
         let parts = text.split(maxSplits: 1, whereSeparator: \.isWhitespace)
-        guard let first = parts.first.map(String.init) else { return nil }
+        guard let first = parts.first.map(String.init) else { return false }
         let argument = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
-        if Self.isShellCommand(text) {
-            closeBtw()  // A `!command` runs in the shell, as ever.
-            return nil
-        }
-        // `/etc/hosts …` is a path, so a question.
+        // `/etc/hosts …` is a path, so a follow-up question.
         if !text.hasPrefix("/") || first.dropFirst().contains("/") {
-            askHost("follow_up_aside", [thread, text], restoring: text)
+            askHostBtw("follow_up_aside", [thread, text], restoring: text, onRestore: onRestore)
             return true
         }
         switch first {
         case "/close":
             closeBtw()
+            focus()
             return true
         case "/stop":
-            sendIntent("cancel_asides", [])
+            cancelBtw()
             return true
         case "/merge", "/summarize":
             let action = first == "/merge" ? "merge" : "summary"
-            askHost("keep_thread", [thread, action, argument], restoring: text) { [weak self] in
-                if self?.btwDrawer.thread?.thread == thread { self?.closeBtw() }
+            askHostBtw("keep_thread", [thread, action, argument], restoring: text, onRestore: onRestore) { [weak self] in
+                if self?.btwDrawer.thread?.thread == thread {
+                    self?.closeBtw()
+                    self?.focus()
+                }
             }
             return true
-        case "/copy", "/links", "/btw", "/side":
-            return nil
+        case "/copy":
+            copyBtwAnswer(thread)
+            return true
+        case "/btw", "/side":
+            sendSessionCommand(text)
+            return true
         default:
-            // An unknown command keeps the thread and the draft, as in the terminal.
-            if completion.catalog.find(first) == nil {
-                showToast("Unknown command: \(first)")
-                return false
-            }
-            closeBtw()
-            return nil
+            btwError = "Unknown side command: \(first)"
+            return false
         }
     }
 
-    /// A host `query` for the thread; on failure the reason shows and `text` comes back
-    /// into an empty composer, as the terminal keeps the draft of a refused reply.
-    private func askHost(_ name: String, _ args: [Any], restoring text: String, then done: (() -> Void)? = nil) {
+    /// Merge or summarize `thread` into the main conversation from the native UI.
+    func keepBtwThread(_ thread: String, action: String, instructions: String = "") {
+        btwError = nil
+        askHostBtw("keep_thread", [thread, action, instructions], restoring: nil, onRestore: { _ in }) { [weak self] in
+            if self?.btwDrawer.thread?.thread == thread {
+                self?.closeBtw()
+                self?.focus()
+            }
+        }
+    }
+
+    /// Stop every running side answer.
+    func cancelBtw() {
+        sendIntent("cancel_asides", [])
+    }
+
+    /// Copy the latest settled answer in `thread` to the pasteboard.
+    func copyBtwAnswer(_ thread: String) {
+        let answers = asideList.filter { $0["thread"] as? String == thread }
+            .compactMap { ($0["answer"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard let latest = answers.last else {
+            return showToast("No answer to copy yet.")
+        }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(latest, forType: .string)
+        showToast("Copied side answer.")
+    }
+
+    /// A host `query` for the side thread; surfaces any refusal inline and restores `text`.
+    private func askHostBtw(
+        _ name: String,
+        _ args: [Any],
+        restoring text: String?,
+        onRestore: @escaping (String) -> Void,
+        then done: (() -> Void)? = nil
+    ) {
         request("query", [name] + args) { [weak self] _, error in
             guard let self else { return }
             guard let error else {
+                self.btwError = nil
                 done?()
                 return
             }
-            self.showToast(error, seconds: 5)
-            if let view = self.textView, view.string.isEmpty { self.replaceText(with: text) }
+            self.btwError = error
+            if let text { onRestore(text) }
         }
     }
 }

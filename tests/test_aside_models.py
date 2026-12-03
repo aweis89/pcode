@@ -546,8 +546,8 @@ def test_several_models_run_in_parallel_and_fail_independently(monkeypatch):
     assert app.asides.items[2].answer == "groq:other says hi"
     assert failures == ["p:broken"]
     text = " ".join(output.getvalue().split())
-    assert "Asking beside the conversation on p:broken, groq:other" in text
-    assert "without the conversation's prompt cache" in text
+    assert "Asking beside the conversation" not in text
+    assert "Side question on broken failed" in text
 
 
 def test_the_conversations_model_named_explicitly_is_the_default_path(monkeypatch):

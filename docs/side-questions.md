@@ -12,18 +12,13 @@ the conversation unless you choose to keep it.
 ❯ refactor the parser and make the tests pass
   ◜ Running shell · uv run pytest
 ❯ /btw why did you pick a recursive descent parser?
-  ◈ Side question asked beside the conversation…
-  ◈ Side answer ready (why did you pick a recursive descent parser?). Opening it.
 ```
 
-While a side question runs it has its own spinner row in the live panel above
-the editor, below the turn's, in the muted shade: the question, what the model
-is doing for it, and how long it has taken. Up to three show; more fold into a
-count that `/btw` expands.
-
-The answers open by themselves as soon as one is ready, since the point of a
-side question is reading the answer while the turn is still running. A bare
-`/btw` opens them at any other time, and an answer still arriving streams in.
+The `/btw` drawer (or popup viewer) opens right away on your question and
+streams the answer as it arrives, without adding notices to scrollback. If you
+close it while it is still running, the footer counts running and ready side
+answers, and it opens again when the answer is ready unless `btw_auto_open` is
+off. A bare `/btw` opens your threads at any time.
 
 ## The popup
 
@@ -142,10 +137,11 @@ To keep the answers out of the way until you ask for them, turn auto-open off:
 pcode config set btw_auto_open off   # Default on; applies immediately
 ```
 
-With it off, a ready answer only prints its transcript notice and waits for a
-bare `/btw`. Auto-open never interrupts a popup or command already using the
-terminal (it queues behind it), and it does nothing when the viewer is already
-open, because an open viewer follows new answers on its own.
+With it off, closing `/btw` while an answer is still running keeps it out of
+the way until you run bare `/btw` or press **Ctrl+Q** (the footer still shows
+when an answer is ready). Auto-open never interrupts a popup or command already
+using the terminal (it queues behind it), and it does nothing when the viewer
+is already open, because an open viewer follows new answers on its own.
 
 The footer counts side questions that are `running` and answers that are
 `ready` (settled but not yet opened). Ctrl+C at the prompt stops running side

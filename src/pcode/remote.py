@@ -463,19 +463,23 @@ class RemoteController:
             self.asides._trim()
         return aside
 
-    async def _read_asides(self, *tag):
+    async def _read_asides(self, *args):
         """The viewer; then the host learns what was read, so no terminal shows it as ready.
 
         The host sends the `/btw` command's tag along and has finished that
         command by now (see `HostView.read_asides`), so the viewer runs as
         the command, which tells an auto-open and a superseded one apart.
         """
-        if tag:
-            self.view.command_started(tag[0])
+        tag = args[0] if args else None
+        thread = args[1] if len(args) > 1 else None
+        if args:
+            self.view.command_started(tag)
         try:
+            if thread is not None:
+                return await self.view.read_asides(thread=thread)
             return await self.view.read_asides()
         finally:
-            if tag:
+            if args:
                 self.view.command_finished()
             read = [aside.id for aside in self.asides.items if aside.read]
             if read and self.peer is not None:

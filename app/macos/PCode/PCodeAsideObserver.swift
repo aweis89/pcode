@@ -17,6 +17,7 @@ struct PCodeAsideState: Equatable {
     var started: Double?
     var finished: Double?
     var thread = ""
+    var bridged = ""
     var read = false
 
     var isRunning: Bool { status == "running" }
@@ -42,6 +43,7 @@ struct PCodeAsideState: Equatable {
         started = (json["started"] as? NSNumber)?.doubleValue
         finished = (json["finished"] as? NSNumber)?.doubleValue
         thread = text("thread")
+        bridged = text("bridged")
         read = (json["read"] as? Bool) ?? false
     }
 }
@@ -74,6 +76,19 @@ enum PCodeAsideMessage: Equatable {
     }
 }
 
+/// Summary of one `/btw` thread for the native thread switcher.
+struct PCodeAsideThreadSummary: Identifiable, Equatable {
+    let id: String
+    let first: PCodeAsideState
+    let latest: PCodeAsideState
+    let count: Int
+    let hasUnread: Bool
+    let bridged: String
+
+    var isRunning: Bool { latest.isRunning }
+    var followUpCount: Int { max(0, count - 1) }
+}
+
 /// The side questions known from a host's stream, in the order the host listed or added them.
 struct PCodeAsideStore: Equatable {
     private(set) var asides: [PCodeAsideState] = []
@@ -98,8 +113,31 @@ struct PCodeAsideStore: Equatable {
         asides.filter { $0.thread == thread }
     }
 
+    /// Every thread summarized, newest thread first (matching `btw_view.position`).
+    var threadSummaries: [PCodeAsideThreadSummary] {
+        var order: [String] = []
+        var grouped: [String: [PCodeAsideState]] = [:]
+        for aside in asides where !aside.thread.isEmpty {
+            if grouped[aside.thread] == nil { order.append(aside.thread) }
+            grouped[aside.thread, default: []].append(aside)
+        }
+        return order.reversed().compactMap { id -> PCodeAsideThreadSummary? in
+            guard let items = grouped[id], let first = items.first, let latest = items.last else { return nil }
+            let unread = items.contains { !$0.isRunning && !$0.read }
+            let bridged = items.reversed().first(where: { !$0.bridged.isEmpty })?.bridged ?? ""
+            return PCodeAsideThreadSummary(
+                id: id,
+                first: first,
+                latest: latest,
+                count: items.count,
+                hasUnread: unread,
+                bridged: bridged
+            )
+        }
+    }
+
     /// How many threads the host has.
-    var threadCount: Int { Set(asides.map(\.thread)).count }
+    var threadCount: Int { Set(asides.map(\.thread).filter { !$0.isEmpty }).count }
 }
 
 /// A read-only observer of a session host's side questions, as `pcode.btw_tail`

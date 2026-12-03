@@ -143,6 +143,19 @@ def test_bare_btw_shows_a_lone_thread_at_once():
     assert app.activity.btw_thread == newest.thread
 
 
+def test_asking_btw_opens_the_new_thread_at_once_even_with_older_unread_threads():
+    app, _ = seeded_app()
+    first, second = app.controller.asides.items
+    first.read = False
+    second.read = False
+    # Asking a new question passes its thread id and opens straight onto it,
+    # skipping the multi-thread picker and older unread answers.
+    running = Aside(question="third?", status="running")
+    app.controller.asides.items.append(running)
+    assert asyncio.run(app.read_asides(thread=running.thread)) is None
+    assert app.activity.btw_thread == running.thread
+
+
 def stub_popup(monkeypatch, app) -> None:
     class Popup:
         async def __aenter__(self):

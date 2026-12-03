@@ -764,22 +764,16 @@ class PreviewApp:
         self.hand_off_when_idle()
 
     def aside_answered(self, aside) -> None:
-        """Say a side answer is ready, opening it when that is the preference."""
+        """Open a settled side answer when that is the preference."""
         # Queued as a command rather than opened here: the command consumer owns
         # the terminal, so the viewer waits for whatever popup or command is
         # already using it instead of racing it.
-        opening = self.auto_open_asides()
-        if opening:
+        if self.auto_open_asides():
             if self._auto_open_generation != self._popup_generation:
                 self._auto_open_generation = self._popup_generation
                 self._auto_opens_pending = 0
             self._auto_opens_pending += 1
             self.controller.command("/btw", self._popup_generation)
-        on = f"{aside.label}: " if aside.label else ""
-        self.transcript.note(
-            f"Side answer ready ({on}{plain(aside.question, 60)}). "
-            + ("Opening it." if opening else "/btw opens it.")
-        )
         self.redraw()
         # Queued behind the viewer: it moves once that closes.
         self.hand_off_when_idle()
@@ -2822,45 +2816,59 @@ class PreviewApp:
         default = SETTINGS["btw_auto_open"].default
         return load_preferences().get("btw_auto_open", default) == "on"
 
-    async def read_asides(self):
+    async def read_asides(self, thread: str | None = None):
         """The side-answer viewer; returns a thread to bring into the conversation, if any.
 
         With a drawer (`btw_drawer`) it opens the thread there, for the main
         editor to reply to, and returns at once: the view keeps a thread itself
         (`keep_thread`), so no command waits on it. Asked for with several
-        threads, it lets the reader pick which; Ctrl+Q already goes straight
+        threads, a bare `/btw` lets the reader pick which; a newly asked `/btw`
+        passes `thread` and opens straight onto it. Ctrl+Q already goes straight
         back to the last one.
         """
         from pcode.btw_view import current, open_thread
 
         latest = self.asides.latest()
         auto = (
-            self._auto_opens_pending > 0
+            thread is None
+            and self._auto_opens_pending > 0
             and self._command_popup_generation is not None
             and self._command_popup_generation == self._auto_open_generation
         )
         if auto:
             self._auto_opens_pending -= 1
         if self.btw_drawer():
+            if thread is not None:
+                open_thread(self.activity, thread)
+                self.redraw()
+                return None
             if latest is None:  # The command said so already.
                 return None
             # Queued when the answer arrived: since then the reader may have
             # opened a thread and be mid-reply, which this must not take over.
             if auto and (current(self.activity) or self._thread_takes_draft()):
                 return None
-            thread = latest.thread
+            chosen = latest.thread
             if not auto and len(self.asides.threads()) > 1:
                 browser, _ = await self._browse_asides(selected=latest.id, pick=True)
-                thread = browser.picked if browser else None
-                if thread is None:
+                chosen = browser.picked if browser else None
+                if chosen is None:
                     return None
-            open_thread(self.activity, thread)
+            open_thread(self.activity, chosen)
             self.redraw()
             return None
+        if thread is not None and self.prompt_session is None:
+            return None
+        selected = None
+        if thread is not None:
+            asked = self.asides.thread(thread)
+            selected = asked[-1].id if asked else None
+        if selected is None and latest is not None:
+            selected = latest.id
         _, request = await self._browse_asides(
             ask=self.controller.follow_up_aside,
             check_bridge=self.controller.check_bridge,
-            selected=latest.id if latest else None,
+            selected=selected,
             edit=not auto,
         )
         return request

@@ -450,8 +450,7 @@ def test_btw_runs_in_the_background_and_reports_in_the_footer_and_transcript():
         assert app.asides.items[0].answer == "Answer to why"
         assert app.asides.unread == 1
         await app.asides.close()
-        text = " ".join(output.getvalue().split())
-        assert "Asking beside the conversation: the turn keeps running" in text
+        assert output.getvalue() == ""
 
     asyncio.run(run())
 
@@ -517,6 +516,10 @@ def test_btw_asks_and_reads_while_a_turn_is_running():
                 await asyncio.wait_for(streaming.wait(), 5)
                 pipe.send_text("/btw why this file?\r")
                 await wait_for(lambda: app.asides.running == 1)
+                # Opens right away on the running question without writing to scrollback.
+                await wait_for(lambda: len(browsers) == 1)
+                assert browsers[0].asides is app.asides
+                await wait_for(lambda: not browsers[0].running)
                 # The turn is untouched: nothing queued, nothing cancelled.
                 assert app.activity.queued_prompts == []
                 assert "btw running" in "".join(
@@ -524,11 +527,11 @@ def test_btw_asks_and_reads_while_a_turn_is_running():
                 )
                 answered.set()
                 await wait_for(lambda: app.asides.unread == 1)
-                await wait_for(lambda: "Side answer ready" in printed.getvalue())
+                assert "Asking beside" not in printed.getvalue()
+                assert "Side answer ready" not in printed.getvalue()
                 pipe.send_text("/btw\r")
-                await wait_for(lambda: bool(browsers))
-                assert browsers[0].asides is app.asides
-                await wait_for(lambda: not browsers[0].running)
+                await wait_for(lambda: len(browsers) >= 2)
+                await wait_for(lambda: not browsers[-1].running)
                 finish.set()
                 await wait_for(lambda: "main answer" in printed.getvalue())
                 pipe.send_text("/quit\r")
@@ -589,25 +592,36 @@ def test_a_ready_side_answer_opens_the_viewer_unless_auto_open_is_off():
 
             async def drive():
                 await wait_for(lambda: session is not None and session.app.is_running)
+                before = printed.getvalue()
                 pipe.send_text("/btw why this file?\r")
                 await wait_for(lambda: app.asides.running == 1)
-                answered.set()
-                # Nobody typed a bare /btw: the settled answer opened the viewer.
+                # Asking opens the viewer right away (with the editor ready); closing it
+                # while still running lets the settled answer auto-open when ready.
                 await wait_for(lambda: len(browsers) == 1)
-                await wait_for(lambda: "Opening it." in printed.getvalue())
-                # Opened by itself, it keeps out of the editor; asked for, it opens there.
-                assert not browsers[0].edit
-                pipe.send_text("/btw\r")
+                assert browsers[0].edit
+                await wait_for(lambda: not app.aside_view_open)
+                answered.set()
+                # Nobody typed a bare /btw: the settled answer opened the viewer again.
                 await wait_for(lambda: len(browsers) == 2)
-                assert browsers[1].edit
+                # Opened by itself, it keeps out of the editor; asked for, it opens there.
+                assert not browsers[1].edit
+                pipe.send_text("/btw\r")
+                await wait_for(lambda: len(browsers) == 3)
+                assert browsers[2].edit
                 save_preferences(btw_auto_open="off")
                 answered.clear()
                 pipe.send_text("/btw and this one?\r")
                 await wait_for(lambda: app.asides.running == 1)
+                # Explicitly asking still opens right away, even with auto-open off.
+                await wait_for(lambda: len(browsers) == 4)
+                assert browsers[3].edit
+                await wait_for(lambda: not app.aside_view_open)
                 answered.set()
-                await wait_for(lambda: "/btw opens it." in printed.getvalue())
+                await wait_for(lambda: app.asides.running == 0)
                 await asyncio.sleep(0.05)
-                assert len(browsers) == 2
+                # Settling does not re-open when btw_auto_open is off, and writes no note.
+                assert len(browsers) == 4
+                assert printed.getvalue() == before
                 pipe.send_text("/quit\r")
 
             with (

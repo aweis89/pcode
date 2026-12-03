@@ -22,10 +22,18 @@ import SwiftUI
 /// socket, and the thread is matched against what the host sends.
 final class PCodeDrawer: NSObject, ObservableObject {
     @Published var visible = false
-    /// The drawer's share of the surface's width, set by dragging its left edge.
+    /// The terminal drawer's share of the surface's width, set by dragging its left edge.
     @Published var fraction: CGFloat = 0.70
+    /// The native side-chat card's share of the pane's width, set by dragging its left edge.
+    @Published var sideChatFraction: CGFloat = PCodeBtwSideChatLayout.defaultFraction
+    /// Incremented when the side chat opens explicitly and wants keyboard focus in its input.
+    @Published var focusInputGeneration: Int = 0
+    /// Whether the most recent `show` asked to focus the side chat input on initial mount.
+    private(set) var wantsInputFocusOnOpen: Bool = false
     /// The thread shown while the drawer is open; dropping it ends its connection.
     @Published private(set) var thread: PCodeBtwThreadModel?
+    /// The thread most recently shown, so Ctrl+Q reopens it.
+    private(set) var lastThread: String?
     /// pcode's terminal font as the thread opened, for the heading and footer.
     private(set) var fonts: PCodePickFonts?
     /// The drawer's transcript while it is in a window, to tell whether it has the keyboard.
@@ -53,7 +61,10 @@ final class PCodeDrawer: NSObject, ObservableObject {
         self.surfaceView = surfaceView
     }
 
-    /// A drawer for a native-composer pane (`PCodeNativeBtwDrawer`), driven by its composer
+    /// Sentinel drawer for panes without a native composer (never shown).
+    static let empty = PCodeDrawer(onFocusInput: {})
+
+    /// A drawer for a native-composer pane (`PCodeBtwSideChatCard`), driven by its composer
     /// rather than by APCs.
     init(onFocusInput: @escaping () -> Void) {
         self.onFocusInput = onFocusInput
@@ -88,23 +99,30 @@ final class PCodeDrawer: NSObject, ObservableObject {
         }
     }
 
-    func show(host: String, thread name: String) {
+    func show(host: String, thread name: String, initialAsides: [PCodeAsideState] = [], focusInput: Bool = false) {
         if let thread, thread.host == host {
             // Another thread of the same host keeps the connection.
+            thread.seed(initialAsides)
             if thread.thread != name { thread.thread = name }
             thread.refreshHints()
         } else {
             thread?.stop()
-            thread = PCodeBtwThreadModel(host: host, thread: name)
+            thread = PCodeBtwThreadModel(host: host, thread: name, initialAsides: initialAsides)
             fonts = PCodePickFonts.of(surfaceView?.surface)
         }
+        lastThread = name
+        wantsInputFocusOnOpen = focusInput
         // Shown beside the terminal without taking its keyboard: typing goes on
         // in pcode's editor, which replies to the thread.
         visible = true
+        if focusInput {
+            focusInputGeneration += 1
+        }
     }
 
     func close() {
         let hadFocus = contentHasFocus
+        wantsInputFocusOnOpen = false
         visible = false
         thread?.stop()
         thread = nil
