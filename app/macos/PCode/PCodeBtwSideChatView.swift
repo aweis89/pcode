@@ -360,6 +360,7 @@ struct PCodeBtwSideChatCard: View {
     let cardWidth: CGFloat
     /// When `/btw` occupies an open split inspector column, dragging its left edge resizes that split.
     var onResizeInspector: ((CGFloat) -> Void)? = nil
+    var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
 
     @State private var draft = ""
     @State private var inputHeight: CGFloat = 22
@@ -441,6 +442,7 @@ struct PCodeBtwSideChatCard: View {
                     onFocusTerminal: { focusInput() },
                     onClose: { dismissAndRefocusMain() },
                     onNextThread: { _ = session.nextBtwThread() },
+                    onInspectFile: onInspectFile,
                     onMake: { drawer.contentView = $0 }
                 )
                 .padding(.top, 4)

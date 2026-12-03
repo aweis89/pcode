@@ -366,6 +366,153 @@ struct PCodeBtwDrawerTests {
         #expect(returnedFocus == 2)
         #expect(spy.forwarded == ["a"])
     }
+
+    @MainActor
+    @Test func drawerFileLinkClickInvokesOnInspectFileInsteadOfExternalEditor() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-btw-link-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let fileURL = tempDir.appendingPathComponent("implementation_plan.md")
+        try "# Plan\nline 2\n".write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let suiteName = "PCodeBtwDrawerTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let typography = PCodeTypography(defaults: defaults, codeFamilyAvailable: false)
+
+        let linkTarget = "\(fileURL.absoluteString)#L10-L20"
+        let items = PCodeBtwThread.items(
+            for: [Self.aside("a", answer: "See [implementation_plan.md](\(linkTarget)).")],
+            docked: false)
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let hostView = PCodeBtwTranscriptHostView(typography: typography, theme: theme)
+        hostView.frame = NSRect(x: 0, y: 0, width: 420, height: 280)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 280),
+            styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = hostView
+
+        var inspected: [(path: String, startLine: Int?, endLine: Int?)] = []
+        var focusReturned = 0
+        let representable = PCodeBtwTranscriptRepresentable(
+            items: items,
+            theme: theme,
+            typography: typography,
+            onFocusTerminal: { focusReturned += 1 },
+            onClose: {},
+            onInspectFile: { path, startLine, endLine in
+                inspected.append((path, startLine, endLine))
+            })
+        representable.wire(hostView)
+
+        let doc = hostView.scrollView.transcriptDocumentView
+        doc.setItems(items, pinToBottom: true)
+        hostView.layoutSubtreeIfNeeded()
+        doc.layoutSubtreeIfNeeded()
+
+        func findLinkBlock(in view: NSView) -> PCodeTextKit2BlockView? {
+            if let block = view as? PCodeTextKit2BlockView,
+               let text = block.textContentStorage.attributedString?.string,
+               text.contains("implementation_plan.md")
+            {
+                return block
+            }
+            for child in view.subviews {
+                if let found = findLinkBlock(in: child) { return found }
+            }
+            return nil
+        }
+
+        let blockView = try #require(findLinkBlock(in: doc))
+        let text = try #require(blockView.textContentStorage.attributedString?.string) as NSString
+        let range = text.range(of: "implementation_plan.md")
+        #expect(range.location != NSNotFound)
+        let linkRect = try #require(blockView.boundingRect(forUTF16: range))
+        let localMid = CGPoint(x: linkRect.midX, y: linkRect.midY)
+        let windowPoint = blockView.convert(localMid, to: nil)
+
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: windowPoint, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1))
+        let up = try #require(NSEvent.mouseEvent(
+            with: .leftMouseUp, location: windowPoint, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 2, clickCount: 1, pressure: 0))
+        doc.mouseDown(with: down)
+        doc.mouseUp(with: up)
+
+        #expect(inspected.count == 1)
+        #expect(inspected.first?.path == fileURL.path)
+        #expect(inspected.first?.startLine == 10)
+        #expect(inspected.first?.endLine == 20)
+        #expect(focusReturned == 0)
+
+        // Re-wiring without an inspector handler clears onInspectFile cleanly.
+        let unwired = PCodeBtwTranscriptRepresentable(
+            items: items,
+            theme: theme,
+            typography: typography,
+            onFocusTerminal: {},
+            onClose: {},
+            onInspectFile: nil)
+        unwired.wire(hostView)
+        #expect(doc.onInspectFile == nil)
+    }
+
+    @Test func inspectFileHandlerBranchesForStandalonePaneAndFallback() throws {
+        // Standalone Ghostty windows (not a session pane) get no inspector handler.
+        let standalone = PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: false,
+            openInInspector: { _, _, _ in true },
+            openExternal: { _, _ in true },
+            beep: {})
+        #expect(standalone == nil)
+
+        // Session panes route to the inspector when attached without touching the external fallback.
+        var inspectorCalls: [(String, Int?, Int?)] = []
+        var externalCalls: [(String, Int?)] = []
+        var beeps = 0
+        let attached = try #require(PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: true,
+            openInInspector: { path, start, end in
+                inspectorCalls.append((path, start, end))
+                return true
+            },
+            openExternal: { path, line in
+                externalCalls.append((path, line))
+                return true
+            },
+            beep: { beeps += 1 }))
+        attached("/tmp/plan.md", 12, 18)
+        #expect(inspectorCalls.count == 1)
+        #expect(inspectorCalls.first?.0 == "/tmp/plan.md")
+        #expect(inspectorCalls.first?.1 == 12)
+        #expect(inspectorCalls.first?.2 == 18)
+        #expect(externalCalls.isEmpty)
+        #expect(beeps == 0)
+
+        // If the pane is gone mid-teardown, fall back to the external editor and beep only on failure.
+        let detached = try #require(PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: true,
+            openInInspector: { _, _, _ in false },
+            openExternal: { path, line in
+                externalCalls.append((path, line))
+                return line == 5
+            },
+            beep: { beeps += 1 }))
+        detached("/tmp/plan.md", 5, 8)
+        #expect(externalCalls.count == 1)
+        #expect(externalCalls.last?.0 == "/tmp/plan.md")
+        #expect(externalCalls.last?.1 == 5)
+        #expect(beeps == 0)
+
+        detached("/tmp/missing.md", nil, nil)
+        #expect(externalCalls.count == 2)
+        #expect(beeps == 1)
+    }
 }
 
 /// Collects events delivered on the main queue.

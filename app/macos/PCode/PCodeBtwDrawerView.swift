@@ -294,6 +294,7 @@ struct PCodeBtwDrawerContent: View {
     var fonts: PCodePickFonts?
     var onFocusTerminal: () -> Void
     var onClose: () -> Void
+    var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
     /// The transcript's AppKit view once made, so the drawer can tell whether it has the keyboard.
     var onContentView: (NSView) -> Void = { _ in }
 
@@ -309,6 +310,7 @@ struct PCodeBtwDrawerContent: View {
                     typography: typography,
                     onFocusTerminal: onFocusTerminal,
                     onClose: onClose,
+                    onInspectFile: onInspectFile,
                     onMake: onContentView)
                 if asides.isEmpty && model.note.isEmpty {
                     Text("Waiting for the side thread…")
@@ -470,6 +472,7 @@ struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
     var onFocusTerminal: () -> Void
     var onClose: () -> Void
     var onNextThread: (() -> Void)? = nil
+    var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
     var onMake: (NSView) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -497,7 +500,7 @@ struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
         PCodeTranscriptItemSync.apply(items, to: view.scrollView.transcriptDocumentView)
     }
 
-    private func wire(_ view: PCodeBtwTranscriptHostView) {
+    func wire(_ view: PCodeBtwTranscriptHostView) {
         view.onClose = onClose
         view.onNextThread = onNextThread
         view.handlesCtrlQ = handlesCtrlQ
@@ -505,6 +508,7 @@ struct PCodeBtwTranscriptRepresentable: NSViewRepresentable {
         // (`q` is swallowed in the terminal drawer as in `btw_tail`, not in the native side chat).
         view.scrollView.transcriptDocumentView.swallowsQToReturnFocus = swallowsQToReturnFocus
         view.scrollView.transcriptDocumentView.onReturnFocusToComposer = onFocusTerminal
+        view.scrollView.transcriptDocumentView.onInspectFile = onInspectFile
     }
 
     final class Coordinator {

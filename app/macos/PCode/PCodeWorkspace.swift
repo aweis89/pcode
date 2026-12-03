@@ -6801,41 +6801,47 @@ struct PCodeWorkspaceView: View {
             } else if let pane = workspace.selectedPane {
                 // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
                 // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
-                // shadow compositor overhead.
+                // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
+                // to the main session pane so it never sweeps across the right inspector/activity panel.
                 PCodeInspectorSplit(pane: pane) {
-                    PCodeSessionPaneView(pane: pane, showInspector: false)
-                        .environment(\.pcodeWorkspace, workspace)
-                        .id(pane.id)
+                    ZStack {
+                        PCodeSessionPaneView(pane: pane, showInspector: false)
+                            .environment(\.pcodeWorkspace, workspace)
+                            .id(pane.id)
+
+                        if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
+                            GeometryReader { mainProxy in
+                                let revealProgress: CGFloat = animatedPeekPromotionToken == activePromotion.token
+                                    ? peekRevealProgress
+                                    : 0
+                                let startInsets = PCodePeekRevealOverlay.startInsets(
+                                    containerWidth: mainProxy.size.width,
+                                    detailWidth: workspace.detailSize.width,
+                                    wasTerminalPane: activePromotion.wasTerminalPane
+                                )
+                                let startRadius: CGFloat = activePromotion.wasTerminalPane ? 4 : 12
+                                let borderColor: Color = activePromotion.wasLiveCard
+                                    ? Color.accentColor.opacity(0.75)
+                                    : Color.primary.opacity(0.15)
+
+                                PCodePeekRevealOverlay(
+                                    progress: revealProgress,
+                                    borderColor: borderColor,
+                                    surfaceBackground: ghostty.config.backgroundColor,
+                                    showsOuterVeil: !activePromotion.wasTerminalPane,
+                                    softInnerVeil: !activePromotion.wasLiveCard,
+                                    startInsets: startInsets,
+                                    startCornerRadius: startRadius,
+                                    reduceMotion: reduceMotion
+                                )
+                                .frame(width: mainProxy.size.width, height: mainProxy.size.height)
+                            }
+                            .allowsHitTesting(false)
+                        }
+                    }
                 }
                 .environment(\.pcodeWorkspace, workspace)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
-                    let revealProgress: CGFloat = animatedPeekPromotionToken == activePromotion.token
-                        ? peekRevealProgress
-                        : 0
-                    let detailWidth = max(1, workspace.detailSize.width)
-                    let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, detailWidth - 24))
-                    let trailingInset = max(16, detailWidth - 8 - cardWidth)
-                    let startInsets: EdgeInsets = activePromotion.wasTerminalPane
-                        ? EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
-                        : EdgeInsets(top: 14, leading: 8, bottom: 14, trailing: trailingInset)
-                    let startRadius: CGFloat = activePromotion.wasTerminalPane ? 4 : 12
-                    let borderColor: Color = activePromotion.wasLiveCard
-                        ? Color.accentColor
-                        : Color.primary.opacity(0.35)
-
-                    PCodePeekRevealOverlay(
-                        progress: revealProgress,
-                        borderColor: borderColor,
-                        surfaceBackground: ghostty.config.backgroundColor,
-                        softInnerVeil: !activePromotion.wasLiveCard,
-                        startInsets: startInsets,
-                        startCornerRadius: startRadius,
-                        reduceMotion: reduceMotion
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
             } else {
                 PCodeProjectLauncher(workspace: workspace, mode: .inline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -156,6 +156,28 @@ final class PCodeDrawer: NSObject, ObservableObject {
         }
     }
 
+    /// Builds the `onInspectFile` handler for a `/btw` drawer.
+    /// Standalone terminal windows (`isSessionPane == false`) return `nil` so `file://` links
+    /// fall through directly to `PCodeExternalEditor` / the system opener; session panes open
+    /// local text files in the pane's inspector and fall back to the external editor if the
+    /// pane is no longer attached.
+    static func makeInspectFileHandler(
+        isSessionPane: Bool,
+        openInInspector: @escaping (_ path: String, _ startLine: Int?, _ endLine: Int?) -> Bool,
+        openExternal: @escaping (_ path: String, _ line: Int?) -> Bool = { path, line in
+            PCodeExternalEditor.open(path: path, line: line)
+        },
+        beep: @escaping () -> Void = { NSSound.beep() }
+    ) -> ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
+        guard isSessionPane else { return nil }
+        return { path, startLine, endLine in
+            if openInInspector(path, startLine, endLine) { return }
+            if !openExternal(path, startLine) {
+                beep()
+            }
+        }
+    }
+
     private var contentHasFocus: Bool {
         guard let contentView, let responder = contentView.window?.firstResponder as? NSView else { return false }
         return responder === contentView || responder.isDescendant(of: contentView)
@@ -295,6 +317,7 @@ struct PCodeDrawerSurface: View {
                         fonts: drawer.fonts,
                         onFocusTerminal: { drawer.focusTerminal() },
                         onClose: { drawer.requestClose() },
+                        onInspectFile: inspectFileHandler,
                         onContentView: { drawer.contentView = $0 })
                     .id(ObjectIdentifier(thread))
                     if let dockFootprint {
@@ -324,6 +347,23 @@ struct PCodeDrawerSurface: View {
             ghostty.config.backgroundColor
                 .shadow(color: .black.opacity(0.35), radius: 8, x: -2, y: 2)
         )
+    }
+
+    /// Opens local text file links in this pane's inspector editor when the drawer belongs to a
+    /// session pane; standalone terminal windows leave `onInspectFile` nil so links fall through
+    /// to the external editor / system handler.
+    private var inspectFileHandler: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? {
+        PCodeDrawer.makeInspectFileHandler(
+            isSessionPane: surfaceView.pcodeIsSessionPane,
+            openInInspector: { [weak surfaceView] path, startLine, endLine in
+                guard let surfaceView,
+                      let pane = PCodeWorkspaceController.existing?.workspace.pane(for: surfaceView)
+                else { return false }
+                MainActor.assumeIsolated {
+                    pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                }
+                return true
+            })
     }
 
     /// The drawer's own scheme: its background is the terminal's, not the system's.

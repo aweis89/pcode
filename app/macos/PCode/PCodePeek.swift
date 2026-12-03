@@ -1163,57 +1163,32 @@ struct PCodePeekOverlay: View {
             PCodePeekScrollShield(pane: pane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            HStack(spacing: 8) {
-                Image(systemName: "eye")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text("Live Peek")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text("·")
-                    .foregroundStyle(.secondary)
-                Text(target.title)
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 260, alignment: .leading)
-
-                Button {
+            HStack(spacing: 6) {
+                PCodePeekIconButton(
+                    systemImage: "arrow.up.right.square",
+                    help: "Open session",
+                    accessibilityLabel: "Open session",
+                    cardBackground: cardBackground
+                ) {
                     onOpen(target)
-                } label: {
-                    Text("Switch")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.18))
-                        .foregroundStyle(Color.accentColor)
-                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
-                .buttonStyle(.plain)
 
-                Button {
-                    peek.dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
+                if peek.pinned {
+                    PCodePeekIconButton(
+                        systemImage: "xmark",
+                        iconSize: 10.5,
+                        iconWeight: .semibold,
+                        help: "Close Peek (Esc)",
+                        accessibilityLabel: "Close Peek",
+                        cardBackground: cardBackground
+                    ) {
+                        peek.dismiss()
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("Close Peek (Esc)")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(cardBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.primary.opacity(0.16), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-            .padding(.top, 10)
-            .padding(.trailing, 14)
+            .environment(\.colorScheme, transcriptColorScheme)
+            .padding(.top, 12)
+            .padding(.trailing, 16)
         }
     }
 
@@ -1238,21 +1213,10 @@ struct PCodePeekOverlay: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(target.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if target.isOpen {
-                        Text("Open")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.primary.opacity(0.08))
-                            .clipShape(Capsule())
-                    }
-                }
+                Text(target.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 HStack(spacing: 8) {
                     Text(PCodeWorkspace.abbreviatePath(target.directory))
                         .lineLimit(1)
@@ -1272,22 +1236,14 @@ struct PCodePeekOverlay: View {
 
             Spacer(minLength: 8)
 
-            Button {
+            PCodePeekIconButton(
+                systemImage: "arrow.up.right.square",
+                help: "Open session",
+                accessibilityLabel: "Open session",
+                cardBackground: cardBackground
+            ) {
                 onOpen(target)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: target.isOpen ? "arrow.right.circle" : "arrow.up.right.square")
-                        .font(.system(size: 11, weight: .medium))
-                    Text(target.isOpen ? "Switch to Session" : "Open Session")
-                        .font(.callout.weight(.medium))
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.accentColor.opacity(0.18))
-                .foregroundStyle(Color.accentColor)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
-            .buttonStyle(.plain)
 
             Button {
                 peek.dismiss()
@@ -1300,6 +1256,7 @@ struct PCodePeekOverlay: View {
             }
             .buttonStyle(.plain)
             .help("Close Peek (Esc)")
+            .accessibilityLabel("Close Peek")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
@@ -1534,5 +1491,46 @@ struct PCodePeekOverlay: View {
             .buttonStyle(.plain)
             .help("Font Settings (⌘,)")
         }
+    }
+}
+
+/// Compact icon button shared by live and saved session peeks.
+private struct PCodePeekIconButton: View {
+    let systemImage: String
+    var iconSize: CGFloat = 12
+    var iconWeight: Font.Weight = .medium
+    let help: String
+    let accessibilityLabel: String
+    let cardBackground: Color
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovered = false
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        let fillOpacity: Double = hovered ? (isDark ? 0.14 : 0.10) : (isDark ? 0.06 : 0.04)
+        let strokeOpacity: Double = hovered ? (isDark ? 0.24 : 0.18) : (isDark ? 0.13 : 0.10)
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(hovered ? Color.primary : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    ZStack {
+                        cardBackground
+                        Color.primary.opacity(fillOpacity)
+                    }
+                    .clipShape(shape)
+                )
+                .overlay(shape.strokeBorder(Color.primary.opacity(strokeOpacity), lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(help)
+        .accessibilityLabel(accessibilityLabel)
     }
 }

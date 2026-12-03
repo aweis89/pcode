@@ -615,7 +615,17 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                                 )
                                 inspectorState.splitFraction = clamped
                             }
-                            : nil
+                            : nil,
+                        onInspectFile: PCodeDrawer.makeInspectFileHandler(
+                            isSessionPane: true,
+                            openInInspector: { [weak pane, weak btwSession] path, startLine, endLine in
+                                guard let pane else { return false }
+                                MainActor.assumeIsolated {
+                                    btwSession?.closeBtw()
+                                    pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
+                                }
+                                return true
+                            })
                     )
                     .id(ObjectIdentifier(thread))
                     .frame(width: btwCardWidth)

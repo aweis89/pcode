@@ -50,7 +50,7 @@ enum PCodeMotion {
     /// Hover/pinned Peek card enter, normal fade-away, and expansion into active scrollback.
     static let peekEnterDuration: TimeInterval = 0.22
     static let peekExitDuration: TimeInterval = 0.13
-    static let peekExpandDuration: TimeInterval = 0.28
+    static let peekExpandDuration: TimeInterval = 0.22
     /// Startup boot cover fade in/out.
     static let startupFadeInDuration: TimeInterval = 0.16
     static let startupFadeOutDuration: TimeInterval = 0.20
@@ -395,15 +395,17 @@ private struct PCodePeekRevealOuterVeilShape: Shape {
     }
 }
 
-/// Transient, hit-test-free overlay rendered *only* during a Peek -> Active Scrollback handoff.
+/// Transient, hit-test-free overlay rendered *only* inside the main session pane during a
+/// Peek -> Active Scrollback handoff (never over the right-hand inspector/activity panel).
 ///
 /// Expands the floating Peek card's rounded outline and dimmed outer backdrop smoothly to the
-/// full detail bounds without wrapping `PCodeInspectorSplit` or its AppKit/Metal subviews in
+/// main pane's bounds without wrapping `PCodeSessionPaneView` or its AppKit/Metal subviews in
 /// permanent `.clipShape`/`.shadow` layers.
 struct PCodePeekRevealOverlay: View, Animatable {
     var progress: CGFloat
     let borderColor: Color
     let surfaceBackground: Color
+    let showsOuterVeil: Bool
     let softInnerVeil: Bool
     let startInsets: EdgeInsets
     let startCornerRadius: CGFloat
@@ -414,22 +416,45 @@ struct PCodePeekRevealOverlay: View, Animatable {
         set { progress = newValue }
     }
 
+    /// Computes the floating Peek card's starting insets inside the main pane (`containerWidth`),
+    /// given the full `detailWidth` where `PCodePeekOverlay` laid out the card. Any portion of
+    /// the card that extended past `containerWidth` is clamped so the reveal stays strictly inside
+    /// the main pane and never sweeps over the inspector/activity panel.
+    static func startInsets(
+        containerWidth: CGFloat,
+        detailWidth: CGFloat,
+        wasTerminalPane: Bool
+    ) -> EdgeInsets {
+        if wasTerminalPane {
+            return EdgeInsets(top: 1, leading: 1, bottom: 1, trailing: 1)
+        }
+        let mainWidth = max(0, containerWidth)
+        let effectiveDetailWidth = detailWidth > 1 ? detailWidth : mainWidth
+        let cardWidth = min(PCodePeekOverlay.cardMaxWidth, max(0, effectiveDetailWidth - 24))
+        let leading = min(8, mainWidth)
+        let trailing = max(0, mainWidth - leading - cardWidth)
+        return EdgeInsets(top: 14, leading: leading, bottom: 14, trailing: trailing)
+    }
+
     var body: some View {
         let t = max(0, min(1, progress))
         let inv = 1 - t
+        let fade = inv * inv
         let active = inv > 0.001
 
         ZStack {
             if active && reduceMotion {
                 surfaceBackground
-                    .opacity(0.28 * inv)
+                    .opacity(0.22 * inv)
             } else if active {
-                PCodePeekRevealOuterVeilShape(
-                    progress: t,
-                    startInsets: startInsets,
-                    startCornerRadius: startCornerRadius
-                )
-                .fill(Color.black.opacity(0.28 * inv), style: FillStyle(eoFill: true))
+                if showsOuterVeil {
+                    PCodePeekRevealOuterVeilShape(
+                        progress: t,
+                        startInsets: startInsets,
+                        startCornerRadius: startCornerRadius
+                    )
+                    .fill(Color.black.opacity(0.28 * fade), style: FillStyle(eoFill: true))
+                }
 
                 let frameShape = PCodePeekRevealClipShape(
                     progress: t,
@@ -439,13 +464,14 @@ struct PCodePeekRevealOverlay: View, Animatable {
 
                 if softInnerVeil {
                     frameShape
-                        .fill(surfaceBackground.opacity(0.16 * inv))
+                        .fill(surfaceBackground.opacity(0.14 * fade))
                 }
 
                 frameShape
-                    .stroke(borderColor.opacity(0.75 * inv), lineWidth: 1.5)
+                    .stroke(borderColor.opacity(fade), lineWidth: 1)
             }
         }
+        .clipped()
         .allowsHitTesting(false)
     }
 }
