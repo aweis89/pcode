@@ -254,4 +254,76 @@ struct PCodeTaskStoreTests {
         #expect(reopened.done == false)
         #expect(reopened.ready == false)
     }
+
+    @Test func taskDateFormatterParsesAndSummarizes() {
+        let now = Date(timeIntervalSince1970: 1_764_730_000)
+        let created = ISO8601DateFormatter().string(from: now.addingTimeInterval(-3600))
+        let updatedSame = ISO8601DateFormatter().string(from: now.addingTimeInterval(-3590))
+        let updatedLater = ISO8601DateFormatter().string(from: now.addingTimeInterval(-120))
+
+        #expect(PCodeTaskDateFormatter.parse("") == nil)
+        #expect(PCodeTaskDateFormatter.parse("2026-12-03T02:54:33.123Z") != nil)
+
+        let createdSummary = PCodeTaskDateFormatter.relativeSummary(
+            createdAt: created,
+            updatedAt: updatedSame,
+            now: now
+        )
+        #expect(createdSummary?.label.hasPrefix("Created ") == true)
+
+        let updatedSummary = PCodeTaskDateFormatter.relativeSummary(
+            createdAt: created,
+            updatedAt: updatedLater,
+            now: now
+        )
+        #expect(updatedSummary?.label.hasPrefix("Updated ") == true)
+    }
+
+    @Test func markdownReaderBlockSpacingBindsHeadingsToSections() {
+        let blocks = PCodeMarkdownReaderView.parseReaderBlocks("""
+        Intro paragraph.
+
+        ## Section Heading
+
+        Body paragraph after heading.
+
+        ```swift
+        let x = 1
+        ```
+        """)
+        #expect(blocks.count == 4)
+        let beforeHeading = PCodeMarkdownReaderView.blockSpacing(after: blocks[0], before: blocks[1])
+        let afterHeading = PCodeMarkdownReaderView.blockSpacing(after: blocks[1], before: blocks[2])
+        let afterLast = PCodeMarkdownReaderView.blockSpacing(after: blocks[3], before: nil)
+
+        #expect(beforeHeading > afterHeading)
+        #expect(afterLast == 0)
+    }
+
+    @Test func taskPeekTargetEqualityAndControllerState() {
+        let taskA = PCodeTask(id: "aaaa1111", title: "Task A", body: "Body A")
+        let taskB = PCodeTask(id: "bbbb2222", title: "Task B", body: "Body B")
+
+        let targetA1 = PCodePeekTarget.task(taskA, projectPath: "/tmp/proj")
+        let targetA2 = PCodePeekTarget.task(taskA, projectPath: "/tmp/proj")
+        let targetB = PCodePeekTarget.task(taskB, projectPath: "/tmp/proj")
+        let targetOtherProj = PCodePeekTarget.task(taskA, projectPath: "/tmp/other")
+
+        #expect(targetA1 == targetA2)
+        #expect(targetA1 != targetB)
+        #expect(targetA1 != targetOtherProj)
+
+        let controller = PCodePeekController()
+        controller.peekFromMenu(targetA1)
+        #expect(controller.target == targetA1)
+        #expect(controller.pinned == true)
+
+        // Row disappearing while pinned (e.g. Mark Done / list collapse) keeps the pinned card open.
+        controller.rowHoverEnded(taskID: taskA.id, projectPath: "/tmp/proj")
+        #expect(controller.target == targetA1)
+
+        // Explicit deletion clears the peek.
+        controller.clearHover(taskID: taskA.id, projectPath: "/tmp/proj")
+        #expect(controller.target == nil)
+    }
 }

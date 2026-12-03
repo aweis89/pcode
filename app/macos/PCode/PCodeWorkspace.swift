@@ -4341,10 +4341,12 @@ final class PCodeWorkspace: ObservableObject {
         return created
     }
 
-    func saveTask(_ task: PCodeTask, projectPath: String) {
+    @discardableResult
+    func saveTask(_ task: PCodeTask, projectPath: String) -> PCodeTask? {
         let normalized = Self.normalizePath(projectPath)
-        _ = try? PCodeTaskStore.save(task, projectPath: normalized)
+        let saved = try? PCodeTaskStore.save(task, projectPath: normalized)
         taskWatcher.reload(projectPath: normalized)
+        return saved
     }
 
     func setTaskReady(_ ready: Bool, id: String, projectPath: String) {
@@ -6700,8 +6702,10 @@ struct PCodeWorkspaceView: View {
                 workspace: workspace,
                 projectPath: target.projectPath,
                 task: target.task,
+                startInEditMode: target.startInEditMode,
                 onDismiss: { workspace.editingTask = nil }
             )
+            .environmentObject(ghostty)
         }
     }
 
@@ -6732,6 +6736,7 @@ struct PCodeWorkspaceView: View {
             }
 
             PCodePeekOverlay(
+                workspace: workspace,
                 peek: workspace.peek,
                 resolveLivePane: { paneID in
                     guard paneID != workspace.selected else { return nil }

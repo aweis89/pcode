@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Which session the Peek overlay is previewing.
+/// Which session or backlog task the Peek overlay is previewing.
 struct PCodePeekTarget: Equatable {
     let sessionID: String?
     let title: String
@@ -12,8 +12,27 @@ struct PCodePeekTarget: Equatable {
     let isOpen: Bool
     let paneID: UUID?
     let info: PCodeSessionInfo?
+    var taskTarget: PCodeTaskEditTarget? = nil
+
+    static func task(_ task: PCodeTask, projectPath: String) -> PCodePeekTarget {
+        PCodePeekTarget(
+            sessionID: nil,
+            title: task.title,
+            subtitle: (projectPath as NSString).lastPathComponent,
+            directory: projectPath,
+            turnsHint: nil,
+            updatedDate: PCodeTaskDateFormatter.parse(task.updatedAt) ?? PCodeTaskDateFormatter.parse(task.createdAt),
+            isOpen: false,
+            paneID: nil,
+            info: nil,
+            taskTarget: PCodeTaskEditTarget(projectPath: projectPath, task: task)
+        )
+    }
 
     static func == (lhs: PCodePeekTarget, rhs: PCodePeekTarget) -> Bool {
+        if lhs.taskTarget != nil || rhs.taskTarget != nil {
+            return lhs.taskTarget?.id == rhs.taskTarget?.id
+        }
         if lhs.isOpen || rhs.isOpen {
             return lhs.isOpen == rhs.isOpen && lhs.paneID == rhs.paneID
         }
@@ -707,6 +726,39 @@ final class PCodePeekController: ObservableObject {
         }
     }
 
+    /// Called when a sidebar task row disappears (e.g. list collapsed, scrolled, or moved out of
+    /// `pendingTasks`). Leaves pinned peeks and actively hovered cards open; only cancels pending
+    /// hover dwell or schedules close if the pointer is no longer on the card.
+    func rowHoverEnded(taskID: String, projectPath: String) {
+        let targetID = "\(projectPath)::\(taskID)"
+        if hoveredRow?.taskTarget?.id == targetID {
+            hoveredRow = nil
+        }
+        if pendingOpenRow?.taskTarget?.id == targetID {
+            openWork?.cancel()
+            openWork = nil
+            pendingOpenRow = nil
+        }
+        if target?.taskTarget?.id == targetID, !pinned, !hoveringOverlay, hoveredRow == nil {
+            scheduleClose()
+        }
+    }
+
+    func clearHover(taskID: String, projectPath: String) {
+        let targetID = "\(projectPath)::\(taskID)"
+        if hoveredRow?.taskTarget?.id == targetID {
+            hoveredRow = nil
+        }
+        if pendingOpenRow?.taskTarget?.id == targetID {
+            openWork?.cancel()
+            openWork = nil
+            pendingOpenRow = nil
+        }
+        if target?.taskTarget?.id == targetID {
+            dismiss(restoreFocus: true)
+        }
+    }
+
     func clearHoverAndUnpinned() {
         hoveredRow = nil
         openWork?.cancel()
@@ -749,19 +801,21 @@ final class PCodePeekController: ObservableObject {
     private func show(_ newTarget: PCodePeekTarget, pinned: Bool) {
         self.pinned = pinned
         if target == newTarget {
-            if newTarget.isOpen { return }
+            if newTarget.isOpen || newTarget.taskTarget != nil { return }
             if case .loaded = state { return }
         }
         target = newTarget
         isReplaying = false
         loadToken = UUID()
 
-        // Open sessions render their live surface directly — no transcript load needed.
-        if newTarget.isOpen {
+        // Open sessions and backlog tasks render directly — no transcript load needed.
+        if newTarget.isOpen || newTarget.taskTarget != nil {
             state = .idle
             onTargetChange?()
-            // Keep keyboard focus on the selected session if any subview in the peeked pane grabbed it.
-            DispatchQueue.main.async { [weak self] in self?.onRestoreFocus?() }
+            if newTarget.isOpen {
+                // Keep keyboard focus on the selected session if any subview in the peeked pane grabbed it.
+                DispatchQueue.main.async { [weak self] in self?.onRestoreFocus?() }
+            }
             return
         }
 
@@ -881,6 +935,7 @@ struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
 
     @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
     @ObservedObject private var transcriptPrefs = PCodeTranscriptPreferences.shared
@@ -908,12 +963,41 @@ struct PCodePeekOverlay: View {
 
     var body: some View {
         if let target = peek.target {
-            if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
+            if let taskTarget = target.taskTarget {
+                taskPeekView(taskTarget)
+            } else if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
                 livePeekView(target: target, pane: livePane)
             } else if !target.isOpen {
                 transcriptPeekView(target: target)
             }
         }
+    }
+
+    private func taskPeekView(_ taskTarget: PCodeTaskEditTarget) -> some View {
+        floatingCard(border: Color.primary.opacity(transcriptColorScheme == .dark ? 0.16 : 0.12)) {
+            PCodeTaskPeekCard(
+                workspace: workspace,
+                projectPath: taskTarget.projectPath,
+                taskID: taskTarget.task.id,
+                fallbackTask: taskTarget.task,
+                onOpenDetail: { startInEditMode in
+                    peek.dismiss(restoreFocus: false)
+                    let latest = workspace.tasks(for: taskTarget.projectPath)
+                        .first(where: { $0.id == taskTarget.task.id }) ?? taskTarget.task
+                    workspace.editingTask = PCodeTaskEditTarget(
+                        projectPath: taskTarget.projectPath,
+                        task: latest,
+                        startInEditMode: startInEditMode
+                    )
+                },
+                onDismiss: { restoreFocus in
+                    peek.dismiss(restoreFocus: restoreFocus)
+                }
+            )
+            .id(taskTarget.id)
+            .environmentObject(ghostty)
+        }
+        .environment(\.colorScheme, transcriptColorScheme)
     }
 
     /// Dimmed backdrop (click to dismiss) with `content` as a leading floating card.
