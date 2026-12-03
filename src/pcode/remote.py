@@ -683,9 +683,9 @@ def spawn_host(
     `{"continue": bool, "messages": [[text, mode], ...]}`, passed in a private
     file rather than on its command line, where `ps` would show the messages.
 
-    Without a profile, a waiting spare host (`pcode.spare_host`) takes the
-    session when it can, saving the new process its imports; either way the
-    next spare starts in the background.
+    Without a profile, the waiting spare host (`pcode.spare_host`) forks the
+    session's host when it can, saving it the imports; a spare starts in the
+    background if none is waiting.
     """
     directory = directory or host_dir()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

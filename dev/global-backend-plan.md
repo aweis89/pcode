@@ -1,7 +1,8 @@
 # Global backend plan: one warm pcode process behind Pcode.app
 
-Status: proposed design (2026-12-02). Only the phase 0 spike is built
-(`dev/fork_spike.py`); its results are below and the answer is go, for startup.
+Status: phases 0 and 1 done (2026-12-02): the spare host is now a fork server.
+Phases 2 to 5 are not started. The spike's results are below; the answer was
+go, for startup.
 It also showed that fork does not save memory, so the memory part of the goal
 rests on hibernation and the `claude` budget. The numbers were measured on one
 machine that was also running an Xcode build, so treat them as rough.
@@ -151,8 +152,10 @@ hand that session to a pre-started `exec`ed spare instead.
 
 ### Spike results (2026-12-02)
 
-`dev/fork_spike.py` runs a fork server that speaks the spare's claim protocol
-on the spare's socket, so `spawn_host` used it with no change. Each scenario
+The spike ran a prototype fork server that spoke the spare's claim protocol on
+the spare's socket, so `spawn_host` used it with no change. Phase 1 turned the
+spare itself into that server, and `dev/fork_spike.py` now drives the real one;
+rerunning it there gave the same results. Each scenario
 ran against a host started the normal way and a forked one: real config and
 credentials, a throwaway host directory and workspace, unsaved sessions.
 
@@ -246,8 +249,15 @@ Each one merges on its own and leaves the app working.
 0. **Spike (done).** Go, for startup. No provider needed the `exec` fallback.
    Before phase 1 ships, run the two providers the spike could not
    (`anthropic:`, `google-cloud:`) through `dev/fork_spike.py`.
-1. **Backend replaces the spare.** `spawn_host` asks the backend instead of
-   `spare_host.claim`. No Swift change. Every spawn is warm, for terminals too.
+1. **The spare forks (done).** Rather than a new process, `spare_host.serve`
+   became the fork server: same socket, lock, key and claim protocol, so
+   `spawn_host` and the app are unchanged. Each claim is answered by a forked
+   child, which becomes the host in a session of its own; the spare keeps
+   waiting. `SIGCHLD` is ignored in the spare so the kernel reaps hosts, and
+   reset in each child. With more than one thread after its imports, the spare
+   serves one claim without forking, as before. Every spawn is warm, for
+   terminals too. `anthropic:` and `google-cloud:` are still unverified
+   (`dev/fork_spike.py`).
 2. **The app calls `spawn` directly.** `PCodeComposerSession.runSpawn` tries
    the socket first. Trust is asked over the same connection.
 3. **`run` for one-shot commands.** `PCodeNativeCommands.runPcode`, the usage
@@ -272,6 +282,6 @@ Each one merges on its own and leaves the app working.
 - `src/pcode/spare_host.py`: the handoff this generalises.
 - `src/pcode/app_spawn.py`: what a `spawn` request runs.
 - [native-app-plan.md](native-app-plan.md): how the app came to talk to hosts.
-- `dev/fork_spike.py`: the spike, kept to rerun for other providers. Delete it
-  when phase 1 lands.
+- `dev/fork_spike.py`: runs real turns in hosts forked from the real spare,
+  against normally started ones. Rerun it for a provider not yet checked.
 - `dev/startup_bench.py`: times the older terminal-pane path.

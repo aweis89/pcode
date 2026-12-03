@@ -468,8 +468,8 @@ SETTINGS = {
     "spare_host": Setting(
         "on",
         ("on", "off"),
-        description="Keep one session host started and warmed up in the background, "
-        "so a new session opens without waiting for its imports",
+        description="Keep a warmed-up process in the background that new session hosts "
+        "are copied from, so a session opens without waiting for its imports",
     ),
     # `pcode --email-listen` (pcode.email_remote). All user-only: a repository
     # must not choose who controls it by email or loosen the limits.

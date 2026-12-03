@@ -1,42 +1,31 @@
-"""Spike for dev/global-backend-plan.md: do session hosts work when forked from a warm parent?
+"""Check that hosts forked from the spare work, and what they cost (dev/global-backend-plan.md).
 
     direnv exec . uv run --no-sync python dev/fork_spike.py
     direnv exec . uv run --no-sync python dev/fork_spike.py --models claude:claude-haiku-5-5 test
 
 Runs the same scenarios against hosts started the normal way (`exec`) and hosts
-forked from a pre-warmed server (`fork`), and prints what each took and owns.
-The server speaks the spare host's claim protocol on the spare's socket and
-holds its lock, so `pcode.remote.spawn_host` uses it unchanged.
+forked from the spare host (`fork`, `pcode.spare_host`), and prints what each
+took and owns. Rerun it for a provider before relying on forked hosts there.
 
 It uses your real configuration and credentials (the turns are real, and
 short), but its own host directory, a throwaway workspace and unsaved
 sessions, and it stops every process it starts.
-
-Not production code: the server here has no staleness check or idle exit, and
-a forked host leaves through `os._exit` after running its exit handlers.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
-import atexit
 import contextlib
-import fcntl
-import gc
 import json
 import os
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
-import threading
 import time
-import traceback
 from pathlib import Path
 
-SERVER_FLAG = "--fork-server"
 PROMPTS = {
     "reply": "Reply with exactly the word: pong",
     "shell": "Run the shell command `expr 6 \\* 7` and reply with only the number it prints.",
@@ -48,96 +37,9 @@ PROMPTS = {
 EXPECT = {"reply": "pong", "shell": "42", "agent": "delegated"}
 
 
-# --- The fork server ---
-
-
 def native_threads(pid: int) -> int:
     out = subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True).stdout
     return max(0, len(out.strip().splitlines()) - 1)
-
-
-def serve() -> None:
-    from pcode import spare_host
-    from pcode.host_protocol import host_dir
-
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    started = spare_host._fingerprint()
-    sock, lock, _ = spare_host._paths(host_dir(), os.environ.pop(spare_host.KEY_ENV, None))
-    lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock_fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
-    fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    begun = time.perf_counter()
-    spare_host._prewarm()
-    warm = (time.perf_counter() - begun) * 1000
-    # The rule a fork server has to keep: one thread, or its children inherit
-    # locks nobody will release.
-    threads = threading.active_count(), native_threads(os.getpid())
-    print(f"server: imports {warm:.0f} ms; threads python={threads[0]} native={threads[1]}")
-    frameworks = sorted(m for m in sys.modules if m in ("_scproxy", "_ctypes", "grpc"))
-    print(f"server: fork-sensitive modules loaded: {frameworks or 'none'}", flush=True)
-    if threads != (1, 1):
-        raise SystemExit("server: more than one thread after the imports; not forking")
-    gc.collect()
-    gc.freeze()
-    with contextlib.suppress(OSError):
-        sock.unlink()
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    old = os.umask(0o077)
-    try:
-        server.bind(str(sock))
-    finally:
-        os.umask(old)
-    server.listen(16)
-    server.settimeout(0.5)
-    print(f"server: waiting on {sock}", flush=True)
-    while True:
-        with contextlib.suppress(ChildProcessError):
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
-        try:
-            connection, _ = server.accept()
-        except TimeoutError:
-            continue
-        connection.settimeout(spare_host.CLAIM_TIMEOUT)
-        reader = connection.makefile("rb")
-        try:
-            job = json.loads(reader.readline() or b"null")
-        except OSError, ValueError:
-            connection.close()
-            continue
-        if reason := spare_host._refusal(job, started):
-            with contextlib.suppress(OSError):
-                connection.sendall(spare_host._line({"ok": False, "reason": reason}))
-            connection.close()
-            continue
-        if os.fork():
-            reader.close()
-            connection.close()
-            continue
-        # The child: this session's host from here on.
-        status = 1
-        try:
-            server.close()
-            os.close(lock_fd)
-            os.setsid()
-            connection.sendall(spare_host._line({"ok": True, "pid": os.getpid()}))
-            connection.settimeout(spare_host.GO_TIMEOUT)
-            go = json.loads(reader.readline() or b"null")
-            reader.close()
-            connection.close()
-            if isinstance(go, dict) and go.get("go"):
-                spare_host._become_host(job)
-                status = 0
-        except SystemExit as error:
-            status = error.code if isinstance(error.code, int) else 1
-        except BaseException:  # noqa: BLE001 - the log is the only reader.
-            traceback.print_exc()
-        finally:
-            with contextlib.suppress(Exception):
-                atexit._run_exitfuncs()
-                sys.stdout.flush()
-                sys.stderr.flush()
-            os._exit(status)
 
 
 # --- The harness ---
@@ -162,31 +64,21 @@ def children_of(pid: int) -> list[str]:
     return sorted(Path(row[1]).name for row in rows if len(row) == 2 and row[0] == str(pid))
 
 
-def start_server(host_dir: Path) -> subprocess.Popen:
+def start_server(host_dir: Path) -> int:
+    """Start the real spare (`pcode.spare_host`) in `host_dir`; its pid once it waits."""
     from pcode import spare_host
 
-    env = {name: os.environ[name] for name in spare_host.KEPT_ENV if name in os.environ}
-    env.update(
-        {
-            "PCODE_HOST_DIR": str(host_dir),
-            spare_host.KEY_ENV: spare_host._key(),
-            "PYDANTIC_AI_NO_BANNER": "1",
-        }
-    )
-    process = subprocess.Popen(
-        [sys.executable, "-P", __file__, SERVER_FLAG],
-        stdin=subprocess.DEVNULL,
-        cwd="/",
-        env=env,
-        start_new_session=True,
-    )
-    sock, _, _ = spare_host._paths(host_dir)
+    spare_host.start(host_dir)
+    (process,) = spare_host._started.values()
+    sock, _, log = spare_host._paths(host_dir)
     deadline = time.monotonic() + 60
     while not sock.exists():
         if process.poll() is not None or time.monotonic() > deadline:
-            raise SystemExit("the fork server did not start")
+            raise SystemExit(f"the spare did not start: {log.read_text() if log.exists() else ''}")
         time.sleep(0.02)
-    return process
+    threads = native_threads(process.pid)
+    print(f"spare {process.pid} waiting; native threads={threads}", flush=True)
+    return process.pid
 
 
 async def scenario(mode: str, model: str, host_dir: Path, workspace: Path, args) -> dict:
@@ -340,22 +232,19 @@ async def run(args) -> None:
                     continue
                 for _ in range(args.repeat):
                     row = await scenario(mode, model, host_dir, workspace, args)
-                    if mode == "fork" and row.get("parent") != server.pid:
-                        row["error"] = "not forked: the server did not take the claim"
+                    if mode == "fork" and row.get("parent") != server:
+                        row["error"] = "not forked: the spare did not take the claim"
                     rows.append(row)
                     print(json.dumps(row), flush=True)
     finally:
         if server is not None:
-            server.terminate()
+            os.kill(server, signal.SIGTERM)
         subprocess.run(["rm", "-rf", str(root)], check=False)
     failed = [row for row in rows if "error" in row or any("FAIL" in str(v) for v in row.values())]
     print(f"\n{len(rows)} scenarios, {len(failed)} with a failure")
 
 
 def main() -> None:
-    if sys.argv[1:] == [SERVER_FLAG]:
-        serve()
-        return
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--models", nargs="+", default=["test"])
     parser.add_argument("--modes", nargs="+", default=["exec", "fork"], choices=["exec", "fork"])

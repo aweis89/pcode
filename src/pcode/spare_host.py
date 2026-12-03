@@ -1,23 +1,36 @@
-"""A pre-warmed session host: Python started and the heavy imports done, waiting for a session.
+"""A pre-warmed fork server for session hosts: imports done once, a host forked per session.
 
 Most of a host's start is importing Pydantic AI and the provider SDK (well over
-a second; the rest of boot is under 0.1s). `spawn_host` hands its next session
-to a waiting spare instead of starting a process, then starts the next spare,
-so each new session skips that wait.
+a second; the rest of boot is under 0.1s). `spawn_host` hands each session to
+the waiting spare, which forks (a few ms) and lets the child become that
+session's host, then goes back to waiting. So every new session skips the
+imports, not only the first one after the spare started, and a burst of them
+(Pcode.app reopening its panes) is warm throughout. dev/global-backend-plan.md
+has the measurements; forking saves time, not memory, since a child soon owns
+its own copy of every page the code it runs touches.
 
 The spare runs as `python -P -m pcode.host --spare` (so Pcode.app's liveness
-checks, which look for `-m pcode.host`, see a host either way) with an
-environment scrubbed of everything but the basics: it holds no credentials
-while it waits. A claim sends what `spawn_host` would have given a fresh
-process: arguments, environment, directory and log, plus the process state a
-child inherits (umask, blocked signals, open-file limit). The spare takes all
-of those on and runs `pcode.host.main` as a fresh host would.
+checks, which look for `-m pcode.host`, see a host either way; the children
+keep that command line) with an environment scrubbed of everything but the
+basics: it holds no credentials. A claim sends what `spawn_host` would have
+given a fresh process: arguments, environment, directory and log, plus the
+process state a child inherits (umask, blocked signals, open-file limit). The
+forked child takes all of those on and runs `pcode.host.main` as a fresh host
+would, in a session of its own.
+
+macOS only promises that a forked child may `exec`, and a child is safe only
+when its parent had one thread and never called into a system framework. So
+the spare never starts a thread, runs an event loop, or makes a network
+client, and checks it has one thread before forking. If an import ever starts
+one, the spare serves a single claim without forking and exits, as spares did
+before.
 
 It refuses a claim, and exits, once pcode's source or its installed
 dependencies changed since it started (it would run old code); it refuses one
 from another interpreter. The claimer then spawns as before, and so does a
 claimer whose environment sets `PYTHON*` variables, which a running
 interpreter cannot take on. Anything else going wrong falls back the same way.
+Hosts already forked are separate processes and are left running.
 
 One spare per install (interpreter and pcode source) and launch context per
 host directory: a lock held for the spare's whole wait keeps a second one from
@@ -99,7 +112,7 @@ CLAIM_TIMEOUT = 1.5
 GO_TIMEOUT = 30.0
 # How often a waiting spare checks it is still current.
 CHECK_SECONDS = 30.0
-# A spare nobody claims for this long exits (a worktree install left behind).
+# A spare that nobody has claimed for this long exits (a worktree install left behind).
 MAX_IDLE_SECONDS = 12 * 3600
 
 
@@ -303,7 +316,11 @@ class AdoptedProcess:
 
 
 def serve() -> None:
-    """Run as a spare: warm up, wait for one claim, then become that session's host."""
+    """Run as a spare: warm up, then fork a host for each claim until no longer wanted.
+
+    Returns in the spare once it stops waiting, and in a forked child (or a
+    spare that could not fork) once it has run the session it was handed.
+    """
     from pcode.host_protocol import host_dir
 
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
@@ -316,24 +333,45 @@ def serve() -> None:
     except BlockingIOError:
         os.close(lock_fd)
         return  # Another spare is waiting or starting.
+    spare_pid = os.getpid()
     released = False
 
     def release() -> None:
-        """Off the socket and the lock, so the claimer can start the next spare."""
+        """Off the socket and the lock, so the claimer can start the next spare.
+
+        In a forked child, only its copy of the lock goes: the socket is still
+        the spare's, and the lock must not outlive the spare in a host.
+        """
         nonlocal released
         if not released:
             released = True
-            with contextlib.suppress(OSError):
-                sock.unlink()
+            if os.getpid() == spare_pid:
+                with contextlib.suppress(OSError):
+                    sock.unlink()
             os.close(lock_fd)
 
     try:
         _prewarm()
-        job = _wait_for_claim(sock, started, release)
+        forks = _single_threaded()
+        if not forks:
+            print("spare: a thread is running; serving one claim", file=sys.stderr, flush=True)
+        job = _wait_for_claim(sock, started, release, fork=forks)
     finally:
         release()
     if job is not None:
         _become_host(job)
+
+
+def _single_threaded() -> bool:
+    """Whether forking is safe: nothing else running that a child would inherit mid-step."""
+    return threading.active_count() == 1
+
+
+def _forked_child() -> None:
+    """Make the child a process of its own, as `spawn_host`'s `start_new_session` would."""
+    # Ignored in the spare so the kernel reaps its children; a host must see its own.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    os.setsid()
 
 
 def _prewarm_modules() -> tuple[str, ...]:
@@ -369,12 +407,17 @@ def _gone(sock: Path, inode: int) -> bool:
         return True
 
 
-def _wait_for_claim(sock: Path, started: str, release) -> dict | None:
-    """The first acceptable claim, or None once this spare should stop waiting.
+def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> dict | None:
+    """In a forked child, the claim it is to run; in the spare, None once it should stop.
 
-    Calls `release` before answering a claim it takes or ends on, so the
-    claimer finds the lock free when it starts the next spare.
+    With `fork` off, the first acceptable claim is run by the spare itself.
+    `release` is called before answering a claim the spare takes or ends on,
+    so the claimer finds the lock free when it starts the next spare.
     """
+    if fork:
+        # The kernel reaps forked hosts as they exit, so none lingers as a
+        # zombie that liveness checks (`kill(pid, 0)`) would take for a host.
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
     with contextlib.suppress(OSError):
         sock.unlink()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -384,7 +427,9 @@ def _wait_for_claim(sock: Path, started: str, release) -> dict | None:
         finally:
             os.umask(old_umask)
         inode = sock.stat().st_ino
-        server.listen(4)
+        # Room for Pcode.app reopening every pane at once: a claimer refused for
+        # a full backlog would start cold.
+        server.listen(64)
         server.settimeout(CHECK_SECONDS)
         print(f"spare waiting on {sock}", file=sys.stderr, flush=True)
         idle_until = time.monotonic() + MAX_IDLE_SECONDS
@@ -416,7 +461,24 @@ def _wait_for_claim(sock: Path, started: str, release) -> dict | None:
                     if reason == "stale":
                         return None
                     continue
-                # Gone from the socket before saying yes, so no second claimer gets one.
+                if fork:
+                    try:
+                        child = os.fork()
+                    except OSError as error:
+                        print(f"spare: could not fork: {error}", file=sys.stderr, flush=True)
+                        with contextlib.suppress(OSError):
+                            connection.sendall(_line({"ok": False, "reason": "fork failed"}))
+                        continue
+                    if child:
+                        # The child answers. The spare's copy closes now, reader too
+                        # (it keeps the socket open), so a child that dies before
+                        # answering leaves its claimer an end of file to fall back on.
+                        reader.close()
+                        idle_until = time.monotonic() + MAX_IDLE_SECONDS
+                        continue
+                    _forked_child()
+                # Gone from the socket before saying yes, so no second claimer gets
+                # one. A forked child only lets go of its copy of the lock.
                 release()
                 try:
                     connection.sendall(_line({"ok": True, "pid": os.getpid()}))
@@ -425,7 +487,7 @@ def _wait_for_claim(sock: Path, started: str, release) -> dict | None:
                 except OSError, ValueError:
                     go = None
                 if not (isinstance(go, dict) and go.get("go")):
-                    # The claimer gave up and spawns its own; this spare is done.
+                    # The claimer gave up and spawns its own; this process is done.
                     print("spare: claim abandoned; exiting", file=sys.stderr, flush=True)
                     return None
                 return job

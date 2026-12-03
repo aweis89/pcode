@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -44,6 +45,19 @@ def _waiting_spare(host_dir: Path):
     sock, _, log = spare_host._paths(host_dir)
     _wait_for(sock.exists, f"no spare: {log.read_text() if log.exists() else ''}")
     return process, sock
+
+
+def _parent(pid: int) -> int:
+    out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True)
+    return int(out.stdout.strip() or 0)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _job(**overrides) -> dict:
@@ -93,8 +107,6 @@ def test_python_variables_keep_a_claimer_away_from_spares(host_dir, monkeypatch)
 
 
 def test_an_adopted_host_is_signalled_only_while_it_runs():
-    import subprocess
-
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     adopted = spare_host.AdoptedProcess(child.pid)
     assert adopted.poll() is None
@@ -104,42 +116,55 @@ def test_an_adopted_host_is_signalled_only_while_it_runs():
     adopted.kill()  # Gone: nothing is signalled.
 
 
-def test_a_new_session_takes_the_waiting_spare_with_its_own_environment(host_dir, tmp_path):
-    spare, _ = _waiting_spare(host_dir)
+def test_each_new_session_is_forked_from_the_spare_with_its_own_environment(host_dir, tmp_path):
+    spare, sock = _waiting_spare(host_dir)
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    identity, process, log = spawn_host(
-        model="test", workspace=workspace, no_worktree=True, no_save=True
-    )
+    hosts = []
     try:
-        assert process.pid == spare.pid
-        _wait_for(
-            lambda: any(e.id == identity and e.socket.exists() for e in list_hosts()),
-            f"host never listened: {log.read_text() if log.exists() else ''}",
-        )
-        (entry,) = [e for e in list_hosts() if e.id == identity]
-        # Read from the environment the claim brought, not the spare's own.
-        assert entry.log == str(log)
-        assert Path(entry.workspace) == workspace.resolve()
-        assert "serving" in log.read_text()
-        # The claim started the next spare.
-        _wait_for(lambda: len(spare_host._started) == 2, "no next spare")
+        for _ in range(2):
+            identity, process, log = spawn_host(
+                model="test", workspace=workspace, no_worktree=True, no_save=True
+            )
+            hosts.append(process)
+            assert process.pid != spare.pid
+            assert _parent(process.pid) == spare.pid
+            _wait_for(
+                lambda: any(e.id == identity and e.socket.exists() for e in list_hosts()),
+                f"host never listened: {log.read_text() if log.exists() else ''}",
+            )
+            (entry,) = [e for e in list_hosts() if e.id == identity]
+            # Read from the environment the claim brought, not the spare's own.
+            assert entry.log == str(log)
+            assert entry.pid == process.pid
+            assert Path(entry.workspace) == workspace.resolve()
+            assert "serving" in log.read_text()
+            # Its own session, so signals for the spare's group never reach it.
+            assert os.getsid(process.pid) == process.pid
+        # The spare is still the one waiting, and nobody started another.
+        assert spare.poll() is None and sock.exists()
+        assert list(spare_host._started) == [spare.pid]
+        # A host that exits is reaped, not left a zombie that looks alive.
+        hosts[0].terminate()
+        _wait_for(lambda: not _alive(hosts[0].pid), "stopped host still listed by the kernel")
     finally:
-        process.terminate()
-        process.wait(10)
+        for process in hosts:
+            process.terminate()
+            process.wait(10)
 
 
-def test_an_abandoned_claim_ends_the_spare_rather_than_running_the_session(host_dir):
+def test_an_abandoned_claim_ends_its_child_rather_than_running_the_session(host_dir):
     spare, sock = _waiting_spare(host_dir)
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.connect(str(sock))
         client.sendall(spare_host._line(_job(argv=["--id", "abcd1234"])))
         answer = json.loads(client.makefile("rb").readline())
-        assert answer == {"ok": True, "pid": spare.pid}
+        assert answer["ok"] is True and answer["pid"] != spare.pid
         # The claimer gives up here, without its go-ahead.
-    assert spare.wait(10) == 0
-    assert not sock.exists()
+    _wait_for(lambda: not _alive(answer["pid"]), "the abandoned child kept running")
     assert not (host_dir / "abcd1234.json").exists()
+    # The spare itself carries on waiting.
+    assert spare.poll() is None and sock.exists()
 
 
 def test_a_refused_claim_leaves_the_spare_waiting(host_dir):
@@ -159,8 +184,6 @@ def test_only_one_spare_waits_at_a_time(host_dir):
     spare_host.start(host_dir)
     assert list(spare_host._started) == [first.pid]
     env = {**os.environ, "PCODE_HOST_DIR": str(host_dir)}
-    import subprocess
-
     second = subprocess.run([*spare_host.HOST_COMMAND, spare_host.SPARE_FLAG], env=env, timeout=30)
     assert second.returncode == 0
     assert first.poll() is None
