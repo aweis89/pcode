@@ -286,6 +286,9 @@ struct PCodePeekTurn: Identifiable {
     var status: Status
     let side: Bool
     var error: String? = nil
+    /// The `/tree` node to fork from to keep this whole turn: its `run_id`, or the last
+    /// continuation's. Nil for `/btw` side turns and transcripts without run IDs.
+    var turnID: String? = nil
 }
 
 /// Lock-free, cached reader for `~/.local/state/pcode/sessions/<id>/transcript.jsonl`.
@@ -427,12 +430,15 @@ final class PCodeTranscriptLoader {
                 guard let prompt = record["prompt"] as? String else { continue }
                 let isContinuation = (record["continuation"] as? Bool) == true
                 let isSide = (record["side"] as? Bool) == true
+                let treeID = PCodeJournalBranches.isMainTurnStart(record) && !(runID ?? "").isEmpty
+                    ? runID : nil
 
                 if isContinuation, let idx = currentIndex,
                    prompt.isEmpty || turns[idx].prompt == prompt {
                     turns[idx].status = .running
                     turns[idx].error = nil
                     if let runID { byRun[runID] = idx }
+                    if let treeID { turns[idx].turnID = treeID }
                     continue
                 }
 
@@ -442,7 +448,8 @@ final class PCodeTranscriptLoader {
                     prompt: prompt,
                     blocks: [],
                     status: .running,
-                    side: isSide))
+                    side: isSide,
+                    turnID: isSide ? nil : treeID))
                 if let runID { byRun[runID] = idx }
                 if !isSide { currentIndex = idx }
                 continue
@@ -497,7 +504,8 @@ final class PCodeTranscriptLoader {
     }
 }
 
-/// Manages `⌥`-hover and menu-triggered Peek state for `PCodeWorkspaceView`.
+/// Manages hover and menu-triggered Peek state for `PCodeWorkspaceView`. Resting the
+/// pointer on a sidebar row opens Peek; holding `⌥` skips most of the wait.
 final class PCodePeekController: ObservableObject {
     enum LoadState {
         case idle
@@ -528,6 +536,9 @@ final class PCodePeekController: ObservableObject {
     private var keyMonitor: Any?
     private var loadToken = UUID()
 
+    /// Plain hover waits long enough that sweeping across the sidebar to click a row
+    /// does not flash Peek open.
+    private static let hoverDwellDelay: TimeInterval = 0.45
     private static let hoverOpenDelay: TimeInterval = 0.14
     private static let hoverCloseGrace: TimeInterval = 0.22
 
@@ -587,11 +598,9 @@ final class PCodePeekController: ObservableObject {
         let nowOption = Self.isOptionOnly(flags)
         guard nowOption != optionPressed else { return }
         optionPressed = nowOption
+        // Pressing ⌥ over a row hurries a pending dwell; releasing it leaves Peek alone.
         if nowOption, let hoveredRow, target != hoveredRow {
             scheduleOpen(for: hoveredRow, delay: target == nil ? Self.hoverOpenDelay : 0)
-        } else if !nowOption {
-            openWork?.cancel()
-            openWork = nil
         }
     }
 
@@ -607,8 +616,8 @@ final class PCodePeekController: ObservableObject {
                 openWork?.cancel()
                 openWork = nil
                 if target != rowTarget { show(rowTarget, pinned: false) }
-            } else if optionPressed {
-                scheduleOpen(for: rowTarget, delay: Self.hoverOpenDelay)
+            } else {
+                scheduleOpen(for: rowTarget, delay: optionPressed ? Self.hoverOpenDelay : Self.hoverDwellDelay)
             }
         } else {
             if hoveredRow == rowTarget { hoveredRow = nil }
@@ -701,7 +710,8 @@ final class PCodePeekController: ObservableObject {
     private func scheduleOpen(for rowTarget: PCodePeekTarget, delay: TimeInterval) {
         openWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hoveredRow == rowTarget, self.optionPressed else { return }
+            guard let self, self.hoveredRow == rowTarget,
+                  self.windowProvider?()?.isKeyWindow != false else { return }
             self.show(rowTarget, pinned: false)
         }
         openWork = work
@@ -802,6 +812,16 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
             return transcript
         }
 
+        /// Clicks over the peeked transcript reach it, so its per-turn actions (copy, branch,
+        /// fork) work; clicks anywhere else in the pane stop here.
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            if let transcript = peekedTranscript, let superview {
+                let local = transcript.convert(superview.convert(point, to: nil), from: nil)
+                if transcript.bounds.contains(local) { return nil }
+            }
+            return super.hitTest(point)
+        }
+
         override func mouseDown(with event: NSEvent) {}
         override func mouseUp(with event: NSEvent) {}
         override func rightMouseDown(with event: NSEvent) {}
@@ -809,16 +829,22 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
     }
 }
 
-/// Large, scrollable floating preview of a session:
-/// - For open (non-selected) sessions: mounts the live terminal at full detail size (zero reflow,
-///   does not switch selection, steal focus, or mark unseen responses as read).
-/// - For closed (saved) sessions: renders a large scrollable floating transcript card.
+/// Scrollable floating preview of a session, in a card beside the sidebar that is capped
+/// at `cardMaxWidth` so the selected session stays visible behind it:
+/// - For open (non-selected) sessions: mounts the live pane at the card's width (does not
+///   switch selection or mark unseen responses as read). Its transcript takes clicks so the
+///   per-turn actions work; everything else in the pane is shielded.
+/// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
+    static let cardMaxWidth: CGFloat = 780
+
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var peek: PCodePeekController
     @ObservedObject private var typography = PCodeTypography.shared
     @ObservedObject private var transcriptPrefs = PCodeTranscriptPreferences.shared
     let resolveLivePane: (UUID) -> PCodeSessionPane?
+    /// Fork a saved session into a new one from a turn (turn ID, turn number, prompt excerpt).
+    let onForkFromTurn: (PCodePeekTarget, String, Int?, String) -> Void
     let onOpen: (PCodePeekTarget) -> Void
 
     private var cardBackground: Color {
@@ -848,22 +874,49 @@ struct PCodePeekOverlay: View {
         }
     }
 
+    /// Dimmed backdrop (click to dismiss) with `content` as a leading floating card.
+    private func floatingCard<Content: View>(
+        border: Color,
+        @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.28)
+                .contentShape(Rectangle())
+                .onTapGesture { peek.dismiss() }
+
+            content()
+                .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(border, lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                .padding(.leading, 8)
+                .padding(.trailing, 16)
+                .padding(.vertical, 14)
+                .onHover { peek.overlayHoverChanged($0) }
+        }
+    }
+
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
+        floatingCard(border: Color.accentColor.opacity(0.75)) {
+            livePeekCard(target: target, pane: pane)
+        }
+    }
+
+    private func livePeekCard(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
         ZStack(alignment: .topTrailing) {
             PCodeSessionPaneView(pane: pane, showInspector: false, interactive: false)
                 .id(pane.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ghostty.config.backgroundColor)
 
-            // Allow scrolling the live terminal without letting clicks steal focus or type into it.
+            // Scroll the live pane and use its transcript's turn actions, without letting
+            // clicks elsewhere steal focus or type into it.
             PCodePeekScrollShield(pane: pane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            // Crisp border + compact floating pill so it's unmistakably a live peek, not a switch.
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.75), lineWidth: 2)
-                .padding(1)
-                .allowsHitTesting(false)
 
             HStack(spacing: 8) {
                 Image(systemName: "eye")
@@ -917,15 +970,10 @@ struct PCodePeekOverlay: View {
             .padding(.top, 10)
             .padding(.trailing, 14)
         }
-        .onHover { peek.overlayHoverChanged($0) }
     }
 
     private func transcriptPeekView(target: PCodePeekTarget) -> some View {
-        ZStack {
-            Color.black.opacity(0.28)
-                .contentShape(Rectangle())
-                .onTapGesture { peek.dismiss() }
-
+        floatingCard(border: Color.primary.opacity(0.15)) {
             VStack(spacing: 0) {
                 header(for: target)
                 Divider()
@@ -935,16 +983,6 @@ struct PCodePeekOverlay: View {
             }
             .background(cardBackground)
             .environment(\.colorScheme, transcriptColorScheme)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color.primary.opacity(0.15), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
-            .padding(.leading, 4)
-            .padding(.trailing, 16)
-            .padding(.vertical, 14)
-            .onHover { peek.overlayHoverChanged($0) }
         }
     }
 
@@ -1072,6 +1110,9 @@ struct PCodePeekOverlay: View {
                 replaySpeed: peek.replaySpeed,
                 onReplayFinished: {
                     peek.isReplaying = false
+                },
+                onForkSessionFromTurn: { turnID, turnNumber, excerpt in
+                    onForkFromTurn(target, turnID, turnNumber, excerpt)
                 })
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -1086,7 +1127,7 @@ struct PCodePeekOverlay: View {
 
     private var footer: some View {
         HStack(spacing: 12) {
-            Text("⌥ + hover sidebar to peek")
+            Text("hover sidebar to peek")
                 .lineLimit(1)
             Text("scroll to read")
                 .lineLimit(1)

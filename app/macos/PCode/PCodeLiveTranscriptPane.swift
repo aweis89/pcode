@@ -1088,6 +1088,13 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
                 guard !pane.treeStore.isNavigatingTree, !pane.treeStore.isBusy else { return }
+                // From a live Peek: switch to the session first, so the restored context
+                // (and any prompt put back for editing) lands where you're looking.
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selected != pane.id,
+                   workspace.panes.contains(where: { $0 === pane }) {
+                    workspace.select(pane)
+                }
                 pane.treeStore.isNavigatingTree = true
                 PCodeHostControlRPC.navigateTree(
                     nodeID: nodeID,
