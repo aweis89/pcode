@@ -136,6 +136,8 @@ struct PCodeSettingsView: View {
                         defaultLabel: typography.isCodeFamilyAvailable
                             ? "JetBrains Mono (Bundled)"
                             : "System Monospaced",
+                        defaultFamily: typography.isCodeFamilyAvailable
+                            ? PCodeTypography.defaultCodeFamily : nil,
                         primaryFamilies: monoFamilies,
                         allFamilies: allFamilies,
                         supportsMonospaceFilter: true
@@ -147,6 +149,7 @@ struct PCodeSettingsView: View {
                         PCodeFontFamilyPicker(
                             selection: $typography.proseFamily,
                             defaultLabel: "\(PCodeTypography.defaultProseFamily) (Default)",
+                            defaultFamily: PCodeTypography.defaultProseFamily,
                             primaryFamilies: proseFamilies,
                             allFamilies: proseFamilies,
                             supportsMonospaceFilter: false
@@ -1627,6 +1630,8 @@ private struct PCodeBrowserSettingsPane: View {
 private struct PCodeFontFamilyPicker: View {
     @Binding var selection: String?
     let defaultLabel: String
+    /// Family the default (`nil`) row renders in; picking it explicitly stores `nil`.
+    let defaultFamily: String?
     let primaryFamilies: [String]
     let allFamilies: [String]
     let supportsMonospaceFilter: Bool
@@ -1733,6 +1738,7 @@ private struct PCodeFontFamilyPicker: View {
                                     label: family,
                                     family: family,
                                     isSelected: selection == family
+                                        || (selection == nil && family == defaultFamily)
                                 )
                             }
                         }
@@ -1747,7 +1753,7 @@ private struct PCodeFontFamilyPicker: View {
 
     private func fontRow(label: String, family: String?, isSelected: Bool) -> some View {
         Button {
-            selection = family
+            selection = family == defaultFamily ? nil : family
             isPresented = false
         } label: {
             HStack(spacing: 8) {
@@ -1757,7 +1763,7 @@ private struct PCodeFontFamilyPicker: View {
                     .frame(width: 12)
 
                 Text(label)
-                    .font(previewFont(for: family))
+                    .font(previewFont(for: family ?? defaultFamily))
                     .lineLimit(1)
                     .truncationMode(.tail)
 
