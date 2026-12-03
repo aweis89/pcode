@@ -1828,7 +1828,7 @@ final class PCodeWorkspace: ObservableObject {
     @Published var quickAddProjectPath: String?
     @Published var quickAddInitialReady = false
     @Published var editingTask: PCodeTaskEditTarget?
-    @Published var collapsedBacklogFolders: Set<String> = []
+    @Published var expandedBacklogFolders: Set<String> = []
     /// Tasks taken in a blank pane before its session ID was created; bound on first report.
     private var pendingTakenTasks: [UUID: [(project: String, taskID: String)]] = [:]
 
@@ -4063,12 +4063,17 @@ final class PCodeWorkspace: ObservableObject {
         return []
     }
 
+    /// Sidebar Backlog sections start collapsed; only folders the user opened are tracked.
+    func isBacklogCollapsed(_ projectPath: String) -> Bool {
+        !expandedBacklogFolders.contains(Self.normalizePath(projectPath))
+    }
+
     func toggleBacklogCollapsed(_ projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
-        if collapsedBacklogFolders.remove(normalized) != nil {
+        if expandedBacklogFolders.remove(normalized) != nil {
             return
         }
-        collapsedBacklogFolders.insert(normalized)
+        expandedBacklogFolders.insert(normalized)
     }
 
     func toggleBoard(for projectPath: String? = nil) {
@@ -7261,10 +7266,20 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
+        // Backlog sits just above the Idle header; without one (classic sort or no idle
+        // sessions) it falls back to the end of the folder. Kept inside the single ForEach
+        // so rows moving between sections still animate as moves.
+        let hasIdleHeader = renderItems.contains {
+            if case .header(.inactive, _, _) = $0.item { return true }
+            return false
+        }
         VStack(alignment: .leading, spacing: 2) {
             ForEach(renderItems) { renderItem in
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst):
+                    if section == .inactive {
+                        PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                    }
                     PCodeSidebarStatusSectionHeader(
                         section: section,
                         count: count,
@@ -7314,7 +7329,9 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
             }
 
-            PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+            if !hasIdleHeader {
+                PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+            }
 
             if group.remainingRecentCount > 0 {
                 let remaining = group.remainingRecentCount
