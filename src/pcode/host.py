@@ -17,6 +17,12 @@ terminal calls `attach` for its `welcome`, sends intents (`INTENTS`) and
 queries, and receives view calls.
 """
 
+# ruff: noqa: E402 - the imports below must follow the lazy-import filter.
+from pcode import lazy_sdks
+
+# Before anything below can import a provider SDK (see `pcode.lazy_sdks`).
+lazy_sdks.install()
+
 import argparse
 import asyncio
 import contextlib
