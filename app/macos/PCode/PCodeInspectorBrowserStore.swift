@@ -30,21 +30,10 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     typealias LoginFormShape = PCodeBrowserTab.LoginFormShape
     typealias BrowserError = PCodeBrowserTab.BrowserError
 
-    /// Session-scoped (unpinned) tabs owned by this pane.
-    @Published private(set) var sessionTabs: [PCodeBrowserTab] = []
-    /// Shared workspace hub for tabs pinned across all sessions.
-    let pinnedHub: PCodePinnedBrowserHub
+    /// Tabs owned by this browser store in display order.
+    /// Never empty: closing or transferring the last tab replaces it with a lazy blank tab.
+    @Published private(set) var tabs: [PCodeBrowserTab] = []
     @Published private(set) var activeTabID: UUID
-
-    /// All visible tabs in display order: pinned tabs first, then this session's tabs.
-    /// Never empty: closing the last tab replaces it with a blank session tab.
-    var tabs: [PCodeBrowserTab] {
-        pinnedHub.tabs + sessionTabs
-    }
-
-    var pinnedTabs: [PCodeBrowserTab] {
-        pinnedHub.tabs
-    }
 
     @Published var isAgentDriving: Bool = false
 
@@ -96,7 +85,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     /// Re-publishes the active tab's changes, so views reading active-page state through the
     /// store (the inspector's error badge) update. Background tabs don't redraw the pane.
     private var activeTabSubscription: AnyCancellable?
-    private var pinnedHubSubscription: AnyCancellable?
     private var profileDeletionSubscription: AnyCancellable?
     /// The profile being deleted while its tabs close, so a replacement blank tab avoids it.
     private var deletingProfileID: UUID?
@@ -152,25 +140,21 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     private var trustPromptsByHost: [String: PendingTrustPrompt] = [:]
 
     /// - Parameters:
-    ///   - projectPath: The pane's project, for its default browser profile.
+    ///   - projectPath: The pane's project, for its default browser profile (`nil` for Global Browser).
     ///   - settings: Browser settings; `.shared` unless a test passes its own.
     ///   - history: Visit history; `.shared` unless a test passes its own.
-    ///   - pinnedHub: Workspace-level pinned tab registry; defaults to a private hub.
     ///   - trustPrompt: Asks the user about an untrusted site; defaults to a sheet.
     init(
         projectPath: String? = nil,
         settings: PCodeBrowserSettingsStore? = nil,
         history: PCodeBrowserHistory? = nil,
-        pinnedHub: PCodePinnedBrowserHub? = nil,
         trustPrompt: TrustPrompt? = nil
     ) {
         let settings = settings ?? .shared
         let history = history ?? .shared
-        let hub = pinnedHub ?? PCodePinnedBrowserHub(settings: settings)
         self.projectPath = projectPath
         self.settings = settings
         self.history = history
-        self.pinnedHub = hub
         self.trustPrompt = trustPrompt ?? { host, window in
             await PCodeInspectorBrowserStore.presentTrustPrompt(host: host, window: window)
         }
@@ -179,15 +163,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             dataStore: settings.dataStore(for: profile.id), profileID: profile.id, history: history, settings: settings)
         activeTabID = first.id
         super.init()
-        hub.register(self)
         adopt(first)
-        sessionTabs = [first]
+        tabs = [first]
         observeActiveTab()
-        pinnedHubSubscription = hub.objectWillChange.sink { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.objectWillChange.send()
-            }
-        }
         // Posted synchronously on the main thread before the profile's data store is removed;
         // WebKit won't remove a store a live web view still uses, so close its tabs now.
         profileDeletionSubscription = NotificationCenter.default
@@ -221,22 +199,19 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     var pageTitle: String { activeTab.pageTitle }
     var pageHasLoginForm: Bool { activeTab.pageHasLoginForm }
 
-    /// Tear down every session-scoped tab, cancel any handoff/waiter owned by this store on
-    /// pinned tabs, and withdraw pending trust prompts when the owning pane closes.
-    /// Pinned tabs live in `pinnedHub` and outlive individual sessions.
+    /// Tear down every tab and withdraw pending trust prompts when the owning pane/workspace closes.
     func teardown() {
-        pinnedHub.cancelOwnedHandoffs(ownerID: storeID)
-        for tab in sessionTabs {
+        for tab in tabs {
             closedTabIDs.insert(tab.id)
             tab.teardown()
         }
         agentScopes.removeAll()
         agentPageApproved.removeAll()
         withdrawTrustPrompts(for: nil)
-        // Keep the "never empty" invariant with a blank session tab (its WebView is created lazily).
+        // Keep the "never empty" invariant with a blank tab (its WebView is created lazily).
         let blank = makeTab(profileID: nil)
         adopt(blank)
-        sessionTabs = [blank]
+        tabs = [blank]
         activeTabID = blank.id
         observeActiveTab()
         activeAgentActions = 0
@@ -274,13 +249,13 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return settings.profile(id: id) ?? PCodeBrowserProfile(id: id, name: "Deleted profile", allowAgent: false)
     }
 
-    /// Opens a new session tab and optionally makes it active. `profileID` picks its profile;
+    /// Opens a new tab and optionally makes it active. `profileID` picks its profile;
     /// without one (or for a profile that doesn't exist) it uses the project's default profile.
     @discardableResult
     func newTab(url: URL? = nil, profileID: UUID? = nil, activate: Bool = true) -> PCodeBrowserTab {
         let tab = makeTab(profileID: profileID)
         adopt(tab)
-        sessionTabs.append(tab)
+        tabs.append(tab)
         if activate {
             selectTab(tab.id)
         }
@@ -290,43 +265,125 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         return tab
     }
 
-    /// Pins a session tab so it remains visible at the front of the tab strip across all sessions.
-    func pinTab(_ id: UUID) {
-        guard let index = sessionTabs.firstIndex(where: { $0.id == id }) else { return }
-        let tab = sessionTabs.remove(at: index)
-        pinnedHub.pin(tab)
-        if activeTabID == id {
-            observeActiveTab()
-        }
-        objectWillChange.send()
+    /// True when the store has only its initial untouched blank placeholder tab.
+    var isPristineBlank: Bool {
+        tabs.count == 1 && tabs[0].isPristineBlank
     }
 
-    /// Unpins a pinned tab, moving it into this session's tab list without reloading it.
-    /// Refused while another session's agent is actively mid-action on the tab so its
-    /// trusted-sites gate cannot be stripped.
-    func unpinTab(_ id: UUID) {
-        guard let existing = pinnedHub.tab(withID: id) else { return }
-        let otherDriving = existing.isAgentDriving
-            || pinnedHub.liveStores.contains { $0 !== self && $0.hasActiveAgentScope(for: id) }
-        guard !otherDriving else { return }
-        guard let tab = pinnedHub.unpin(id) else { return }
-        adopt(tab)
-        sessionTabs.insert(tab, at: 0)
-        if activeTabID == id {
-            observeActiveTab()
-        }
-        for store in pinnedHub.liveStores where store !== self {
-            store.notePinnedTabClosed(id)
-        }
-        objectWillChange.send()
+    /// Whether a single tab can be transferred to another store right now.
+    /// Refused while an agent action is actively running on the tab so its trusted-sites gate
+    /// and action lock cannot be stripped mid-flight.
+    func canTransferTab(_ id: UUID) -> Bool {
+        guard let tab = tab(withID: id), !tab.isClosed else { return false }
+        return !tab.isAgentDriving && !hasActiveAgentScope(for: id)
     }
 
-    func togglePinTab(_ id: UUID) {
-        if pinnedHub.contains(id) {
-            unpinTab(id)
+    /// Whether all tabs in this store can be transferred together right now.
+    func canTransferAllTabs() -> Bool {
+        !tabs.isEmpty && tabs.allSatisfy { !$0.isClosed && !$0.isAgentDriving && !hasActiveAgentScope(for: $0.id) }
+    }
+
+    /// Moves a single tab into `target` without reloading its `WKWebView`.
+    /// Returns the transferred tab, or `nil` if the tab could not be moved (e.g. agent mid-action).
+    @discardableResult
+    func transferTab(
+        _ id: UUID,
+        to target: PCodeInspectorBrowserStore,
+        clearPauseState: Bool = false
+    ) -> PCodeBrowserTab? {
+        guard target !== self else { return nil }
+        guard let moved = extractTabs(ids: [id], clearPauseState: clearPauseState), let tab = moved.first else {
+            return nil
+        }
+        target.receiveTabs([tab], preferredActiveID: tab.id)
+        return tab
+    }
+
+    /// Moves every tab in this store into `target` without reloading any `WKWebView`.
+    /// Preserves the currently active tab as active in `target`.
+    /// Returns the transferred tabs (empty if any tab is actively agent-driven).
+    @discardableResult
+    func transferAllTabs(
+        to target: PCodeInspectorBrowserStore,
+        clearPauseState: Bool = false
+    ) -> [PCodeBrowserTab] {
+        guard target !== self else { return [] }
+        let preferred = activeTabID
+        let allIDs = tabs.map(\.id)
+        guard let moved = extractTabs(ids: allIDs, clearPauseState: clearPauseState), !moved.isEmpty else {
+            return []
+        }
+        target.receiveTabs(moved, preferredActiveID: preferred)
+        return moved
+    }
+
+    private func extractTabs(ids: [UUID], clearPauseState: Bool) -> [PCodeBrowserTab]? {
+        let idSet = Set(ids)
+        guard !idSet.isEmpty else { return nil }
+        let ordered = tabs.filter { idSet.contains($0.id) }
+        guard ordered.count == idSet.count else { return nil }
+        for tab in ordered {
+            guard !tab.isClosed, !tab.isAgentDriving, !hasActiveAgentScope(for: tab.id) else {
+                return nil
+            }
+        }
+
+        let firstRemovedIndex = tabs.firstIndex(where: { idSet.contains($0.id) }) ?? 0
+        var shouldInvalidateFill = false
+        for tab in ordered {
+            tab.cancelOwnedHandoffs(ownerID: storeID)
+            if clearPauseState {
+                tab.resumeAgent()
+            }
+            if activeTabID == tab.id || pendingFill?.tabID == tab.id {
+                shouldInvalidateFill = true
+            }
+            agentScopes[tab.id] = nil
+            agentPageApproved[tab.id] = nil
+            closedTabIDs.insert(tab.id)
+            withdrawTrustPrompts(for: tab.id)
+        }
+
+        tabs.removeAll { idSet.contains($0.id) }
+        if tabs.isEmpty {
+            let blank = makeTab(profileID: nil)
+            adopt(blank)
+            tabs = [blank]
+            activeTabID = blank.id
+        } else if idSet.contains(activeTabID) {
+            activeTabID = tabs[min(firstRemovedIndex, tabs.count - 1)].id
+        }
+
+        observeActiveTab()
+        if shouldInvalidateFill {
+            invalidateFill()
+        }
+        objectWillChange.send()
+        return ordered
+    }
+
+    private func receiveTabs(_ incoming: [PCodeBrowserTab], preferredActiveID: UUID?) {
+        guard !incoming.isEmpty else { return }
+        if isPristineBlank, let placeholder = tabs.first {
+            tabs.removeAll()
+            closedTabIDs.insert(placeholder.id)
+            placeholder.teardown()
+        }
+        for tab in incoming {
+            closedTabIDs.remove(tab.id)
+            // Fail closed on trust: never inherit allow-once page approvals from another store.
+            agentPageApproved[tab.id] = nil
+            adopt(tab)
+            tabs.append(tab)
+        }
+        if let preferredActiveID, incoming.contains(where: { $0.id == preferredActiveID }) {
+            activeTabID = preferredActiveID
         } else {
-            pinTab(id)
+            activeTabID = incoming[0].id
         }
+        observeActiveTab()
+        invalidateFill()
+        objectWillChange.send()
     }
 
     func selectTab(_ id: UUID) {
@@ -337,30 +394,21 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         invalidateFill()
     }
 
-    /// Closes a tab. The last tab is never closed; it is replaced with a blank session tab instead.
+    /// Closes a tab. The last tab is never closed; it is replaced with a blank tab instead.
     func closeTab(_ id: UUID) {
-        let currentTabs = tabs
-        guard let combinedIndex = currentTabs.firstIndex(where: { $0.id == id }) else { return }
-        let closing = currentTabs[combinedIndex]
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let closing = tabs[index]
         let wasActive = activeTabID == id
 
-        if pinnedHub.contains(id) {
-            _ = pinnedHub.remove(id)
-            for store in pinnedHub.liveStores where store !== self {
-                store.notePinnedTabClosed(id)
-            }
-        } else if let localIndex = sessionTabs.firstIndex(where: { $0.id == id }) {
-            sessionTabs.remove(at: localIndex)
-        }
+        tabs.remove(at: index)
 
         if tabs.isEmpty {
             let blank = makeTab(profileID: closing.profileID)
             adopt(blank)
-            sessionTabs = [blank]
+            tabs = [blank]
             activeTabID = blank.id
         } else if activeTabID == id {
-            let remaining = tabs
-            activeTabID = remaining[min(combinedIndex, remaining.count - 1)].id
+            activeTabID = tabs[min(index, tabs.count - 1)].id
         }
 
         observeActiveTab()
@@ -374,40 +422,12 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
         closing.teardown()
     }
 
-    /// Called by `pinnedHub` when a pinned tab closes from another store or profile deletion.
-    func notePinnedTabClosed(_ id: UUID) {
-        agentScopes[id] = nil
-        agentPageApproved[id] = nil
-        closedTabIDs.insert(id)
-        withdrawTrustPrompts(for: id)
-        if pendingFill?.tabID == id {
-            invalidateFill()
-        }
-        reconcileActiveTabAfterPinnedChange()
-    }
-
-    func reconcileActiveTabAfterPinnedChange() {
-        if tabs.isEmpty {
-            let blank = makeTab(profileID: nil)
-            adopt(blank)
-            sessionTabs = [blank]
-            activeTabID = blank.id
-            observeActiveTab()
-            return
-        }
-        if tab(withID: activeTabID) == nil {
-            activeTabID = tabs[0].id
-            observeActiveTab()
-            invalidateFill()
-        }
-    }
-
-    /// Closes every session tab in a profile that is about to be deleted. A last tab is replaced by a
-    /// blank one in another profile. (Pinned tabs in that profile are closed by `pinnedHub`.)
+    /// Closes every tab in a profile that is about to be deleted. A last tab is replaced by a
+    /// blank one in another profile.
     private func closeTabs(inProfile id: UUID) {
         deletingProfileID = id
         defer { deletingProfileID = nil }
-        for tab in sessionTabs where tab.profileID == id {
+        for tab in tabs where tab.profileID == id {
             closeTab(tab.id)
         }
     }
@@ -462,7 +482,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
                 "profile_id": profile.id.uuidString,
                 "agent_allowed": false,
                 "active": tab.id == activeTabID,
-                "pinned": tab.isPinned,
             ]
         }
         return [
@@ -473,7 +492,6 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             "profile_id": profile.id.uuidString,
             "agent_allowed": profile.allowAgent,
             "active": tab.id == activeTabID,
-            "pinned": tab.isPinned,
         ]
     }
 
@@ -516,13 +534,11 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
     }
 
     /// Cancels only agent-initiated handoffs and pause waiters owned by this store (e.g., on
-    /// `/browser off`), never clearing explicit user pauses (`isPausedByUser`) or another
-    /// session's handoffs on shared pinned tabs.
+    /// `/browser off`), never clearing explicit user pauses (`isPausedByUser`).
     func cancelAllHumanHandoffs() {
-        for tab in sessionTabs {
+        for tab in tabs {
             tab.cancelOwnedHandoffs(ownerID: storeID)
         }
-        pinnedHub.cancelOwnedHandoffs(ownerID: storeID)
         objectWillChange.send()
     }
 

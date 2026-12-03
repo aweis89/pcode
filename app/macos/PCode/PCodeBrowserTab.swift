@@ -34,8 +34,6 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var canGoForward: Bool = false
     /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published private(set) var isAgentDriving: Bool = false
-    /// Whether this tab is pinned across all sessions at the front of the tab strip.
-    @Published var isPinned: Bool = false
     /// Per-tab human-handoff and user-pause state, isolating auth walls to this tab.
     @Published var isWaitingForHuman: Bool = false
     @Published var isPausedByUser: Bool = false
@@ -44,6 +42,21 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     @Published var pageHasLoginForm = false
 
     var isPausedOrWaiting: Bool { isWaitingForHuman || isPausedByUser }
+
+    /// True when this tab is an untouched blank placeholder (no URL, navigation, or console state),
+    /// so receiving transferred tabs can replace it instead of leaving a stray "New Tab" pill.
+    var isPristineBlank: Bool {
+        !isClosed
+            && !isLoading
+            && currentURLString.isEmpty
+            && addressBarText.isEmpty
+            && pageTitle.isEmpty
+            && !canGoBack
+            && !canGoForward
+            && consoleEntries.isEmpty
+            && !isPausedOrWaiting
+            && !isAgentDriving
+    }
 
     /// Set by `teardown()`. A closed tab refuses page work instead of rebuilding its WebView.
     private(set) var isClosed = false

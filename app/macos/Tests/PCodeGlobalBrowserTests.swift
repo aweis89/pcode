@@ -1,0 +1,247 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+@MainActor
+struct PCodeGlobalBrowserTests {
+    @Test func transferTabSessionToGlobalAndBackPreservesTabIdentityAndReplacesPristineBlank() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, settings: settings)
+        defer {
+            session.teardown()
+            global.teardown()
+        }
+
+        let originalTab = session.activeTab
+        originalTab.currentURLString = "https://example.com"
+        originalTab.pageTitle = "Example"
+        let placeholderGlobalTab = global.activeTab
+        #expect(global.isPristineBlank)
+
+        // Detach Session -> Global replaces Global's untouched blank tab and leaves Session with a fresh blank tab.
+        let movedToGlobal = session.transferTab(originalTab.id, to: global, clearPauseState: true)
+        #expect(movedToGlobal === originalTab)
+        #expect(!originalTab.isClosed)
+        #expect(placeholderGlobalTab.isClosed)
+        #expect(global.tabs.map(\.id) == [originalTab.id])
+        #expect(global.activeTabID == originalTab.id)
+        #expect(session.tabs.count == 1)
+        #expect(session.activeTab.id != originalTab.id)
+        #expect(session.isPristineBlank)
+
+        // Attach Global -> Session replaces Session's untouched blank tab without closing or reloading the tab.
+        let sessionPlaceholder = session.activeTab
+        let movedBack = global.transferTab(originalTab.id, to: session)
+        #expect(movedBack === originalTab)
+        #expect(!originalTab.isClosed)
+        #expect(sessionPlaceholder.isClosed)
+        #expect(session.tabs.map(\.id) == [originalTab.id])
+        #expect(session.activeTabID == originalTab.id)
+        #expect(global.tabs.count == 1)
+        #expect(global.isPristineBlank)
+    }
+
+    @Test func transferAllTabsPreservesOrderAndActiveSelectionAndAppendsWhenTargetIsNonBlank() {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, settings: settings)
+        defer {
+            session.teardown()
+            global.teardown()
+        }
+
+        let existingGlobal = global.activeTab
+        existingGlobal.currentURLString = "https://docs.example.com"
+        existingGlobal.pageTitle = "Docs"
+
+        let tab1 = session.activeTab
+        tab1.currentURLString = "https://one.example.com"
+        let tab2 = session.newTab()
+        tab2.currentURLString = "https://two.example.com"
+        session.selectTab(tab1.id)
+
+        let moved = session.transferAllTabs(to: global, clearPauseState: true)
+        #expect(moved.map(\.id) == [tab1.id, tab2.id])
+        #expect(global.tabs.map(\.id) == [existingGlobal.id, tab1.id, tab2.id])
+        #expect(global.activeTabID == tab1.id)
+        #expect(session.tabs.count == 1)
+        #expect(session.isPristineBlank)
+    }
+
+    @Test func transferToGlobalCancelsOwnedHandoffAndClearsUserPause() async {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, settings: settings)
+        defer {
+            session.teardown()
+            global.teardown()
+        }
+
+        let tab = session.activeTab
+        tab.currentURLString = "https://auth.example.com"
+
+        let handoffTask = Task { @MainActor in
+            await session.performRPCAction(
+                "request_human",
+                params: ["tab_id": tab.id.uuidString, "reason": "Sign in"]
+            )
+        }
+        await Task.yield()
+        #expect(tab.isWaitingForHuman)
+
+        let moved = session.transferTab(tab.id, to: global, clearPauseState: true)
+        #expect(moved === tab)
+        let result = await handoffTask.value
+        #expect((result["ok"] as? Bool) == false)
+        #expect((result["status"] as? String) == "cancelled")
+        #expect(!tab.isWaitingForHuman)
+        #expect(!tab.isPausedByUser)
+
+        // Detaching marks the tab closed on the source session so a pinned agent gets `tab_closed`.
+        let staleResult = await session.performRPCAction("console_logs", params: ["tab_id": tab.id.uuidString])
+        #expect((staleResult["ok"] as? Bool) == false)
+        #expect((staleResult["tab_closed"] as? Bool) == true)
+
+        // Attaching the tab back clears `closedTabIDs` so the session can use it again.
+        _ = global.transferTab(tab.id, to: session)
+        let restoredResult = await session.performRPCAction("console_logs", params: ["tab_id": tab.id.uuidString])
+        #expect((restoredResult["ok"] as? Bool) == true)
+    }
+
+    @Test func transferPreservesNoAgentProfileRestrictionAcrossGlobalToSessionAttach() async throws {
+        let settings = PCodeBrowserProfileTrustTests.makeSettings()
+        let privateProfile = try #require(settings.addProfile(name: "Personal"))
+        settings.setAllowAgent(false, forProfile: privateProfile.id)
+        let global = PCodeInspectorBrowserStore(projectPath: nil, settings: settings)
+        let session = PCodeInspectorBrowserStore(projectPath: "/tmp/demo", settings: settings)
+        defer {
+            global.teardown()
+            session.teardown()
+        }
+
+        let privateTab = global.newTab(profileID: privateProfile.id)
+        privateTab.currentURLString = "https://bank.example.com"
+
+        _ = global.transferTab(privateTab.id, to: session)
+        #expect(session.activeTabID == privateTab.id)
+        #expect(session.agentBlockedError(for: privateTab) != nil)
+
+        let result = await session.performRPCAction("console_logs", params: ["tab_id": privateTab.id.uuidString])
+        #expect((result["ok"] as? Bool) == false)
+    }
+
+    @Test func transferToSameStoreIsNoOp() {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let tab = store.activeTab
+        #expect(store.transferTab(tab.id, to: store) == nil)
+        #expect(store.transferAllTabs(to: store).isEmpty)
+        #expect(store.tabs.map(\.id) == [tab.id])
+    }
+
+    @Test func perTabHandoffAndPauseDoNotBlockOtherTabs() async {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let tab1 = store.activeTab
+        let tab2 = store.newTab()
+        store.selectTab(tab1.id)
+
+        // Request human handoff on Tab 1.
+        let handoffTask = Task { @MainActor in
+            await store.performRPCAction(
+                "request_human",
+                params: ["tab_id": tab1.id.uuidString, "reason": "Sign in on Tab 1"]
+            )
+        }
+        await Task.yield()
+
+        #expect(tab1.isWaitingForHuman)
+        #expect(tab1.humanHandoffReason == "Sign in on Tab 1")
+        #expect(!tab2.isWaitingForHuman)
+        #expect(!tab2.isPausedByUser)
+        #expect(tab2.humanHandoffReason == nil)
+
+        // Switching to Tab 2 reflects Tab 2's unpaused state on the store conveniences.
+        store.selectTab(tab2.id)
+        #expect(!store.isWaitingForHuman)
+        #expect(!store.isPausedByUser)
+        #expect(store.hasAnyTabWaitingForHuman)
+
+        // Agent actions targeting Tab 2 proceed immediately even while Tab 1 is waiting for human.
+        let tab2Result = await store.performRPCAction("console_logs", params: ["tab_id": tab2.id.uuidString])
+        #expect((tab2Result["ok"] as? Bool) == true)
+
+        // Agent actions targeting Tab 1 wait until Tab 1 is resumed.
+        let tab1BlockedTask = Task { @MainActor in
+            await store.performRPCAction("console_logs", params: ["tab_id": tab1.id.uuidString])
+        }
+        await Task.yield()
+
+        store.resumeAgent(tabID: tab1.id)
+        let handoffResult = await handoffTask.value
+        let tab1Result = await tab1BlockedTask.value
+        #expect((handoffResult["ok"] as? Bool) == true)
+        #expect((tab1Result["ok"] as? Bool) == true)
+        #expect(!tab1.isWaitingForHuman)
+    }
+
+    @Test func closingPausedTabCancelsItsHandoff() async {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let tab1 = store.activeTab
+        _ = store.newTab()
+
+        let handoffTask = Task { @MainActor in
+            await store.performRPCAction(
+                "request_human",
+                params: ["tab_id": tab1.id.uuidString, "reason": "Enter code"]
+            )
+        }
+        await Task.yield()
+        #expect(tab1.isWaitingForHuman)
+
+        store.closeTab(tab1.id)
+        let result = await handoffTask.value
+        #expect((result["ok"] as? Bool) == false)
+        #expect((result["status"] as? String) == "cancelled")
+        #expect(!tab1.isWaitingForHuman)
+    }
+
+    @Test func hostClientStateDecodesBrowserPaneEnabled() {
+        var state = PCodeHostClientState()
+        #expect(!state.browserPaneEnabled)
+
+        state.applySession(["browser_pane": true])
+        #expect(state.browserPaneEnabled)
+
+        state.applySession(["browser_pane": false])
+        #expect(!state.browserPaneEnabled)
+    }
+
+    @Test func closeTabWaitsWhileTabIsPaused() async {
+        let store = PCodeBrowserTabTests.makeStore()
+        defer { store.teardown() }
+
+        let tab1 = store.activeTab
+        let tab2 = store.newTab()
+        store.selectTab(tab1.id)
+        store.takeControl(tabID: tab1.id)
+
+        let closeTask = Task { @MainActor in
+            await store.performRPCAction("close_tab", params: ["tab_id": tab1.id.uuidString])
+        }
+        await Task.yield()
+        // Still open while paused.
+        #expect(store.tab(withID: tab1.id) != nil)
+        #expect(store.tab(withID: tab2.id) != nil)
+
+        store.cancelHumanHandoff(tabID: tab1.id)
+        let result = await closeTask.value
+        #expect((result["ok"] as? Bool) == false)
+        #expect(store.tab(withID: tab1.id) != nil)
+    }
+}

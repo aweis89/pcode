@@ -336,6 +336,10 @@ struct PCodeMenuTests {
 
         let groupByStatus = try #require(Self.item(withAction: "toggleGroupByStatus:", in: menu))
         #expect(groupByStatus.title == PCodeSidebarSortMenu.title)
+        let globalBrowser = try #require(Self.item(withAction: "toggleGlobalBrowser:", in: menu))
+        #expect(globalBrowser.title == PCodeGlobalBrowserMenu.title)
+        #expect(globalBrowser.keyEquivalent == "g")
+        #expect(globalBrowser.keyEquivalentModifierMask == [.command, .option])
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: false) == PCodeUnreadMenu.markUnreadTitle)
         #expect(PCodeUnreadMenu.toggleTitle(isUnread: true) == PCodeUnreadMenu.markReadTitle)
         #expect(PCodeSidebarSortMenu.menuState(for: .byStatus) == .on)
@@ -394,6 +398,7 @@ struct PCodeMenuTests {
         #expect(titles.contains("Resize Split"))
         #expect(Self.item(withAction: "toggleUnread:", in: menu) == nil)
         #expect(Self.item(withAction: "toggleGroupByStatus:", in: menu) == nil)
+        #expect(Self.item(withAction: "toggleGlobalBrowser:", in: menu) == nil)
 
         Self.assertCleanSeparators(in: menu)
     }

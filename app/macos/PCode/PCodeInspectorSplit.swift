@@ -354,6 +354,7 @@ enum PCodeHostControlRPC {
 /// wrapping a session pane's main content (transcript, docked composer, and optional bottom shell).
 struct PCodeInspectorSplit<MainContent: View>: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.pcodeWorkspace) private var workspace
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var changesStore: PCodeSessionChangesStore
@@ -838,8 +839,21 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             )
             .id(pane.id)
         case .browser:
+            let scopeMode: PCodeBrowserScopeMode? = workspace.map { ws in
+                .session(
+                    onDetachTab: { tabID in
+                        ws.detachBrowserTab(tabID, from: pane, popOut: false)
+                    },
+                    onDetachAll: {
+                        ws.detachAllBrowserTabs(from: pane, popOut: false)
+                    },
+                    onPopOutToWindow: {
+                        ws.detachAllBrowserTabs(from: pane, popOut: true)
+                    }
+                )
+            }
             if let composer = pane.composer {
-                PCodePaneBrowserWithComposer(composer: composer, store: browserStore)
+                PCodePaneBrowserWithComposer(composer: composer, store: browserStore, scopeMode: scopeMode)
                     .id(ObjectIdentifier(browserStore))
             } else {
                 // Terminal-backed panes do not host `onBrowserAction` RPCs, so keep agent toggle off.
@@ -847,7 +861,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     store: browserStore,
                     agentEnabled: false,
                     canToggleAgent: false,
-                    onSetAgentEnabled: nil
+                    onSetAgentEnabled: nil,
+                    scopeMode: scopeMode
                 )
                 .id(ObjectIdentifier(browserStore))
             }
@@ -860,6 +875,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 private struct PCodePaneBrowserWithComposer: View {
     @ObservedObject var composer: PCodeComposerSession
     @ObservedObject var store: PCodeInspectorBrowserStore
+    var scopeMode: PCodeBrowserScopeMode?
 
     var body: some View {
         PCodeInspectorBrowserView(
@@ -868,7 +884,8 @@ private struct PCodePaneBrowserWithComposer: View {
             canToggleAgent: composer.connection == .attached,
             onSetAgentEnabled: { enabled in
                 composer.setBrowserPaneEnabled(enabled)
-            }
+            },
+            scopeMode: scopeMode
         )
     }
 }
