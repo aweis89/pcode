@@ -7298,20 +7298,21 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
-        // Backlog sits just above the Idle header; without one (classic sort or no idle
-        // sessions) it falls back to the end of the folder. Kept inside the single ForEach
-        // so rows moving between sections still animate as moves.
-        let hasIdleHeader = renderItems.contains {
-            if case .header(.inactive, _, _) = $0.item { return true }
-            return false
-        }
+        // Backlog sits just above the idle sessions: the Idle header when headers show,
+        // otherwise the first idle row (quiet folders hide headers). With no idle items
+        // (classic sort, or nothing idle) it falls back to the end of the folder. Kept
+        // inside the single ForEach so rows moving between sections still animate as moves.
+        let backlogAnchorID = renderItems.first { renderItem in
+            if case .header(.inactive, _, _) = renderItem.item { return true }
+            return renderItem.item.rowSection == .inactive
+        }?.id
         VStack(alignment: .leading, spacing: 2) {
             ForEach(renderItems) { renderItem in
+                if renderItem.id == backlogAnchorID {
+                    PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                }
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst):
-                    if section == .inactive {
-                        PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
-                    }
                     PCodeSidebarStatusSectionHeader(
                         section: section,
                         count: count,
@@ -7361,7 +7362,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
             }
 
-            if !hasIdleHeader {
+            if backlogAnchorID == nil {
                 PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
             }
 
