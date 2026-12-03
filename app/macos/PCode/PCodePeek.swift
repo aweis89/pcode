@@ -583,9 +583,19 @@ final class PCodePeekController: ObservableObject {
     /// False while something else owns the pointer (a context menu is tracking), so a hover
     /// dwell does not open Peek behind it.
     var canOpenOnHover: (() -> Bool)?
-    /// False while a popover, completion menu, or drawer is open inside Peek so bare Escape
-    /// closes that first instead of dismissing the entire Peek card.
-    var canDismissOnEscape: (() -> Bool)?
+    /// Outcome of inspecting Escape before Peek dismisses itself.
+    enum EscapeAction: Equatable {
+        /// Nothing inside Peek needs Escape; dismiss Peek and swallow the key.
+        case dismissPeek
+        /// Let AppKit / IME / an open popover handle Escape natively.
+        case passThrough
+        /// An open overlay inside Peek (completion, find bar, /btw drawer) was closed; swallow the key.
+        case consumed
+    }
+
+    /// Checked on bare Escape while Peek is open so IME composition, popovers, completion menus,
+    /// transcript Find, or /btw drawers close first without dead-ending or dismissing Peek.
+    var handleEscape: (() -> EscapeAction)?
 
     private var hoveredRow: PCodePeekTarget?
     private var hoveringOverlay = false
@@ -625,14 +635,18 @@ final class PCodePeekController: ObservableObject {
                 guard event.window === window, window.attachedSheet == nil else { return event }
             }
             // Escape dismisses Peek without reaching the underlying terminal (ignoring Caps Lock),
-            // unless an open popover/completion menu inside Peek should consume Escape first.
+            // unless IME composition or an open overlay inside Peek handles Escape first.
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if event.keyCode == 53 && mods.isEmpty {
-                if self.canDismissOnEscape?() == false {
+                switch self.handleEscape?() ?? .dismissPeek {
+                case .passThrough:
                     return event
+                case .consumed:
+                    return nil
+                case .dismissPeek:
+                    self.dismiss()
+                    return nil
                 }
-                self.dismiss()
-                return nil
             }
             return event
         }
@@ -1110,16 +1124,15 @@ struct PCodePeekOverlay: View {
                     taskPeekView(taskTarget)
                         .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
                 } else if target.isOpen, let paneID = target.paneID, let livePane = resolveLivePane(paneID) {
-                    // Terminal panes wrap a single `Ghostty.SurfaceView`, so never hold them
-                    // mounted during an exit transition where another selection could mount them.
+                    // Live panes own single AppKit views (`Ghostty.SurfaceView` or `session.editor`),
+                    // so remove them synchronously on exit to avoid dual-mount during a fade-out
+                    // when selecting that pane immediately after dismissing Peek.
                     livePeekView(target: target, pane: livePane)
                         .transition(
-                            livePane.surface != nil
-                                ? .asymmetric(
-                                    insertion: AnyTransition(PCodeMotion.peekTransition(reduceMotion: reduceMotion)),
-                                    removal: .identity
-                                )
-                                : AnyTransition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
+                            .asymmetric(
+                                insertion: AnyTransition(PCodeMotion.peekTransition(reduceMotion: reduceMotion)),
+                                removal: .identity
+                            )
                         )
                 } else if !target.isOpen {
                     transcriptPeekView(target: target)
@@ -1200,6 +1213,9 @@ struct PCodePeekOverlay: View {
 
     private func livePeekCard(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
         let isNativePane = pane.surface == nil
+        if isNativePane, !peek.pinned {
+            pane.composer?.clearPendingFocus()
+        }
         return ZStack(alignment: .topTrailing) {
             PCodeSessionPaneView(
                 pane: pane,

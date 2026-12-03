@@ -1257,15 +1257,29 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
             let model: String
             let effort: String
             let context: String
+            let startupPending: Bool
         }
         metadataSubscription = composer.$state
-            .map { ComposerMetadata(model: $0.model, effort: $0.effort, context: $0.context) }
+            .map {
+                ComposerMetadata(
+                    model: $0.model,
+                    effort: $0.effort,
+                    context: $0.context,
+                    startupPending: $0.startupPending
+                )
+            }
             .removeDuplicates()
             .sink { [weak self] meta in
                 guard let self else { return }
-                if !meta.model.isEmpty, self.modelName != meta.model { self.modelName = meta.model }
-                if !meta.effort.isEmpty, self.modelEffort != meta.effort { self.modelEffort = meta.effort }
-                if !meta.context.isEmpty, self.contextUsage != meta.context { self.contextUsage = meta.context }
+                if !meta.startupPending || !meta.model.isEmpty {
+                    if self.modelName != meta.model { self.modelName = meta.model }
+                }
+                if !meta.startupPending || !meta.effort.isEmpty {
+                    if self.modelEffort != meta.effort { self.modelEffort = meta.effort }
+                }
+                if !meta.startupPending || !meta.context.isEmpty {
+                    if self.contextUsage != meta.context { self.contextUsage = meta.context }
+                }
             }
         titleSubscription = composer.$state
             .map(\.sessionTitle)
@@ -2071,19 +2085,45 @@ final class PCodeWorkspace: ObservableObject {
         }
         peek.windowProvider = { [weak self] in self?.window }
         peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
-        peek.canDismissOnEscape = { [weak self] in
-            guard let self else { return true }
+        peek.handleEscape = { [weak self] in
+            guard let self else { return .dismissPeek }
+            if let win = self.window,
+               let input = win.firstResponder as? NSTextInputClient,
+               input.hasMarkedText() {
+                return .passThrough
+            }
             if let paneID = self.peek.target?.paneID,
                let pane = self.panes.first(where: { $0.id == paneID }),
-               pane.composer?.hasActivePopoverOrMenu == true {
-                return false
+               let composer = pane.composer {
+                if composer.completion.isOpen {
+                    composer.completion.close()
+                    return .consumed
+                }
+                if composer.modelPopover != nil {
+                    composer.dismissModelPopover()
+                    return .consumed
+                }
+                if composer.filePicker != nil {
+                    composer.dismissFilePicker()
+                    return .consumed
+                }
+                if composer.transcript.dismissFindBar() {
+                    return .consumed
+                }
+                if composer.btwDrawer.isOpen {
+                    composer.btwDrawer.close()
+                    return .consumed
+                }
+                if composer.uiPopoverOpenCount > 0 {
+                    return .passThrough
+                }
             }
             if let win = self.window,
                let children = win.childWindows,
                children.contains(where: { $0.isVisible && $0.className.contains("Popover") }) {
-                return false
+                return .passThrough
             }
-            return true
+            return .dismissPeek
         }
         peek.onRestoreFocus = { [weak self] in
             guard let self, !self.showingDirectoryPicker,
@@ -4166,33 +4206,67 @@ final class PCodeWorkspace: ObservableObject {
         return createdPane
     }
 
+    /// Open a closed/dormant Peek target in the background (waiting for any releasing host to
+    /// finish exiting first, like `wake(_:)`) and invoke `onReady` with the live pane.
+    private func openForPeek(
+        _ target: PCodePeekTarget,
+        onReady: @escaping (PCodeSessionPane) -> Void
+    ) {
+        let freshInfo = target.sessionID.flatMap { historyByID[$0] } ?? target.info
+        guard let info = freshInfo else { return }
+        if let pid = releasing[info.id], kill(pid, 0) == 0 {
+            guard !waking.contains(info.id) else { return }
+            waking.insert(info.id)
+            peek.engage()
+            let sessionID = info.id
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let deadline = Date().addingTimeInterval(Self.releaseWait)
+                while Date() < deadline, kill(pid, 0) == 0 { usleep(50_000) }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.waking.remove(sessionID)
+                    self.releasing[sessionID] = nil
+                    guard self.peek.target?.sessionID == sessionID else { return }
+                    let latest = self.historyByID[sessionID] ?? info
+                    guard let pane = self.open(latest, select: false) else { return }
+                    onReady(pane)
+                }
+            }
+            return
+        }
+        releasing[info.id] = nil
+        guard let pane = open(info, select: false) else { return }
+        onReady(pane)
+    }
+
     /// Wake a closed/dormant/hosted session from Peek without switching `selectedPane`,
     /// promote Peek to that live pane in place, and forward the user's triggering control.
     func wakePeekTarget(_ target: PCodePeekTarget, action: PCodePeekWakeAction) {
-        guard let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }) else { return }
-        guard let pane = open(info, select: false) else { return }
-        if pane.id == selected {
-            peek.dismiss(restoreFocus: false)
-        } else {
-            peek.promoteToLive(peekTarget(for: pane))
-        }
-        guard let composer = pane.composer else { return }
-        switch action {
-        case .focusEditor:
-            DispatchQueue.main.async { composer.focus() }
-        case .openFilePicker:
-            DispatchQueue.main.async { composer.openFilePicker() }
-        case .openModelPicker:
-            DispatchQueue.main.async { composer.openModelPicker() }
-        case .openEffortPopover:
-            composer.pendingPopover = .effort
-        case .openSandboxPopover:
-            composer.pendingPopover = .sandbox
-        case .openMCPPopover:
-            composer.pendingPopover = .mcp
-        case .cycleSendMode:
-            composer.cycleSendMode()
-            DispatchQueue.main.async { composer.focus() }
+        openForPeek(target) { [weak self] pane in
+            guard let self else { return }
+            if pane.id == self.selected {
+                self.peek.dismiss(restoreFocus: false)
+            } else {
+                self.peek.promoteToLive(self.peekTarget(for: pane))
+            }
+            guard let composer = pane.composer else { return }
+            switch action {
+            case .focusEditor:
+                DispatchQueue.main.async { composer.focus() }
+            case .openFilePicker:
+                composer.pendingPopover = .file
+            case .openModelPicker:
+                composer.pendingPopover = .model
+            case .openEffortPopover:
+                composer.pendingPopover = .effort
+            case .openSandboxPopover:
+                composer.pendingPopover = .sandbox
+            case .openMCPPopover:
+                composer.pendingPopover = .mcp
+            case .cycleSendMode:
+                composer.cycleSendMode()
+                DispatchQueue.main.async { composer.focus() }
+            }
         }
     }
 
@@ -4223,15 +4297,16 @@ final class PCodeWorkspace: ObservableObject {
                let composer = pane.composer {
                 peek.engage()
                 composer.adjustEffort(direction)
-            } else if !target.isOpen,
-                      let info = target.info ?? target.sessionID.flatMap({ historyByID[$0] }),
-                      let pane = open(info, select: false) {
-                if pane.id == selected {
-                    peek.dismiss(restoreFocus: false)
-                } else {
-                    peek.promoteToLive(peekTarget(for: pane))
+            } else if !target.isOpen {
+                openForPeek(target) { [weak self] pane in
+                    guard let self else { return }
+                    if pane.id == self.selected {
+                        self.peek.dismiss(restoreFocus: false)
+                    } else {
+                        self.peek.promoteToLive(self.peekTarget(for: pane))
+                    }
+                    pane.composer?.adjustEffort(direction)
                 }
-                pane.composer?.adjustEffort(direction)
             }
             return
         }
@@ -6374,11 +6449,15 @@ final class PCodeWorkspace: ObservableObject {
         let savedInfo = initialInfo
             ?? sessionID.flatMap { historyByID[$0] }
             ?? fork.flatMap { historyByID[$0.sourceSessionID] }
-        let seed = PCodeSessionSeed.load(
+        var seed = PCodeSessionSeed.load(
             directory: directory,
             projectPath: projectPath,
             info: savedInfo
         )
+        // Forking from an earlier turn must not display the source session's full-conversation context.
+        if fork?.turnID != nil {
+            seed.context = ""
+        }
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
             existingHostID: existingHostID, fork: fork, taskID: taskID, projectPath: projectPath,
@@ -9412,6 +9491,7 @@ struct PCodeSessionPaneView: View {
                             pane: pane,
                             session: composer,
                             interactive: interactive,
+                            canOpenPlan: showInspector,
                             onInteract: onInteract)
                     }
                 }

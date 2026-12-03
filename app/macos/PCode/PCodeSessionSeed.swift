@@ -48,17 +48,18 @@ struct PCodeSessionSeed: Equatable {
         isFolderTrusted: ((String) -> Bool)? = nil
     ) -> PCodeSessionSeed {
         let cfgDir = configDir ?? PCodeProfileStore.defaultConfigDirURL(env: environment)
-        let profileTarget = projectPath ?? info?.projectPath ?? directory
-        let profile = resolveProfile(forPath: profileTarget, configDir: cfgDir)
+        let fallbackDir = projectPath ?? info?.projectPath ?? directory
+        let effectiveDir = FileManager.default.fileExists(atPath: directory) ? directory : fallbackDir
+        let profile = resolveProfile(forPath: fallbackDir, configDir: cfgDir)
         let trustCheck = isFolderTrusted ?? { PCodeFolderTrust.shared.isTrusted($0) }
-        let trusted = trustCheck(directory)
+        let trusted = trustCheck(effectiveDir)
 
         let userPrefs = readJSONDict(cfgDir.appendingPathComponent("preferences.json"))
         let profilePrefs: [String: Any] = profile.isDefault
             ? [:]
             : readJSONDict(profileDirURL(profile.id, configDir: cfgDir).appendingPathComponent("preferences.json"))
         let projectPrefs = readJSONDict(
-            URL(fileURLWithPath: directory, isDirectory: true)
+            URL(fileURLWithPath: effectiveDir, isDirectory: true)
                 .appendingPathComponent(".pcode/preferences.json")
         )
 
@@ -71,8 +72,7 @@ struct PCodeSessionSeed: Equatable {
 
         let model = resolveModel(
             savedModel: info?.model,
-            mergedPrefs: merged,
-            environment: environment
+            mergedPrefs: merged
         )
         let effort = resolveEffort(
             forModel: model,
@@ -90,8 +90,8 @@ struct PCodeSessionSeed: Equatable {
             configDir: cfgDir,
             environment: environment
         )
-        let showThinking = PCodeThinkingVisibility.isShown(optionalMode: merged["show_thinking"] as? String)
-            ?? PCodeThinkingVisibility.loadDefaultFromPreferences()
+        // `merged` already includes user preferences; Python's unset default ("activity-panel") shows thinking.
+        let showThinking = PCodeThinkingVisibility.isShown(optionalMode: merged["show_thinking"] as? String) ?? true
 
         return PCodeSessionSeed(
             model: model,
@@ -114,15 +114,17 @@ struct PCodeSessionSeed: Equatable {
         isFolderTrusted: ((String) -> Bool)? = nil
     ) -> String {
         let cfgDir = configDir ?? PCodeProfileStore.defaultConfigDirURL(env: environment)
-        let profile = resolveProfile(forPath: projectPath ?? workspace, configDir: cfgDir)
+        let fallbackDir = projectPath ?? workspace
+        let effectiveDir = FileManager.default.fileExists(atPath: workspace) ? workspace : fallbackDir
+        let profile = resolveProfile(forPath: fallbackDir, configDir: cfgDir)
         let trustCheck = isFolderTrusted ?? { PCodeFolderTrust.shared.isTrusted($0) }
-        let trusted = trustCheck(workspace)
+        let trusted = trustCheck(effectiveDir)
         let userPrefs = readJSONDict(cfgDir.appendingPathComponent("preferences.json"))
         let profilePrefs: [String: Any] = profile.isDefault
             ? [:]
             : readJSONDict(profileDirURL(profile.id, configDir: cfgDir).appendingPathComponent("preferences.json"))
         let projectPrefs = readJSONDict(
-            URL(fileURLWithPath: workspace, isDirectory: true)
+            URL(fileURLWithPath: effectiveDir, isDirectory: true)
                 .appendingPathComponent(".pcode/preferences.json")
         )
         let merged = mergePreferences(
@@ -156,7 +158,8 @@ struct PCodeSessionSeed: Equatable {
     static func supportsEffort(model raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard let colon = trimmed.firstIndex(of: ":") else { return false }
-        let provider = String(trimmed[..<colon])
+        let rawProvider = String(trimmed[..<colon])
+        let provider = rawProvider.split(separator: "@", maxSplits: 1).first.map(String.init) ?? rawProvider
         let name = String(trimmed[trimmed.index(after: colon)...])
         guard !provider.isEmpty, !name.isEmpty else { return false }
 
@@ -201,14 +204,10 @@ struct PCodeSessionSeed: Equatable {
 
     private static func resolveModel(
         savedModel: String?,
-        mergedPrefs: [String: Any],
-        environment: [String: String]
+        mergedPrefs: [String: Any]
     ) -> String {
         if let saved = savedModel?.trimmingCharacters(in: .whitespacesAndNewlines), !saved.isEmpty {
             return saved
-        }
-        if let envModel = environment["PCODE_MODEL"]?.trimmingCharacters(in: .whitespacesAndNewlines), !envModel.isEmpty {
-            return envModel
         }
         if let prefModel = (mergedPrefs["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
            !prefModel.isEmpty {
@@ -253,23 +252,45 @@ struct PCodeSessionSeed: Equatable {
         return result
     }
 
+    private static func isValidPreferenceValue(_ value: Any, forKey key: String) -> Bool {
+        switch key {
+        case "model":
+            guard let str = value as? String else { return false }
+            return !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case "effort":
+            guard let str = value as? String else { return false }
+            return validEfforts.contains(str.lowercased())
+        case "send_mode":
+            guard let str = value as? String else { return false }
+            return validSendModes.contains(str)
+        case "show_thinking":
+            return PCodeThinkingVisibility.isShown(optionalMode: value as? String) != nil
+        default:
+            return true
+        }
+    }
+
     private static func mergePreferences(
         user: [String: Any],
         profile: [String: Any],
         project: [String: Any],
         projectTrusted: Bool
     ) -> [String: Any] {
-        var merged = user
+        var merged: [String: Any] = [:]
+        for (key, value) in user where isValidPreferenceValue(value, forKey: key) {
+            merged[key] = value
+        }
         for key in profileScopedSettings where profile.keys.contains(key) {
             if profile[key] is NSNull {
                 merged.removeValue(forKey: key)
-            } else if let str = profile[key] as? String {
+            } else if let str = profile[key] as? String, isValidPreferenceValue(str, forKey: key) {
                 merged[key] = str
             }
         }
         for (key, value) in project {
             if userOnlySettings.contains(key) || key.hasPrefix("email_") { continue }
             if !projectTrusted && trustedProjectOnlySettings.contains(key) { continue }
+            guard isValidPreferenceValue(value, forKey: key) else { continue }
             merged[key] = value
         }
         return merged
@@ -330,7 +351,7 @@ struct PCodeSessionSeed: Equatable {
             let transport = entry["command"] != nil ? "stdio" : "http"
             let url = (entry["url"] as? String) ?? ""
             let description = (entry["description"] as? String) ?? ""
-            let oauth = (entry["oauth"] as? Bool) == true || (entry["oauth"] as? [String: Any]) != nil
+            let oauth = (entry["auth"] as? String) == "oauth"
             return PCodeMCPServerState(
                 name: name,
                 enabled: defaultOn,

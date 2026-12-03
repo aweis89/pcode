@@ -421,6 +421,9 @@ struct PCodeNativeSessionPaneContent: View {
     @ObservedObject var session: PCodeComposerSession
     /// False for a non-interactive snapshot; true for both the active pane and interactive Peek.
     var interactive = true
+    /// False inside Peek (which mounts without an inspector) so clicking the plan pill doesn't
+    /// mutate a hidden inspector without visible feedback.
+    var canOpenPlan = true
     /// Fired when the user focuses the composer, opens a popover/picker, or edits inside Peek
     /// so Peek pins itself and won't auto-dismiss on mouse-out.
     var onInteract: (() -> Void)? = nil
@@ -556,7 +559,7 @@ struct PCodeNativeSessionPaneContent: View {
                         btwDrawer: session.btwDrawer,
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
-                        onOpenPlan: interactive ? { session.onShowPlan?() } : nil)
+                        onOpenPlan: (interactive && canOpenPlan) ? { session.onShowPlan?() } : nil)
                         .padding(.horizontal, 6)
                         // The thinking toggle is always there when interactive.
                         .accessibilityHidden(!showsActivityStrip && !interactive)
@@ -623,6 +626,14 @@ struct PCodeNativeSessionPaneContent: View {
             .onChange(of: session.filePicker != nil) { _, shown in
                 if shown { onInteract?() }
             }
+            .onChange(of: session.btwDrawer.isOpen) { _, open in
+                if open { onInteract?() }
+            }
+            .simultaneousGesture(
+                TapGesture().onEnded {
+                    onInteract?()
+                }
+            )
             .onAppear {
                 syncPopoverCount()
                 consumePendingPopover()
@@ -647,6 +658,8 @@ struct PCodeNativeSessionPaneContent: View {
         session.pendingPopover = nil
         DispatchQueue.main.async {
             switch pending {
+            case .model: session.openModelPicker()
+            case .file: session.openFilePicker()
             case .effort: effortPopoverShown = true
             case .sandbox: sandboxPopoverShown = true
             case .mcp: mcpPopoverShown = true

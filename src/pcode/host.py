@@ -955,6 +955,7 @@ class SessionHost:
             await refresh()
         except Exception as error:  # noqa: BLE001 - metadata only.
             print(f"context metadata unavailable: {error}", file=sys.stderr, flush=True)
+        self.controller._persist_session_context()
         self.push_state()
 
     def start(self) -> None:

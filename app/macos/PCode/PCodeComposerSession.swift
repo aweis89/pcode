@@ -180,8 +180,16 @@ final class PCodeComposerSession: ObservableObject {
     /// Model and effort picks made before the host attached, flushed ahead of `outbox`.
     private(set) var pendingModel: String?
     private(set) var pendingEffort: String?
+    /// Pre-attach or startup-pending model/effort commands already sent to the host; held
+    /// briefly across `boot()`'s initial `push_state()` so pills don't flicker back to the
+    /// old boot model before `consume_commands()` executes `/model` and `/effort`.
+    private var awaitingConfigModel: String?
+    private var awaitingConfigEffort: String?
+    private var awaitingConfigClearWork: DispatchWorkItem?
     /// One-shot popover to open on mount (used when waking a closed Peek session from a toolbar pill).
     enum PendingPopover: Equatable {
+        case model
+        case file
         case effort
         case sandbox
         case mcp
@@ -405,6 +413,8 @@ final class PCodeComposerSession: ObservableObject {
         terminateObserver = nil
         debugPlanTimer?.invalidate()
         debugPlanTimer = nil
+        awaitingConfigClearWork?.cancel()
+        awaitingConfigClearWork = nil
         // The pane is going: nothing it closes takes the keyboard back.
         popoverRefocuses = false
         filePicker?.cancel()
@@ -798,16 +808,32 @@ final class PCodeComposerSession: ObservableObject {
     /// user's chosen model and effort.
     private func flushPendingConfig(welcomeModel: String) {
         guard let client, connection == .attached else { return }
+        let stillBooting = state.startupPending
         if let chosenModel = pendingModel {
             pendingModel = nil
             if chosenModel != welcomeModel {
+                if stillBooting { holdAwaitingConfig(model: chosenModel) }
                 deliver(.command("/model \(chosenModel)", marksSent: false), to: client)
             }
         }
         if let chosenEffort = pendingEffort {
             pendingEffort = nil
+            if stillBooting { holdAwaitingConfig(effort: chosenEffort) }
             deliver(.command("/effort \(chosenEffort)", marksSent: false), to: client)
         }
+    }
+
+    private func holdAwaitingConfig(model: String? = nil, effort: String? = nil) {
+        if let model { awaitingConfigModel = model }
+        if let effort { awaitingConfigEffort = effort }
+        awaitingConfigClearWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.awaitingConfigModel = nil
+            self?.awaitingConfigEffort = nil
+            self?.awaitingConfigClearWork = nil
+        }
+        awaitingConfigClearWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
     }
 
     private func flushPendingSandbox() {
@@ -936,18 +962,42 @@ final class PCodeComposerSession: ObservableObject {
         var next = state
         next.applySession(session)
         // Preserve disk-seeded metadata while the host is still running startup_pending
-        // (and preserve pending pre-attach model/effort picks until flushed).
+        // (and preserve pending/in-flight model/effort picks until the host applies them).
         if next.startupPending {
             if next.model.isEmpty { next.model = previousModel }
-            if next.effort.isEmpty { next.effort = previousEffort }
+            // `controller.current_effort()` returns `"default"` while `agent is None`;
+            // keep the disk-seeded effort until runtime initialization completes.
+            if !previousEffort.isEmpty, next.effort != "n/a",
+               next.effort.isEmpty || next.effort == "default" {
+                next.effort = previousEffort
+            }
             if next.context.isEmpty { next.context = previousContext }
-            if next.mcp == nil { next.mcp = previousMCP }
+            // `controller._mcp_state()` reports `available: false` while `runtime.mcp is None`.
+            if let previousMCP, next.mcp == nil || next.mcp?.available == false {
+                next.mcp = previousMCP
+            }
         }
         if let pendingModel, !pendingModel.isEmpty {
             next.model = pendingModel
+        } else if let awaiting = awaitingConfigModel {
+            if !next.startupPending && next.model == awaiting {
+                awaitingConfigModel = nil
+            } else {
+                next.model = awaiting
+            }
         }
         if let pendingEffort, !pendingEffort.isEmpty {
             next.effort = pendingEffort
+        } else if let awaiting = awaitingConfigEffort {
+            if !next.startupPending && next.effort.lowercased() == awaiting {
+                awaitingConfigEffort = nil
+            } else {
+                next.effort = awaiting
+            }
+        }
+        if awaitingConfigModel == nil && awaitingConfigEffort == nil {
+            awaitingConfigClearWork?.cancel()
+            awaitingConfigClearWork = nil
         }
         setState(next)
         catalogChanged(session)
@@ -1175,10 +1225,23 @@ final class PCodeComposerSession: ObservableObject {
 
     private func openLocalModelPicker(models: [String]) {
         let current = state.model.isEmpty ? nil : state.model
+        var providers: [String] = []
+        var seenProviders: Set<String> = []
+        for entry in models {
+            if let colon = entry.firstIndex(of: ":") {
+                let prefix = String(entry[..<colon])
+                if !prefix.isEmpty, seenProviders.insert(prefix).inserted {
+                    providers.append(prefix)
+                }
+            }
+        }
+        if seenProviders.insert("chain").inserted {
+            providers.append("chain")
+        }
         cancelWithoutRefocus(modelPicker)
         modelPicker = PCodeNativeCommands.chooseModel(
             values: models,
-            providers: [],
+            providers: providers,
             current: current,
             context: .live(session: self, client: client)
         ) { [weak self] choice in
@@ -1203,9 +1266,15 @@ final class PCodeComposerSession: ObservableObject {
             projectPath: projectPath
         )
         pendingEffort = nil
+        awaitingConfigEffort = nil
         setState(next)
         if let client, connection == .attached {
             pendingModel = nil
+            if state.startupPending {
+                holdAwaitingConfig(model: choice)
+            } else {
+                awaitingConfigModel = nil
+            }
             deliver(.command("/model \(choice)", marksSent: false), to: client)
         } else {
             pendingModel = choice
@@ -1246,22 +1315,34 @@ final class PCodeComposerSession: ObservableObject {
 
     /// Valid thinking effort levels accepted by `/effort`.
     static let effortLevels = ["default", "low", "medium", "high", "xhigh"]
+    /// Ordered levels stepped by `adjustEffort` (mirrors `controller.adjust_effort`:
+    /// `"default"` steps from index 1 / `"medium"` and clamps at the ends without wrapping).
+    static let steppedEffortLevels = ["low", "medium", "high", "xhigh"]
 
     /// Set the session's thinking effort level via `/effort <level>`.
-    /// Before host attach, updates optimistically and queues `/effort <level>` ahead of `outbox`;
-    /// once attached, sends immediately and lets the host's `session_state` push confirm/reconcile.
+    /// Before host attach (or while `startup_pending`), updates optimistically and queues
+    /// `/effort <level>`; once attached and booted, sends immediately and reconciles from `session_state`.
     func setEffort(_ level: String) {
         let normalized = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard Self.effortLevels.contains(normalized) else { return }
-        if let client, connection == .attached {
+        if let client, connection == .attached, !state.startupPending {
             pendingEffort = nil
+            awaitingConfigEffort = nil
             deliver(.command("/effort \(normalized)", marksSent: false), to: client)
         } else {
             guard PCodeSessionMetadataDisplay.normalizedEffort(state.effort) != nil else { return }
             var next = state
             next.effort = normalized
             setState(next)
-            pendingEffort = normalized
+            if let client, connection == .attached {
+                // Host is attached but still in `startup_pending`: route via `/effort` command queue
+                // so it executes as soon as `initialize_runtime()` finishes.
+                pendingEffort = nil
+                holdAwaitingConfig(effort: normalized)
+                deliver(.command("/effort \(normalized)", marksSent: false), to: client)
+            } else {
+                pendingEffort = normalized
+            }
         }
     }
 
@@ -1269,13 +1350,15 @@ final class PCodeComposerSession: ObservableObject {
     func adjustEffort(_ direction: Int) {
         guard direction != 0 else { return }
         let step = direction > 0 ? 1 : -1
-        if let client, connection == .attached {
+        if let client, connection == .attached, !state.startupPending {
             client.notify("adjust_effort", [step])
         } else {
-            guard let current = PCodeSessionMetadataDisplay.normalizedEffort(state.effort)?.lowercased(),
-                  let idx = Self.effortLevels.firstIndex(of: current) else { return }
-            let nextIdx = (idx + step + Self.effortLevels.count) % Self.effortLevels.count
-            setEffort(Self.effortLevels[nextIdx])
+            guard let current = PCodeSessionMetadataDisplay.normalizedEffort(state.effort)?.lowercased() else { return }
+            let idx = Self.steppedEffortLevels.firstIndex(of: current) ?? 1
+            let nextIdx = min(max(idx + step, 0), Self.steppedEffortLevels.count - 1)
+            let target = Self.steppedEffortLevels[nextIdx]
+            guard target != current else { return }
+            setEffort(target)
         }
     }
 
@@ -1445,6 +1528,12 @@ final class PCodeComposerSession: ObservableObject {
     func focus() {
         wantsFocus = true
         focusIfWanted()
+    }
+
+    /// Drop any deferred focus request (used when passively hovering an unpinned live Peek
+    /// so mounting the editor does not steal focus from `selectedPane` and auto-pin Peek).
+    func clearPendingFocus() {
+        wantsFocus = false
     }
 
     private func focusIfWanted() {

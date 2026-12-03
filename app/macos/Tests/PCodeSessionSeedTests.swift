@@ -157,18 +157,67 @@ struct PCodeSessionSeedTests {
             projectPath: workspace.path,
             info: savedInfo,
             configDir: cfg,
-            environment: ["PCODE_MODEL": "openai:gpt-5"],
+            environment: [:],
             isFolderTrusted: { _ in true }
         )
         #expect(resumed.model == "anthropic:claude-sonnet-4-6")
         #expect(resumed.context == "24k/200k")
         #expect(resumed.effort == "xhigh")
+
+        // Deleted worktree directory falls back to projectPath for trust and .pcode/preferences.json.
+        let missingWorktree = root.appendingPathComponent("deleted-worktree").path
+        let fallbackSeed = PCodeSessionSeed.load(
+            directory: missingWorktree,
+            projectPath: workspace.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { $0 == workspace.path }
+        )
+        #expect(fallbackSeed.model == "google:gemini-4-neon")
+        #expect(fallbackSeed.effort == "xhigh")
+    }
+
+    @Test func invalidProjectPreferencesDoNotMaskValidUserDefaults() throws {
+        let root = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cfg = root.appendingPathComponent("config", isDirectory: true)
+        let workspace = root.appendingPathComponent("repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+
+        try writeJSON([
+            "model": "anthropic:claude-sonnet-4-6",
+            "effort": "high",
+            "send_mode": "queue",
+        ], to: cfg.appendingPathComponent("preferences.json"))
+
+        try writeJSON([
+            "model": "   ",
+            "effort": "bogus",
+            "send_mode": "invalid-mode",
+            "show_thinking": "nonsense",
+        ], to: workspace.appendingPathComponent(".pcode/preferences.json"))
+
+        let seed = PCodeSessionSeed.load(
+            directory: workspace.path,
+            projectPath: workspace.path,
+            info: nil,
+            configDir: cfg,
+            environment: [:],
+            isFolderTrusted: { _ in true }
+        )
+        #expect(seed.model == "anthropic:claude-sonnet-4-6")
+        #expect(seed.effort == "high")
+        #expect(seed.sendMode == "queue")
+        #expect(seed.showThinking == true)
     }
 
     @Test func effortCapabilityDetection() {
         #expect(PCodeSessionSeed.supportsEffort(model: "openai:gpt-5"))
         #expect(PCodeSessionSeed.supportsEffort(model: "openai-codex:gpt-5-codex"))
+        #expect(PCodeSessionSeed.supportsEffort(model: "openai-codex@work:gpt-5"))
         #expect(PCodeSessionSeed.supportsEffort(model: "anthropic:claude-opus-4-5"))
+        #expect(PCodeSessionSeed.supportsEffort(model: "anthropic@personal:claude-opus-4-6"))
         #expect(PCodeSessionSeed.supportsEffort(model: "claude:claude-sonnet-4-6"))
         #expect(PCodeSessionSeed.supportsEffort(model: "anthropic:claude-opus-5-5"))
         #expect(PCodeSessionSeed.supportsEffort(model: "google:gemini-2.5-pro"))
@@ -176,6 +225,7 @@ struct PCodeSessionSeedTests {
         #expect(PCodeSessionSeed.supportsEffort(model: "antigravity:gemini-4-neon"))
 
         #expect(!PCodeSessionSeed.supportsEffort(model: "anthropic:claude-haiku-4-5"))
+        #expect(!PCodeSessionSeed.supportsEffort(model: "anthropic@work:claude-haiku-4-5"))
         #expect(!PCodeSessionSeed.supportsEffort(model: "anthropic:claude-sonnet-4-5"))
         #expect(!PCodeSessionSeed.supportsEffort(model: "google:gemini-2.0-flash"))
         #expect(!PCodeSessionSeed.supportsEffort(model: "ollama:llama3"))
@@ -200,7 +250,7 @@ struct PCodeSessionSeedTests {
 
         try writeJSON([
             "mcpServers": [
-                "alpha": ["url": "https://alpha.example.com/mcp", "enabled": true, "oauth": true],
+                "alpha": ["url": "https://alpha.example.com/mcp", "enabled": true, "auth": "oauth"],
                 "beta": ["command": "npx", "enabled": false, "description": "Local tool"],
             ],
         ], to: cfg.appendingPathComponent("mcp.json"))
@@ -265,13 +315,39 @@ struct PCodeSessionSeedTests {
             workspace: dir.path
         )
 
+        let seededMCP = PCodeMCPState(
+            available: true,
+            locked: false,
+            canEditDefaults: true,
+            configPath: "/tmp/mcp.json",
+            configError: "",
+            busy: false,
+            enablingDefaults: false,
+            status: "",
+            servers: [
+                PCodeMCPServerState(
+                    name: "github",
+                    enabled: true,
+                    defaultOn: true,
+                    defaultSource: "global",
+                    transport: "http",
+                    url: "https://example.com/mcp",
+                    description: "",
+                    oauth: true,
+                    enabling: false,
+                    needsSignIn: false,
+                    error: "",
+                    configured: true
+                ),
+            ]
+        )
         let seed = PCodeSessionSeed(
             model: "anthropic:claude-sonnet-4-6",
-            effort: "medium",
+            effort: "default",
             context: "12k/200k",
             sandbox: PCodeSandboxState(enabled: true, defaultEnabled: true),
             sendMode: "queue",
-            mcp: nil,
+            mcp: seededMCP,
             showThinking: true
         )
         let session = PCodeComposerSession(
@@ -285,41 +361,101 @@ struct PCodeSessionSeedTests {
         defer { session.stop() }
 
         #expect(session.state.model == "anthropic:claude-sonnet-4-6")
-        #expect(session.state.effort == "medium")
+        #expect(session.state.effort == "default")
         #expect(session.state.context == "12k/200k")
         #expect(session.sendMode == "queue")
         #expect(session.sandboxState.enabled == true)
+        #expect(session.mcpState.enabledCount == 1)
         #expect(session.cachedModelChoices().first == "anthropic:claude-sonnet-4-6")
         #expect(session.cachedModelChoices().contains("openai:gpt-5"))
 
-        // Pre-attach effort change updates optimistically and queues pendingEffort.
-        session.setEffort("high")
+        // Pre-attach adjustEffort matches Python controller.adjust_effort:
+        // "default" steps as index 1 ("medium"): +1 -> "high", clamped at "xhigh" / "low".
+        session.adjustEffort(1)
         #expect(session.state.effort == "high")
         #expect(session.pendingEffort == "high")
 
-        // Pre-attach adjustEffort steps cleanly.
         session.adjustEffort(1)
         #expect(session.state.effort == "xhigh")
-        #expect(session.pendingEffort == "xhigh")
+        session.adjustEffort(1)
+        #expect(session.state.effort == "xhigh")  // Clamped (no wraparound to default/low)
+
+        session.setEffort("default")
+        session.adjustEffort(-1)
+        #expect(session.state.effort == "low")
+        session.adjustEffort(-1)
+        #expect(session.state.effort == "low")  // Clamped at low
+
+        // Startup-pending session_state with host placeholder effort ("default") and
+        // unavailable MCP must not clobber disk-seeded / pending state.
+        session.setEffort("high")
+        session.receive("session_state", [[
+            "model": "",
+            "effort": "default",
+            "context": "",
+            "startup_pending": true,
+            "mcp": [
+                "available": false,
+                "servers": [["name": "github", "enabled": false, "default_on": true]],
+            ],
+            "commands": [],
+            "models": [],
+        ]], [:])
+        #expect(session.state.model == "anthropic:claude-sonnet-4-6")
+        #expect(session.state.effort == "high")
+        #expect(session.state.context == "12k/200k")
+        #expect(session.mcpState.enabledCount == 1)
+        #expect(session.completion.catalog.snapshot.models.contains("openai:gpt-5"))
 
         // Pre-attach model pick updates model, clears stale pendingEffort, records pendingModel.
         session.selectModel("openai:gpt-5")
         #expect(session.state.model == "openai:gpt-5")
         #expect(session.pendingModel == "openai:gpt-5")
         #expect(session.pendingEffort == nil)
+    }
 
-        // Startup-pending session_state with empty fields does not wipe seeded/pending values.
+    @Test @MainActor func paneClearsStaleContextUsageOnceBooted() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let seed = PCodeSessionSeed(
+            model: "anthropic:claude-sonnet-4-6",
+            effort: "high",
+            context: "42k/200k"
+        )
+        let session = PCodeComposerSession(
+            directory: dir.path,
+            resumeSessionID: "sess-2",
+            launchHostID: "deadbeef",
+            seed: seed,
+            history: PCodePromptHistory(drafts: nil)
+        )
+        defer { session.stop() }
+
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: dir.path,
+            projectPath: dir.path,
+            sessionID: "sess-2"
+        )
+        #expect(pane.contextUsage == "42k/200k")
+
+        // During startup_pending, empty context does not clear seeded contextUsage.
         session.receive("session_state", [[
-            "model": "",
-            "effort": "",
+            "model": "anthropic:claude-sonnet-4-6",
+            "effort": "default",
             "context": "",
             "startup_pending": true,
-            "commands": [],
-            "models": [],
         ]], [:])
-        #expect(session.state.model == "openai:gpt-5")
-        #expect(session.state.context == "12k/200k")
-        #expect(session.completion.catalog.snapshot.models.contains("openai:gpt-5"))
+        #expect(pane.contextUsage == "42k/200k")
+
+        // Once booted (e.g. after /new), empty context clears pane.contextUsage.
+        session.receive("session_state", [[
+            "model": "anthropic:claude-sonnet-4-6",
+            "effort": "high",
+            "context": "",
+            "startup_pending": false,
+        ]], [:])
+        #expect(pane.contextUsage == "")
     }
 
     // MARK: - Interactive Peek Controller

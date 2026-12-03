@@ -5953,3 +5953,4 @@ class SessionController:
         saved = getattr(self.runtime, "session", None)
         if saved is not None and (path := saved.record_error(error, run_id=name)):
             self.view.note(f"Session and diagnostics: {path}")
+        self.view.session_changed()

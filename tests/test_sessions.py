@@ -1204,3 +1204,30 @@ def test_persist_session_context_updates_without_bumping_updated(tmp_path):
         assert read_info(saved.directory).context == "99k/200k"
     finally:
         saved.close()
+
+
+def test_fork_from_turn_clears_stale_context(tmp_path) -> None:
+    """Forking from an earlier turn must not carry the full-session context label."""
+    from pcode.sessions import read_info
+
+    root = tmp_path / "sessions"
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    source = SavedSession.create("test:local", workspace, root)
+    source.append("turn_started", run_id="t1", parent_id=None, prompt="first turn")
+    source.append("turn_completed", run_id="t1", sync=True)
+    source.info = source.info.model_copy(update={"context": "88k/200k"})
+    source.save_info(touch=False)
+    source.close()
+
+    full_fork = SavedSession.fork(source.directory)
+    try:
+        assert read_info(full_fork.directory).context == "88k/200k"
+    finally:
+        full_fork.close()
+
+    turn_fork = SavedSession.fork(source.directory, turn_id="t1")
+    try:
+        assert read_info(turn_fork.directory).context is None
+    finally:
+        turn_fork.close()

@@ -278,6 +278,20 @@ final class PCodeLiveTranscriptController: ObservableObject {
         }
     }
 
+    /// Whether the attached transcript's find bar (`⌘F`) is currently visible.
+    var isFindBarVisible: Bool {
+        (documentView?.enclosingScrollView as? PCodeTranscriptScrollView)?.isFindBarVisible == true
+    }
+
+    /// Hide the transcript's find bar (`⌘F`) if open; returns `true` if it was open.
+    @discardableResult
+    func dismissFindBar() -> Bool {
+        guard let scrollView = documentView?.enclosingScrollView as? PCodeTranscriptScrollView,
+              scrollView.isFindBarVisible else { return false }
+        scrollView.textFinder.performAction(.hideFindInterface)
+        return true
+    }
+
     /// Whether this controller is drawing into `documentView` (nil: into nothing).
     func isAttached(to documentView: PCodeTranscriptDocumentView?) -> Bool {
         self.documentView === documentView
@@ -605,13 +619,18 @@ final class PCodeLiveTranscriptController: ObservableObject {
         guard Self.isSafeOwnedDirectory(dir.path) else { return }
 
         // Reuse an already-parsed journal (e.g. from Peek) synchronously so waking
-        // a peeked session into a live pane has zero blank frame.
+        // a peeked session into a live pane has zero blank frame. Defer `@Published`
+        // callbacks one run-loop tick because `attach()` can run during SwiftUI's
+        // `makeNSView`/`updateNSView`.
         if let cached = PCodeJournalCache.shared.cachedIfFresh(sessionID: sessionID, path: path) {
             reducer.loadHistory(cached.events)
             self.shownHistory = cached.events
-            self.onHostEvent?(.history(cached.events))
-            if !cached.plan.isEmpty {
-                self.onPlanPreloaded?(cached.plan)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.attachGeneration == generation, !self.hostHistoryDrawn else { return }
+                self.onHostEvent?(.history(cached.events))
+                if !cached.plan.isEmpty {
+                    self.onPlanPreloaded?(cached.plan)
+                }
             }
             return
         }
@@ -750,7 +769,7 @@ final class PCodeLiveTranscriptController: ObservableObject {
         }
     }
 
-    private static func isSafeOwnedDirectory(_ path: String) -> Bool {
+    fileprivate static func isSafeOwnedDirectory(_ path: String) -> Bool {
         var st = stat()
         guard Darwin.lstat(path, &st) == 0 else { return false }
         return (st.st_mode & S_IFMT) == S_IFDIR && st.st_uid == Darwin.getuid()
@@ -909,9 +928,11 @@ final class PCodeJournalCache {
 
     private init() {}
 
-    /// Return the cached journal if `path`'s current stat matches; nil on miss.
+    /// Return the cached journal if `path`'s parent dir is safe and file stat matches; nil on miss.
     func cachedIfFresh(sessionID: String, path: String) -> PCodeSettledJournal? {
-        guard let stamp = statStamp(path) else { return nil }
+        let dir = (path as NSString).deletingLastPathComponent
+        guard PCodeLiveTranscriptController.isSafeOwnedDirectory(dir),
+              let stamp = statStamp(path) else { return nil }
         lock.lock()
         defer { lock.unlock() }
         guard let entry = entries[sessionID], entry.stamp == stamp else { return nil }

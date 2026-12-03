@@ -979,15 +979,16 @@ class SavedSession(SessionJournal):
             if workers.is_dir() and not workers.is_symlink():
                 shutil.copytree(workers, directory / "workers", ignore=_unsaved_workers)
             stamp = now()
-            info = info.model_copy(
-                update={
-                    "id": identity,
-                    "created": stamp,
-                    "updated": stamp,
-                    "packages": versions(),
-                    "forked_from": source.name,
-                }
-            )
+            updates: dict[str, object] = {
+                "id": identity,
+                "created": stamp,
+                "updated": stamp,
+                "packages": versions(),
+                "forked_from": source.name,
+            }
+            if turn_id is not None:
+                updates["context"] = None
+            info = info.model_copy(update=updates)
             session = cls(directory, info)
         except BaseException:
             shutil.rmtree(directory, ignore_errors=True)
