@@ -9,7 +9,7 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
     let size: Double
     let weight: PCodeTypography.Weight
     let codeFamilyAvailable: Bool
-    /// Optional custom system font family for prose (`nil` = macOS System SF Pro).
+    /// Optional custom font family for prose (`nil` = Avenir; `systemProseFamily` = SF Pro).
     let proseFamily: String?
     /// Optional custom system font family for code/mono (`nil` = bundled JetBrains Mono).
     let codeFamily: String?
@@ -41,6 +41,12 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
     var resolvedCodeFamily: String? {
         if let codeFamily { return codeFamily }
         return codeFamilyAvailable ? PCodeTypography.defaultCodeFamily : nil
+    }
+
+    /// Effective prose font family name, or `nil` for the macOS system font (SF Pro).
+    var resolvedProseFamily: String? {
+        let family = proseFamily ?? PCodeTypography.defaultProseFamily
+        return family == PCodeTypography.systemProseFamily ? nil : family
     }
 
     var inlineCodeScale: CGFloat {
@@ -110,9 +116,9 @@ struct PCodeTypographySnapshot: Equatable, Sendable {
         let pt = CGFloat(size) * scale
         switch style {
         case .sansAndMono:
-            if let proseFamily,
+            if let family = resolvedProseFamily,
                let custom = Self.resolveFamilyNSFont(
-                   family: proseFamily, size: pt, weight: resolvedWeight, italic: italic)
+                   family: family, size: pt, weight: resolvedWeight, italic: italic)
             {
                 return custom
             }
@@ -282,12 +288,17 @@ final class PCodeTypography: ObservableObject {
 
     /// Bundled default monospace font family.
     static let defaultCodeFamily = "JetBrains Mono"
+    /// Default prose font family (ships with macOS; falls back to the system font if missing).
+    static let defaultProseFamily = "Avenir"
+    /// Stored `proseFamily` value that selects the macOS system font (SF Pro). It is not a
+    /// real family name, so it doubles as the label shown in the font picker.
+    static let systemProseFamily = "System (SF Pro)"
     static let defaultSize: Double = 15
     static let minSize: Double = 11
     static let maxSize: Double = 22
 
     enum Style: String, CaseIterable, Identifiable, Sendable {
-        /// Proportional system sans for prose/UI, JetBrains Mono for code and tool calls.
+        /// Proportional sans (Avenir by default) for prose/UI, JetBrains Mono for code and tool calls.
         case sansAndMono = "sans_mono"
         /// JetBrains Mono everywhere for a unified, terminal-native feel.
         case mono = "mono"
@@ -395,7 +406,7 @@ final class PCodeTypography: ObservableObject {
         }
     }
 
-    /// Optional custom system font family for prose (`nil` = macOS System SF Pro).
+    /// Optional custom font family for prose (`nil` = Avenir; `systemProseFamily` = SF Pro).
     @Published var proseFamily: String? {
         didSet {
             let normalized = PCodeTypographySnapshot.normalizedFamily(proseFamily)

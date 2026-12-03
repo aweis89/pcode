@@ -20,6 +20,20 @@ struct PCodeTypographyTests {
         }
     }
 
+    @Test func proseDefaultsToAvenirWithExplicitSystemOption() {
+        func snapshot(_ family: String?) -> PCodeTypographySnapshot {
+            PCodeTypographySnapshot(
+                style: .sansAndMono, size: 15, weight: .regular,
+                codeFamilyAvailable: true, proseFamily: family)
+        }
+        #expect(snapshot(nil).resolvedProseFamily == "Avenir")
+        #expect(snapshot(nil).proseNSFont().familyName == "Avenir")
+        #expect(snapshot(PCodeTypography.systemProseFamily).resolvedProseFamily == nil)
+        let system = snapshot(PCodeTypography.systemProseFamily).proseNSFont()
+        #expect(system.familyName == NSFont.systemFont(ofSize: 15).familyName)
+        #expect(snapshot("Georgia").resolvedProseFamily == "Georgia")
+    }
+
     @Test func persistsAndReloadsPreferences() {
         withFreshDefaults { defaults in
             let first = PCodeTypography(defaults: defaults, codeFamilyAvailable: true)

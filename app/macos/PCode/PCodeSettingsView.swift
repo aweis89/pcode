@@ -84,6 +84,12 @@ struct PCodeSettingsView: View {
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
+
+    /// Installed families plus the explicit system-font (SF Pro) choice, since the
+    /// default (`nil`) prose family is Avenir.
+    private var proseFamilies: [String] {
+        [PCodeTypography.systemProseFamily] + allFamilies
+    }
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
     @ObservedObject private var experimental = PCodeExperimental.shared
 
@@ -140,9 +146,9 @@ struct PCodeSettingsView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         PCodeFontFamilyPicker(
                             selection: $typography.proseFamily,
-                            defaultLabel: "System (SF Pro)",
-                            primaryFamilies: allFamilies,
-                            allFamilies: allFamilies,
+                            defaultLabel: "\(PCodeTypography.defaultProseFamily) (Default)",
+                            primaryFamilies: proseFamilies,
+                            allFamilies: proseFamilies,
                             supportsMonospaceFilter: false
                         )
                         .disabled(typography.style == .mono)
