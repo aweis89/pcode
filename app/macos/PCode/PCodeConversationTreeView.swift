@@ -98,7 +98,7 @@ enum PCodeConversationTreePrimaryAction: Equatable, Sendable {
     case none
 
     /// Decide the default action for `row`:
-    /// - Active-path user turn with prompt: **Edit & fork** (restore context before it and edit).
+    /// - Active-path user turn with prompt: **Edit prompt** (rewind before it and edit).
     /// - Inactive branch row: **Continue from here** (switch to that branch).
     /// - Active-path non-prompt / continuation before HEAD: **Continue from here**.
     /// - Active-path non-prompt at HEAD: **Jump**.
@@ -128,7 +128,7 @@ extension PCodeSessionPane {
 ///
 /// - Clicking any row (active or inactive) selects it and reveals its inline action strip
 ///   without dismissing the sheet; pressing Return runs the row's primary action
-///   (**Edit & fork** on an active prompt turn, **Continue from here** on an inactive branch).
+///   (**Edit prompt** on an active prompt turn, **Continue from here** on an inactive branch).
 /// - While a turn is running, branching actions show a disabled state with an explanatory
 ///   tooltip rather than failing silently.
 struct PCodeConversationTreeView: View {
@@ -741,10 +741,10 @@ struct PCodeConversationTreeView: View {
                             }
                             if row.node.kind == .turn && !row.node.prompt.isEmpty {
                                 rowActionButton(
-                                    "Edit & fork",
-                                    icon: "arrow.triangle.branch",
+                                    "Edit prompt",
+                                    icon: "square.and.pencil",
                                     disabled: !canMutate,
-                                    helpText: busyHelp ?? "Restore context before this turn and edit its prompt"
+                                    helpText: busyHelp ?? "Rewind before this turn and edit its prompt in the composer"
                                 ) {
                                     triggerNavigate(nodeID: row.id, edit: true)
                                 }
@@ -752,11 +752,11 @@ struct PCodeConversationTreeView: View {
                         } else {
                             if row.node.kind == .turn && !row.node.prompt.isEmpty {
                                 rowActionButton(
-                                    "Edit & fork",
-                                    icon: "arrow.triangle.branch",
+                                    "Edit prompt",
+                                    icon: "square.and.pencil",
                                     isPrimary: primary == .editAndFork(nodeID: row.id),
                                     disabled: !canMutate,
-                                    helpText: busyHelp ?? "Restore context before this turn and edit its prompt in the composer"
+                                    helpText: busyHelp ?? "Rewind before this turn and edit its prompt in the composer"
                                 ) {
                                     triggerNavigate(nodeID: row.id, edit: true)
                                 }
@@ -838,7 +838,7 @@ struct PCodeConversationTreeView: View {
                 }
             }
             if row.node.kind == .turn && !row.node.prompt.isEmpty {
-                Button("Edit & fork from here") {
+                Button("Edit prompt") {
                     triggerNavigate(nodeID: row.id, edit: true)
                 }
                 .disabled(!canMutate)
@@ -941,14 +941,14 @@ struct PCodeConversationTreeView: View {
                         Button {
                             triggerNavigate(nodeID: node.id, edit: true)
                         } label: {
-                            Label("Edit & fork", systemImage: "arrow.triangle.branch")
+                            Label("Edit prompt", systemImage: "square.and.pencil")
                                 .font(.system(size: 11, weight: .medium))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .disabled(!canMutate)
                     }
-                    .help(store.isBusy ? Self.busyNavigationTooltip : "Restore context before this turn and edit its prompt")
+                    .help(store.isBusy ? Self.busyNavigationTooltip : "Rewind before this turn and edit its prompt in the composer")
                 }
 
                 if let forkFromTurn = actions.forkFromTurn, !node.isSyntheticLive {
@@ -983,7 +983,7 @@ struct PCodeConversationTreeView: View {
             Text("No conversation turns yet")
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundStyle(.primary)
-            Text("Send a message to build the conversation tree. Select any turn to edit & fork, switch branches, or jump to it.")
+            Text("Send a message to build the conversation tree. Select any turn to edit a prompt, switch branches, or jump to it.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

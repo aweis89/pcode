@@ -589,28 +589,53 @@ struct PCodeConversationTreeTests {
         #expect(headAnswer.branchButton.isHidden)
         #expect(!headAnswer.moreButton.isHidden)
 
-        // Overflow menu carries the long-tail items and triggers actions.
-        let moreMenu = try #require(doc.buildTurnMoreMenu(
+        // Answer overflow menu stays answer-scoped (no prompt editing or Copy Prompt).
+        let answerMoreMenu = try #require(doc.buildTurnMoreMenu(
             turnID: "t1",
             promptText: "First prompt",
             answerMarkdown: "First answer.",
             isPromptRow: false))
-        let titles = moreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
-        #expect(titles == [
-            "Edit & Fork Prompt",
+        let answerTitles = answerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(answerTitles == [
             "Branch from Here",
             "Fork into New Session…",
             "Copy Answer as Markdown",
-            "Copy Prompt",
             "Show in Tree",
         ])
 
-        doc.editAndForkTurnFromMenu(moreMenu.items.first { $0.title == "Edit & Fork Prompt" })
-        #expect(editedTurn == "t1")
-        doc.forkSessionFromTurnFromMenu(moreMenu.items.first { $0.title == "Fork into New Session…" })
+        doc.forkSessionFromTurnFromMenu(answerMoreMenu.items.first { $0.title == "Fork into New Session…" })
         #expect(forkedTurn == "t1")
-        doc.showTurnInTreeFromMenu(moreMenu.items.first { $0.title == "Show in Tree" })
+        doc.showTurnInTreeFromMenu(answerMoreMenu.items.first { $0.title == "Show in Tree" })
         #expect(shownInTree == "t1")
+
+        // HEAD answer overflow menu omits redundant Branch from Here.
+        let headAnswerMoreMenu = try #require(doc.buildTurnMoreMenu(
+            turnID: "t2",
+            promptText: "Second prompt",
+            answerMarkdown: "Second answer.",
+            isPromptRow: false))
+        let headAnswerTitles = headAnswerMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(headAnswerTitles == [
+            "Fork into New Session…",
+            "Copy Answer as Markdown",
+            "Show in Tree",
+        ])
+
+        // Prompt overflow menu stays prompt-scoped (Edit Prompt, no Branch from Here).
+        let promptMoreMenu = try #require(doc.buildTurnMoreMenu(
+            turnID: "t1",
+            promptText: "First prompt",
+            answerMarkdown: nil,
+            isPromptRow: true))
+        let promptTitles = promptMoreMenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(promptTitles == [
+            "Edit Prompt",
+            "Fork into New Session…",
+            "Copy Prompt",
+            "Show in Tree",
+        ])
+        doc.editAndForkTurnFromMenu(promptMoreMenu.items.first { $0.title == "Edit Prompt" })
+        #expect(editedTurn == "t1")
 
         // Busy state disables mutating buttons and context-menu items.
         doc.applyTreeSnapshot(PCodeTranscriptTreeSnapshot(
@@ -622,7 +647,7 @@ struct PCodeConversationTreeTests {
         #expect(!firstAnswer.branchButton.isEnabled)
 
         let firstPoint = CGPoint(x: firstAnswer.frame.minX + 12, y: firstAnswer.frame.midY)
-        let event = try #require(NSEvent.mouseEvent(
+        let answerEvent = try #require(NSEvent.mouseEvent(
             with: .rightMouseDown,
             location: doc.convert(firstPoint, to: nil),
             modifierFlags: [],
@@ -632,13 +657,33 @@ struct PCodeConversationTreeTests {
             eventNumber: 0,
             clickCount: 1,
             pressure: 1))
-        let contextMenu = try #require(doc.menu(for: event))
-        let editMenuItem = try #require(contextMenu.items.first { $0.title == "Edit & Fork Prompt" })
-        let branchMenuItem = try #require(contextMenu.items.first { $0.title == "Branch from Here" })
-        let forkMenuItem = try #require(contextMenu.items.first { $0.title == "Fork into New Session…" })
-        #expect(!doc.validateUserInterfaceItem(editMenuItem))
+        let answerContextMenu = try #require(doc.menu(for: answerEvent))
+        #expect(answerContextMenu.items.first { $0.title == "Edit Prompt" } == nil)
+        #expect(answerContextMenu.items.first { $0.title == "Copy Prompt" } == nil)
+        let branchMenuItem = try #require(answerContextMenu.items.first { $0.title == "Branch from Here" })
+        let forkMenuItem = try #require(answerContextMenu.items.first { $0.title == "Fork into New Session…" })
         #expect(!doc.validateUserInterfaceItem(branchMenuItem))
         #expect(doc.validateUserInterfaceItem(forkMenuItem))
+
+        let promptRows = doc.subviews
+            .compactMap { $0 as? PCodePromptRowView }
+            .sorted { $0.frame.minY < $1.frame.minY }
+        let firstPrompt = try #require(promptRows.first)
+        let promptPoint = CGPoint(x: firstPrompt.frame.minX + 12, y: firstPrompt.frame.midY)
+        let promptEvent = try #require(NSEvent.mouseEvent(
+            with: .rightMouseDown,
+            location: doc.convert(promptPoint, to: nil),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1))
+        let promptContextMenu = try #require(doc.menu(for: promptEvent))
+        let editMenuItem = try #require(promptContextMenu.items.first { $0.title == "Edit Prompt" })
+        #expect(promptContextMenu.items.first { $0.title == "Branch from Here" } == nil)
+        #expect(!doc.validateUserInterfaceItem(editMenuItem))
     }
 
     @Test @MainActor func reconcileAndOwningTurnSkipSideSteeringShellAndUntaggedTurns() {

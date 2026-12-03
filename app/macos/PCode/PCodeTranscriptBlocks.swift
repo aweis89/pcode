@@ -354,11 +354,11 @@ struct PCodePromptSiblingActions {
 private enum PCodeTurnActionTooltips {
     static let busyBranch = "Wait for or cancel the current turn before branching"
     static let busySwitch = "Wait for or cancel the current turn before switching branches"
-    static let editAndFork = "Edit & fork from this turn"
+    static let editAndFork = "Edit prompt"
     static let copyPrompt = "Copy prompt"
     static let copyAnswer = "Copy answer as Markdown"
-    static let branchFromHere = "Branch from here (continue after this turn)"
-    static let moreActions = "More turn actions"
+    static let branchFromHere = "Branch from here (continue after this answer)"
+    static let moreActions = "More actions"
 }
 
 // MARK: - Prompt Row
@@ -384,7 +384,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     let editButton = PCodeBlockActionButton(
         title: "",
         symbol: "square.and.pencil",
-        accessibilityTitle: "Edit & fork",
+        accessibilityTitle: "Edit prompt",
         symbolPointSize: 11)
     let copyButton = PCodeBlockActionButton(
         title: "",
@@ -394,7 +394,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
     let moreButton = PCodeBlockActionButton(
         title: "",
         symbol: "ellipsis",
-        accessibilityTitle: "More turn actions",
+        accessibilityTitle: "More actions",
         symbolPointSize: 11)
 
     // Inline sibling branch switcher (`‹ 2/3 ›`)
@@ -1084,7 +1084,7 @@ final class PCodeProseRowView: NSView, PCodeTranscriptRowHosting {
     let moreButton = PCodeBlockActionButton(
         title: "",
         symbol: "ellipsis",
-        accessibilityTitle: "More turn actions",
+        accessibilityTitle: "More actions",
         symbolPointSize: 11)
     let quoteCopyButton = PCodeBlockActionButton(
         title: "Copy",
@@ -1568,7 +1568,7 @@ final class PCodeAnswerActionsRowView: NSView, PCodeTranscriptRowHosting {
     let moreButton = PCodeBlockActionButton(
         title: "",
         symbol: "ellipsis",
-        accessibilityTitle: "More turn actions",
+        accessibilityTitle: "More actions",
         symbolPointSize: 11)
     private var copyPayload: String = ""
     private var turnActions: PCodeTurnRowActions?

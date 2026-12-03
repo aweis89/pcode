@@ -1436,29 +1436,32 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let busyTip = "Wait for or cancel the current turn before branching"
 
         var addedBranchSection = false
-        if !isPromptRow, !promptText.isEmpty, onEditAndForkTurn != nil {
-            let item = NSMenuItem(
-                title: "Edit & Fork Prompt",
-                action: #selector(editAndForkTurnFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = turnID
-            item.isEnabled = !isBusy
-            item.toolTip = isBusy ? busyTip : "Restore context before this turn and edit its prompt"
-            menu.addItem(item)
-            addedBranchSection = true
-        }
-        if !isHead, onBranchFromTurn != nil {
-            let item = NSMenuItem(
-                title: "Branch from Here",
-                action: #selector(branchFromTurnFromMenu(_:)),
-                keyEquivalent: "")
-            item.target = self
-            item.representedObject = turnID
-            item.isEnabled = !isBusy
-            item.toolTip = isBusy ? busyTip : "Restore context after this turn to continue from here"
-            menu.addItem(item)
-            addedBranchSection = true
+        if isPromptRow {
+            if !promptText.isEmpty, onEditAndForkTurn != nil {
+                let item = NSMenuItem(
+                    title: "Edit Prompt",
+                    action: #selector(editAndForkTurnFromMenu(_:)),
+                    keyEquivalent: "")
+                item.target = self
+                item.representedObject = turnID
+                item.isEnabled = !isBusy
+                item.toolTip = isBusy ? busyTip : "Rewind before this prompt and edit it in the composer"
+                menu.addItem(item)
+                addedBranchSection = true
+            }
+        } else {
+            if !isHead, onBranchFromTurn != nil {
+                let item = NSMenuItem(
+                    title: "Branch from Here",
+                    action: #selector(branchFromTurnFromMenu(_:)),
+                    keyEquivalent: "")
+                item.target = self
+                item.representedObject = turnID
+                item.isEnabled = !isBusy
+                item.toolTip = isBusy ? busyTip : "Continue from after this answer on a new branch"
+                menu.addItem(item)
+                addedBranchSection = true
+            }
         }
         if onForkSessionFromTurn != nil {
             let item = NSMenuItem(
@@ -1475,21 +1478,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             addedBranchSection = true
         }
 
-        let hasAnswerMD = (answerMarkdown?.isEmpty == false)
-        let hasPrompt = !promptText.isEmpty
-        if hasAnswerMD || hasPrompt {
-            if addedBranchSection { menu.addItem(.separator()) }
-            if let answerMarkdown, !answerMarkdown.isEmpty {
-                let item = NSMenuItem(
-                    title: "Copy Answer as Markdown",
-                    action: #selector(copyAnswerMarkdown(_:)),
-                    keyEquivalent: "")
-                item.target = self
-                item.representedObject = answerMarkdown
-                item.isEnabled = true
-                menu.addItem(item)
-            }
-            if hasPrompt {
+        if isPromptRow {
+            if !promptText.isEmpty {
+                if addedBranchSection { menu.addItem(.separator()) }
                 let item = NSMenuItem(
                     title: "Copy Prompt",
                     action: #selector(copyAnswerMarkdown(_:)),
@@ -1499,6 +1490,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 item.isEnabled = true
                 menu.addItem(item)
             }
+        } else if let answerMarkdown, !answerMarkdown.isEmpty {
+            if addedBranchSection { menu.addItem(.separator()) }
+            let item = NSMenuItem(
+                title: "Copy Answer as Markdown",
+                action: #selector(copyAnswerMarkdown(_:)),
+                keyEquivalent: "")
+            item.target = self
+            item.representedObject = answerMarkdown
+            item.isEnabled = true
+            menu.addItem(item)
         }
 
         if onShowTurnInTree != nil {
@@ -4911,7 +4912,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             menu.addItem(answerItem)
         }
         if hasAnyTurnAction, let turn = turnInfo(at: clickPoint) {
-            if !turn.promptText.isEmpty {
+            if turn.isPromptRow, !turn.promptText.isEmpty {
                 let copyPromptItem = NSMenuItem(
                     title: "Copy Prompt",
                     action: #selector(copyAnswerMarkdown(_:)),
@@ -4920,29 +4921,32 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 copyPromptItem.representedObject = turn.promptText
                 menu.addItem(copyPromptItem)
             }
-            menu.addItem(.separator())
             let isBusy = treeSnapshot.isBusy
             let isHead = (treeSnapshot.activeHeadTurnID == turn.turnID)
             let busyTip = "Wait for or cancel the current turn before branching"
-            if !turn.promptText.isEmpty, onEditAndForkTurn != nil {
-                let editItem = NSMenuItem(
-                    title: turn.isPromptRow ? "Edit & Fork" : "Edit & Fork Prompt",
-                    action: #selector(editAndForkTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                editItem.target = self
-                editItem.representedObject = turn.turnID
-                editItem.toolTip = isBusy ? busyTip : "Restore context before this turn and edit its prompt"
-                menu.addItem(editItem)
-            }
-            if !isHead, onBranchFromTurn != nil {
-                let branchItem = NSMenuItem(
-                    title: "Branch from Here",
-                    action: #selector(branchFromTurnFromMenu(_:)),
-                    keyEquivalent: "")
-                branchItem.target = self
-                branchItem.representedObject = turn.turnID
-                branchItem.toolTip = isBusy ? busyTip : "Restore context after this turn to continue from here"
-                menu.addItem(branchItem)
+            var turnItems: [NSMenuItem] = []
+            if turn.isPromptRow {
+                if !turn.promptText.isEmpty, onEditAndForkTurn != nil {
+                    let editItem = NSMenuItem(
+                        title: "Edit Prompt",
+                        action: #selector(editAndForkTurnFromMenu(_:)),
+                        keyEquivalent: "")
+                    editItem.target = self
+                    editItem.representedObject = turn.turnID
+                    editItem.toolTip = isBusy ? busyTip : "Rewind before this prompt and edit it in the composer"
+                    turnItems.append(editItem)
+                }
+            } else {
+                if !isHead, onBranchFromTurn != nil {
+                    let branchItem = NSMenuItem(
+                        title: "Branch from Here",
+                        action: #selector(branchFromTurnFromMenu(_:)),
+                        keyEquivalent: "")
+                    branchItem.target = self
+                    branchItem.representedObject = turn.turnID
+                    branchItem.toolTip = isBusy ? busyTip : "Continue from after this answer on a new branch"
+                    turnItems.append(branchItem)
+                }
             }
             if onForkSessionFromTurn != nil {
                 let forkItem = NSMenuItem(
@@ -4954,7 +4958,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     turnID: turn.turnID,
                     turnNumber: treeSnapshot.turnNumberByID[turn.turnID],
                     promptExcerpt: PCodeConversationTurnNode.singleLineExcerpt(turn.promptText, limit: 120))
-                menu.addItem(forkItem)
+                turnItems.append(forkItem)
             }
             if onShowTurnInTree != nil {
                 let treeItem = NSMenuItem(
@@ -4963,7 +4967,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     keyEquivalent: "")
                 treeItem.target = self
                 treeItem.representedObject = turn.turnID
-                menu.addItem(treeItem)
+                turnItems.append(treeItem)
+            }
+            if !turnItems.isEmpty {
+                menu.addItem(.separator())
+                for item in turnItems {
+                    menu.addItem(item)
+                }
             }
         }
         menu.addItem(.separator())
