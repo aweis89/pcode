@@ -11,6 +11,7 @@ for this one. The project script is arbitrary code shipped with the repo, so it
 only runs for a trusted repository, like `.pcode/extensions`.
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -573,9 +574,21 @@ def _remove(worktree: Worktree, force: bool = False) -> str:
 
     if reason := task_keep_reason(worktree):
         raise WorktreeError(f"not removing {worktree.path}: {reason}")
-    flags = ["--force"] if force or half_removed(worktree.path) else []
+    if half_removed(worktree.path):
+        # Put the deleted files back rather than force: git then checks the
+        # tree itself at removal time, so anything written since still counts.
+        _git(worktree.path, "checkout", "--", ":/", check=False)
+    marker = _removing_marker(worktree)
+    if marker is not None:
+        with contextlib.suppress(OSError):
+            marker.touch()
+    flags = ["--force"] if force else []
     result = _git(worktree.main, "worktree", "remove", *flags, str(worktree.path), check=False)
     if result.returncode:
+        # Refused before deleting anything: nothing here is half-removed.
+        if marker is not None:
+            with contextlib.suppress(OSError):
+                marker.unlink()
         detail = (result.stderr or result.stdout).strip()
         raise WorktreeError(
             f"not removing {worktree.path}: {detail}\n"
@@ -598,26 +611,50 @@ def keep_reason(worktree: Worktree) -> str:
     status = _git(worktree.path, "status", "--porcelain", check=False)
     if status.returncode:
         return "git status failed"
-    if status.stdout.strip() and not half_removed(worktree.path):
+    if status.stdout.strip() and not half_removed(worktree, status.stdout):
         return "uncommitted or untracked files"
     count = unmerged_commits(worktree)
     return f"{count} unmerged commit{'s' if count != 1 else ''}" if count else ""
 
 
-def half_removed(path: Path) -> bool:
-    """A checkout whose deletion stopped partway: its only changes are deleted files.
+# In git's admin directory for the worktree, written just before pcode asks
+# git to remove it: proof that missing files are a removal cut short.
+REMOVING_MARKER = "pcode-removing"
+
+
+def _removing_marker(worktree: Worktree) -> Path | None:
+    owner = _owner_path(worktree)
+    return owner.parent / REMOVING_MARKER if owner else None
+
+
+def half_removed(worktree: Worktree | Path, status: str | None = None) -> bool:
+    """A checkout whose removal by pcode stopped partway: only deleted files remain.
 
     Killing a process mid-removal leaves tracked files missing (often the
     `.gitignore` too, so a leftover `.venv` shows as untracked) and git then
-    refuses a plain `git worktree remove`. Deleted tracked files are all still
-    in HEAD, so nothing is lost as long as whatever is untracked would be
-    ignored by HEAD's own `.gitignore`.
+    refuses a plain `git worktree remove`. Only a checkout pcode marked as
+    being removed qualifies: a session's own uncommitted `rm` looks the same
+    and is work. Deleted tracked files are all still in HEAD, so nothing is
+    lost as long as whatever is untracked would be ignored by HEAD's own
+    `.gitignore`.
     """
     import tempfile
 
-    status = _git(path, "status", "--porcelain", "--untracked-files=no", check=False)
-    lines = status.stdout.splitlines()
-    if status.returncode or not lines or any(not line.startswith(" D ") for line in lines):
+    if isinstance(worktree, Path):
+        worktree = describe(worktree)
+        if worktree is None:
+            return False
+    marker = _removing_marker(worktree)
+    if marker is None or not marker.exists():
+        return False
+    path = worktree.path
+    if status is None:
+        result = _git(path, "status", "--porcelain", check=False)
+        if result.returncode:
+            return False
+        status = result.stdout
+    lines = [line for line in status.splitlines() if not line.startswith("?? ")]
+    if not lines or any(not line.startswith(" D ") for line in lines):
         return False
     ignore = _git(path, "show", "HEAD:.gitignore", check=False)
     with tempfile.NamedTemporaryFile("w", suffix=".gitignore") as rules:
@@ -628,6 +665,7 @@ def half_removed(path: Path) -> bool:
             "ls-files",
             "--others",
             "--directory",
+            "--no-empty-directory",
             "--exclude-standard",
             f"--exclude-from={rules.name}",
             check=False,
@@ -829,18 +867,40 @@ def sweep(repo: Path, session_dir: Path | None = None) -> list[str]:
             continue
         owners = owners_of(tree)
         users = [
-            info.id for info in sessions if info.id in owners or info.workspace == str(tree.path)
+            info.id
+            for info in sessions
+            if info.id in owners or Path(info.workspace).resolve().is_relative_to(tree.path)
         ]
-        if any(is_open(root / identity) for identity in users):
-            report.append(f"kept {tree.path} (open in a session)")
+
+        def in_use() -> str:
+            if any(is_open(root / identity) for identity in users):
+                return "open in a session"
+            # A session not saved, under another session root, or any other
+            # program working there.
+            return "a process is working in it" if _occupied(tree.path) else ""
+
+        if reason := in_use():
+            report.append(f"kept {tree.path} ({reason})")
             continue
         created = _created(tree)
         if created is None or now - created < SWEEP_MIN_AGE:
             report.append(f"kept {tree.path} (created recently)")
             continue
-        reason = keep_reason(tree) or _removal_failure(tree)
+        # Asked again last: a session may have resumed there meanwhile.
+        reason = keep_reason(tree) or in_use() or _removal_failure(tree)
         report.append(f"kept {tree.path} ({reason})" if reason else f"removed {tree.path}")
     return report
+
+
+def _occupied(path: Path) -> bool:
+    """Whether any process we can see has its working directory inside `path`."""
+    import psutil
+
+    for process in psutil.process_iter(["cwd"]):
+        cwd = process.info.get("cwd")
+        if cwd and Path(cwd).is_relative_to(path):
+            return True
+    return False
 
 
 def _created(tree: Worktree) -> float | None:

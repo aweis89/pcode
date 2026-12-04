@@ -235,21 +235,46 @@ def test_half_removed_checkout_is_cleaned(repo):
     commit(repo, "tracked", "y\n")
     git(repo, "add", ".gitignore")
     git(repo, "commit", "-q", "-m", "ignore")
+
+    def remove_partly(tree, *extra):
+        for name in (".gitignore", "tracked", *extra):
+            (tree.path / name).unlink()
+        (tree.path / ".venv").mkdir()
+        (tree.path / ".venv" / "leftover").write_text("x\n")
+
     half = worktree.create(repo, "half")
-    for name in (".gitignore", "tracked"):
-        (half.path / name).unlink()
-    (half.path / ".venv").mkdir()
-    (half.path / ".venv" / "leftover").write_text("x\n")
+    remove_partly(half)
+    # A session's own uncommitted `rm` looks the same, and is work.
+    assert not worktree.half_removed(half.path)
+    assert worktree.keep_reason(half) == "uncommitted or untracked files"
+    worktree._removing_marker(half).touch()  # pcode started removing it.
     assert worktree.half_removed(half.path)
     assert worktree.keep_reason(half) == ""
-    # A real untracked file, or an edit, is work: kept.
+    # Even marked, a real untracked file is work: kept.
     other = worktree.create(repo, "other")
-    (other.path / "tracked").unlink()
+    worktree._removing_marker(other).touch()
+    remove_partly(other)
     (other.path / "notes").write_text("mine\n")
     assert not worktree.half_removed(other.path)
     worktree.clean(repo)
     assert not half.path.exists()
     assert other.path.exists()
+
+
+def test_a_refused_removal_leaves_no_marker(repo):
+    tree = worktree.create(repo, "dirty")
+    (tree.path / "notes").write_text("mine\n")
+    with pytest.raises(worktree.WorktreeError):
+        worktree.remove(tree)
+    assert not worktree._removing_marker(tree).exists()
+
+
+def test_settle_skips_a_corrupt_record(repo):
+    from pcode.task_worktrees import TaskWorktrees, settle
+
+    manager = TaskWorktrees(repo)
+    (manager.directory / f"{'0' * 32}.json").write_text('{"status": ["x"]}')
+    settle(repo)  # No TypeError.
 
 
 def test_sweep_skips_young_open_and_hand_made_worktrees(repo, tmp_path, monkeypatch):

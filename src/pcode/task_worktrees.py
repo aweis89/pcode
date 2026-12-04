@@ -366,6 +366,9 @@ class TaskWorktrees:
         ref = f"refs/heads/{record.branch}"
         branch = wt._git(self.main, "rev-parse", "--verify", "--quiet", ref, check=False)
         if not child.exists():
+            listed = wt._git(self.main, "worktree", "list", "--porcelain", check=False)
+            if f"branch {ref}\n" in listed.stdout + "\n":
+                return False  # Moved, not gone: `moved_reason` reports it.
             if branch.returncode:
                 record.status = "discarded"
                 return True
@@ -465,7 +468,9 @@ def settle(repo: Path, parent: Path | None = None) -> None:
             raw = json.loads(path.read_text())
         except OSError, ValueError:
             continue
-        if not isinstance(raw, dict) or raw.get("status") in _SETTLED:
+        if not isinstance(raw, dict) or not isinstance(raw.get("status"), str):
+            continue
+        if raw["status"] in _SETTLED:
             continue
         if wanted is not None and raw.get("parent") != wanted:
             continue
