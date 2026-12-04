@@ -442,6 +442,10 @@ struct PCodeNativeSessionPaneContent: View {
     static let horizontalPadding: CGFloat = 16
     private static let cornerRadius: CGFloat = 14
     private static let toolbarHeight: CGFloat = 34
+    /// Gap between the strip and the card in the tray's `VStack`.
+    private static let stripCardSpacing: CGFloat = 6
+    /// Room above the strip's pills inside its shelf, so they don't touch its rounded top.
+    private static let stripShelfTopPadding: CGFloat = 3
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -459,6 +463,32 @@ struct PCodeNativeSessionPaneContent: View {
             ? base.blended(withFraction: 0.075, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
         return Color(nsColor: lifted ?? theme.promptBackground)
+    }
+
+    /// The status strip's shelf: a shade between the pane and the card, so the strip reads as
+    /// part of the composer rather than floating over the transcript's last lines.
+    private var stripShelfColor: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let lifted = theme.isDark
+            ? base.blended(withFraction: 0.04, of: .white)
+            : base.blended(withFraction: 0.022, of: theme.foreground)
+        return Color(nsColor: lifted ?? theme.promptBackground)
+    }
+
+    /// Backing behind the status strip, card width, rounded on top. It runs down behind the
+    /// card's top edge (the card draws above it) so the two read as one unit; it has no stroke
+    /// of its own, so the card's border is the only outline. Always laid out, faded when there
+    /// is nothing to show, so the tray never changes height.
+    private func stripShelf(showing: Bool) -> some View {
+        UnevenRoundedRectangle(
+            topLeadingRadius: Self.cornerRadius,
+            topTrailingRadius: Self.cornerRadius,
+            style: .continuous)
+            .fill(stripShelfColor)
+            .frame(height: Self.stripShelfTopPadding + PCodeDock.statusStripHeight
+                + Self.stripCardSpacing + Self.cornerRadius)
+            .opacity(showing ? 1 : 0)
+            .allowsHitTesting(false)
     }
 
     private var draftMode: PCodeComposerDraftMode { session.draftMode }
@@ -544,7 +574,7 @@ struct PCodeNativeSessionPaneContent: View {
                 .zIndex(0)
 
                 // Lower region: opaque composer tray (popovers overflow upward over the transcript).
-                VStack(spacing: 6) {
+                VStack(spacing: Self.stripCardSpacing) {
                     cards
                     // Always laid out, empty when idle: toggling the row would resize the
                     // tray and jolt the transcript above it (e.g. as the host starts up).
@@ -560,7 +590,11 @@ struct PCodeNativeSessionPaneContent: View {
                         showsThinking: pane.showsThinking,
                         colorScheme: colorScheme,
                         onOpenPlan: (interactive && canOpenPlan) ? { session.onShowPlan?() } : nil)
-                        .padding(.horizontal, 6)
+                        .padding(.horizontal, 10)
+                        .padding(.top, Self.stripShelfTopPadding)
+                        .background(alignment: .top) {
+                            stripShelf(showing: showsActivityStrip || interactive)
+                        }
                         // The thinking toggle is always there when interactive.
                         .accessibilityHidden(!showsActivityStrip && !interactive)
                         .zIndex(1)

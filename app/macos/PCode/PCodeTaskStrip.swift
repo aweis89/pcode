@@ -159,7 +159,9 @@ enum PCodePlanProgress {
 /// The strip's compact plan pill: progress bar (or checkmark when complete) and count,
 /// with the active step in the hover tooltip. Clicking opens the plan in the Session Inspector.
 struct PCodeTaskStripSummary: View {
-    static let activeTextMaxWidth: CGFloat = 220
+    /// Generous: the strip's other items outrank the pill, so it only reaches this when the
+    /// row has room to spare, and shrinks (truncating the step) when it doesn't.
+    static let activeTextMaxWidth: CGFloat = 440
 
     let items: [PCodePlanItem]
     /// Nil in a pane that isn't interactive (a peek): the pill is then just a label.

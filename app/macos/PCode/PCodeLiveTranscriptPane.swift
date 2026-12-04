@@ -1484,6 +1484,8 @@ struct PCodeMainWindowTranscriptView: View {
         _controller = StateObject(wrappedValue: nativePane?.composer?.transcript ?? PCodeLiveTranscriptController())
     }
     @State private var pendingOverlayHeight: CGFloat = 0
+    /// Fade above the opaque inset band; below the Jump-to-bottom button's 14pt offset.
+    static let insetFadeHeight: CGFloat = 12
 
     /// A native pane says nothing while its host starts, restarts or reconnects: sent
     /// messages wait in the composer, whose strip is the one sign of it. Only a failure,
@@ -1499,6 +1501,12 @@ struct PCodeMainWindowTranscriptView: View {
         controller.visiblePendingPrompts.isEmpty
             ? 0
             : (pendingOverlayHeight > 0 ? pendingOverlayHeight + 10 : 0)
+    }
+
+    /// Extra scrollback clearance beyond the dock's band: pending prompts, plus the fade
+    /// above the band so the last line rests fully clear of it at the bottom.
+    private var extraScrollPadding: CGFloat {
+        pendingScrollPadding + (bottomContentInset > 0 ? Self.insetFadeHeight : 0)
     }
 
     private var transcriptTheme: PCodeTranscriptTheme {
@@ -1520,27 +1528,27 @@ struct PCodeMainWindowTranscriptView: View {
                 typography: typography,
                 controller: controller,
                 bottomContentInset: bottomContentInset,
-                extraBottomScrollPadding: pendingScrollPadding,
+                extraBottomScrollPadding: extraScrollPadding,
                 composerSurface: composerSurface,
                 nativePane: nativePane)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if bottomContentInset > 0 {
-                // Soft vertical fade confined to the composer inset band (0..<bottomContentInset)
-                // so scrolling lines melt behind the floating dock without veiling the
-                // Jump-to-bottom button or overlapping `PCodeBottomDissolveView`.
-                let fadeHeight = min(16, bottomContentInset)
+                // The whole composer inset band (0..<bottomContentInset) is opaque, so the
+                // dock's status strip at its top sits on a solid surface with no text behind it;
+                // scrolling lines melt out in a short fade just above the band. The fade stays
+                // under the 14pt gap below the Jump-to-bottom button so it never veils it.
                 VStack(spacing: 0) {
                     LinearGradient(
                         colors: [
                             ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor.opacity(0.94),
+                            ghostty.config.backgroundColor,
                         ],
                         startPoint: .top,
                         endPoint: .bottom)
-                        .frame(height: fadeHeight)
-                    ghostty.config.backgroundColor.opacity(0.94)
-                        .frame(height: max(0, bottomContentInset - fadeHeight))
+                        .frame(height: Self.insetFadeHeight)
+                    ghostty.config.backgroundColor
+                        .frame(height: bottomContentInset)
                 }
                 .allowsHitTesting(false)
             }
