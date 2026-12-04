@@ -186,7 +186,8 @@ def command_preview(value: str) -> str:
     if inline and (len(first) > 100 or len(lines) > 1):
         first = first[: inline.end()].rstrip() + " … [inline code hidden]"
     elif len(lines) > 1:
-        first += f" … [{len(lines) - 1} more lines]"
+        extra = len(lines) - 1
+        first += f" … [{extra} more line{'' if extra == 1 else 's'}]"
     return plain(first, limit=100)
 
 

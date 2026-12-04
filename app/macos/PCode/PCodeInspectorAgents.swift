@@ -2044,7 +2044,8 @@ extension PCodeInspectorActivityView {
         var result = text
         let lines = result.split(separator: "\n", omittingEmptySubsequences: false)
         if lines.count > maxLines {
-            result = lines.prefix(maxLines).joined(separator: "\n") + "\n… (\(lines.count - maxLines) more lines)"
+            let extra = lines.count - maxLines
+            result = lines.prefix(maxLines).joined(separator: "\n") + "\n… (\(extra) more line\(extra == 1 ? "" : "s"))"
         }
         if result.count > maxChars {
             result = String(result.prefix(maxChars)) + "…"

@@ -312,7 +312,7 @@ def test_tool_calls_appear_between_the_text_they_ran_between(tmp_path):
         "  Looking now.",
         "",
         "  ✓ Read file · src/pcode/ui.py → 40 lines · 0.2s",
-        "  ✗ Run shell · ls → failed · ls /nope … [1 more lines]",
+        "  ✗ Run shell · ls → failed · ls /nope … [1 more line]",
         "",
         "  All done.",
     ]
@@ -389,7 +389,7 @@ def test_scrollback_and_browser_share_one_tool_line(tmp_path):
     assert line.plain == "✓ Read file · src/x.py → 40 lines · 0.2s"
     assert line.style == "pcode.thinking"
     (failed,) = tool_summary_lines("shell", "", failed=True, command="rm -rf /\nmore")
-    assert failed.plain == "✗ Run shell · rm -rf / … [1 more lines]"
+    assert failed.plain == "✗ Run shell · rm -rf / … [1 more line]"
     # A width truncates rather than wraps, as the scrollback line does.
     (narrow,) = tool_summary_lines("read_file", " · " + "x" * 200, width=20)
     assert len(narrow.plain) == 20 and narrow.plain.endswith("…")

@@ -536,7 +536,7 @@ def test_command_preview_drops_a_cd_into_the_current_directory(tmp_path, monkeyp
     here = str(tmp_path)
     assert command_preview(f"cd {here} && make test") == "make test"
     assert command_preview(f'cd "{here}" ; make test') == "make test"
-    assert command_preview(f"cd {here}\nmake test\necho done") == "make test … [1 more lines]"
+    assert command_preview(f"cd {here}\nmake test\necho done") == "make test … [1 more line]"
     assert command_preview("cd . && make test") == "make test"
     # A cd elsewhere is real information about where the command ran.
     (tmp_path / "sub").mkdir()
@@ -576,7 +576,7 @@ def test_command_text_preserves_lines_without_controls():
 def test_command_and_query_controls_are_not_sent_to_terminal():
     assert (
         target("run_command", {"command": "echo first\necho second"})
-        == "echo first … [1 more lines]"
+        == "echo first … [1 more line]"
     )
     for name, args in (
         ("run_command", {"command": "echo \x1b[2Jhello\u202e"}),
