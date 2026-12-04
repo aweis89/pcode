@@ -1,6 +1,7 @@
 """Rich Markdown that also renders local ``file://`` links."""
 
 import re
+from dataclasses import dataclass
 
 from markdown_it import MarkdownIt
 from markdown_it.common.normalize_url import validateLink as _default_validate_link
@@ -22,8 +23,50 @@ def _validate_link(url: str) -> bool:
     return _default_validate_link(url)
 
 
-_PARSER = MarkdownIt().enable("strikethrough").enable("table")
-_PARSER.validateLink = _validate_link  # type: ignore[method-assign]
+# A bare URL, up to whitespace or a character that rarely belongs in one.
+_BARE_URL = re.compile(r"(?:https?|file)://[^\s<>\"'`]+", re.IGNORECASE)
+_TRAILING_PUNCTUATION = ".,:;!?"
+
+
+@dataclass(frozen=True)
+class _BareLink:
+    url: str
+
+
+class _SchemeLinkify:
+    """The slice of linkify-it's API that markdown-it's inline linkify rule uses.
+
+    Only explicit ``http(s)://`` and ``file://`` URLs become links. linkify-it's
+    fuzzy matching would also link file names such as ``operations.md``, since
+    ``.md`` is a real TLD.
+    """
+
+    def match_at_start(self, text: str) -> _BareLink | None:
+        match = _BARE_URL.match(text)
+        if not match:
+            return None
+        url = match.group().rstrip(_TRAILING_PUNCTUATION)
+        # Keep a ``)`` that closes a ``(`` in the URL; drop one that closes prose.
+        while url.endswith(")") and url.count(")") > url.count("("):
+            url = url[:-1].rstrip(_TRAILING_PUNCTUATION)
+        return _BareLink(url) if "://" in url and not url.endswith("://") else None
+
+
+def _parser(*, linkify: bool) -> MarkdownIt:
+    parser = MarkdownIt(options_update={"linkify": linkify}).enable(["strikethrough", "table"])
+    parser.validateLink = _validate_link  # type: ignore[method-assign]
+    if linkify:
+        # Only the inline rule: it anchors on ``://``, so it needs no fuzzy pretest.
+        parser.inline.ruler.enable("linkify")
+        parser.linkify = _SchemeLinkify()
+    return parser
+
+
+# Bare URLs become real links so a terminal can open one even when it wraps,
+# say across the rows of a table cell, where its own URL detection sees only
+# fragments. Without hyperlinks Rich would print each as ``url (url)``.
+_PARSER = _parser(linkify=True)
+_PLAIN_PARSER = _parser(linkify=False)
 
 
 class _SolidHorizontalRule(HorizontalRule):
@@ -58,7 +101,7 @@ class Markdown(RichMarkdown):
         inline_code_theme: str | None = None,
     ) -> None:
         self.markup = markup
-        self.parsed = _PARSER.parse(markup)
+        self.parsed = (_PARSER if hyperlinks else _PLAIN_PARSER).parse(markup)
         self.code_theme = code_theme
         self.justify: JustifyMethod | None = justify
         self.style = style
