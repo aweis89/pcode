@@ -379,3 +379,24 @@ def test_task_session_effort_applies_to_its_model_only_and_is_never_saved():
     app.handle("/effort low")
     assert app.controller.session_effort is None
     assert app.controller.effort_for("openai-codex:test") == "low"
+
+
+def test_task_session_effort_survives_picking_the_first_model_but_not_new():
+    output = StringIO()
+    app = PreviewApp(
+        model=None,
+        runtime=SimpleNamespace(agent=SimpleNamespace(model=None, model_settings={})),
+        console=Console(file=output, color_system=None),
+        session_effort="high",
+    )
+    # No model yet (no task model, no saved default): the first pick keeps it.
+    assert app.controller.effort_for("openai-codex:test") == "high"
+    app.controller.model = "openai-codex:test"
+    app.controller.runtime = SimpleNamespace(
+        agent=SimpleNamespace(model=None, model_settings={"openai_reasoning_effort": "high"}),
+        reset=lambda: None,
+        session=None,
+    )
+    app.controller.new("")
+    assert app.controller.session_effort is None
+    assert app.current_effort() == "default"

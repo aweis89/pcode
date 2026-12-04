@@ -939,17 +939,31 @@ struct PCodeTaskEffortPill: View {
     let projectPath: String
     var onOpen: () -> Void = {}
 
-    @State private var effectiveModel = ""
-    @State private var inherited = ""
+    @State private var effectiveModel: String
+    @State private var inherited: String
     @State private var shown = false
     @Environment(\.colorScheme) private var colorScheme
 
+    init(effort: Binding<String>, model: String, projectPath: String, onOpen: @escaping () -> Void = {}) {
+        _effort = effort
+        self.model = model
+        self.projectPath = projectPath
+        self.onOpen = onOpen
+        // Resolved up front: the pill is hidden until it knows the model supports effort.
+        let resolved = Self.resolve(model: model, projectPath: projectPath)
+        _effectiveModel = State(initialValue: resolved.model)
+        _inherited = State(initialValue: resolved.inherited)
+    }
+
     private var label: String {
-        PCodeSessionMetadataDisplay.normalizedEffort(effort.isEmpty ? inherited : effort) ?? "Default"
+        let level = PCodeSessionMetadataDisplay.normalizedEffort(effort.isEmpty ? inherited : effort) ?? "default"
+        // "default default" says nothing; name the control instead.
+        return level.lowercased() == "default" ? "Effort" : level
     }
 
     var body: some View {
-        Group {
+        // Not a Group: an empty Group never appears, so it would never re-resolve.
+        HStack(spacing: 0) {
             if PCodeSessionSeed.supportsEffort(model: effectiveModel) {
                 pill
             }
@@ -1015,13 +1029,23 @@ struct PCodeTaskEffortPill: View {
         .fixedSize()
     }
 
-    private func resolve() {
+    private static func resolve(model: String, projectPath: String) -> (model: String, inherited: String) {
         let resolved = model.isEmpty
             ? PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
             : model
-        effectiveModel = resolved
         let saved = PCodeSessionSeed.effort(forModel: resolved, workspace: projectPath, projectPath: projectPath)
-        inherited = PCodeTask.efforts.contains(saved) ? saved : "default"
+        return (resolved, PCodeTask.efforts.contains(saved) ? saved : "default")
+    }
+
+    private func resolve() {
+        let resolved = Self.resolve(model: model, projectPath: projectPath)
+        effectiveModel = resolved.model
+        inherited = resolved.inherited
+        // A level picked for a model without effort control would linger unseen in the file.
+        // An unknown model (no default saved yet) is not evidence either way.
+        if !resolved.model.isEmpty, !PCodeSessionSeed.supportsEffort(model: resolved.model), !effort.isEmpty {
+            effort = ""
+        }
     }
 }
 
@@ -1184,6 +1208,7 @@ struct PCodeTaskStartBox: View {
         self.onStarting = onStarting
         _model = State(initialValue: task.model)
         _effort = State(initialValue: task.effort)
+        _addition = State(initialValue: workspace.taskStartDrafts[task.id] ?? "")
     }
 
     var body: some View {
@@ -1205,6 +1230,10 @@ struct PCodeTaskStartBox: View {
         .onChange(of: effort) { _, _ in saveLaunchOptions() }
         .onChange(of: task.model) { _, value in if value != model { model = value } }
         .onChange(of: task.effort) { _, value in if value != effort { effort = value } }
+        // Kept per task, so Esc or closing the Peek doesn't lose what was typed.
+        .onChange(of: addition) { _, value in
+            workspace.taskStartDrafts[task.id] = value.isEmpty ? nil : value
+        }
     }
 
     private func saveLaunchOptions() {
@@ -1214,8 +1243,10 @@ struct PCodeTaskStartBox: View {
     private func start() {
         guard canStart else { return }
         saveLaunchOptions()
+        // A refused start (startTask shows why) leaves the box open with its text.
+        guard workspace.startTask(task, projectPath: projectPath, addingPrompt: addition) != nil else { return }
+        workspace.taskStartDrafts[task.id] = nil
         onStarting()
-        workspace.startTask(task, projectPath: projectPath, addingPrompt: addition)
     }
 }
 

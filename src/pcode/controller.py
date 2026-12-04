@@ -4114,7 +4114,8 @@ class SessionController:
             await self._finish_startup(AgentRuntime(agent, session_factory=factory))
         else:
             self.runtime = AgentRuntime(agent, session_factory=factory)
-        if model != self.model:
+        # Picking the first model (a task with none and no saved default) keeps it.
+        if self.model is not None and model != self.model:
             self.session_effort = None
         self.model = model
         await self.runtime.refresh_context()
@@ -4138,7 +4139,7 @@ class SessionController:
 
     def effort_for(self, model: str | None) -> str | None:
         """The effort to build `model`'s agent with: this session's own, else the saved one."""
-        if self.session_effort and model == self.model:
+        if self.session_effort and (self.model is None or model == self.model):
             return self.session_effort
         return effort_for(model)
 
@@ -4729,6 +4730,12 @@ class SessionController:
         self.cancel_naming()
         self._clear_mcp_ui_state()
         self.runtime.reset()
+        # A started task's effort was for its conversation, not the next one.
+        if self.session_effort is not None:
+            self.session_effort = None
+            if (agent := getattr(self.runtime, "agent", None)) is not None and self.model:
+                apply_effort(agent, self.model, effort_for(self.model) or "default")
+                apply_thinking(agent, self.model, self.activity.thinking_mode)
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
         self.view.conversation_reset("New conversation")
@@ -5344,6 +5351,7 @@ class SessionController:
             self.view.note(f"Advisor: {self.advisor.name or 'off'} (chosen in this session).")
         self._seen_stopped_host()
         self.restore_side_threads()
+        self.session_effort = None  # a task's effort belongs to the conversation left
         self.model = saved.info.model
         self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent

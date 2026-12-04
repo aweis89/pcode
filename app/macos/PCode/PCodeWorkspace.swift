@@ -1879,6 +1879,9 @@ final class PCodeWorkspace: ObservableObject {
     @Published var quickAddProjectPath: String?
     @Published var quickAddInitialReady = false
     @Published var editingTask: PCodeTaskEditTarget?
+    /// Unsent text in a backlog task's start box (Peek or popup), by task ID. Not published:
+    /// each box reads it once when it appears.
+    var taskStartDrafts: [String: String] = [:]
     @Published var expandedBacklogFolders: Set<String> = []
     /// Tasks taken in a blank pane before its session ID was created; bound on first report.
     private var pendingTakenTasks: [UUID: [(project: String, taskID: String)]] = [:]
@@ -4609,26 +4612,6 @@ final class PCodeWorkspace: ObservableObject {
         _ = saveTask(latest, projectPath: normalized)
     }
 
-    /// Starts `task` after appending `addedPrompt` to its body, so the card keeps a record
-    /// of everything the session was told.
-    @discardableResult
-    func startTask(_ task: PCodeTask, projectPath: String, addingPrompt addedPrompt: String) -> PCodeSessionPane? {
-        let normalized = Self.normalizePath(projectPath)
-        var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
-        let addition = addedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Only a card that can still start gets the addition; startTask reports why not.
-        if !addition.isEmpty, latest.sessionID.isEmpty, !latest.done {
-            let body = latest.body.trimmingCharacters(in: .whitespacesAndNewlines)
-            latest.body = body.isEmpty ? addition : "\(body)\n\n\(addition)"
-            guard let saved = saveTask(latest, projectPath: normalized) else {
-                selectedPane?.composer?.showToast("Could not save task \(latest.id).")
-                return nil
-            }
-            latest = saved
-        }
-        return startTask(latest, projectPath: normalized)
-    }
-
     func setTaskReady(_ ready: Bool, id: String, projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
         _ = try? PCodeTaskStore.setReady(ready, id: id, projectPath: normalized)
@@ -4675,14 +4658,18 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @discardableResult
+    /// Starts `task` in a new session. `addingPrompt` is appended to the task's body first, so
+    /// the card keeps a record of everything the session was told; only once every check
+    /// below passes, so a refused start leaves the card as it was.
     func startTask(
         _ task: PCodeTask,
         projectPath: String,
-        switchToSession: Bool = true
+        switchToSession: Bool = true,
+        addingPrompt: String = ""
     ) -> PCodeSessionPane? {
         let normalized = Self.normalizePath(projectPath)
         // Re-read from disk so we never double-start a card that was already claimed or started.
-        let latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
+        var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
         let all = tasks(for: normalized)
         let byID = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let blockers = PCodeTaskBoard.activeBlockers(for: latest, in: byID)
@@ -4703,6 +4690,16 @@ final class PCodeWorkspace: ObservableObject {
         if PCodeTaskStore.isClaimed(id: latest.id, projectPath: normalized) {
             selectedPane?.composer?.showToast("Task \(latest.id) is already being started by another process.")
             return nil
+        }
+        let addition = addingPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !addition.isEmpty {
+            let body = latest.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            latest.body = body.isEmpty ? addition : "\(body)\n\n\(addition)"
+            guard let saved = saveTask(latest, projectPath: normalized) else {
+                selectedPane?.composer?.showToast("Could not save task \(latest.id).")
+                return nil
+            }
+            latest = saved
         }
         hiddenFolders.remove(normalized)
         collapsedFolders.remove(normalized)

@@ -2068,6 +2068,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         controller._session_id = session_id
         controller.worktree_owner = session_id
         controller.task_id = pending_task_id
+        # The host this one replaced hands over a started task's effort.
+        if host.carried is not None and (carried_effort := host.carried.pop("effort", None)):
+            controller.session_effort = carried_effort
         if pending_task_id:
             from pcode.tasks import TaskError, TaskStore
 
@@ -2154,7 +2157,11 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "session_dir": controller.session_dir,
         "sandbox": None if profile is not None else sandbox.is_enabled(),
         "profile": profile,
-        "carry": host.carry,
+        "carry": (
+            {**(host.carry or {}), "effort": controller.session_effort}
+            if controller.session_effort
+            else host.carry
+        ),
     }
 
 
