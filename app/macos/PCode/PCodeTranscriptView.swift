@@ -3416,7 +3416,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         refreshJumpToBottomVisibility()
     }
 
-    private func refreshJumpToBottomVisibility() {
+    /// Re-evaluate the pill from the current distance and unread state. Cheap: the callback
+    /// only fires on a change, so call it after anything that moves the bottom or viewport.
+    func refreshJumpToBottomVisibility() {
         let scrollView = enclosingScrollView
         let visible = stickyBottom.showsJumpToBottom(
             hasUnread: hasUnreadStreamingContent,
@@ -3557,13 +3559,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
                 {
                     setHasUnreadStreamingContent(false)
-                } else {
-                    refreshJumpToBottomVisibility()
                 }
             }
             if wasDwelling && stickyBottom.mode != .resumingDwell {
                 cancelResumingDwellTimer()
-                refreshJumpToBottomVisibility()
             }
             if movedUp && stickyBottom.mode == .userScrolledUp {
                 resetSmoothGlide()
@@ -4319,6 +4318,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         defer {
             isApplyingDocumentHeight = false
             lastClipOriginY = clipView.bounds.origin.y
+            // A fold or collapse can bring a scrolled-up reader back near the bottom.
+            refreshJumpToBottomVisibility()
         }
 
         CATransaction.begin()
@@ -5643,6 +5644,7 @@ final class PCodeTranscriptScrollView: NSScrollView {
         } else {
             transcriptDocumentView.wakeRevealIfVisible()
         }
+        transcriptDocumentView.refreshJumpToBottomVisibility()
     }
 
     init(typography: PCodeTypography = .shared, theme: PCodeTranscriptTheme) {
@@ -5899,6 +5901,7 @@ final class PCodeTranscriptScrollView: NSScrollView {
             } else {
                 transcriptDocumentView.wakeRevealIfVisible()
             }
+            transcriptDocumentView.refreshJumpToBottomVisibility()
         }
         let dissolveH: CGFloat = 28
         let bottomOffset = bottomContentInsetValue

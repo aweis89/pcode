@@ -286,6 +286,32 @@ struct PCodeTranscriptTests {
         }
     }
 
+    @Test @MainActor func jumpToBottomRefreshesWhenViewportGrowsWithoutScrolling() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let clip = scrollView.contentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 20))
+        let bottomY = clip.bounds.origin.y
+
+        // 260pt up from the bottom of a 300pt pane: past the 160pt threshold.
+        clip.scroll(to: CGPoint(x: 0, y: bottomY - 260))
+        doc.handleBoundsDidChange()
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
+        #expect(scrollView.isJumpToBottomVisible)
+
+        // A taller pane leaves the origin where it was but puts the reader 140pt from the
+        // bottom, under the 210pt threshold's hysteresis floor: no scroll event, yet it hides.
+        let originY = clip.bounds.origin.y
+        scrollView.frame.size.height = 420
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(abs(clip.bounds.origin.y - originY) < 0.5)
+        #expect(!scrollView.isJumpToBottomVisible)
+    }
+
     @Test func stickyBottomHandlesLegacyWheelAndUserActions() {
         var state = PCodeStickyBottomState()
         state.didLegacyWheelScroll(distanceFromBottom: 24, movedUpward: true)
