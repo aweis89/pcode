@@ -5265,7 +5265,7 @@ struct PCodeTranscriptTests {
 
         let expandedText = PCodeToolCardView.attributedText(
             for: call, isExpanded: true, typography: snap, theme: theme)
-        #expect(expandedText.string.contains("(1.4s)"))
+        #expect(!expandedText.string.contains("1.4s"))
 
         let card = PCodeToolCardView()
         _ = card.configure(
@@ -5279,8 +5279,9 @@ struct PCodeTranscriptTests {
         #expect(!card.elapsedLabel.isHidden)
         #expect(card.elapsedLabel.stringValue == "1.4s")
         #expect(card.elapsedLabel.frame.minX >= card.textView.frame.maxX)
+        let collapsedFrame = card.elapsedLabel.frame
 
-        // Expanded card hides the right-aligned settled elapsed label (duration lives in the header).
+        // Expanded card keeps the duration in the same right-aligned slot (with Copy beside it).
         _ = card.configure(
             call: call,
             isExpanded: true,
@@ -5289,7 +5290,99 @@ struct PCodeTranscriptTests {
             theme: theme,
             selectedRange: nil,
             onToggle: {})
-        #expect(card.elapsedLabel.isHidden)
+        #expect(!card.elapsedLabel.isHidden)
+        #expect(card.elapsedLabel.stringValue == "1.4s")
+        #expect(card.elapsedLabel.frame == collapsedFrame)
+        #expect(card.elapsedLabel.frame.minX >= card.textView.frame.maxX)
+    }
+
+    @Test @MainActor func toolAndDiffRowsShareOneDurationColumn() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let width: CGFloat = 520
+        let call = PCodePeekToolCall(
+            id: 1, name: "read_file", detail: "a.swift", failed: false, elapsedSeconds: 0.2,
+            command: "", output: "one\ntwo")
+        let diff = PCodeDiffPayload(
+            callID: "e1", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+new\n",
+            added: 1, removed: 1, isPreview: false, truncated: false, depth: 1,
+            toolName: "edit_file", elapsedSeconds: 0.05)
+
+        // Summary text no longer carries the duration; the label does.
+        #expect(PCodeDiffCardView.summaryLine(for: diff) == "edit a.swift +1 −1")
+
+        var frames: [CGRect] = []
+        for isExpanded in [false, true] {
+            for withInspect in [false, true] {
+                let toolCard = PCodeToolCardView()
+                _ = toolCard.configure(
+                    call: call,
+                    isExpanded: isExpanded,
+                    attributedText: PCodeToolCardView.attributedText(
+                        for: call, isExpanded: isExpanded, typography: snap, theme: theme),
+                    width: width,
+                    theme: theme,
+                    selectedRange: nil,
+                    onToggle: {},
+                    onInspect: withInspect ? {} : nil)
+                #expect(!toolCard.elapsedLabel.isHidden)
+                frames.append(toolCard.elapsedLabel.frame)
+
+                let diffCard = PCodeDiffCardView()
+                _ = diffCard.configure(
+                    payload: diff,
+                    isExpanded: isExpanded,
+                    attributedPatch: PCodeDiffCardView.attributedPatch(for: diff, typography: snap, theme: theme),
+                    width: width,
+                    naturalWidth: 0,
+                    typography: snap,
+                    theme: theme,
+                    documentView: nil,
+                    selectedRange: nil,
+                    onToggle: {},
+                    onInspect: withInspect ? {} : nil,
+                    onInspectFile: withInspect ? {} : nil)
+                #expect(!diffCard.elapsedLabel.isHidden)
+                #expect(diffCard.elapsedLabel.stringValue == "0.05s")
+                frames.append(diffCard.elapsedLabel.frame)
+            }
+        }
+        // Same right edge and width whatever controls a row shows or whether it is expanded.
+        let expected = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: 26)
+        for frame in frames {
+            #expect(frame.maxX == expected.maxX)
+            #expect(frame.width == expected.width)
+        }
+    }
+
+    @Test @MainActor func disclosureHeaderTogglesOnlyOnStillSingleClick() {
+        let start = NSPoint(x: 10, y: 10)
+        #expect(PCodeDisclosureHeaderButton.isToggleClick(from: start, to: NSPoint(x: 12, y: 11), clickCount: 1))
+        #expect(!PCodeDisclosureHeaderButton.isToggleClick(from: start, to: NSPoint(x: 30, y: 10), clickCount: 1))
+        #expect(!PCodeDisclosureHeaderButton.isToggleClick(from: start, to: start, clickCount: 2))
+
+        // The header hit target covers the full row width and fires the row's toggle.
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "ls", failed: false, elapsedSeconds: 0.3,
+            command: "ls", output: "a\nb")
+        var toggles = 0
+        let card = PCodeToolCardView()
+        _ = card.configure(
+            call: call,
+            isExpanded: false,
+            attributedText: PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme),
+            width: 400,
+            theme: theme,
+            selectedRange: nil,
+            onToggle: { toggles += 1 })
+        #expect(!card.headerTapButton.isHidden)
+        #expect(card.headerTapButton.frame.width == 400)
+        #expect(card.headerTapButton.accessibilityLabel()?.hasPrefix("Expand") == true)
+        // Outside a window the press reports false, but it still fires the action.
+        _ = card.headerTapButton.accessibilityPerformPress()
+        #expect(toggles == 1)
     }
 
     @Test @MainActor func mixedOutcomeToolGroupKeepsNeutralSurfaceAndStackPosition() {

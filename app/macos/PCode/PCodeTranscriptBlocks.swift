@@ -2542,7 +2542,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     let textView = PCodeTextKit2BlockView()
     private let iconView = NSImageView()
     private let spinnerView = PCodeRunningSpinnerView()
-    private let headerTapButton = NSButton()
+    let headerTapButton = PCodeDisclosureHeaderButton()
     let elapsedLabel = NSTextField(labelWithString: "")
     private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     private let inspectButton = NSButton()
@@ -2574,12 +2574,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         addSubview(spinnerView)
         addSubview(textView)
 
-        headerTapButton.isBordered = false
-        headerTapButton.title = ""
-        headerTapButton.target = self
-        headerTapButton.action = #selector(togglePressed)
-        addSubview(headerTapButton)
-
         elapsedLabel.isEditable = false
         elapsedLabel.isSelectable = false
         elapsedLabel.drawsBackground = false
@@ -2587,6 +2581,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         elapsedLabel.alignment = .right
         elapsedLabel.isHidden = true
         addSubview(elapsedLabel)
+
+        // Above the text and duration, below the copy/inspect/chevron buttons.
+        headerTapButton.target = self
+        headerTapButton.action = #selector(togglePressed)
+        addSubview(headerTapButton)
 
         copyButton.target = self
         copyButton.action = #selector(copyPressed)
@@ -2799,15 +2798,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                         .paragraphStyle: style,
                     ]))
             }
-            if let elapsed = call.formattedElapsed {
-                out.append(NSAttributedString(
-                    string: "  (\(elapsed))",
-                    attributes: [
-                        .font: typography.codeNSFont(scale: 0.78),
-                        .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
-                        .paragraphStyle: style,
-                    ]))
-            }
         }
 
         if !isExpanded {
@@ -2943,21 +2933,21 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         }
 
         let showLiveElapsed = call.isRunning && call.startedAt != nil
-        let settledElapsedText: String? = (!call.isRunning && !isExpanded) ? call.formattedElapsed : nil
-        let elapsedWidth: CGFloat = (showLiveElapsed || settledElapsedText != nil) ? 54 : 0
+        let settledElapsedText: String? = call.isRunning ? nil : call.formattedElapsed
+        let showsElapsed = showLiveElapsed || settledElapsedText != nil
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
-        let chevronWidth: CGFloat = canExpand ? 26 : 10
-        let rightControlsWidth = chevronWidth
-            + (showInspect ? inspectWidth + 2 : 0)
-            + (showCopy ? copyWidth + 4 : 0)
-            + (elapsedWidth > 0 ? elapsedWidth + 4 : 0)
+        let headerHeight: CGFloat = 26
 
+        // Secondary controls sit left of the shared duration column (see `PCodeToolRowColumns`).
         let leftPad: CGFloat = 26
-        let rightPad: CGFloat = rightControlsWidth
+        let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: showsElapsed)
+        let inspectX = controlsMaxX - inspectWidth
+        let copyX = inspectX - (showInspect ? 2 : 0) - copyWidth
+        let textMaxX = copyX - (showCopy ? 4 : 0)
         let topPad: CGFloat = 5
         let bottomPad: CGFloat = 5
-        let textWidth = max(1, width - leftPad - rightPad)
+        let textWidth = max(1, textMaxX - leftPad)
         let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         textView.frame = CGRect(x: leftPad, y: topPad, width: textWidth, height: textHeight)
@@ -2965,17 +2955,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let showBottomCollapse = canExpand && isExpanded
         let contentHeight = max(26, textHeight + topPad + bottomPad)
         let totalHeight = contentHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
-        let iconFrame = CGRect(x: 9, y: floor((min(contentHeight, 26) - 12) * 0.5), width: 12, height: 12)
+        let iconFrame = CGRect(x: 9, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
         iconView.frame = iconFrame
         spinnerView.frame = iconFrame
 
         // Clicking anywhere on a collapsed pill (or the first header line of an expanded card)
-        // toggles it, while keeping line 2+ (command & output body) free for text selection.
+        // toggles it; line 2+ (command & output body) stays plain text. A drag still selects.
         headerTapButton.isHidden = !canExpand
         if canExpand {
-            let tapWidth = max(0, width - rightControlsWidth)
             let tapHeight = isExpanded ? 18 : contentHeight
-            headerTapButton.frame = CGRect(x: 0, y: 0, width: tapWidth, height: tapHeight)
+            headerTapButton.frame = CGRect(x: 0, y: 0, width: width, height: tapHeight)
+            headerTapButton.setAccessibilityLabel("\(isExpanded ? "Collapse" : "Expand") \(call.displayName)")
         }
 
         toggleButton.isHidden = !canExpand
@@ -2987,7 +2977,6 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             toggleButton.frame = CGRect(x: width - 22, y: 3, width: 18, height: 20)
         }
 
-        var cursorX = width - chevronWidth
         inspectButton.isHidden = !showInspect
         if showInspect {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -2997,41 +2986,26 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 ? "Open agent in Inspector"
                 : (PCodeReadFileReference.isInspectableFileTool(call.name) ? "Open file in Inspector" : "Open command in Inspector")
             inspectButton.contentTintColor = theme.secondaryForeground
-            cursorX -= inspectWidth
-            inspectButton.frame = CGRect(x: max(leftPad, cursorX), y: 3, width: inspectWidth, height: 20)
-            cursorX -= 2
+            inspectButton.frame = CGRect(x: max(leftPad, inspectX), y: 3, width: inspectWidth, height: 20)
         }
         copyButton.isHidden = !showCopy
         if showCopy {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
             }
-            cursorX -= copyWidth
-            copyButton.frame = CGRect(x: max(leftPad, cursorX), y: 3, width: copyWidth, height: 20)
-            cursorX -= 4
+            copyButton.frame = CGRect(x: max(leftPad, copyX), y: 3, width: copyWidth, height: 20)
         }
 
+        let elapsedFrame = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: headerHeight)
         if showLiveElapsed {
-            elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-            elapsedLabel.textColor = theme.accent.withAlphaComponent(0.85)
-            cursorX -= elapsedWidth
-            elapsedLabel.frame = CGRect(
-                x: max(leftPad, cursorX),
-                y: floor((min(contentHeight, 26) - 15) * 0.5),
-                width: elapsedWidth,
-                height: 15)
+            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: theme.accent.withAlphaComponent(0.85))
+            elapsedLabel.frame = elapsedFrame
             updateLiveElapsed()
         } else if let settledElapsedText {
             elapsedLabel.stringValue = settledElapsedText
-            elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-            elapsedLabel.textColor = theme.secondaryForeground.withAlphaComponent(0.58)
+            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
             elapsedLabel.isHidden = false
-            cursorX -= elapsedWidth
-            elapsedLabel.frame = CGRect(
-                x: max(leftPad, cursorX),
-                y: floor((min(contentHeight, 26) - 15) * 0.5),
-                width: elapsedWidth,
-                height: 15)
+            elapsedLabel.frame = elapsedFrame
         } else {
             elapsedLabel.isHidden = true
             elapsedLabel.stringValue = ""
@@ -3094,6 +3068,13 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             borderColor = nil
         }
 
+        // A collapsed row's whole fill already brightens on hover; an expanded card marks
+        // just its clickable header line.
+        headerTapButton.setHoverTint(
+            lastIsExpanded && lastHovered ? theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04) : nil,
+            maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
+            animated: animated)
+
         let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
@@ -3126,18 +3107,145 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
 // MARK: - Tool Group Summary Row (Folded Consecutive Settled Tools & Edits)
 
-/// Full-row disclosure button that forwards right-clicks up to `PCodeTranscriptDocumentView.menu(for:)`
-/// so users can right-click a grouped tool pill directly to toggle "Group Tool Calls".
-private final class PCodeContextMenuForwardingButton: NSButton {
-    override func menu(for event: NSEvent) -> NSMenu? {
+/// Shared right-edge geometry for tool, diff and tool-group rows, so stacked rows put
+/// their durations in one straight column whatever other controls a row shows.
+/// The chevron slot is always reserved; the duration sits flush against it, and
+/// secondary controls (copy, inspect, open file) go to the left of the duration.
+enum PCodeToolRowColumns {
+    static let chevronSlotWidth: CGFloat = 26
+    static let elapsedWidth: CGFloat = 54
+    static let elapsedHeight: CGFloat = 15
+    static let elapsedGap: CGFloat = 4
+
+    /// Duration label frame, vertically centred in a header of `headerHeight`.
+    static func elapsedFrame(width: CGFloat, headerHeight: CGFloat) -> CGRect {
+        CGRect(
+            x: width - chevronSlotWidth - elapsedWidth,
+            y: floor((headerHeight - elapsedHeight) * 0.5),
+            width: elapsedWidth,
+            height: elapsedHeight)
+    }
+
+    /// Right edge available to secondary controls (and the leading content beyond them).
+    static func controlsMaxX(width: CGFloat, showsElapsed: Bool) -> CGFloat {
+        width - chevronSlotWidth - (showsElapsed ? elapsedWidth + elapsedGap : 0)
+    }
+
+    static func styleElapsedLabel(_ label: NSTextField, color: NSColor) {
+        label.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        label.textColor = color
+        label.alignment = .right
+    }
+
+    static func settledElapsedColor(_ theme: PCodeTranscriptTheme) -> NSColor {
+        theme.secondaryForeground.withAlphaComponent(0.58)
+    }
+}
+
+/// Invisible hit target over a disclosure row's header: a single click (no drag) toggles
+/// the row, as native disclosure rows do. Mouse events are forwarded to the transcript
+/// document view, so a drag that starts on the header still makes a model-owned text
+/// selection, and right-clicks get the transcript's context menu. Without a document
+/// view (standalone or in tests) it behaves as a plain button. Being an `NSButton` keeps
+/// it in the document view's hit-test pass-through list and gives it a button role and
+/// press action for accessibility.
+final class PCodeDisclosureHeaderButton: NSButton {
+    /// Movement (in points) beyond which a press counts as a drag rather than a click.
+    static let clickSlop: CGFloat = 3
+
+    private var mouseDownLocation: NSPoint?
+    private var isDragging = false
+    private var isMultiClick = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        title = ""
+        focusRingType = .none
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private var transcriptDocumentView: PCodeTranscriptDocumentView? {
         var ancestor = superview
         while let current = ancestor {
-            if let doc = current as? PCodeTranscriptDocumentView {
-                return doc.menu(for: event)
-            }
+            if let doc = current as? PCodeTranscriptDocumentView { return doc }
             ancestor = current.superview
         }
-        return super.menu(for: event)
+        return nil
+    }
+
+    /// Whether a press from `start` to `end` with `clickCount` is a toggle click.
+    static func isToggleClick(from start: NSPoint, to end: NSPoint, clickCount: Int) -> Bool {
+        clickCount <= 1 && hypot(end.x - start.x, end.y - start.y) <= clickSlop
+    }
+
+    /// Subtle header highlight; `nil` clears it.
+    func setHoverTint(
+        _ color: NSColor?,
+        cornerRadius: CGFloat = 6,
+        maskedCorners: CACornerMask = [],
+        animated: Bool = false
+    ) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            PCodeMotion.runLayerTransaction(animated: animated) {
+                layer?.backgroundColor = color?.cgColor
+                layer?.cornerRadius = cornerRadius
+                layer?.maskedCorners = maskedCorners
+            }
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let doc = transcriptDocumentView else {
+            super.mouseDown(with: event)
+            return
+        }
+        mouseDownLocation = event.locationInWindow
+        isDragging = false
+        isMultiClick = event.clickCount > 1
+        doc.mouseDown(with: event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let doc = transcriptDocumentView else {
+            super.mouseDragged(with: event)
+            return
+        }
+        if !isDragging, let start = mouseDownLocation,
+           !Self.isToggleClick(from: start, to: event.locationInWindow, clickCount: 1) {
+            isDragging = true
+        }
+        // Small jitter inside the slop is still a click: don't let it start a selection.
+        if isDragging {
+            doc.mouseDragged(with: event)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let doc = transcriptDocumentView else {
+            super.mouseUp(with: event)
+            return
+        }
+        let start = mouseDownLocation
+        let shouldToggle = !isDragging && !isMultiClick && start.map {
+            Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
+        } == true
+        mouseDownLocation = nil
+        isDragging = false
+        isMultiClick = false
+        doc.mouseUp(with: event)
+        if shouldToggle, let action {
+            NSApp.sendAction(action, to: target, from: self)
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        transcriptDocumentView?.menu(for: event) ?? super.menu(for: event)
     }
 }
 
@@ -3149,7 +3257,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     private let inspectButton = NSButton()
     private let chevronContainer = NSView()
     private let chevronView = NSImageView()
-    private let tapButton = PCodeContextMenuForwardingButton()
+    private let tapButton = PCodeDisclosureHeaderButton()
     private let pulseLayer = CALayer()
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
@@ -3192,8 +3300,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         chevronContainer.addSubview(chevronView)
         addSubview(chevronContainer)
 
-        tapButton.isBordered = false
-        tapButton.title = ""
         tapButton.target = self
         tapButton.action = #selector(togglePressed)
         addSubview(tapButton)
@@ -3417,6 +3523,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
             name = diff.displayToolName
             detail = PCodeDiffCardView.summaryLine(for: diff)
             if detail.hasPrefix(name) { detail = String(detail.dropFirst(name.count)) }
+            if let elapsed = diff.formattedElapsed { detail += "  \(elapsed)" }
         }
         let oneLine = detail
             .split(whereSeparator: \.isNewline)
@@ -3495,17 +3602,14 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         iconView.contentTintColor = icon.tint
 
         let elapsedText = payload.formattedTotalElapsed
-        let elapsedWidth: CGFloat = elapsedText != nil ? 48 : 0
         let inspectWidth: CGFloat = onInspect != nil ? 20 : 0
-        let chevronWidth: CGFloat = 24
-        let rightControlsWidth = chevronWidth
-            + (inspectWidth > 0 ? inspectWidth + 2 : 0)
-            + (elapsedWidth > 0 ? elapsedWidth + 4 : 0)
+        let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: elapsedText != nil)
+        let inspectX = controlsMaxX - inspectWidth
 
         let leftPad: CGFloat = 26
         let topPad: CGFloat = 5
         let bottomPad: CGFloat = 5
-        let textWidth = max(1, width - leftPad - rightControlsWidth)
+        let textWidth = max(1, inspectX - (inspectWidth > 0 ? 2 : 0) - leftPad)
         let measuredHeight = textView.configure(attributedText: attributedText, width: textWidth)
         textView.selectedRange = selectedRange
         let windowRowCount = payload.windowEntries.count
@@ -3528,35 +3632,27 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         iconView.frame = CGRect(x: 9, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
 
-        var cursorX = width - chevronWidth
         if onInspect != nil {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
             inspectButton.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Show in Activity")?
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = inspectTooltip ?? "Show in Activity"
             inspectButton.contentTintColor = theme.secondaryForeground
-            cursorX -= inspectWidth
             inspectButton.frame = CGRect(
-                x: max(leftPad, cursorX),
+                x: max(leftPad, inspectX),
                 y: floor((headerHeight - 20) * 0.5),
                 width: inspectWidth,
                 height: 20)
             inspectButton.isHidden = !(inspectAlwaysVisible || lastHovered)
-            cursorX -= 2
         } else {
             inspectButton.isHidden = true
         }
 
         if let elapsedText {
             elapsedLabel.stringValue = elapsedText
-            elapsedLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
-            elapsedLabel.textColor = theme.secondaryForeground.withAlphaComponent(0.58)
+            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
             elapsedLabel.isHidden = false
-            elapsedLabel.frame = CGRect(
-                x: max(leftPad, cursorX - elapsedWidth - 4),
-                y: floor((headerHeight - 15) * 0.5),
-                width: elapsedWidth,
-                height: 15)
+            elapsedLabel.frame = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: headerHeight)
         } else {
             elapsedLabel.isHidden = true
             elapsedLabel.stringValue = ""
@@ -3575,6 +3671,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         tapButton.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
         tapButton.toolTip = payload.isExpanded ? "Collapse tool group" : "Expand \(payload.totalCount) tool calls"
+        tapButton.setAccessibilityLabel(tapButton.toolTip)
 
         applyLayerColors(animated: false)
         if shouldPulseAbsorb {
@@ -3826,11 +3923,12 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private let toolLabel = NSTextField(labelWithString: "")
     private let pathLabel = NSTextField(labelWithString: "")
     private let statsLabel = NSTextField(labelWithString: "")
+    let elapsedLabel = NSTextField(labelWithString: "")
     private let copyButton = PCodeBlockActionButton(title: "Copy", symbol: "doc.on.doc")
     private let openFileButton = NSButton()
     private let inspectButton = NSButton()
     private let toggleButton = NSButton()
-    private let headerTapButton = NSButton()
+    let headerTapButton = PCodeDisclosureHeaderButton()
     private let bottomCollapseButton = NSButton()
     private let dividerLayer = CALayer()
     private let bottomDivider = CALayer()
@@ -3858,16 +3956,16 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         headerView.layer?.addSublayer(dividerLayer)
         iconView.imageScaling = .scaleProportionallyDown
 
-        for label in [toolLabel, pathLabel, statsLabel] {
+        for label in [toolLabel, pathLabel, statsLabel, elapsedLabel] {
             label.isEditable = false
             label.isSelectable = false
             label.drawsBackground = false
             label.isBezeled = false
             label.lineBreakMode = .byTruncatingMiddle
         }
+        elapsedLabel.alignment = .right
+        elapsedLabel.isHidden = true
 
-        headerTapButton.isBordered = false
-        headerTapButton.title = ""
         headerTapButton.target = self
         headerTapButton.action = #selector(togglePressed)
 
@@ -3893,13 +3991,15 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         toggleButton.target = self
         toggleButton.action = #selector(togglePressed)
 
-        headerView.addSubview(headerTapButton)
         headerView.addSubview(iconView)
         spinnerView.isHidden = true
         headerView.addSubview(spinnerView)
         headerView.addSubview(toolLabel)
         headerView.addSubview(pathLabel)
         headerView.addSubview(statsLabel)
+        headerView.addSubview(elapsedLabel)
+        // Above the labels so a click anywhere on the header toggles; below the buttons.
+        headerView.addSubview(headerTapButton)
         headerView.addSubview(copyButton)
         headerView.addSubview(openFileButton)
         headerView.addSubview(inspectButton)
@@ -3976,9 +4076,6 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         var parts = [payload.displayToolName, payload.path]
         if payload.added > 0 || payload.removed > 0 {
             parts.append("+\(payload.added) −\(payload.removed)")
-        }
-        if let elapsed = payload.formattedElapsed {
-            parts.append("(\(elapsed))")
         }
         return parts.filter { !$0.isEmpty }.joined(separator: " ")
     }
@@ -4087,6 +4184,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         headerView.frame = CGRect(x: 0, y: 0, width: width, height: Self.headerHeight)
         headerTapButton.isHidden = !canExpand
         headerTapButton.frame = headerView.bounds
+        headerTapButton.setAccessibilityLabel("\(isExpanded ? "Collapse" : "Expand") \(payload.displayToolName) \(payload.path)")
 
         toolLabel.stringValue = payload.displayToolName
         toolLabel.font = typography.codeNSFont(scale: 0.84, weight: typography.weight.nsEmphasisWeight)
@@ -4110,17 +4208,16 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 string: "−\(payload.removed)",
                 attributes: [.font: typography.codeNSFont(scale: 0.78, weight: .semibold), .foregroundColor: NSColor.systemRed]))
         }
-        if let elapsed = payload.formattedElapsed {
-            let prefix = statsAttr.length > 0 ? "  " : ""
-            statsAttr.append(NSAttributedString(
-                string: "\(prefix)(\(elapsed))",
-                attributes: [
-                    .font: typography.codeNSFont(scale: 0.78),
-                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.62),
-                ]))
-        }
         statsLabel.attributedStringValue = statsAttr
         statsLabel.sizeToFit()
+
+        let elapsedText = payload.formattedElapsed
+        elapsedLabel.isHidden = elapsedText == nil
+        elapsedLabel.stringValue = elapsedText ?? ""
+        if elapsedText != nil {
+            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
+            elapsedLabel.frame = PCodeToolRowColumns.elapsedFrame(width: width, headerHeight: Self.headerHeight)
+        }
 
         toggleButton.isHidden = !canExpand
         if canExpand {
@@ -4140,8 +4237,15 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 copyButton.applyTheme(foreground: theme.secondaryForeground, background: .clear)
             }
         }
-        let toggleReserve: CGFloat = canExpand ? 26 : 10
+        // Secondary controls sit left of the shared duration column (see `PCodeToolRowColumns`).
+        let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: elapsedText != nil)
         let inspectW: CGFloat = showInspect ? 20 : 0
+        let openFileW: CGFloat = showOpenFile ? 20 : 0
+        let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
+        let inspectX = controlsMaxX - inspectW
+        let openFileX = inspectX - (showInspect ? 4 : 0) - openFileW
+        let copyX = openFileX - (showOpenFile ? 4 : 0) - copyW
+        let controlsMinX = copyX - (showBody ? 4 : 0)
         inspectButton.isHidden = !showInspect
         if showInspect {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -4149,13 +4253,11 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(
-                x: max(padX, width - toggleReserve - inspectW - 2),
+                x: max(padX, inspectX),
                 y: floor((Self.headerHeight - 20) * 0.5),
                 width: inspectW,
                 height: 20)
         }
-        let inspectReserve: CGFloat = showInspect ? inspectW + 4 : 0
-        let openFileW: CGFloat = showOpenFile ? 20 : 0
         openFileButton.isHidden = !showOpenFile
         if showOpenFile {
             let symCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
@@ -4163,16 +4265,14 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             openFileButton.contentTintColor = theme.secondaryForeground
             openFileButton.frame = CGRect(
-                x: max(padX, width - toggleReserve - inspectReserve - openFileW - 2),
+                x: max(padX, openFileX),
                 y: floor((Self.headerHeight - 20) * 0.5),
                 width: openFileW,
                 height: 20)
         }
-        let openFileReserve: CGFloat = showOpenFile ? openFileW + 4 : 0
-        let copyW: CGFloat = showBody ? max(54, copyButton.frame.width + 8) : 0
         if showBody {
             copyButton.frame = CGRect(
-                x: max(padX, width - toggleReserve - inspectReserve - openFileReserve - copyW - 4),
+                x: max(padX, copyX),
                 y: floor((Self.headerHeight - 20) * 0.5),
                 width: copyW,
                 height: 20)
@@ -4187,9 +4287,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
             height: toolLabel.frame.height)
 
         let statsW = statsLabel.frame.width
-        let rightReserve = toggleReserve + inspectReserve + openFileReserve + (showBody ? copyW + 8 : 0)
         let pathX = toolLabel.frame.maxX + 8
-        let pathMaxW = max(40, width - pathX - statsW - rightReserve - 12)
+        let pathMaxW = max(40, controlsMinX - pathX - statsW - 12)
         pathLabel.frame = CGRect(
             x: pathX,
             y: floor((Self.headerHeight - pathLabel.frame.height) * 0.5),
@@ -4264,6 +4363,13 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         } else {
             bgColor = theme.foreground.withAlphaComponent(0.052)
         }
+        // A collapsed row's whole fill already brightens on hover; an expanded card marks
+        // just its clickable header.
+        headerTapButton.setHoverTint(
+            expanded && lastHovered ? theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04) : nil,
+            cornerRadius: 8,
+            maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
+            animated: animated)
         let effectiveStack: PCodeToolStackPosition = expanded ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
