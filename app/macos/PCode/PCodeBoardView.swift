@@ -686,7 +686,7 @@ struct PCodeSidebarBacklogSection: View {
     private var pendingTasks: [PCodeTask] {
         // A task leaves the list the moment its session pane opens, not when the host binds
         // the session (`sessionID`) seconds later.
-        let launched = workspace.launchedTaskIDs(in: projectPath)
+        let launched = workspace.startingTaskIDs(in: projectPath)
         let open = allTasks.filter { !$0.done && $0.sessionID.isEmpty && !launched.contains($0.id) }
         return open.filter(\.ready) + open.filter { !$0.ready }
     }
