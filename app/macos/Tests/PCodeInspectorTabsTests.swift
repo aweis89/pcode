@@ -546,7 +546,8 @@ struct PCodeInspectorTabsTests {
         )
 
         #expect(store.rootAgents.map(\.id) == ["root-1"])
-        #expect(store.childAgents(of: "root-1").map(\.id) == ["child-1"])
+        #expect(PCodeAgentOutline(agents: store.agents).rows(under: "root-1").map(\.agentID)
+            == ["root-1", "child-1"])
         #expect(store.ancestorIDs(of: "child-1") == ["root-1"])
         // Nested sub-agent is rendered as a child agent card, not duplicated as a plain tool row.
         #expect(store.agent(for: "root-1")?.nestedCalls.isEmpty == true)
@@ -1791,6 +1792,24 @@ struct PCodeInspectorTabsTests {
             OutlineNode(id: "root", parentID: nil, status: .completed),
             OutlineNode(id: "kid", parentID: "root", status: .running),
         ]).rows(under: "root", foldOverrides: ["root": true]).map(\.rollup) == [.running])
+
+        // A failure outranks running work in the roll-up, but the subtree is still active.
+        #expect(live.isSubtreeActive("root"))
+        #expect(live.isSubtreeActive("b"))
+        #expect(!live.isSubtreeActive("a"))
+        #expect(!outline.isSubtreeActive("root"))
+        #expect(!outline.isSubtreeActive("missing"))
+    }
+
+    @Test
+    func activityMergeKeepsAFinishedRootActiveWhileItsSubtreeRuns() {
+        let agents = [
+            PCodeInspectorAgentItem(id: "done", role: "Old", status: .completed, sequence: 1, turnIndex: 1),
+            PCodeInspectorAgentItem(id: "parent", role: "Parent", status: .completed, sequence: 2, turnIndex: 1),
+        ]
+        let merged = PCodeActivityEntry.merged(agents: agents, commands: [], activeSubtreeAgentIDs: ["parent"])
+        #expect(merged.map(\.id) == ["agent:parent", "agent:done"])
+        #expect(merged.map(\.isActive) == [true, false])
     }
 
     @Test
@@ -1824,11 +1843,26 @@ struct PCodeInspectorTabsTests {
 
         let deep = PCodeActivityRails(
             row: .init(agentID: "d", depth: 6, isLastSibling: true,
-                       ancestorRails: [true, false, true, false, true],
+                       ancestorRails: [true, false, false, true, false],
                        descendantCount: 0, isFolded: false, rollup: nil),
             elbowY: 14, hasChildStub: false)
         #expect(deep.levels == PCodeActivityRails.maxIndentLevels)
-        #expect(deep.passThrough == [true, false, true])
+        // Columns keep the outermost ancestors, so they line up with the rows above.
+        #expect(deep.passThrough == [true, false, false])
+        // A capped-away ancestor has a later sibling on the shared last rail.
+        #expect(deep.continuesBelow)
+
+        // At the cap a row's sub-agents sit under it on the same rail, not on a stub.
+        let capped = PCodeActivityRails(
+            row: .init(agentID: "c", depth: 4, isLastSibling: true, ancestorRails: [false, false, false],
+                       descendantCount: 1, isFolded: false, rollup: .running),
+            elbowY: 14, hasChildStub: true)
+        #expect(!capped.hasChildStub && capped.continuesBelow)
+        let lastCapped = PCodeActivityRails(
+            row: .init(agentID: "e", depth: 5, isLastSibling: true, ancestorRails: [false, false, false, false],
+                       descendantCount: 0, isFolded: false, rollup: nil),
+            elbowY: 14, hasChildStub: false)
+        #expect(lastCapped.passThrough == [false, false, false] && !lastCapped.continuesBelow)
     }
 
     @Test

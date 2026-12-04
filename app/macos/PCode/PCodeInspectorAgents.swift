@@ -125,12 +125,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
         }
     }
 
-    /// Direct child sub-agents spawned by `parentID`, in chronological order.
-    func childAgents(of parentID: String) -> [PCodeInspectorAgentItem] {
-        agents.filter { $0.parentAgentID == parentID }
-    }
-
-    /// Ancestor agent IDs from immediate parent upward (cycle-safe), for auto-expanding nested focus targets.
+    /// Ancestor agent IDs from immediate parent upward (cycle-safe), to unfold the rows above a focus target.
     func ancestorIDs(of agentID: String) -> [String] {
         var result: [String] = []
         var visited: Set<String> = [agentID]
@@ -1231,22 +1226,21 @@ extension PCodeInspectorActivityView {
 
     // MARK: - Agent Card
 
-    /// One outline row: `row` places the agent in the tree, and `showsSubAgents` says its
-    /// first sub-agent is the row below.
+    /// One outline row: `row` places the agent in the tree.
     func agentCard(
         _ agent: PCodeInspectorAgentItem,
         row: PCodeAgentOutline.Row,
-        showsSubAgents: Bool,
         position: PCodeActivityRowPosition = .only
     ) -> AnyView {
         let isExpanded = expandedAgentIDs.contains(agent.id)
-        // The header's middle: a one-line row is at its minimum height, a subtitle adds a line.
+        // The header's middle until the card has measured it: a one-line row is at its
+        // minimum height, a subtitle adds a line.
         let headerMiddle: CGFloat = Self.agentSubtitle(for: agent) == nil ? 14 : 20.5
         let rails = PCodeActivityRails(
             row: row,
             elbowY: headerMiddle + (position.isFirst ? 0 : 0.5),
             // An open detail fills the space under the status mark.
-            hasChildStub: showsSubAgents && !isExpanded)
+            hasChildStub: row.descendantCount > 0 && !row.isFolded && !isExpanded)
 
         return AnyView(
             PCodeActivityCard(
@@ -1259,7 +1253,7 @@ extension PCodeInspectorActivityView {
                 agentHeaderRow(agent, row: row, isExpanded: isExpanded)
             } detail: {
                 VStack(alignment: .leading, spacing: 10) {
-                    agentMetaLine(agent, childAgentCount: row.descendantCount)
+                    agentMetaLine(agent)
 
                     let cleanTitle = Self.cleanAgentTitle(for: agent)
                     let trimmedPrompt = agent.taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1378,7 +1372,7 @@ extension PCodeInspectorActivityView {
             subtitle: subtitle,
             titleIsCode: false,
             kindSystemImage: "person.2",
-            kindLabel: "Sub-agent",
+            kindLabel: row.depth > 0 ? "Sub-agent, level \(row.depth + 1)" : "Sub-agent",
             statusLabel: Self.statusLabel(for: agent.status),
             isExpanded: isExpanded,
             prominence: PCodeActivityRowProminence.forAgent(status: agent.status),
@@ -1516,16 +1510,9 @@ extension PCodeInspectorActivityView {
     }
 
     /// Status in words and what the agent has done so far, at the top of its detail.
-    func agentMetaLine(_ agent: PCodeInspectorAgentItem, childAgentCount: Int) -> some View {
+    func agentMetaLine(_ agent: PCodeInspectorAgentItem) -> some View {
         HStack(spacing: 8) {
             statusBadgeText(for: agent.status)
-
-            if childAgentCount > 0 {
-                Label("\(childAgentCount)", systemImage: "person.2")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel("\(childAgentCount) sub-agents")
-            }
 
             if !agent.nestedCalls.isEmpty {
                 Label("\(agent.nestedCalls.count)", systemImage: "wrench.and.screwdriver")

@@ -94,7 +94,8 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
         agents: [PCodeInspectorAgentItem],
         commands: [PCodeInspectorCommandItem],
         filter: PCodeActivityFilter = .all,
-        includeWorkerCommands: Bool = false
+        includeWorkerCommands: Bool = false,
+        activeSubtreeAgentIDs: Set<String> = []
     ) -> [PCodeActivityEntry] {
         var entries: [PCodeActivityEntry] = []
         if filter != .commands {
@@ -102,7 +103,8 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
                 PCodeActivityEntry(
                     kind: .agent,
                     itemID: $0.id,
-                    isActive: $0.isActive,
+                    // A finished root stays with the active rows while a sub-agent of it runs.
+                    isActive: $0.isActive || activeSubtreeAgentIDs.contains($0.id),
                     lastActivityAt: $0.lastActivityAt,
                     sequence: $0.sequence,
                     createdSequence: $0.createdSequence,
@@ -292,22 +294,29 @@ struct PCodeAgentOutline {
         var rows: [Row] = []
         // A parent cycle can't be reached from a root, but never loop on bad data.
         var visited: Set<String> = []
+        // Each subtree is summed once, however many rows sit above it.
+        var summaries: [String: Summary] = [:]
+        var inProgress: Set<String> = []
 
-        func summary(of node: Node, path: Set<String>) -> Summary {
+        func summary(of node: Node) -> Summary {
+            if let known = summaries[node.id] { return known }
             var result = Summary()
-            for child in childrenByParent[node.id] ?? [] where !path.contains(child.id) {
-                let below = summary(of: child, path: path.union([child.id]))
+            inProgress.insert(node.id)
+            for child in childrenByParent[node.id] ?? [] where !inProgress.contains(child.id) {
+                let below = summary(of: child)
                 result.count += 1 + below.count
                 result.rollup = max(result.rollup ?? .settled, Rollup(child.status), below.rollup ?? .settled)
                 result.keepsOpen = result.keepsOpen || below.keepsOpen
                     || child.isActive || pinnedOpen.contains(child.id)
             }
+            inProgress.remove(node.id)
+            summaries[node.id] = result
             return result
         }
 
         func visit(_ node: Node, depth: Int, isLast: Bool, rails: [Bool]) {
             guard visited.insert(node.id).inserted else { return }
-            let below = summary(of: node, path: [node.id])
+            let below = summary(of: node)
             let isFolded = below.count > 0
                 && (foldOverrides[node.id] ?? !(node.isActive || below.keepsOpen))
             rows.append(Row(
@@ -332,6 +341,18 @@ struct PCodeAgentOutline {
         visit(root, depth: 0, isLast: true, rails: [])
         return rows
     }
+
+    /// `id` or anything under it is still running or waiting on an answer.
+    func isSubtreeActive(_ id: String) -> Bool {
+        var stack = [id]
+        var seen: Set<String> = []
+        while let next = stack.popLast() {
+            guard seen.insert(next).inserted, let node = nodesByID[next] else { continue }
+            if node.isActive { return true }
+            stack += (childrenByParent[next] ?? []).map(\.id)
+        }
+        return false
+    }
 }
 
 /// The tree lines in an outline row's gutter: a rail per ancestor that still has siblings
@@ -339,7 +360,8 @@ struct PCodeAgentOutline {
 struct PCodeActivityRails: Equatable, Sendable {
     /// Gutter width per level.
     static let indent: CGFloat = 18
-    /// Rows deeper than this stop indenting, so a narrow inspector keeps room for titles.
+    /// Rows deeper than this stop indenting, so a narrow inspector keeps room for titles:
+    /// they line up under their ancestor at this depth, on its parent's rail.
     static let maxIndentLevels = 4
     /// From a row's leading edge to the middle of its status mark.
     static let statusCenter: CGFloat = 17
@@ -351,8 +373,9 @@ struct PCodeActivityRails: Equatable, Sendable {
     /// The elbow's rail carries on to a later sibling.
     let continuesBelow: Bool
     /// The header's vertical middle, where the elbow lands.
-    let elbowY: CGFloat
-    /// The row's sub-agents follow it: a stub runs from under its status mark to its bottom.
+    var elbowY: CGFloat
+    /// The row's sub-agents follow it, indented: a stub runs from under its status mark to
+    /// its bottom.
     let hasChildStub: Bool
 
     var levels: Int { passThrough.count + (hasElbow ? 1 : 0) }
@@ -361,10 +384,16 @@ struct PCodeActivityRails: Equatable, Sendable {
     init(row: PCodeAgentOutline.Row, elbowY: CGFloat, hasChildStub: Bool) {
         let levels = min(row.depth, Self.maxIndentLevels)
         hasElbow = levels > 0
-        passThrough = hasElbow ? Array(row.ancestorRails.suffix(levels - 1)) : []
+        // A column keeps its meaning at every depth: column n is the rail of the ancestor at
+        // depth n.
+        passThrough = hasElbow ? Array(row.ancestorRails.prefix(levels - 1)) : []
+        let isCapped = row.depth >= Self.maxIndentLevels
+        // Rows past the cap share the last rail, which runs on while any of them follows.
         continuesBelow = !row.isLastSibling
+            || row.ancestorRails.dropFirst(max(levels - 1, 0)).contains(true)
+            || (isCapped && hasChildStub)
         self.elbowY = elbowY
-        self.hasChildStub = hasChildStub
+        self.hasChildStub = hasChildStub && !isCapped
     }
 }
 
@@ -464,15 +493,16 @@ struct PCodeAgentSubtreeChip: View {
 }
 
 extension PCodeSessionPane {
+    private static let debugActivityPath = ProcessInfo.processInfo.environment["PCODE_DEBUG_ACTIVITY_FILE"]
+
     /// Test hook, off unless `PCODE_DEBUG_ACTIVITY_FILE` is set: that file's JSON list of
     /// journal records (`transcript.jsonl` lines, such as `ToolStarted` and `WorkerStatus`)
     /// replaces the pane's sub-agents and commands whenever it changes, applied as live
     /// events so unfinished ones stay running. The Activity tab can then be driven without
-    /// a model that delegates (the preview runtime doesn't).
+    /// a model that delegates (the preview runtime doesn't). Every pane replays the same
+    /// file, over whatever its host reported.
     func startDebugActivityFeed() {
-        guard debugActivityTimer == nil,
-              let path = ProcessInfo.processInfo.environment["PCODE_DEBUG_ACTIVITY_FILE"], !path.isEmpty
-        else { return }
+        guard debugActivityTimer == nil, let path = Self.debugActivityPath, !path.isEmpty else { return }
         var last: Data?
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] timer in
             guard let self else { return timer.invalidate() }
@@ -600,8 +630,17 @@ struct PCodeActivityCard<Header: View, Detail: View>: View {
     @ViewBuilder let detail: () -> Detail
 
     @Environment(\.colorScheme) private var colorScheme
+    /// The header as laid out: an open row's title can wrap, which moves its status mark.
+    @State private var headerHeight: CGFloat?
 
     private static var radius: CGFloat { 8 }
+
+    /// The rails with their elbow at the header's measured middle.
+    private var placedRails: PCodeActivityRails? {
+        guard var rails, let headerHeight else { return rails }
+        rails.elbowY = (position.isFirst ? 0 : 0.5) + headerHeight / 2
+        return rails
+    }
 
     var body: some View {
         let isDark = colorScheme == .dark
@@ -620,6 +659,11 @@ struct PCodeActivityCard<Header: View, Detail: View>: View {
                     .padding(.leading, 10 + indent)
             }
             header()
+                .background(GeometryReader { geometry in
+                    Color.clear
+                        .onAppear { headerHeight = geometry.size.height }
+                        .onChange(of: geometry.size.height) { headerHeight = $0 }
+                })
                 .padding(.leading, indent)
                 .background(tint.map { $0.opacity(isDark ? 0.10 : 0.07) } ?? .clear)
             if isExpanded {
@@ -631,7 +675,7 @@ struct PCodeActivityCard<Header: View, Detail: View>: View {
         }
         .background(shape.fill(Color.primary.opacity(isDark ? 0.045 : 0.03)))
         .overlay {
-            if let rails {
+            if let rails = placedRails {
                 PCodeActivityRailsShape(rails: rails)
                     .stroke(
                         Color.primary.opacity(isDark ? 0.24 : 0.2),
@@ -841,12 +885,21 @@ struct PCodeInspectorActivityView: View {
         return PCodeTypography.shared.snapshot.diffCodeNSFont()
     }
 
-    private var entries: [PCodeActivityEntry] {
-        PCodeActivityEntry.merged(
-            agents: agentsStore.rootAgents,
+    private func entries(outline: PCodeAgentOutline) -> [PCodeActivityEntry] {
+        let roots = agentsStore.rootAgents
+        return PCodeActivityEntry.merged(
+            agents: roots,
             commands: commandsStore.commands,
             filter: state.activityFilter,
-            includeWorkerCommands: includeWorkerCommands)
+            includeWorkerCommands: includeWorkerCommands,
+            activeSubtreeAgentIDs: Set(roots.map(\.id).filter(outline.isSubtreeActive)))
+    }
+
+    /// Agents whose row must stay in the list: an open detail, and the row last clicked, so
+    /// closing a detail doesn't fold its row away under the pointer.
+    private var pinnedAgentIDs: Set<String> {
+        guard let selected = selectedEntryID, selected.hasPrefix("agent:") else { return expandedAgentIDs }
+        return expandedAgentIDs.union([String(selected.dropFirst("agent:".count))])
     }
 
     /// A top-level entry or one of a root agent's outline rows: what the list draws.
@@ -870,7 +923,7 @@ struct PCodeInspectorActivityView: View {
             switch entry.kind {
             case .agent:
                 return outline
-                    .rows(under: entry.itemID, foldOverrides: subtreeFoldOverrides, pinnedOpen: expandedAgentIDs)
+                    .rows(under: entry.itemID, foldOverrides: subtreeFoldOverrides, pinnedOpen: pinnedAgentIDs)
                     .map(DisplayRow.agent)
             case .command:
                 return commandsStore.command(for: entry.itemID) == nil ? [] : [.command(entry.itemID)]
@@ -887,9 +940,11 @@ struct PCodeInspectorActivityView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
+        let outline = PCodeAgentOutline(agents: agentsStore.agents)
+        let entries = entries(outline: outline)
+        return GeometryReader { geometry in
             VStack(spacing: 0) {
-                toolbar
+                toolbar(entries: entries, outline: outline)
                     .frame(height: PCodeInspectorFilesTabView.toolbarHeight)
                 Divider().opacity(0.6)
                 if let composer {
@@ -900,7 +955,7 @@ struct PCodeInspectorActivityView: View {
                     workerCommandsFilterBar
                     Divider().opacity(0.4)
                 }
-                content
+                content(entries: entries, outline: outline)
             }
         }
         .onAppear {
@@ -956,9 +1011,8 @@ struct PCodeInspectorActivityView: View {
         .padding(.vertical, 5)
     }
 
-    private var toolbar: some View {
-        let visibleRows = displayRows(entries, outline: PCodeAgentOutline(agents: agentsStore.agents))
-        return HStack(spacing: 8) {
+    private func toolbar(entries: [PCodeActivityEntry], outline: PCodeAgentOutline) -> some View {
+        HStack(spacing: 8) {
             PCodeInspectorSegments(
                 segments: [
                     .init(value: PCodeActivityFilter.all, title: PCodeActivityFilter.all.title),
@@ -987,11 +1041,11 @@ struct PCodeInspectorActivityView: View {
                 .accessibilityElement(children: .combine)
             }
 
-            if !visibleRows.isEmpty {
+            if !entries.isEmpty {
                 Menu {
                     Button("Expand All") {
                         withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                            for row in visibleRows {
+                            for row in displayRows(entries, outline: outline) {
                                 switch row {
                                 case .agent(let agent):
                                     expandedAgentIDs.insert(agent.agentID)
@@ -1003,7 +1057,7 @@ struct PCodeInspectorActivityView: View {
                     }
                     Button("Collapse All") {
                         withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                            for row in visibleRows {
+                            for row in displayRows(entries, outline: outline) {
                                 switch row {
                                 case .agent(let agent):
                                     expandedAgentIDs.remove(agent.agentID)
@@ -1022,7 +1076,8 @@ struct PCodeInspectorActivityView: View {
                         }
                         Button("Hide Finished Sub-agents") {
                             withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                                subtreeFoldOverrides.removeAll()
+                                // Subtrees folded by hand stay folded.
+                                subtreeFoldOverrides = subtreeFoldOverrides.filter(\.value)
                             }
                         }
                     }
@@ -1048,8 +1103,7 @@ struct PCodeInspectorActivityView: View {
     // MARK: - List
 
     @ViewBuilder
-    private var content: some View {
-        let entries = entries
+    private func content(entries: [PCodeActivityEntry], outline: PCodeAgentOutline) -> some View {
         if entries.isEmpty {
             emptyState
         } else {
@@ -1057,7 +1111,6 @@ struct PCodeInspectorActivityView: View {
             let settledEntries = entries.filter { !$0.isActive }
             let turnGroups = PCodeActivityEntry.turnGroups(from: settledEntries)
             let showTurnHeaders = turnGroups.filter { $0.turnIndex != nil }.count > 1
-            let outline = PCodeAgentOutline(agents: agentsStore.agents)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1165,28 +1218,18 @@ struct PCodeInspectorActivityView: View {
     ) -> some View {
         let rows = displayRows(entries, outline: outline)
         return ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-            // The row after an agent's is its first sub-agent when it is one level deeper.
-            let nextDepth: Int? = {
-                guard index + 1 < rows.count, case .agent(let next) = rows[index + 1] else { return nil }
-                return next.depth
-            }()
-            self.row(
-                for: row, nextDepth: nextDepth,
-                position: PCodeActivityRowPosition(index: index, count: rows.count))
+            self.row(for: row, position: PCodeActivityRowPosition(index: index, count: rows.count))
                 .padding(.top, index == 0 ? gapBefore : 0)
                 .id(row.id)
         }
     }
 
     @ViewBuilder
-    private func row(for row: DisplayRow, nextDepth: Int?, position: PCodeActivityRowPosition) -> some View {
+    private func row(for row: DisplayRow, position: PCodeActivityRowPosition) -> some View {
         switch row {
         case .agent(let outlineRow):
             if let agent = agentsStore.agent(for: outlineRow.agentID) {
-                agentCard(
-                    agent, row: outlineRow,
-                    showsSubAgents: nextDepth == outlineRow.depth + 1,
-                    position: position)
+                agentCard(agent, row: outlineRow, position: position)
             }
         case .command(let id):
             if let command = commandsStore.command(for: id) {
@@ -1317,7 +1360,8 @@ struct PCodeInspectorActivityView: View {
         selectedEntryID = PCodeActivityEntry.id(agent: targetID)
         expandedAgentIDs.insert(targetID)
         for ancestorID in agentsStore.ancestorIDs(of: targetID) {
-            subtreeFoldOverrides[ancestorID] = false
+            // The open target pins them; only a fold made by hand is in its way.
+            subtreeFoldOverrides[ancestorID] = nil
         }
     }
 
