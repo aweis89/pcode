@@ -349,6 +349,29 @@ struct PCodeStickyBottomState: Equatable {
         mode != .pinnedToBottom
     }
 
+    /// How far (points) the reader must scroll up from the bottom before "Jump to bottom"
+    /// appears without unread content: half a viewport, clamped so short panes still need
+    /// a deliberate scroll and tall panes don't need several screens.
+    static func scrolledAwayThreshold(viewportHeight: CGFloat) -> CGFloat {
+        min(max(viewportHeight * 0.5, 160), 480)
+    }
+
+    /// Whether the "Jump to bottom" pill should show. Unread content below the fold shows it
+    /// whenever unpinned; otherwise it shows once the user has scrolled meaningfully away.
+    /// Paused-away panes only use the unread rule: the reader didn't scroll, the pane just lost
+    /// focus. `currentlyVisible` adds hysteresis so it doesn't flicker at the threshold.
+    func showsJumpToBottom(
+        hasUnread: Bool,
+        distanceFromBottom: CGFloat,
+        viewportHeight: CGFloat,
+        currentlyVisible: Bool
+    ) -> Bool {
+        if hasUnread && showsJumpToBottomWhenUnread { return true }
+        guard mode == .userScrolledUp else { return false }
+        let threshold = Self.scrolledAwayThreshold(viewportHeight: viewportHeight)
+        return distanceFromBottom > (currentlyVisible ? threshold * 0.75 : threshold)
+    }
+
     /// Exact target `clipView.bounds.origin.y` for the bottom of the document,
     /// accounting for `contentInsets` and clip height.
     static func bottomOriginY(

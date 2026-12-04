@@ -211,6 +211,81 @@ struct PCodeTranscriptTests {
         #expect(doc.stickyBottom.mode == .pinnedToBottom)
     }
 
+    @Test func jumpToBottomShowsWhenScrolledAwayWithoutUnread() {
+        var state = PCodeStickyBottomState()
+        let viewport: CGFloat = 600
+        let threshold = PCodeStickyBottomState.scrolledAwayThreshold(viewportHeight: viewport)
+        #expect(threshold == 300)
+        #expect(PCodeStickyBottomState.scrolledAwayThreshold(viewportHeight: 100) == 160)
+        #expect(PCodeStickyBottomState.scrolledAwayThreshold(viewportHeight: 4000) == 480)
+
+        // Pinned never shows it, however far the (gliding) origin is.
+        #expect(!state.showsJumpToBottom(
+            hasUnread: false, distanceFromBottom: 5000, viewportHeight: viewport, currentlyVisible: false))
+
+        state.unpinForUserAction()
+        #expect(!state.showsJumpToBottom(
+            hasUnread: false, distanceFromBottom: 40, viewportHeight: viewport, currentlyVisible: false))
+        #expect(state.showsJumpToBottom(
+            hasUnread: false, distanceFromBottom: 301, viewportHeight: viewport, currentlyVisible: false))
+        // Hysteresis: once shown, it stays until clearly back near the bottom.
+        #expect(state.showsJumpToBottom(
+            hasUnread: false, distanceFromBottom: 260, viewportHeight: viewport, currentlyVisible: true))
+        #expect(!state.showsJumpToBottom(
+            hasUnread: false, distanceFromBottom: 200, viewportHeight: viewport, currentlyVisible: true))
+        // Unread content keeps the old rule: any unpinned distance shows it.
+        #expect(state.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: 20, viewportHeight: viewport, currentlyVisible: false))
+
+        // A paused-away pane didn't scroll, so only unread content shows it.
+        var paused = PCodeStickyBottomState()
+        paused.didLeavePane()
+        #expect(!paused.showsJumpToBottom(
+            hasUnread: false, distanceFromBottom: 5000, viewportHeight: viewport, currentlyVisible: false))
+        #expect(paused.showsJumpToBottom(
+            hasUnread: true, distanceFromBottom: 50, viewportHeight: viewport, currentlyVisible: false))
+    }
+
+    @Test @MainActor func idleScrollToTopShowsJumpToBottomAndReturningHidesIt() {
+        for isLive in [true, false] {
+            let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+            let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+            scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+            scrollView.layoutSubtreeIfNeeded()
+            let doc = scrollView.transcriptDocumentView
+            let clip = scrollView.contentView
+            let reducer = PCodeTranscriptEventReducer(documentView: doc)
+            reducer.loadHistory(Self.sampleHistory(turns: 20))
+            #expect(!doc.hasUnreadStreamingContent)
+            #expect(!scrollView.isJumpToBottomVisible)
+            let bottomY = clip.bounds.origin.y
+            #expect(bottomY > 1000)
+
+            // A small nudge up unpins but doesn't show the pill.
+            if isLive { doc.handleWillStartLiveScroll() }
+            clip.scroll(to: CGPoint(x: 0, y: bottomY - 20))
+            doc.handleBoundsDidChange()
+            #expect(doc.stickyBottom.mode == .userScrolledUp)
+            #expect(!scrollView.isJumpToBottomVisible)
+
+            // Scrolling to the top of an idle session shows it, mid-gesture included.
+            clip.scroll(to: CGPoint(x: 0, y: 0))
+            doc.handleBoundsDidChange()
+            #expect(scrollView.isJumpToBottomVisible)
+            if isLive { doc.handleDidEndLiveScroll() }
+            #expect(scrollView.isJumpToBottomVisible)
+            #expect(!doc.hasUnreadStreamingContent)
+
+            // Scrolling back to the bottom hides it.
+            if isLive { doc.handleWillStartLiveScroll() }
+            clip.scroll(to: CGPoint(x: 0, y: bottomY))
+            doc.handleBoundsDidChange()
+            if isLive { doc.handleDidEndLiveScroll() }
+            #expect(doc.stickyBottom.mode == .pinnedToBottom)
+            #expect(!scrollView.isJumpToBottomVisible)
+        }
+    }
+
     @Test func stickyBottomHandlesLegacyWheelAndUserActions() {
         var state = PCodeStickyBottomState()
         state.didLegacyWheelScroll(distanceFromBottom: 24, movedUpward: true)

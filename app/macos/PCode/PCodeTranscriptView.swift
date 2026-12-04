@@ -3417,7 +3417,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     }
 
     private func refreshJumpToBottomVisibility() {
-        let visible = hasUnreadStreamingContent && stickyBottom.showsJumpToBottomWhenUnread
+        let scrollView = enclosingScrollView
+        let visible = stickyBottom.showsJumpToBottom(
+            hasUnread: hasUnreadStreamingContent,
+            distanceFromBottom: scrollView.map { contentDistanceFromBottom(in: $0) } ?? 0,
+            viewportHeight: unobstructedViewportHeight(in: scrollView),
+            currentlyVisible: lastNotifiedJumpToBottomVisible)
         guard visible != lastNotifiedJumpToBottomVisible else { return }
         lastNotifiedJumpToBottomVisible = visible
         onJumpToBottomVisibilityChanged?(visible)
@@ -3569,6 +3574,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             }
             lastClipOriginY = originY
             trimBottomSlackAfterUserScroll(in: scrollView)
+            // Ordinary (non-streaming) scrolling also shows/hides the pill by distance.
+            refreshJumpToBottomVisibility()
         }
         mountViews(in: visibleRect)
         updateVisibleTurnIfNeeded()
