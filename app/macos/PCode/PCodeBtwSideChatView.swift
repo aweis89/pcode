@@ -379,6 +379,12 @@ struct PCodeBtwSideChatCard: View {
     @State private var filePicker: PCodePicker?
     @State private var modelPicker: PCodePicker?
     @State private var effortPopoverShown = false
+    /// When each pill's popover last closed from a click outside: that click, landing on
+    /// its own pill, must not open it again (as the main composer's `justDismissed`).
+    @State private var popoverDismissedAt: [String: Date] = [:]
+    /// A first question sent from a new thread and still in the input, waiting for its
+    /// thread to open: sending it again would start a second thread.
+    @State private var sentFirstQuestion: String?
 
     private var isDark: Bool {
         !NSColor(ghostty.config.backgroundColor).isLightColor
@@ -433,24 +439,31 @@ struct PCodeBtwSideChatCard: View {
     }
     /// No thread yet: what this side chat sends starts one.
     private var isNewThread: Bool { model.thread == PCodeComposerSession.newBtwThread }
-    /// The model the next question goes to: the pill's pick, else the thread's, else the conversation's.
-    private var effectiveModel: String {
-        if let targetModel { return targetModel }
+    /// The model the next question goes to without a pick: the thread's, else the conversation's.
+    private var inheritedModel: String {
         if let threadModel = asides.last?.model, !threadModel.isEmpty { return threadModel }
         return session.state.model
     }
-    /// The effort the next question asks at, read the same way as `effectiveModel`.
-    private var effectiveEffort: String {
-        if let targetEffort { return targetEffort }
+    private var effectiveModel: String { targetModel ?? inheritedModel }
+    /// The conversation's effort, or nil when its model has no effort control.
+    private var sessionEffort: String? { PCodeSessionMetadataDisplay.normalizedEffort(session.state.effort) }
+    /// The effort the next question asks at without an effort pick, as the host reads it
+    /// (`follow_up_target`): a picked model alone runs at its own default (the
+    /// conversation's model at the conversation's effort), else the thread's effort.
+    private var inheritedEffort: String {
+        if let targetModel {
+            return targetModel == session.state.model ? sessionEffort ?? "default" : "default"
+        }
         if let last = asides.last {
             if !last.effort.isEmpty { return last.effort }
             if !last.model.isEmpty { return "default" }
         }
-        if targetModel == nil || targetModel == session.state.model,
-           let effort = PCodeSessionMetadataDisplay.normalizedEffort(session.state.effort) {
-            return effort
-        }
-        return "default"
+        return sessionEffort ?? "default"
+    }
+    private var effectiveEffort: String { targetEffort ?? inheritedEffort }
+    /// Hidden for the conversation's model when it has no effort control, as in the main composer.
+    private var showsEffortPill: Bool {
+        effectiveModel != session.state.model || sessionEffort != nil
     }
 
     var body: some View {
@@ -532,11 +545,26 @@ struct PCodeBtwSideChatCard: View {
             resizeStrip
         }
         .environment(\.colorScheme, colorScheme)
-        .onChange(of: model.thread) { _, _ in
+        .onChange(of: model.thread) { old, _ in
             session.btwError = nil
-            // The pills show the newly shown thread's own model and effort again.
+            // The pills show the newly shown thread's own model and effort again, and a
+            // pick still open would otherwise apply to a thread it wasn't opened for.
             targetModel = nil
             targetEffort = nil
+            filePicker?.cancel()
+            modelPicker?.cancel()
+            effortPopoverShown = false
+            // A first question stays in the input until its thread opens (`submitBtw`).
+            if old == PCodeComposerSession.newBtwThread { draft = "" }
+            sentFirstQuestion = nil
+        }
+        .onChange(of: filePicker != nil || modelPicker != nil || effortPopoverShown) { _, open in
+            session.btwPopoverOpen = open
+        }
+        .onDisappear {
+            filePicker?.cancel()
+            modelPicker?.cancel()
+            session.btwPopoverOpen = false
         }
     }
 
@@ -804,7 +832,7 @@ struct PCodeBtwSideChatCard: View {
             .buttonStyle(.plain)
             .layoutPriority(1)
             .help("Insert a file reference")
-            .pickerPopover(filePicker, dismiss: { filePicker?.cancel() }) { picker in
+            .pickerPopover(filePicker, dismiss: { dismissPopover("file") { filePicker?.cancel() } }) { picker in
                 PCodeNativePickerView(
                     picker: picker, title: "Insert File", icon: "at", shortcut: nil,
                     placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
@@ -834,7 +862,7 @@ struct PCodeBtwSideChatCard: View {
                 }
                 .buttonStyle(.plain)
                 .help("Model for this side thread — \(effectiveModel)")
-                .pickerPopover(modelPicker, dismiss: { modelPicker?.cancel() }) { picker in
+                .pickerPopover(modelPicker, dismiss: { dismissPopover("model") { modelPicker?.cancel() } }) { picker in
                     PCodeNativePickerView(
                         picker: picker, title: "Side Model", icon: "cpu", shortcut: nil,
                         placeholder: "Search, or provider:model-id", showsNote: false,
@@ -844,23 +872,35 @@ struct PCodeBtwSideChatCard: View {
                 }
             }
 
-            Button { effortPopoverShown.toggle() } label: {
-                pillLabel(tint: effectiveEffort.lowercased() != "default" ? Color.orange : nil) {
-                    Image(systemName: "brain")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(effectiveEffort)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .lineLimit(1)
+            if showsEffortPill {
+                Button {
+                    if !justDismissed("effort") { effortPopoverShown.toggle() }
+                } label: {
+                    pillLabel(tint: effectiveEffort.lowercased() != "default" ? Color.orange : nil) {
+                        Image(systemName: "brain")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(effectiveEffort)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                    }
                 }
-            }
-            .buttonStyle(.plain)
-            .layoutPriority(1)
-            .help("Thinking effort for this side thread: \(effectiveEffort)")
-            .popover(isPresented: $effortPopoverShown, arrowEdge: .top) {
-                PCodeEffortPopover(activeEffort: effectiveEffort, colorScheme: colorScheme, shortcut: nil) { level in
-                    effortPopoverShown = false
-                    targetEffort = level
-                    focusInput()
+                .buttonStyle(.plain)
+                .layoutPriority(1)
+                .help("Thinking effort for this side thread: \(effectiveEffort)")
+                .popover(
+                    isPresented: Binding(
+                        get: { effortPopoverShown },
+                        set: { shown in
+                            if !shown, effortPopoverShown { dismissPopover("effort") { effortPopoverShown = false } }
+                        }),
+                    arrowEdge: .top
+                ) {
+                    PCodeEffortPopover(activeEffort: effectiveEffort, colorScheme: colorScheme, shortcut: nil) { level in
+                        effortPopoverShown = false
+                        // What would run anyway sends nothing, so the thread keeps its session.
+                        targetEffort = level == inheritedEffort ? nil : level
+                        focusInput()
+                    }
                 }
             }
 
@@ -881,6 +921,16 @@ struct PCodeBtwSideChatCard: View {
             .contentShape(Capsule())
     }
 
+    /// A popover closed by a click outside it: noted, so that click doesn't reopen it.
+    private func dismissPopover(_ pill: String, close: () -> Void) {
+        popoverDismissedAt[pill] = Date()
+        close()
+    }
+
+    private func justDismissed(_ pill: String) -> Bool {
+        Date().timeIntervalSince(popoverDismissedAt[pill] ?? .distantPast) < 0.3
+    }
+
     /// The workspace's files, as the main composer's File pill lists them; the pick is
     /// named at the side chat input's caret.
     private func openFilePicker() {
@@ -888,6 +938,7 @@ struct PCodeBtwSideChatCard: View {
             open.cancel()
             return
         }
+        guard !justDismissed("file") else { return }
         guard let files = session.completion.files else { return }
         let picker = PCodePicker()
         picker.onClosed = { [weak picker] in
@@ -908,6 +959,7 @@ struct PCodeBtwSideChatCard: View {
             open.cancel()
             return
         }
+        guard !justDismissed("model") else { return }
         let choices = session.cachedModelChoices()
         let picker = PCodePicker()
         picker.onClosed = { [weak picker] in
@@ -918,7 +970,13 @@ struct PCodeBtwSideChatCard: View {
         picker.showLocal(list) { id, _ in
             let choice = (id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !choice.isEmpty else { return }
-            targetModel = choice
+            // Only `provider:model` reaches the host as a target (`btwTargetWord`).
+            guard PCodeComposerSession.btwTargetWord(model: choice, effort: nil) != nil else {
+                session.btwError = "Pick a model as provider:model (\(choice) names no provider)."
+                return
+            }
+            // What would run anyway sends nothing, so the thread keeps its session.
+            targetModel = choice == inheritedModel ? nil : choice
             DispatchQueue.main.async { focusInput() }
         }
         guard picker.payload != nil else { return }
@@ -1018,6 +1076,10 @@ struct PCodeBtwSideChatCard: View {
     private func submitDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        if isNewThread, !text.hasPrefix("/") {
+            guard sentFirstQuestion != text else { return }
+            sentFirstQuestion = text
+        }
         let target = PCodeComposerSession.btwTargetWord(model: targetModel, effort: targetEffort)
         let accepted = session.submitBtw(text, target: target) { restored in
             if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

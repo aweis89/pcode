@@ -864,6 +864,12 @@ struct PCodeComposerTests {
         // Ctrl+Q opens it the same way.
         session.toggleBtw()
         #expect(session.btwDrawer.thread?.thread == PCodeComposerSession.newBtwThread)
+        // Ctrl+\ from a new thread reaches even a single existing one.
+        session.asideOrder = ["a1"]
+        session.asides = ["a1": ["id": "a1", "thread": "t1", "question": "First?", "status": "answered", "read": true]]
+        session.startNewBtwThread()
+        #expect(session.nextBtwThread())
+        #expect(session.btwDrawer.thread?.thread == "t1")
         session.closeBtw()
     }
 
@@ -881,6 +887,11 @@ struct PCodeComposerTests {
         #expect(S.btwTargeted("why? $anthropic:opus", target: "+high") == "why? $anthropic:opus")
         #expect(S.btwTargeted("why? +low", target: "+high") == "why? +low")
         #expect(S.btwTargeted("cost is $5 +1", target: "+high") == "+high cost is $5 +1")
+        // Read as the host reads target words: closing punctuation off, a provider-shaped prefix.
+        #expect(S.btwTargeted("why? +low.", target: "+high") == "why? +low.")
+        #expect(S.btwTargeted("see $openai:gpt-5+high,", target: "+low") == "see $openai:gpt-5+high,")
+        #expect(S.btwTargeted("echo $PATH:/usr/bin", target: "+high") == "+high echo $PATH:/usr/bin")
+        #expect(S.btwTargeted("is $foo: set", target: "+high") == "+high is $foo: set")
     }
 
     // MARK: Blank pane

@@ -27,7 +27,7 @@ extension PCodeComposerSession {
     func openBtw(thread wanted: String? = nil, focusInput: Bool = true) {
         let current = asideList
         guard let host = hostID ?? existingHostID else {
-            return showToast("The session isn't connected yet.")
+            return showToast("The side chat opens once the session connects.")
         }
         let thread = wanted ?? Self.latestThread(current) ?? Self.newBtwThread
         btwError = nil
@@ -70,11 +70,26 @@ extension PCodeComposerSession {
     /// (two would read as asking two models, which a follow-up refuses).
     static func btwTargeted(_ text: String, target: String?) -> String {
         guard let target else { return text }
-        let namesOwn = text.split(whereSeparator: \.isWhitespace).contains { word in
-            (word.hasPrefix("$") && word.contains(":"))
-                || (word.hasPrefix("+") && effortLevels.contains(word.dropFirst().lowercased()))
-        }
+        let namesOwn = text.split(whereSeparator: \.isWhitespace).contains { isTargetWord(String($0)) }
         return namesOwn ? text : "\(target) \(text)"
+    }
+
+    /// Whether the host reads `word` as a target (`pcode.aside.word_target`): closing
+    /// punctuation dropped, a `+EFFORT`, or a `$provider:model[+EFFORT]` with a
+    /// provider-shaped prefix (never `$HOME` or `$PATH:/usr/bin`).
+    static func isTargetWord(_ word: String) -> Bool {
+        var core = Substring(word)
+        while let last = core.last, ".,;:!?)".contains(last) { core = core.dropLast() }
+        if core.hasPrefix("+") { return effortLevels.contains(String(core.dropFirst())) }
+        guard core.hasPrefix("$") else { return false }
+        var model = core.dropFirst()
+        if let plus = model.lastIndex(of: "+"), effortLevels.contains(String(model[model.index(after: plus)...])) {
+            model = model[..<plus]
+        }
+        guard let colon = model.firstIndex(of: ":") else { return false }
+        let provider = model[..<colon]
+        return !provider.isEmpty && !model[model.index(after: colon)...].isEmpty
+            && provider.allSatisfy { $0.isLowercase || $0.isNumber || $0 == "-" || $0 == "_" }
     }
 
     /// Switch the open side chat directly to `thread`.
@@ -103,7 +118,8 @@ extension PCodeComposerSession {
     func nextBtwThread() -> Bool {
         guard btwDrawer.isOpen, let current = btwDrawer.thread?.thread else { return false }
         let newestFirst = Array(Self.threads(asideList).reversed())
-        guard newestFirst.count > 1 else { return true }
+        // From a new thread, even a single existing one is somewhere to go.
+        guard newestFirst.count > 1 || (current == Self.newBtwThread && !newestFirst.isEmpty) else { return true }
         let next = newestFirst[((newestFirst.firstIndex(of: current) ?? -1) + 1) % newestFirst.count]
         openBtw(thread: next, focusInput: true)
         return true
@@ -151,7 +167,10 @@ extension PCodeComposerSession {
             let question = Self.btwTargeted(text, target: target)
             if thread == Self.newBtwThread {
                 // The host opens the new thread here once it starts (`read_asides`).
+                // The draft stays until then: a refusal (reported in the conversation)
+                // leaves it to fix and send again.
                 sendSessionCommand("/btw \(question)")
+                return false
             } else {
                 askHostBtw("follow_up_aside", [thread, question], restoring: text, onRestore: onRestore)
             }
