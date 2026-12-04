@@ -71,6 +71,7 @@ from pcode.runtime import (
 from pcode.shell import ShellPreview
 from pcode.tool_display import (
     COMMAND_TOOLS,
+    JOB_HANDLE_TOOLS,
     SPILL_READERS,
     assignment,
     command_error,
@@ -79,15 +80,16 @@ from pcode.tool_display import (
     execution_mode,
     invocation,
     job_status,
-    label,
     native_result_detail,
     native_result_projection,
     result_detail,
     spilled_call_id,
     stated_purpose,
+    status_phrase,
     subject,
     target,
     tool_outcome,
+    tools_status,
 )
 from pcode.turn import TurnContext
 from pcode.worker_channel import WorkerUpdate
@@ -245,11 +247,11 @@ class EventTranslator:
             return RunStatus("Waiting for model…")
         if len(tools) == 1:
             name, args, _ = next(iter(tools.values()))
-            where = target(name, args, self.spill_source(name, args))
-            title = label(name) if name == "delegate_task" else name
-            return RunStatus(f"Running {title}" + (f" · {where}" if where else "") + "…")
-        names = ", ".join(label(item[0]) for item in list(tools.values())[:3])
-        return RunStatus(f"Running {len(tools)} tools · {names}…")
+            # A job tool's own target is just the id; the command it runs says more.
+            command = subject(name, args, self.runtime.jobs)[0] if name in JOB_HANDLE_TOOLS else ""
+            where = command or target(name, args, self.spill_source(name, args))
+            return RunStatus(status_phrase(name) + (f" · {where}" if where else "") + "…")
+        return RunStatus(tools_status(len(tools)) + "…")
 
     def spill_source(self, name: str, args: dict) -> str:
         """The tool whose stored output a `SPILL_READERS` call reads, or "".

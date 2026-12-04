@@ -62,6 +62,55 @@ LABELS = {
 }
 
 
+# What the status line says while one call runs: a present-tense phrase in
+# plain words, never a tool's identifier. Job handles are an implementation
+# detail, so waiting on one reads as waiting on the command it runs.
+STATUS = {
+    "shell": "Running command",
+    "run_command": "Running command",
+    "start_command": "Starting command",
+    "check_command": "Checking command",
+    "stop_command": "Stopping command",
+    "wait_for_job": "Waiting on command",
+    "job_output": "Checking command",
+    "stop_job": "Stopping command",
+    "run_code": "Running code",
+    "run_workflow": "Running workflow",
+    "delegate_task": "Delegating",
+    "read_file": "Reading",
+    "read_tool_result": "Reading results",
+    "grep_tool_result": "Searching results",
+    "write_file": "Writing",
+    "edit_file": "Editing",
+    "grep": "Searching",
+    "search_files": "Searching",
+    "list_files": "Finding files",
+    "find_files": "Finding files",
+    "write_plan": "Planning",
+}
+# Any other tool (MCP, extensions) gets this rather than its name.
+STATUS_FALLBACK = "Running tool"
+_STATUS_PHASES = frozenset(STATUS.values()) | {STATUS_FALLBACK}
+_TOOLS_PHASE = re.compile(r"Running \d+ tools")
+
+
+def status_phrase(name: str) -> str:
+    return STATUS.get(name, STATUS_FALLBACK)
+
+
+def tools_status(count: int) -> str:
+    """The status line's phase for `count` (2+) calls running at once."""
+    return f"Running {count} tools"
+
+
+def is_tool_phase(phase: str) -> bool:
+    """Whether a status phase was written for a running tool call.
+
+    Once that call settles the status is stale and the model has the turn.
+    """
+    return phase in _STATUS_PHASES or _TOOLS_PHASE.fullmatch(phase) is not None
+
+
 def plain(value: str, limit: int | None = 90) -> str:
     """Remove controls (including bidi/ANSI introducers) and bound terminal text."""
     text = "".join(c if c.isprintable() or c in glyphs.NERD_ICON_CHARS else " " for c in value)

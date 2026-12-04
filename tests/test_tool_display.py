@@ -321,9 +321,7 @@ def test_parallel_calls_remain_active_until_last_result_and_keep_identity():
         events = []
         async for event in AgentRuntime(agent).stream("Read both"):
             events.append(event)
-            if isinstance(event, RunStatus) and event.text.startswith(
-                "Running read_file · slow.py"
-            ):
+            if isinstance(event, RunStatus) and event.text.startswith("Reading · slow.py"):
                 if any(isinstance(e, ToolSummary) and e.call_id == "fast" for e in events):
                     release_slow.set()
         summaries = [e for e in events if isinstance(e, ToolSummary)]
@@ -398,6 +396,40 @@ def test_a_job_tool_is_about_the_command_its_job_runs():
         "look",
     )
     assert subject("read_file", {"path": "a.py"}, jobs) == ("", "")
+
+
+def test_the_status_line_says_what_runs_in_plain_words_never_a_tool_name():
+    from pcode.stream_events import EventTranslator
+    from pcode.tool_display import is_tool_phase
+
+    translator = EventTranslator(
+        runtime=SimpleNamespace(jobs={"j1": SimpleNamespace(command="make lint", purpose="")}),  # type: ignore[arg-type]
+        context=SimpleNamespace(run_id="r1"),  # type: ignore[arg-type]
+        plan_items=[],
+        plan_preview=None,
+        edit_preview=None,
+    )
+
+    def status(*calls):
+        translator.tools = {str(i): (name, args, 0.0) for i, (name, args) in enumerate(calls)}
+        return translator.activity().text
+
+    # A wait names the command its job runs, or just the id when it is unknown.
+    assert status(("wait_for_job", {"job_id": "j1"})) == "Waiting on command · make lint…"
+    assert status(("wait_for_job", {"job_id": "j9"})) == "Waiting on command · j9…"
+    assert status(("read_file", {"path": "a.py"})) == "Reading · a.py…"
+    assert status(("mcp_tool_xyz", {})) == "Running tool…"
+    assert status(("read_file", {"path": "a.py"}), ("grep", {"pattern": "x"})) == (
+        "Running 2 tools…"
+    )
+    # Each of those goes stale once its calls settle; a user's own status does not.
+    assert all(
+        is_tool_phase(p)
+        for p in ("Waiting on command", "Reading", "Running tool", "Running 2 tools")
+    )
+    assert not any(
+        is_tool_phase(p) for p in ("Waiting for model", "Retrying", "Thinking", "Working")
+    )
 
 
 def test_long_command_is_compact_without_numbers_or_details_hint():

@@ -228,11 +228,11 @@ def test_finished_call_is_held_as_done_under_the_models_phase():
     from pcode.runtime import ToolStarted, ToolSummary
     from pcode.ui import Activity
 
-    activity = Activity(prompt="Fix bug", prompt_state="running", status="Running read_file…")
+    activity = Activity(prompt="Fix bug", prompt_state="running", status="Reading · example.py…")
     activity.tools.record(ToolStarted("read_file", "example.py", "one"))
     activity.tools.record(ToolSummary("read_file", "example.py", call_id="one"))
     parts = styled(activity.status_fragments("⠋", 80))
-    # Nothing runs, so a stale `Running` status gives the model the turn,
+    # Nothing runs, so a stale tool status gives the model the turn,
     # and the held call is muted chrome with its result mark, not live work.
     assert parts["activity.phase"] == "Waiting for model" and "activity.detail" not in parts
     assert activity.tool_rows(activity.status_line(), 80)[-1] == [
@@ -483,7 +483,7 @@ def test_status_row_waits_on_sub_agents_listed_in_the_panel(monkeypatch):
     def row():
         return "".join(text for _, text in activity.status_fragments("⠋", 120))
 
-    activity = Activity(prompt="Fix bug", prompt_state="running", status="Running delegate_task…")
+    activity = Activity(prompt="Fix bug", prompt_state="running", status="Delegating…")
     for call_id in ("a", "b"):
         activity.tools.record(
             ToolStarted("delegate_task", "", call_id, agent="worker", task=f"task {call_id}")

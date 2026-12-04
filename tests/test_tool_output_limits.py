@@ -415,10 +415,8 @@ def test_reading_a_spill_is_shown_by_its_source_and_window_not_its_handle(later_
         summary = next(e for e in reads if isinstance(e, ToolSummary))
         assert started.detail == "large_result output · lines 201–250"
         assert summary.detail == "large_result output · lines 201–250 → 50 of 3,000 lines"
-        status = [
-            e.text for e in events if isinstance(e, RunStatus) and "read_tool_result" in e.text
-        ]
-        assert status == ["Running read_tool_result · large_result output · lines 201–250…"]
+        status = [e.text for e in events if isinstance(e, RunStatus) and "large_result" in e.text]
+        assert status == ["Reading results · large_result output · lines 201–250…"]
         assert not any("toolu" in e.detail or "/" in e.detail for e in reads)
 
     asyncio.run(run())

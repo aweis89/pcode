@@ -109,11 +109,13 @@ from pcode.tool_display import (
     PLAN_TOOLS,
     command_preview,
     command_text,
+    is_tool_phase,
     label,
     outcome_icon,
     plain,
     split_outcome,
     tool_summary_lines,
+    tools_status,
 )
 from pcode.tool_panel import (
     ACTIVE_TASK_ICON,
@@ -681,7 +683,7 @@ def status_parts(status: str) -> tuple[str, str]:
     """Split free-text status into the row's phase word and its detail.
 
     Several modules write `Activity.status`; the convention is `Phase · detail…`
-    (`Running shell · src…`, `Retrying · Overloaded…`). A short bare status
+    (`Running command · ls…`, `Retrying · Overloaded…`). A short bare status
     is all phase (`Thinking…`); a sentence with no phase becomes detail, so it
     never renders as one long highlighted word.
     """
@@ -1494,7 +1496,7 @@ class Activity:
             # one call is its own phase; parallel calls are counted instead.
             # The clock is the call's own, whatever the model said last.
             self._phase_seconds("")
-            phase = call_parts(call)[0] if running < 2 else f"Running {running} tools"
+            phase = call_parts(call)[0] if running < 2 else tools_status(running)
             # With the tasks hidden, the plan's step says what the call is for.
             detail = self.hidden_step()
             if not self.panel_shown:
@@ -1514,7 +1516,7 @@ class Activity:
             else:
                 detail = ""
             clock = "\0sub-agents"
-        elif phase.startswith("Running") and not running and not self.user_command:
+        elif is_tool_phase(phase) and not running and not self.user_command:
             # Written for a call that has since finished; the model has the turn.
             phase = clock = "Waiting for model"
             detail = ""
@@ -4027,11 +4029,11 @@ class PromptLayout:
                 phase = f"Waiting for {count} agent{'s' * (count > 1)}"
             elif activity.tools.active is not None and activity.tools.active.settled is None:
                 running = activity.tools.running
-                phase = "Working" if running < 2 else f"Running {running} tools"
+                phase = "Working" if running < 2 else tools_status(running)
             else:
                 raw_phase = status_parts(activity.status)[0]
                 if (
-                    raw_phase.startswith("Running")
+                    is_tool_phase(raw_phase)
                     and not activity.tools.running
                     and not activity.user_command
                 ):

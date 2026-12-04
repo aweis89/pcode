@@ -332,11 +332,11 @@ def test_run_turn_mirrors_run_status_and_responding_to_activity():
         recovery_blocked = None
 
         async def stream(self, text):
-            yield RunStatus("Running wait_for_job · j8…")
+            yield RunStatus("Waiting on command · j8…")
             yield RunStatus("Waiting for model…")
             yield TextDelta("hi")
             yield TextDelta(" there")
-            yield RunStatus("Running shell · ls…")
+            yield RunStatus("Running command · ls…")
             yield TextDelta("done")
 
     activity = MirroredActivity(
@@ -350,11 +350,11 @@ def test_run_turn_mirrors_run_status_and_responding_to_activity():
 
     asyncio.run(run())
     assert seen_during_event == [
-        "Running wait_for_job · j8…",
+        "Waiting on command · j8…",
         "Waiting for model…",
         "Responding…",
         "Responding…",
-        "Running shell · ls…",
+        "Running command · ls…",
         "Responding…",
     ]
     # Repeated TextDeltas must not push duplicate "Responding…" deltas,
@@ -362,10 +362,10 @@ def test_run_turn_mirrors_run_status_and_responding_to_activity():
     assert pushed == [
         "",
         "Waiting for model…",
-        "Running wait_for_job · j8…",
+        "Waiting on command · j8…",
         "Waiting for model…",
         "Responding…",
-        "Running shell · ls…",
+        "Running command · ls…",
         "Responding…",
         "",
     ]
