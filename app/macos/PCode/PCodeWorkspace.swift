@@ -6709,13 +6709,19 @@ enum PCodeSidebarLayout {
     static let rowPadding: CGFloat = 6
     static let rowStatusSlot: CGFloat = 12
     static let rowStatusGap: CGFloat = 6
-    /// Where a row's title starts; "Show more" lines align to it.
+    /// Where a row's title starts; "Show more" and the Backlog footer align to it.
     static let rowTitleInset: CGFloat = rowPadding + rowStatusSlot + rowStatusGap
 
-    /// Which edges of a scrolled folder section fade: those with rows past them.
-    /// `contentFrame` is the rows' frame in the scroll view's coordinate space.
-    static func edgeFades(contentFrame: CGRect, viewportHeight: CGFloat) -> (top: Bool, bottom: Bool) {
-        (top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
+    /// Which edges of a scrolled folder section fade.
+    struct EdgeFades: Equatable {
+        var top = false
+        var bottom = false
+    }
+
+    /// The edges of a scrolled folder section with rows past them. `contentFrame` is the
+    /// rows' frame in the scroll view's coordinate space.
+    static func edgeFades(contentFrame: CGRect, viewportHeight: CGFloat) -> EdgeFades {
+        EdgeFades(top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
     }
 
     static func clampedFolderHeight(_ proposed: CGFloat) -> CGFloat {
@@ -7454,6 +7460,8 @@ struct PCodeWorkspaceView: View {
                         row: entry.row,
                         now: now,
                         folderName: entry.folder,
+                        // An inbox: two-line rows naming their folder.
+                        section: .needsYou,
                         menu: { rowMenu($0) }
                     )
                 }
@@ -7832,7 +7840,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @State private var dragStartHeight: CGFloat?
     @State private var handleHovered = false
     /// Which edges of a custom-height section have rows scrolled past them.
-    @State private var scrollFades = (top: false, bottom: false)
+    @State private var scrollFades = PCodeSidebarLayout.EdgeFades()
+    /// The rows' last frame in the scroll view, kept out of view state so scrolling
+    /// doesn't redraw the section; read again when the section is resized.
+    @State private var scrollContent = PCodeScrollContentFrame()
     // Generic types can't hold static stored properties.
     private static var scrollSpace: String { "PCodeFolderScroll" }
 
@@ -7883,9 +7894,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     }
                     .coordinateSpace(name: Self.scrollSpace)
                     .onPreferenceChange(PCodeFolderScrollFrameKey.self) { frame in
-                        let fades = PCodeSidebarLayout.edgeFades(contentFrame: frame, viewportHeight: customHeight)
-                        if fades != scrollFades { scrollFades = fades }
+                        scrollContent.frame = frame
+                        updateScrollFades(viewportHeight: customHeight)
                     }
+                    .onChange(of: customHeight) { updateScrollFades(viewportHeight: $0) }
                     .frame(height: customHeight)
                     // Rows cut by the section's edges fade out instead of being sliced.
                     .mask(PCodeSidebarEdgeFade(top: scrollFades.top, bottom: scrollFades.bottom))
@@ -7944,6 +7956,11 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         )
     }
 
+    private func updateScrollFades(viewportHeight: CGFloat) {
+        let fades = PCodeSidebarLayout.edgeFades(contentFrame: scrollContent.frame, viewportHeight: viewportHeight)
+        if fades != scrollFades { scrollFades = fades }
+    }
+
     private func folderResizeDivider(currentHeight: CGFloat) -> some View {
         ZStack {
             Rectangle()
@@ -7997,6 +8014,11 @@ private struct PCodeSidebarEdgeFade: View {
                 .frame(height: Self.fadeHeight)
         }
     }
+}
+
+/// A folder section's last scrolled content frame; a class so writing it redraws nothing.
+private final class PCodeScrollContentFrame {
+    var frame: CGRect = .zero
 }
 
 /// The scrolled folder content's frame in its ScrollView's coordinate space.
@@ -8643,14 +8665,24 @@ private struct PCodePaneRow<Actions: View>: View {
     }
 }
 
-/// Hands its content whether the session's change chip is showing, redrawing when that changes,
-/// so the row can pick its one- or two-line layout.
+/// Hands its content whether the session's change chip is showing, so the row can pick
+/// its one- or two-line layout. It redraws only when that answer changes, not on every
+/// store update (edits stream in throughout a turn); the chip observes the store itself.
 private struct PCodeChangeStatsReader<Content: View>: View {
-    @ObservedObject var changesStore: PCodeSessionChangesStore
+    let changesStore: PCodeSessionChangesStore
     @ViewBuilder var content: (Bool) -> Content
+    @State private var hasStats: Bool?
 
     var body: some View {
-        content(PCodeSidebarSessionChangeStats.isVisible(changesStore))
+        content(hasStats ?? PCodeSidebarSessionChangeStats.isVisible(changesStore))
+            .onReceive(changesStore.objectWillChange) { _ in
+                // `objectWillChange` fires before the change lands.
+                DispatchQueue.main.async {
+                    let visible = PCodeSidebarSessionChangeStats.isVisible(changesStore)
+                    if hasStats != visible { hasStats = visible }
+                }
+            }
+            .onChange(of: ObjectIdentifier(changesStore)) { _ in hasStats = nil }
     }
 }
 
@@ -8736,7 +8768,7 @@ private struct PCodeSessionRow<Actions: View>: View {
     var body: some View {
         let subtitleText = subtitle ?? ""
         let singleLine = PCodeSidebarRowLayout.isSingleLine(
-            section: section, activity: activity, unread: unread, hasChangeStats: hasChangeStats)
+            section: section, activity: activity, hasChangeStats: hasChangeStats)
         // A row with no subtitle (a draft without a worktree, a session with no
         // date) keeps its controls on the title line rather than gaining a blank
         // one; a starred row or parent with a fork toggle keeps the line so its badge stays visible.
@@ -8774,7 +8806,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
                     if !hasSecondLine {
-                        trailingControls(inlineAge: singleLine ? subtitleText : "")
+                        trailingControls(inlineAge: singleLine ? subtitleText : "", hoverStar: !singleLine)
                     }
                 }
                 // Same height for every single-line row, whichever controls it shows.
@@ -8788,7 +8820,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityHidden(true)
-                        trailingControls(inlineAge: "")
+                        trailingControls(inlineAge: "", hoverStar: true)
                     }
                     // Sized to the chip (the tallest control) so it never spills
                     // toward the title.
@@ -8849,7 +8881,9 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     /// Fork pill, browser, change chip, star, then the … menu. `inlineAge` is a
     /// single-line row's age: it holds the menu's slot at rest and gives way to it on hover.
-    @ViewBuilder private func trailingControls(inlineAge: String) -> some View {
+    /// Without `hoverStar` the star shows only once starred (Star is in the … and context
+    /// menus), so hovering a single-line row doesn't squeeze its title.
+    @ViewBuilder private func trailingControls(inlineAge: String, hoverStar: Bool) -> some View {
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .none:
@@ -8883,7 +8917,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         if let changesStore {
             PCodeSidebarSessionChangeStats(changesStore: changesStore, action: onShowChanges)
         }
-        if let onToggleStar, isStarred || hovering {
+        if let onToggleStar, isStarred || (hovering && hoverStar) {
             Button(action: onToggleStar) {
                 Image(systemName: isStarred ? "star.fill" : "star")
                     .font(.system(size: 10))

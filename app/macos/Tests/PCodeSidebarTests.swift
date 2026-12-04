@@ -548,18 +548,20 @@ struct PCodeSidebarTests {
     }
 
     @Test func scrolledFolderFadesOnlyEdgesWithRowsPastThem() {
-        func fades(minY: CGFloat, height: CGFloat) -> (top: Bool, bottom: Bool) {
+        func fades(minY: CGFloat, height: CGFloat, viewport: CGFloat = 200) -> PCodeSidebarLayout.EdgeFades {
             PCodeSidebarLayout.edgeFades(
-                contentFrame: CGRect(x: 0, y: minY, width: 200, height: height), viewportHeight: 200)
+                contentFrame: CGRect(x: 0, y: minY, width: 200, height: height), viewportHeight: viewport)
         }
         // At the top with more below: only the bottom fades.
-        #expect(fades(minY: 0, height: 400) == (top: false, bottom: true))
+        #expect(fades(minY: 0, height: 400) == .init(top: false, bottom: true))
         // Mid-scroll: both.
-        #expect(fades(minY: -100, height: 400) == (top: true, bottom: true))
+        #expect(fades(minY: -100, height: 400) == .init(top: true, bottom: true))
         // Scrolled to the end: only the top.
-        #expect(fades(minY: -200, height: 400) == (top: true, bottom: false))
+        #expect(fades(minY: -200, height: 400) == .init(top: true, bottom: false))
         // Everything fits: neither.
-        #expect(fades(minY: 0, height: 150) == (top: false, bottom: false))
+        #expect(fades(minY: 0, height: 150) == .init(top: false, bottom: false))
+        // Same rows, section dragged taller until they fit: the bottom fade goes.
+        #expect(fades(minY: 0, height: 400, viewport: 420) == .init(top: false, bottom: false))
     }
 
     @Test func sessionSubtitleOmitsWorktreeAndCombinesFolderAndRelativeTime() {
@@ -1120,17 +1122,21 @@ struct PCodeSidebarTests {
                 kind: kind, showHeaders: showHeaders, collapsedKinds: collapsed,
                 activeCount: 1, rowCount: 3)
         }
-        // Inbox and Running rows speak through their status marks: no header unless
-        // collapsed, when it is the way back to the hidden rows.
+        // Inbox and Running rows speak through their status marks: no header, and no
+        // collapse, so state saved from when they had headers can't strand their rows.
         #expect(state(.running, showHeaders: true, collapsed: [])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
         #expect(state(.needsYou, showHeaders: true, collapsed: [])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
         #expect(state(.running, showHeaders: true, collapsed: [.running])
-            == .init(showsHeader: true, isCollapsed: true, count: 3))
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+        #expect(state(.needsYou, showHeaders: false, collapsed: [.needsYou])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
         // Idle is the one divider, under a folder's active rows.
         #expect(state(.inactive, showHeaders: true, collapsed: [])
             == .init(showsHeader: true, isCollapsed: false, count: 1))
+        #expect(state(.inactive, showHeaders: true, collapsed: [.inactive])
+            == .init(showsHeader: true, isCollapsed: true, count: 3))
         // A quiet folder shows no headers, except for a section whose rows are hidden.
         #expect(state(.inactive, showHeaders: false, collapsed: [])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
@@ -1145,24 +1151,21 @@ struct PCodeSidebarTests {
         func single(
             _ section: PCodeSidebarSectionKind?,
             activity: PCodeSessionPane.Activity? = .idle,
-            unread: Bool = false,
             stats: Bool = false
         ) -> Bool {
-            PCodeSidebarRowLayout.isSingleLine(
-                section: section, activity: activity, unread: unread, hasChangeStats: stats)
+            PCodeSidebarRowLayout.isSingleLine(section: section, activity: activity, hasChangeStats: stats)
         }
         #expect(single(.inactive))
         #expect(single(.inactive, activity: nil))
         #expect(single(.drafts))
         // Change stats need their own line.
         #expect(!single(.inactive, stats: true))
-        // Inbox and Running stay two-line, even for a selected row pinned in Inbox after reading.
+        // Inbox (and the unread list, which passes it) and Running stay two-line, even
+        // for a selected row pinned in Inbox after reading.
         #expect(!single(.needsYou))
-        #expect(!single(.needsYou, unread: true))
         #expect(!single(.running, activity: .running))
-        // Classic order and the unread list go by the row's own status.
+        // Classic order goes by activity, not unread, so reading a row keeps its height.
         #expect(single(nil))
-        #expect(!single(nil, unread: true))
         #expect(!single(nil, activity: .running))
         #expect(!single(nil, activity: .waiting))
         #expect(!single(nil, activity: .failed))

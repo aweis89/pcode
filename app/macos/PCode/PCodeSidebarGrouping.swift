@@ -53,13 +53,13 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
 enum PCodeSidebarRowLayout {
     /// Whether a row fits on one line, its age right-aligned on the title line. Idle rows
     /// with nothing else to say do; rows with change stats keep a second line for the
-    /// chip, and Inbox and Running rows stay two-line so they read as the active group.
-    /// Outside status sections (classic order, the unread list) the row's own status
-    /// stands in for its section: unread or busy rows keep two lines.
+    /// chip, and Inbox and Running rows stay two-line so they read as the active group
+    /// (the unread list passes `.needsYou`: it is an inbox, and names each row's folder).
+    /// In classic order (no section) a busy row keeps two lines. Unread doesn't count
+    /// there, so reading a row doesn't shrink it under the cursor; its dot says unread.
     static func isSingleLine(
         section: PCodeSidebarSectionKind?,
         activity: PCodeSessionPane.Activity?,
-        unread: Bool,
         hasChangeStats: Bool
     ) -> Bool {
         if hasChangeStats { return false }
@@ -69,7 +69,7 @@ enum PCodeSidebarRowLayout {
         case .drafts?, .inactive?:
             return true
         case nil:
-            return !unread && (activity == nil || activity == .idle)
+            return activity == nil || activity == .idle
         }
     }
 
@@ -468,11 +468,12 @@ enum PCodeSidebarGrouping {
         let count: Int
     }
 
-    /// Only Idle gets a header in normal use: a thin divider under the active rows, whose
-    /// status icons (spinner, waiting and unread dots) already say which is which, so
-    /// Inbox and Running need no label. A collapsed section keeps its header even in a
-    /// quiet folder (which otherwise shows none), so its hidden rows always have a way
-    /// back. Untitled sections never collapse.
+    /// Only Idle has a header: a thin divider under the active rows, whose status marks
+    /// (spinner, waiting and unread dots) already say which is which, so Inbox and
+    /// Running need no label. Idle is also the only section that collapses; collapse
+    /// state saved for another section (before its header went) is ignored, so those
+    /// rows can't be stranded out of sight. A collapsed Idle keeps its header even in a
+    /// quiet folder (which otherwise shows none), so its hidden rows have a way back.
     static func headerState(
         kind: PCodeSidebarSectionKind,
         showHeaders: Bool,
@@ -480,12 +481,12 @@ enum PCodeSidebarGrouping {
         activeCount: Int,
         rowCount: Int
     ) -> HeaderState {
-        guard kind.title != nil else {
+        guard kind == .inactive else {
             return HeaderState(showsHeader: false, isCollapsed: false, count: activeCount)
         }
         let isCollapsed = collapsedKinds.contains(kind)
         return HeaderState(
-            showsHeader: (showHeaders && kind == .inactive) || isCollapsed,
+            showsHeader: showHeaders || isCollapsed,
             isCollapsed: isCollapsed,
             count: isCollapsed ? rowCount : activeCount
         )
@@ -1089,8 +1090,8 @@ struct PCodeSidebarSortControl: View {
     }
 }
 
-/// Subtle dim divider and label inside an active folder: in practice the thin Idle line
-/// under the active rows, or a collapsed section's way back (see `headerState`).
+/// Subtle dim divider and label inside an active folder: the thin Idle line under the
+/// active rows, or collapsed Idle's way back (see `headerState`).
 /// Clicking it collapses or expands the section's rows; the chevron only shows while
 /// collapsed or hovered, so the expanded divider stays a quiet line.
 struct PCodeSidebarStatusSectionHeader: View {
