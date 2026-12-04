@@ -10,7 +10,7 @@ the conversation unless you choose to keep it.
 
 ```text
 ❯ refactor the parser and make the tests pass
-  ◜ Running shell · uv run pytest
+  ◜ Running command · uv run pytest
 ❯ /btw why did you pick a recursive descent parser?
 ```
 

@@ -247,10 +247,16 @@ class EventTranslator:
             return RunStatus("Waiting for model…")
         if len(tools) == 1:
             name, args, _ = next(iter(tools.values()))
-            # A job tool's own target is just the id; the command it runs says more.
-            command = subject(name, args, self.runtime.jobs)[0] if name in JOB_HANDLE_TOOLS else ""
-            where = command or target(name, args, self.spill_source(name, args))
-            return RunStatus(status_phrase(name) + (f" · {where}" if where else "") + "…")
+            phrase = status_phrase(name)
+            # A job tool's own target is just the id; the command it runs says
+            # more, shown as the `shell` call that started it did: trimmed,
+            # purpose first. An unknown id leaves the id.
+            job_id = args.get("job_id") if name in JOB_HANDLE_TOOLS else None
+            job = self.runtime.jobs.get(job_id) if isinstance(job_id, str) else None
+            if job is not None:
+                name, args = "shell", {"command": job.command, "purpose": job.purpose}
+            where = target(name, args, self.spill_source(name, args))
+            return RunStatus(phrase + (f" · {where}" if where else "") + "…")
         return RunStatus(tools_status(len(tools)) + "…")
 
     def spill_source(self, name: str, args: dict) -> str:
