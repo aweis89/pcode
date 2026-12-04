@@ -111,8 +111,11 @@ rsync -a --delete --exclude .build --exclude .swiftpm --exclude Package.resolved
 pins="$src/macos/Ghostty.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 cp app/macos/Deps/Package.resolved "$pins"
 
+# cd -P: Xcode keys DerivedData by the project's path, so building through each
+# worktree's tmp symlink left a ~6 GB copy per worktree. The real path gives
+# them one shared copy (builds of it are already serialized by the lock above).
 # shellcheck disable=SC2086
-(cd "$src" && zig build -Doptimize=ReleaseFast \
+(cd -P "$src" && zig build -Doptimize=ReleaseFast \
     ${GHOSTTY_VERSION:+-Dversion-string="$GHOSTTY_VERSION"} ${ZIG_FLAGS:-})
 
 built="$src/macos/build/ReleaseLocal/Ghostty.app"
@@ -160,3 +163,5 @@ ln -sfn "$(basename "$dest")" builds/current
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" || true
 
 echo "installed $dest (builds/current -> $(basename "$dest"))"
+# Each install adds a ~300 MB bundle; drop the ones nothing is running.
+app/scripts/prune.sh >/dev/null || true

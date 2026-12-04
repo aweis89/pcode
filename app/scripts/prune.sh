@@ -1,9 +1,11 @@
 #!/bin/sh
-# Move every installed pcode app bundle under builds/ to the Trash except the
+# Delete every installed pcode app bundle under builds/ except the
 # one builds/current points at, and any bundle a running terminal was started
 # from (quit it first to prune that one too). Each pruned bundle is also
 # unregistered from LaunchServices, so the bundle ID they share resolves to
-# the current build.
+# the current build. build.sh runs this after every install; bundles are
+# rebuildable output, so they are deleted rather than trashed (a Trash full of
+# ~300 MB bundles filled the disk).
 #
 # Usage:
 #   app/scripts/prune.sh            # prune
@@ -25,7 +27,9 @@ for app in pcode-*.app; do
         echo "keep   $app (current)"
         continue
     fi
-    if pgrep -f "$PWD/$app/Contents/MacOS/" >/dev/null 2>&1; then
+    # -a: macOS pgrep skips its own ancestors, and `make app` usually runs
+    # inside the very terminal this would otherwise delete.
+    if pgrep -a -f "$PWD/$app/Contents/MacOS/" >/dev/null 2>&1; then
         echo "keep   $app (running; quit it to prune)"
         continue
     fi
@@ -33,7 +37,7 @@ for app in pcode-*.app; do
     pruned=$((pruned + 1))
     $dry && continue
     "$lsregister" -u "$PWD/$app" >/dev/null 2>&1 || true
-    mv "$app" "$HOME/.Trash/$app.$(date +%s)"
+    rm -rf "$app"
 done
 
 $dry && echo "(dry run: $pruned to prune)" || echo "pruned $pruned"
