@@ -1062,6 +1062,10 @@ final class PCodeComposerSession: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
         onUserSubmit?()
+        if Self.isBareBtw(text), (hostID ?? existingHostID) != nil {
+            openBtw(focusInput: true)
+            return true
+        }
         if text.hasPrefix("/"), !Self.isPathPrompt(text, catalog: completion.catalog) {
             switch completion.catalog.handling(for: text) {
             case .session: send(.command(text))

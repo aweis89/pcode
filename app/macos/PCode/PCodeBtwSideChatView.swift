@@ -203,6 +203,8 @@ final class PCodeBtwInputTextView: NSTextView {
 /// Reference box holding the focus callback without mutating SwiftUI `@State` during `makeNSView`.
 private final class PCodeBtwFocusBox {
     var focus: (() -> Void)?
+    /// The input's text view, for the File pill to name a file at its caret.
+    weak var textView: NSTextView?
 }
 
 /// Auto-growing SwiftUI bridge for `PCodeBtwInputTextView`.
@@ -259,6 +261,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
         focusBox.focus = { [weak textView] in
             textView?.requestFocus()
         }
+        focusBox.textView = textView
         if consumeFocusOnMount() {
             textView.requestFocus()
         }
@@ -270,6 +273,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
         focusBox.focus = { [weak textView] in
             textView?.requestFocus()
         }
+        focusBox.textView = textView
         wire(textView, coordinator: context.coordinator)
         applyStyle(textView)
         if textView.string != text {
@@ -368,6 +372,13 @@ struct PCodeBtwSideChatCard: View {
     @State private var showThreadPicker = false
     @State private var dragStart: CGFloat?
     @State private var focusBox = PCodeBtwFocusBox()
+    /// The model and effort the pills chose for what this side chat sends next; nil
+    /// keeps the thread's own (or the conversation's, for a new thread).
+    @State private var targetModel: String?
+    @State private var targetEffort: String?
+    @State private var filePicker: PCodePicker?
+    @State private var modelPicker: PCodePicker?
+    @State private var effortPopoverShown = false
 
     private var isDark: Bool {
         !NSColor(ghostty.config.backgroundColor).isLightColor
@@ -420,6 +431,27 @@ struct PCodeBtwSideChatCard: View {
     private var bridgedStatus: String {
         asides.reversed().first(where: { !$0.bridged.isEmpty })?.bridged ?? ""
     }
+    /// No thread yet: what this side chat sends starts one.
+    private var isNewThread: Bool { model.thread == PCodeComposerSession.newBtwThread }
+    /// The model the next question goes to: the pill's pick, else the thread's, else the conversation's.
+    private var effectiveModel: String {
+        if let targetModel { return targetModel }
+        if let threadModel = asides.last?.model, !threadModel.isEmpty { return threadModel }
+        return session.state.model
+    }
+    /// The effort the next question asks at, read the same way as `effectiveModel`.
+    private var effectiveEffort: String {
+        if let targetEffort { return targetEffort }
+        if let last = asides.last {
+            if !last.effort.isEmpty { return last.effort }
+            if !last.model.isEmpty { return "default" }
+        }
+        if targetModel == nil || targetModel == session.state.model,
+           let effort = PCodeSessionMetadataDisplay.normalizedEffort(session.state.effort) {
+            return effort
+        }
+        return "default"
+    }
 
     var body: some View {
         let liveFonts = PCodePickFonts(typography: typography.snapshot)
@@ -446,7 +478,22 @@ struct PCodeBtwSideChatCard: View {
                     onMake: { drawer.contentView = $0 }
                 )
                 .padding(.top, 4)
-                if asides.isEmpty && model.note.isEmpty {
+                if isNewThread && asides.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.text.bubble.right")
+                            .font(.system(size: 20, weight: .regular))
+                            .foregroundStyle(muted)
+                        Text("Ask a side question")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(foreground.opacity(0.85))
+                        Text("It runs beside the conversation without interrupting it.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(muted)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(.horizontal, 16)
+                    .allowsHitTesting(false)
+                } else if asides.isEmpty && model.note.isEmpty {
                     VStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
@@ -487,6 +534,9 @@ struct PCodeBtwSideChatCard: View {
         .environment(\.colorScheme, colorScheme)
         .onChange(of: model.thread) { _, _ in
             session.btwError = nil
+            // The pills show the newly shown thread's own model and effort again.
+            targetModel = nil
+            targetEffort = nil
         }
     }
 
@@ -522,9 +572,11 @@ struct PCodeBtwSideChatCard: View {
 
     private var threadSwitcherButton: some View {
         let first = asides.first
-        let title = first.map { PCodeBtwDrawerContent.excerpt($0.question) } ?? "Side thread"
+        let title = first.map { PCodeBtwDrawerContent.excerpt($0.question) }
+            ?? (isNewThread ? "New side thread" : "Side thread")
         let label = first?.label ?? ""
-        let multi = summaries.count > 1
+        // A new thread beside existing ones can switch back to any of them.
+        let multi = summaries.count > 1 || (isNewThread && !summaries.isEmpty)
         let unreadElsewhere = summaries.contains { $0.id != model.thread && $0.hasUnread }
 
         return PCodeBtwHeaderPill(foreground: foreground, isDark: isDark, interactive: multi) {
@@ -591,6 +643,15 @@ struct PCodeBtwSideChatCard: View {
     private var actionsMenu: some View {
         Menu {
             Button {
+                session.startNewBtwThread()
+            } label: {
+                Label("New side thread", systemImage: "plus.bubble")
+            }
+            .disabled(isNewThread)
+
+            Divider()
+
+            Button {
                 session.keepBtwThread(model.thread, action: "summary")
             } label: {
                 Label("Summarize into chat", systemImage: "text.quote")
@@ -646,7 +707,9 @@ struct PCodeBtwSideChatCard: View {
                     text: $draft,
                     height: $inputHeight,
                     isFocused: $inputFocused,
-                    placeholder: isThreadRunning ? "Draft a follow-up…" : "Ask a follow-up…",
+                    placeholder: isNewThread
+                        ? "Ask a side question…"
+                        : (isThreadRunning ? "Draft a follow-up…" : "Ask a follow-up…"),
                     foreground: NSColor(foreground),
                     accent: theme.accent,
                     consumeFocusOnMount: { drawer.consumePendingInputFocus() },
@@ -690,8 +753,8 @@ struct PCodeBtwSideChatCard: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)
-                    .help("Send follow-up (↩)")
-                    .accessibilityLabel("Send follow-up")
+                    .help(isNewThread ? "Ask side question (↩)" : "Send follow-up (↩)")
+                    .accessibilityLabel(isNewThread ? "Ask side question" : "Send follow-up")
                 }
             }
             .padding(.leading, 10)
@@ -712,6 +775,8 @@ struct PCodeBtwSideChatCard: View {
             )
             .animation(PCodeMotion.micro(reduceMotion: false), value: inputFocused)
 
+            composerPills
+
             if hasSettledAnswer && !isThreadRunning || !bridgedStatus.isEmpty {
                 quickActionBar
             }
@@ -719,6 +784,145 @@ struct PCodeBtwSideChatCard: View {
         .padding(.horizontal, 10)
         .padding(.top, 6)
         .padding(.bottom, 10)
+    }
+
+    // MARK: File, model and effort pills
+
+    /// The main composer's File, model and effort pills, for this side chat: a file is
+    /// named in its input, and the model and effort go along with what it sends next.
+    private var composerPills: some View {
+        let modelParts = PCodeSessionMetadataDisplay.splitModel(effectiveModel)
+        return HStack(spacing: 5) {
+            Button { openFilePicker() } label: {
+                pillLabel {
+                    Image(systemName: "at")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("File")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(1)
+            .help("Insert a file reference")
+            .pickerPopover(filePicker, dismiss: { filePicker?.cancel() }) { picker in
+                PCodeNativePickerView(
+                    picker: picker, title: "Insert File", icon: "at", shortcut: nil,
+                    placeholder: "Search files", rowText: PCodeNativePickerView.fileText)
+                    .frame(width: 380)
+                    .environment(\.colorScheme, colorScheme)
+            }
+
+            if !modelParts.name.isEmpty {
+                Button { openModelPicker() } label: {
+                    pillLabel {
+                        if let provider = modelParts.provider {
+                            Text(provider)
+                                .font(.system(size: 10, weight: .regular))
+                                .foregroundStyle(foreground.opacity(0.4))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Text(modelParts.name)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(1)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 7.5, weight: .semibold))
+                            .foregroundStyle(foreground.opacity(0.35))
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Model for this side thread — \(effectiveModel)")
+                .pickerPopover(modelPicker, dismiss: { modelPicker?.cancel() }) { picker in
+                    PCodeNativePickerView(
+                        picker: picker, title: "Side Model", icon: "cpu", shortcut: nil,
+                        placeholder: "Search, or provider:model-id", showsNote: false,
+                        rowText: PCodeNativePickerView.modelText)
+                        .frame(width: 300)
+                        .environment(\.colorScheme, colorScheme)
+                }
+            }
+
+            Button { effortPopoverShown.toggle() } label: {
+                pillLabel(tint: effectiveEffort.lowercased() != "default" ? Color.orange : nil) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(effectiveEffort)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(.plain)
+            .layoutPriority(1)
+            .help("Thinking effort for this side thread: \(effectiveEffort)")
+            .popover(isPresented: $effortPopoverShown, arrowEdge: .top) {
+                PCodeEffortPopover(activeEffort: effectiveEffort, colorScheme: colorScheme, shortcut: nil) { level in
+                    effortPopoverShown = false
+                    targetEffort = level
+                    focusInput()
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func pillLabel<Content: View>(
+        tint: Color? = nil, @ViewBuilder _ content: () -> Content
+    ) -> some View {
+        HStack(spacing: 3) { content() }
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(tint.map { $0.opacity(0.9) } ?? foreground.opacity(0.62))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Capsule(style: .continuous).fill(foreground.opacity(isDark ? 0.07 : 0.05)))
+            .contentShape(Capsule())
+    }
+
+    /// The workspace's files, as the main composer's File pill lists them; the pick is
+    /// named at the side chat input's caret.
+    private func openFilePicker() {
+        if let open = filePicker {
+            open.cancel()
+            return
+        }
+        guard let files = session.completion.files else { return }
+        let picker = PCodePicker()
+        picker.onClosed = { [weak picker] in
+            if let picker, filePicker === picker { filePicker = nil }
+        }
+        picker.showLocal(PCodeComposerSession.filePickerList(files.paths, loaded: files.isLoaded)) { id, _ in
+            guard let id, let textView = focusBox.textView else { return }
+            PCodeComposerSession.insertReference(PCodeFileIndex.Item(path: id), into: textView)
+            DispatchQueue.main.async { focusInput() }
+        }
+        guard picker.payload != nil else { return }
+        filePicker = picker
+    }
+
+    /// The session's model list; the pick goes along with this side chat's next question.
+    private func openModelPicker() {
+        if let open = modelPicker {
+            open.cancel()
+            return
+        }
+        let choices = session.cachedModelChoices()
+        let picker = PCodePicker()
+        picker.onClosed = { [weak picker] in
+            if let picker, modelPicker === picker { modelPicker = nil }
+        }
+        let list = PCodeNativeCommands.modelList(
+            choices, providers: PCodeNativeCommands.modelProviders(choices), current: effectiveModel)
+        picker.showLocal(list) { id, _ in
+            let choice = (id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !choice.isEmpty else { return }
+            targetModel = choice
+            DispatchQueue.main.async { focusInput() }
+        }
+        guard picker.payload != nil else { return }
+        modelPicker = picker
     }
 
     private var quickActionBar: some View {
@@ -814,7 +1018,8 @@ struct PCodeBtwSideChatCard: View {
     private func submitDraft() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        let accepted = session.submitBtw(text) { restored in
+        let target = PCodeComposerSession.btwTargetWord(model: targetModel, effort: targetEffort)
+        let accepted = session.submitBtw(text, target: target) { restored in
             if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 draft = restored
             }

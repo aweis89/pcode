@@ -203,6 +203,13 @@ extension PCodeComposerSession {
 
     func insertReference(_ item: PCodeFileIndex.Item) {
         guard let textView else { return }
+        Self.insertReference(item, into: textView)
+        completion.close()
+    }
+
+    /// Name `item` at `textView`'s caret, replacing an `@fragment` being typed there.
+    /// Shared with the `/btw` side chat's own input.
+    static func insertReference(_ item: PCodeFileIndex.Item, into textView: NSTextView) {
         let text = textView.string
         let caret = textView.selectedRange()
         if caret.length == 0, let token = PCodeFileIndex.activeToken(in: text, caret: caret.location) {
@@ -212,6 +219,5 @@ extension PCodeComposerSession {
             let space = before.isEmpty || before.last!.isWhitespace ? "" : " "
             textView.insertText(space + item.insertion, replacementRange: caret)
         }
-        completion.close()
     }
 }
