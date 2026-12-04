@@ -471,7 +471,9 @@ struct PCodeNativeSessionPaneContent: View {
         let base = NSColor(ghostty.config.backgroundColor)
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.04, of: .white)
-            : base.blended(withFraction: 0.022, of: theme.foreground)
+            // Light needs a bigger step for the same perceived contrast; this lands a touch
+            // darker than the card (0.035), so the card reads as sitting on the shelf.
+            : base.blended(withFraction: 0.06, of: theme.foreground)
         return Color(nsColor: lifted ?? theme.promptBackground)
     }
 
