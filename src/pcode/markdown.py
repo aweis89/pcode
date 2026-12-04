@@ -25,7 +25,9 @@ def _validate_link(url: str) -> bool:
 
 # A bare URL, up to whitespace or a character that rarely belongs in one.
 _BARE_URL = re.compile(r"(?:https?|file)://[^\s<>\"'`]+", re.IGNORECASE)
-_TRAILING_PUNCTUATION = ".,:;!?"
+# Prose punctuation, emphasis markers and a model's own ``…`` that end a URL.
+_TRAILING_PUNCTUATION = ".,:;!?_~…"
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,7 @@ class _SchemeLinkify:
             return None
         url = match.group().rstrip(_TRAILING_PUNCTUATION)
         # Keep a ``)`` that closes a ``(`` in the URL; drop one that closes prose.
-        while url.endswith(")") and url.count(")") > url.count("("):
+        while url and (opener := _CLOSERS.get(url[-1])) and url.count(url[-1]) > url.count(opener):
             url = url[:-1].rstrip(_TRAILING_PUNCTUATION)
         return _BareLink(url) if "://" in url and not url.endswith("://") else None
 
@@ -55,6 +57,9 @@ class _SchemeLinkify:
 def _parser(*, linkify: bool) -> MarkdownIt:
     parser = MarkdownIt(options_update={"linkify": linkify}).enable(["strikethrough", "table"])
     parser.validateLink = _validate_link  # type: ignore[method-assign]
+    # Show a URL as written: decoding ``%20`` or punycode would make the visible
+    # text, which a reader may copy, differ from the link it opens.
+    parser.normalizeLinkText = lambda url: url  # type: ignore[method-assign]
     if linkify:
         # Only the inline rule: it anchors on ``://``, so it needs no fuzzy pretest.
         parser.inline.ruler.enable("linkify")

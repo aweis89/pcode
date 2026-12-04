@@ -39,6 +39,20 @@ def test_bare_urls_link_without_trailing_punctuation():
     ]
 
 
+def test_bare_urls_drop_closing_brackets_and_emphasis_from_prose():
+    assert _hrefs("[see https://a.io] _https://b.io_ ~~https://c.io~~ {https://d.io/{x}}") == [
+        "https://a.io",
+        "https://b.io",
+        "https://c.io",
+        "https://d.io/%7Bx%7D",
+    ]
+
+
+def test_bare_url_text_is_shown_as_written():
+    tokens = Markdown("https://x.io/a%20b").parsed[1].children
+    assert [t.content for t in tokens if t.type == "text"] == ["https://x.io/a%20b"]
+
+
 def test_only_explicit_urls_are_linkified():
     assert _hrefs("`https://code.io` docs/operations.md example.com [t](https://l.io)") == [
         "https://l.io"
