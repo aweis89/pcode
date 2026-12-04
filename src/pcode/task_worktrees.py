@@ -347,6 +347,37 @@ class TaskWorktrees:
             record = self._owned(task_id)
             return self._discard(record, confirm)
 
+    def _settle(self, record: TaskRecord) -> bool:
+        """Record a stopped task whose result its parent already holds as integrated.
+
+        A worker that committed nothing, or whose commits reached the parent
+        branch some other way (a plain `git merge`), was never `integrate`d, and
+        its record would pin both its checkout and its parent's forever. Only a
+        clean, idle child on its own branch qualifies; a child already gone with
+        its branch is simply discarded. Returns whether `record` changed.
+        """
+        if record.status == "running" and _alive(record):
+            return False
+        if record.status not in {"running", "completed", "failed", "cancelled"}:
+            return False
+        child = Path(record.worktree)
+        ref = f"refs/heads/{record.branch}"
+        branch = wt._git(self.main, "rev-parse", "--verify", "--quiet", ref, check=False)
+        if not child.exists():
+            if branch.returncode:
+                record.status = "discarded"
+                return True
+            head = branch.stdout.strip()
+        else:
+            _idle(child)
+            if _dirty(child) or _branch(child) != record.branch:
+                return False
+            head = _head(child)
+        if not _ancestor(self.main, head, f"refs/heads/{record.parent_branch}"):
+            return False
+        record.status, record.head_commit, record.dirty = "integrated", head, False
+        return True
+
     def _discard(self, record: TaskRecord, confirm: bool) -> TaskRecord:
         with parent_operation(Path(record.worktree), self.main):
             if record.status == "running":
@@ -415,6 +446,26 @@ def discard_integrated(tree: wt.Worktree, record: TaskRecord) -> None:
     manager = TaskWorktrees(tree.main)
     manager.parent = Path(record.parent)
     manager.discard(record.task_id)
+
+
+def settle(repo: Path) -> None:
+    """`_settle` every task of this repository, skipping any whose parent is busy.
+
+    Takes each parent's lock, so never call it while holding one.
+    """
+    main = wt.main_checkout(repo) or repo
+    for record in records(main):
+        if record.status in {"integrated", "discarded", "conflicted"}:
+            continue
+        manager = TaskWorktrees(main)
+        manager.parent = Path(record.parent)
+        try:
+            with manager._lock():
+                current = manager._read(record.task_id)
+                if manager._settle(current):
+                    manager._save(current)
+        except wt.WorktreeError, OSError:
+            continue
 
 
 def records(repo: Path) -> list[TaskRecord]:

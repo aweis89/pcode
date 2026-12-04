@@ -4643,6 +4643,8 @@ def _enter_worktree(
         worktree.remove(created, force=True)
         raise
     print(f"worktree: {created.path} (branch {created.branch})", file=sys.stderr)
+    # A new worktree is when leftovers of crashed or killed sessions get noticed.
+    worktree.sweep_soon(created.main)
     return created.path, identity
 
 

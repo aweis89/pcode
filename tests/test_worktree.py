@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -114,6 +115,8 @@ def test_task_children_and_parent_are_protected_from_generic_cleanup(repo, statu
     manager = TaskWorktrees(parent.path)
     record = manager.create()
     task = worktree.describe(Path(record.worktree))
+    # Work the parent lacks: a finished task with none would be settled.
+    commit(task.path, "worker-only")
     if status != "running":
         manager.finish(record.task_id, status)
     assert "awaiting integration" in worktree.keep_reason(task)
@@ -179,6 +182,109 @@ def test_clean_can_remove_integrated_parent_and_child_in_one_pass(repo):
     worktree.clean(repo)
     assert not parent.path.exists()
     assert not Path(record.worktree).exists()
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+def test_clean_settles_finished_tasks_the_parent_already_holds(repo, status):
+    from pcode.task_worktrees import TaskWorktrees
+
+    parent = worktree.create(repo, "aaa-parent")
+    manager = TaskWorktrees(parent.path)
+    record = manager.create()
+    commit(Path(record.worktree), "worker")
+    manager.finish(record.task_id, status)
+    git(parent.path, "merge", "-q", record.branch)  # Merged by hand, never `integrate`d.
+    git(repo, "merge", "-q", parent.branch)
+    worktree.clean(repo)
+    assert not Path(record.worktree).exists()
+    assert not parent.path.exists()
+    assert manager.get(record.task_id).status == "discarded"
+
+
+def test_settle_leaves_dirty_or_unmerged_tasks_alone(repo):
+    from pcode.task_worktrees import TaskWorktrees, settle
+
+    parent = worktree.create(repo, "parent")
+    manager = TaskWorktrees(parent.path)
+    dirty, unmerged = manager.create(), manager.create()
+    (Path(dirty.worktree) / "scratch").write_text("work\n")
+    commit(Path(unmerged.worktree), "worker")
+    for record in (dirty, unmerged):
+        manager.finish(record.task_id, "completed")
+    settle(repo)
+    assert {manager.get(r.task_id).status for r in (dirty, unmerged)} == {"completed"}
+
+
+def test_settle_discards_a_task_whose_checkout_and_branch_are_gone(repo):
+    from pcode.task_worktrees import TaskWorktrees, settle
+
+    parent = worktree.create(repo, "parent")
+    manager = TaskWorktrees(parent.path)
+    record = manager.create()
+    commit(Path(record.worktree), "worker")
+    manager.finish(record.task_id, "completed")
+    git(repo, "worktree", "remove", record.worktree)
+    git(repo, "branch", "-D", record.branch)
+    settle(repo)
+    assert manager.get(record.task_id).status == "discarded"
+    assert worktree.keep_reason(parent) == ""
+
+
+def test_half_removed_checkout_is_cleaned(repo):
+    (repo / ".gitignore").write_text(".venv/\n")
+    commit(repo, "tracked", "y\n")
+    git(repo, "add", ".gitignore")
+    git(repo, "commit", "-q", "-m", "ignore")
+    half = worktree.create(repo, "half")
+    for name in (".gitignore", "tracked"):
+        (half.path / name).unlink()
+    (half.path / ".venv").mkdir()
+    (half.path / ".venv" / "leftover").write_text("x\n")
+    assert worktree.half_removed(half.path)
+    assert worktree.keep_reason(half) == ""
+    # A real untracked file, or an edit, is work: kept.
+    other = worktree.create(repo, "other")
+    (other.path / "tracked").unlink()
+    (other.path / "notes").write_text("mine\n")
+    assert not worktree.half_removed(other.path)
+    worktree.clean(repo)
+    assert not half.path.exists()
+    assert other.path.exists()
+
+
+def test_sweep_skips_young_open_and_hand_made_worktrees(repo, tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    old = worktree.create(repo, "pcode-old")
+    young = worktree.create(repo, "pcode-young")
+    busy = worktree.create(repo, "pcode-busy")
+    hand = worktree.create(repo, "feature")
+    saved = SavedSession.create("test:local", busy.path, root)
+    worktree.claim(busy, saved.info.id)
+    created = {old.path: 0.0, busy.path: 0.0, hand.path: 0.0}
+    monkeypatch.setattr(worktree, "_created", lambda tree: created.get(tree.path, 1e12))
+    try:
+        report = worktree.sweep(repo, root)
+    finally:
+        saved.close()
+    assert not old.path.exists()
+    assert young.path.exists() and busy.path.exists() and hand.path.exists()
+    assert f"kept {busy.path} (open in a session)" in report
+    assert f"kept {young.path} (created recently)" in report
+    # Closed, its session resumes into a recreated worktree (`restore`).
+    assert f"removed {busy.path}" in worktree.sweep(repo, root)
+
+
+def test_sweep_soon_runs_at_most_once_per_interval(repo, monkeypatch):
+    monkeypatch.delenv("PCODE_WORKTREE_SWEEP")
+    started = []
+    fake = types.SimpleNamespace(
+        run=subprocess.run, DEVNULL=subprocess.DEVNULL, Popen=lambda *a, **k: started.append(a)
+    )
+    monkeypatch.setattr(worktree, "subprocess", fake)
+    worktree.sweep_soon(repo)
+    worktree.sweep_soon(repo)
+    assert len(started) == 1
+    assert started[0][0][-2:] == ["pcode.worktree", "sweep"]
 
 
 def test_create_reuses_existing_branch_and_rejects_bad_names(repo):

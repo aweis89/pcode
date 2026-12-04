@@ -14,6 +14,8 @@ only runs for a trusted repository, like `.pcode/extensions`.
 import json
 import os
 import subprocess
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +23,8 @@ from pcode.preferences import preferences_path
 
 WORKTREES_DIR = ".worktrees"
 DETACHED = "(detached)"
+# Isolated worker checkouts (`pcode.task_worktrees`), named `task-<id>`.
+TASK_WORKTREE_PREFIX = "task-"
 SETUP_SCRIPT = "worktree-setup"
 PROJECT_SETUP = Path(".pcode") / SETUP_SCRIPT
 
@@ -569,7 +573,7 @@ def _remove(worktree: Worktree, force: bool = False) -> str:
 
     if reason := task_keep_reason(worktree):
         raise WorktreeError(f"not removing {worktree.path}: {reason}")
-    flags = ["--force"] if force else []
+    flags = ["--force"] if force or half_removed(worktree.path) else []
     result = _git(worktree.main, "worktree", "remove", *flags, str(worktree.path), check=False)
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()
@@ -594,10 +598,41 @@ def keep_reason(worktree: Worktree) -> str:
     status = _git(worktree.path, "status", "--porcelain", check=False)
     if status.returncode:
         return "git status failed"
-    if status.stdout.strip():
+    if status.stdout.strip() and not half_removed(worktree.path):
         return "uncommitted or untracked files"
     count = unmerged_commits(worktree)
     return f"{count} unmerged commit{'s' if count != 1 else ''}" if count else ""
+
+
+def half_removed(path: Path) -> bool:
+    """A checkout whose deletion stopped partway: its only changes are deleted files.
+
+    Killing a process mid-removal leaves tracked files missing (often the
+    `.gitignore` too, so a leftover `.venv` shows as untracked) and git then
+    refuses a plain `git worktree remove`. Deleted tracked files are all still
+    in HEAD, so nothing is lost as long as whatever is untracked would be
+    ignored by HEAD's own `.gitignore`.
+    """
+    import tempfile
+
+    status = _git(path, "status", "--porcelain", "--untracked-files=no", check=False)
+    lines = status.stdout.splitlines()
+    if status.returncode or not lines or any(not line.startswith(" D ") for line in lines):
+        return False
+    ignore = _git(path, "show", "HEAD:.gitignore", check=False)
+    with tempfile.NamedTemporaryFile("w", suffix=".gitignore") as rules:
+        rules.write(ignore.stdout if ignore.returncode == 0 else "")
+        rules.flush()
+        others = _git(
+            path,
+            "ls-files",
+            "--others",
+            "--directory",
+            "--exclude-standard",
+            f"--exclude-from={rules.name}",
+            check=False,
+        )
+    return others.returncode == 0 and not others.stdout.strip()
 
 
 def is_untouched(worktree: Worktree) -> bool:
@@ -732,17 +767,115 @@ def clean(repo: Path, keep: Path | None = None) -> list[str]:
     main = main_checkout(repo)
     if main is None:
         raise WorktreeError(f"{repo} is not inside a git repository")
-    _git(main, "worktree", "prune", check=False)
     own = describe(repo)
     keep = keep or (own.path if own else None)
     keep = keep.resolve() if keep else None
     report = []
-    for tree in linked_worktrees(main):
+    for tree in _cleanable(main):
         if tree.path == keep:
             continue
         reason = keep_reason(tree) or _removal_failure(tree)
         report.append(f"kept {tree.path} ({reason})" if reason else f"removed {tree.path}")
     return report or ["nothing to clean"]
+
+
+def _cleanable(main: Path) -> list[Worktree]:
+    """Prune and settle, then list the worktrees to consider, task checkouts first.
+
+    A parent's branch is kept while an integrated child of it remains
+    (`delete_branch`), so children go first to let the parent take its
+    branch along in the same pass.
+    """
+    from pcode.task_worktrees import settle
+
+    _git(main, "worktree", "prune", check=False)
+    try:
+        settle(main)
+    except WorktreeError:
+        pass  # An unreadable task record keeps every guard conservative.
+    trees = linked_worktrees(main)
+    return sorted(trees, key=lambda tree: not tree.branch.startswith(TASK_WORKTREE_PREFIX))
+
+
+# `sweep` leaves a worktree this young alone: its session may not be saved yet.
+SWEEP_MIN_AGE = 60 * 60
+# At most one sweep per repository this often, started from a new session worktree.
+SWEEP_INTERVAL = 60 * 60
+SWEEP_STAMP = "pcode-sweep"
+
+
+def sweep(repo: Path, session_dir: Path | None = None) -> list[str]:
+    """`clean`, limited to pcode's own worktrees that no session is using.
+
+    Catches what a crash, a kill or a quit before tidying left behind. Only
+    `.worktrees/pcode-*` and `task-*` checkouts are considered; one is skipped
+    while any session working in or owning it is open, or while it is younger
+    than `SWEEP_MIN_AGE`. A closed session whose worktree goes is not
+    repointed: its next turn recreates it (`restore`), as after hibernation.
+    """
+    from pcode.sessions import is_open, list_sessions, session_root
+
+    main = main_checkout(repo)
+    if main is None:
+        raise WorktreeError(f"{repo} is not inside a git repository")
+    root = session_dir or session_root()
+    sessions = list_sessions(root)
+    now = time.time()
+    report = []
+    for tree in _cleanable(main):
+        if tree.path.parent != main / WORKTREES_DIR or not tree.branch.startswith(
+            (SESSION_WORKTREE_PREFIX, TASK_WORKTREE_PREFIX)
+        ):
+            continue
+        owners = owners_of(tree)
+        users = [
+            info.id for info in sessions if info.id in owners or info.workspace == str(tree.path)
+        ]
+        if any(is_open(root / identity) for identity in users):
+            report.append(f"kept {tree.path} (open in a session)")
+            continue
+        created = _created(tree)
+        if created is None or now - created < SWEEP_MIN_AGE:
+            report.append(f"kept {tree.path} (created recently)")
+            continue
+        reason = keep_reason(tree) or _removal_failure(tree)
+        report.append(f"kept {tree.path} ({reason})" if reason else f"removed {tree.path}")
+    return report
+
+
+def _created(tree: Worktree) -> float | None:
+    """When git registered the worktree; its `commondir` file is written only then."""
+    owner = _owner_path(tree)
+    try:
+        return (owner.parent / "commondir").stat().st_mtime if owner else None
+    except OSError:
+        return None
+
+
+def sweep_soon(main: Path) -> None:
+    """Start a detached `sweep` of this repository, at most once per `SWEEP_INTERVAL`.
+
+    Detached so a quitting session cannot cut a removal short, which is how
+    half-deleted checkouts come about. Best effort: any failure is ignored.
+    """
+    if os.environ.get("PCODE_WORKTREE_SWEEP") == "0":
+        return
+    try:
+        common = _git(main, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        stamp = Path(common.stdout.strip()) / SWEEP_STAMP
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < SWEEP_INTERVAL:
+            return
+        stamp.touch()
+        subprocess.Popen(
+            [sys.executable, "-m", "pcode.worktree", "sweep"],
+            cwd=main,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except WorktreeError, OSError:
+        pass
 
 
 def _removal_failure(tree: Worktree) -> str:
@@ -766,7 +899,7 @@ def main(argv: list[str] | None = None) -> int:
     import sys
 
     parser = argparse.ArgumentParser(prog="python -m pcode.worktree")
-    parser.add_argument("command", choices=("new", "merge", "remove", "list", "clean"))
+    parser.add_argument("command", choices=("new", "merge", "remove", "list", "clean", "sweep"))
     parser.add_argument("name", nargs="?")
     parser.add_argument("--base", help="branch or commit to start from (new only)")
     args = parser.parse_args(argv)
@@ -775,8 +908,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "list":
             print(listing(cwd))
             return 0
-        if args.command == "clean":
-            print("\n".join(clean(cwd)))
+        if args.command in ("clean", "sweep"):
+            report = clean(cwd) if args.command == "clean" else sweep(cwd)
+            print("\n".join(report or ["nothing to clean"]))
             return 0
         if not args.name:
             parser.error(f"{args.command} needs a NAME")
@@ -864,6 +998,14 @@ def leave_worktree(
         linked = describe(workspace)
         if linked is None:
             return False
+        from pcode.task_worktrees import settle
+
+        # A finished worker whose result this branch already holds no longer
+        # pins it (`children_reason`).
+        try:
+            settle(linked.main)
+        except WorktreeError:
+            pass  # An unreadable record: the guards below stay conservative.
         owners = owners_of(linked)
         mine = {owner, session.info.id if session is not None else None} - {None}
         if owners and not owners & mine:
