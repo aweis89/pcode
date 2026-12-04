@@ -279,7 +279,8 @@ struct PCodeActivityDurationText: View {
     var body: some View {
         let isSlow = PCodeActivityRowProminence.isSlow(seconds)
         Text(PCodePeekToolCall.formatDuration(seconds))
-            .font(.system(size: isSlow ? 10.5 : 10, weight: isSlow ? .semibold : .regular).monospacedDigit())
+            // Same size either way: crossing the threshold mid-run must not shift the row.
+            .font(.system(size: 10, weight: isSlow ? .semibold : .regular).monospacedDigit())
             .foregroundStyle(style(isSlow: isSlow))
             .frame(minWidth: 30, alignment: .trailing)
     }
@@ -702,15 +703,17 @@ struct PCodeInspectorActivityView: View {
                         }
 
                         ForEach(turnGroups) { group in
-                            if showTurnHeaders, let turnIndex = group.turnIndex {
+                            let hasHeader = showTurnHeaders && group.turnIndex != nil
+                            let isFirstRun = activeEntries.isEmpty && group.id == turnGroups.first?.id
+                            if hasHeader, let turnIndex = group.turnIndex {
                                 turnGroupHeader(
                                     turnIndex: turnIndex,
                                     turnTitle: group.turnTitle,
-                                    turnID: group.turnID
+                                    turnID: group.turnID,
+                                    // At the very top the stack's own padding already spaces it.
+                                    topPadding: isFirstRun ? 6 : 10
                                 )
                             }
-                            let hasHeader = showTurnHeaders && group.turnIndex != nil
-                            let isFirstRun = activeEntries.isEmpty && group.id == turnGroups.first?.id
                             rows(group.entries, gapBefore: hasHeader || isFirstRun ? 0 : 10)
                         }
                     }
@@ -734,7 +737,9 @@ struct PCodeInspectorActivityView: View {
     }
 
     @ViewBuilder
-    private func turnGroupHeader(turnIndex: Int, turnTitle: String?, turnID: String?) -> some View {
+    private func turnGroupHeader(
+        turnIndex: Int, turnTitle: String?, turnID: String?, topPadding: CGFloat
+    ) -> some View {
         let label: String = {
             if let turnTitle, !turnTitle.isEmpty {
                 return "Turn \(turnIndex) · \(turnTitle)"
@@ -754,7 +759,7 @@ struct PCodeInspectorActivityView: View {
                     Spacer(minLength: 4)
                 }
                 .padding(.horizontal, 2)
-                .padding(.top, 10)
+                .padding(.top, topPadding)
                 .padding(.bottom, 4)
                 .contentShape(Rectangle())
             }
@@ -767,7 +772,7 @@ struct PCodeInspectorActivityView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.horizontal, 2)
-                .padding(.top, 10)
+                .padding(.top, topPadding)
                 .padding(.bottom, 4)
         }
     }
@@ -784,10 +789,20 @@ struct PCodeInspectorActivityView: View {
 
     /// A run of rows on one shared surface; `gapBefore` separates it from what's above.
     private func rows(_ entries: [PCodeActivityEntry], gapBefore: CGFloat = 0) -> some View {
-        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+        // Only entries the stores can still draw count, so a missing one can't leave its
+        // neighbour with square corners.
+        let entries = entries.filter(isResolvable)
+        return ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
             row(for: entry, position: PCodeActivityRowPosition(index: index, count: entries.count))
                 .padding(.top, index == 0 ? gapBefore : 0)
                 .id(entry.id)
+        }
+    }
+
+    private func isResolvable(_ entry: PCodeActivityEntry) -> Bool {
+        switch entry.kind {
+        case .agent: return agentsStore.agent(for: entry.itemID) != nil
+        case .command: return commandsStore.command(for: entry.itemID) != nil
         }
     }
 
