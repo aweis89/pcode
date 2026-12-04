@@ -792,14 +792,14 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     }
 
     private var activitySettledCount: Int {
-        agentsStore.rootAgents.count + commandsStore.mainSessionCommands.count
+        agentsStore.agents.count + commandsStore.mainSessionCommands.count
     }
 
     private var activityHasLatestTurnFailure: Bool {
-        let maxAgentTurn = agentsStore.rootAgents.compactMap(\.turnIndex).max()
+        let maxAgentTurn = agentsStore.agents.compactMap(\.turnIndex).max()
         let maxCommandTurn = commandsStore.mainSessionCommands.compactMap(\.turnIndex).max()
         let latestTurn = [maxAgentTurn, maxCommandTurn].compactMap { $0 }.max()
-        let agentFailed = agentsStore.rootAgents.contains { agent in
+        let agentFailed = agentsStore.agents.contains { agent in
             (latestTurn == nil || agent.turnIndex == latestTurn) && agent.status == .failed
         }
         if agentFailed { return true }

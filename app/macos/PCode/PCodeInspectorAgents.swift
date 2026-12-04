@@ -1187,8 +1187,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 // MARK: - Agent Detail (Activity tab)
 
 /// The parts of the Activity tab that are about one sub-agent: its expanded detail (live
-/// nested tool calls, Markdown report, nested sub-agents) and the Stop / Message / Answer
-/// actions relayed to it.
+/// nested tool calls, Markdown report) and the Stop / Message / Answer actions relayed to
+/// it. Its own sub-agents are rows of their own under it (`PCodeAgentOutline`).
 extension PCodeInspectorActivityView {
     // MARK: - Relay Prompt Formatters
 
@@ -1231,26 +1231,35 @@ extension PCodeInspectorActivityView {
 
     // MARK: - Agent Card
 
+    /// One outline row: `row` places the agent in the tree, and `showsSubAgents` says its
+    /// first sub-agent is the row below.
     func agentCard(
         _ agent: PCodeInspectorAgentItem,
-        depth: Int = 0,
+        row: PCodeAgentOutline.Row,
+        showsSubAgents: Bool,
         position: PCodeActivityRowPosition = .only
     ) -> AnyView {
         let isExpanded = expandedAgentIDs.contains(agent.id)
-        let childAgents = depth < 4 ? agentsStore.childAgents(of: agent.id) : []
+        // The header's middle: a one-line row is at its minimum height, a subtitle adds a line.
+        let headerMiddle: CGFloat = Self.agentSubtitle(for: agent) == nil ? 14 : 20.5
+        let rails = PCodeActivityRails(
+            row: row,
+            elbowY: headerMiddle + (position.isFirst ? 0 : 0.5),
+            // An open detail fills the space under the status mark.
+            hasChildStub: showsSubAgents && !isExpanded)
 
         return AnyView(
             PCodeActivityCard(
                 isSelected: selectedEntryID == PCodeActivityEntry.id(agent: agent.id),
-                isNested: depth > 0,
                 isExpanded: isExpanded,
                 position: position,
-                tint: PCodeActivityRowProminence.forAgent(status: agent.status).tint
+                tint: PCodeActivityRowProminence.forAgent(status: agent.status).tint,
+                rails: rails
             ) {
-                agentHeaderRow(agent, isExpanded: isExpanded)
+                agentHeaderRow(agent, row: row, isExpanded: isExpanded)
             } detail: {
                 VStack(alignment: .leading, spacing: 10) {
-                    agentMetaLine(agent, childAgentCount: childAgents.count)
+                    agentMetaLine(agent, childAgentCount: row.descendantCount)
 
                     let cleanTitle = Self.cleanAgentTitle(for: agent)
                     let trimmedPrompt = agent.taskPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1278,29 +1287,6 @@ extension PCodeInspectorActivityView {
                         nestedCallsSection(agentID: agent.id, calls: agent.nestedCalls)
                     }
 
-                    if !childAgents.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(childAgents.count == 1 ? "Sub-agent" : "Sub-agents (\(childAgents.count))")
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(.secondary)
-
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(childAgents.enumerated()), id: \.element.id) { index, child in
-                                    agentCard(
-                                        child, depth: depth + 1,
-                                        position: PCodeActivityRowPosition(index: index, count: childAgents.count))
-                                        .id(PCodeActivityEntry.id(agent: child.id))
-                                }
-                            }
-                            .padding(.leading, 8)
-                            .overlay(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 1)
-                                    .fill(Color.primary.opacity(isDark ? 0.16 : 0.12))
-                                    .frame(width: 2)
-                            }
-                        }
-                    }
-
                     if !agent.reportMarkdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         reportSection(agent: agent)
                     } else if agent.isActive {
@@ -1308,7 +1294,7 @@ extension PCodeInspectorActivityView {
                             || !agent.liveThinking.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         if hasLiveStream {
                             agentLiveStreamBox(liveText: agent.liveText, liveThinking: agent.liveThinking)
-                        } else if agent.nestedCalls.isEmpty && childAgents.isEmpty && agent.livePlan.isEmpty {
+                        } else if agent.nestedCalls.isEmpty && row.descendantCount == 0 && agent.livePlan.isEmpty {
                             Text("Waiting for agent activity…")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
@@ -1374,9 +1360,19 @@ extension PCodeInspectorActivityView {
         return distinct.isEmpty ? nil : distinct.joined(separator: " · ")
     }
 
-    func agentHeaderRow(_ agent: PCodeInspectorAgentItem, isExpanded: Bool) -> some View {
+    func agentHeaderRow(
+        _ agent: PCodeInspectorAgentItem, row: PCodeAgentOutline.Row, isExpanded: Bool
+    ) -> some View {
         let title = Self.cleanAgentTitle(for: agent)
         let subtitle = Self.agentSubtitle(for: agent)
+        let subtreeChip: AnyView? = row.descendantCount == 0 ? nil : AnyView(
+            PCodeAgentSubtreeChip(
+                count: row.descendantCount, isFolded: row.isFolded, rollup: row.rollup
+            ) {
+                withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
+                    subtreeFoldOverrides[agent.id] = !row.isFolded
+                }
+            })
         return PCodeActivityRowHeader(
             title: title,
             subtitle: subtitle,
@@ -1386,6 +1382,7 @@ extension PCodeInspectorActivityView {
             statusLabel: Self.statusLabel(for: agent.status),
             isExpanded: isExpanded,
             prominence: PCodeActivityRowProminence.forAgent(status: agent.status),
+            accessory: subtreeChip,
             status: { statusIndicator(for: agent.status) },
             trailing: {
                 if let workerID = agent.workerID, !workerID.isEmpty {

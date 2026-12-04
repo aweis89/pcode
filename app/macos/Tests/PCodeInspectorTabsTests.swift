@@ -1721,4 +1721,122 @@ struct PCodeInspectorTabsTests {
         #expect(PCodeActivityRowPosition(index: 1, count: 3) == .init(isFirst: false, isLast: false))
         #expect(PCodeActivityRowPosition(index: 2, count: 3) == .init(isFirst: false, isLast: true))
     }
+
+    // MARK: - Activity: sub-agent outline
+
+    private typealias OutlineNode = PCodeAgentOutline.Node
+
+    @Test
+    func outlineFlattensALiveTreeDepthFirstWithRails() {
+        let outline = PCodeAgentOutline(nodes: [
+            OutlineNode(id: "root", parentID: nil, status: .running),
+            OutlineNode(id: "a", parentID: "root", status: .completed),
+            OutlineNode(id: "b", parentID: "root", status: .running),
+            OutlineNode(id: "b1", parentID: "b", status: .waiting),
+            OutlineNode(id: "c", parentID: "root", status: .failed),
+            OutlineNode(id: "other", parentID: "", status: .completed),
+        ])
+
+        let rows = outline.rows(under: "root")
+        #expect(rows.map(\.agentID) == ["root", "a", "b", "b1", "c"])
+        #expect(rows.map(\.depth) == [0, 1, 1, 2, 1])
+        #expect(rows.map(\.isLastSibling) == [true, false, false, true, true])
+        // b1's parent b has a later sibling (c), so the root's rail runs past b1.
+        #expect(rows.map(\.ancestorRails) == [[], [], [], [true], []])
+        #expect(rows.map(\.descendantCount) == [4, 0, 1, 0, 0])
+        #expect(rows.map(\.isFolded) == [false, false, false, false, false])
+        // A question outranks a failure, which outranks running work.
+        #expect(rows.map(\.rollup) == [.waiting, nil, .waiting, nil, nil])
+
+        #expect(outline.rows(under: "other").map(\.agentID) == ["other"])
+        #expect(outline.rows(under: "missing").isEmpty)
+    }
+
+    @Test
+    func outlineFoldsSettledSubtreesAndRollsUpTheirLoudestState() {
+        let nodes = [
+            OutlineNode(id: "root", parentID: nil, status: .completed),
+            OutlineNode(id: "a", parentID: "root", status: .completed),
+            OutlineNode(id: "a1", parentID: "a", status: .failed),
+            OutlineNode(id: "b", parentID: "root", status: .cancelled),
+        ]
+        let outline = PCodeAgentOutline(nodes: nodes)
+
+        // Nothing is running, so the tree folds to its root, which flags the failure inside.
+        let folded = outline.rows(under: "root")
+        #expect(folded.map(\.agentID) == ["root"])
+        #expect(folded[0].isFolded)
+        #expect(folded[0].descendantCount == 3)
+        #expect(folded[0].rollup == .failed)
+
+        // Unfolding the root shows its children; `a` still folds its own settled subtree.
+        let opened = outline.rows(under: "root", foldOverrides: ["root": false])
+        #expect(opened.map(\.agentID) == ["root", "a", "b"])
+        #expect(opened.map(\.isFolded) == [false, true, false])
+        #expect(opened.map(\.rollup) == [.failed, .failed, nil])
+
+        // An agent whose detail is open keeps every subtree above it open.
+        let pinned = outline.rows(under: "root", pinnedOpen: ["a1"])
+        #expect(pinned.map(\.agentID) == ["root", "a", "a1", "b"])
+        // The user's choice wins over both.
+        #expect(outline.rows(under: "root", foldOverrides: ["root": true], pinnedOpen: ["a1"])
+            .map(\.agentID) == ["root"])
+
+        // A running grandchild keeps a settled root open, and folding it by hand shows why.
+        let live = PCodeAgentOutline(nodes: nodes + [OutlineNode(id: "b1", parentID: "b", status: .running)])
+        #expect(live.rows(under: "root").map(\.agentID) == ["root", "a", "b", "b1"])
+        let liveFolded = live.rows(under: "root", foldOverrides: ["root": true])
+        #expect(liveFolded.map(\.rollup) == [.failed])
+        #expect(PCodeAgentOutline(nodes: [
+            OutlineNode(id: "root", parentID: nil, status: .completed),
+            OutlineNode(id: "kid", parentID: "root", status: .running),
+        ]).rows(under: "root", foldOverrides: ["root": true]).map(\.rollup) == [.running])
+    }
+
+    @Test
+    func outlineSurvivesCyclesAndDuplicateIDs() {
+        let outline = PCodeAgentOutline(nodes: [
+            OutlineNode(id: "root", parentID: nil, status: .running),
+            OutlineNode(id: "x", parentID: "y", status: .running),
+            OutlineNode(id: "y", parentID: "x", status: .running),
+            OutlineNode(id: "kid", parentID: "root", status: .running),
+            OutlineNode(id: "kid", parentID: "root", status: .running),
+        ])
+        #expect(outline.rows(under: "root").map(\.agentID) == ["root", "kid"])
+        #expect(outline.rows(under: "x").map(\.agentID) == ["x", "y"])
+    }
+
+    @Test
+    func railsCapIndentAndKeepTheNearestAncestors() {
+        let shallow = PCodeActivityRails(
+            row: .init(agentID: "a", depth: 2, isLastSibling: false, ancestorRails: [true],
+                       descendantCount: 0, isFolded: false, rollup: nil),
+            elbowY: 14, hasChildStub: false)
+        #expect(shallow.passThrough == [true])
+        #expect(shallow.hasElbow && shallow.continuesBelow)
+        #expect(shallow.width == 2 * PCodeActivityRails.indent)
+
+        let root = PCodeActivityRails(
+            row: .init(agentID: "r", depth: 0, isLastSibling: true, ancestorRails: [],
+                       descendantCount: 2, isFolded: false, rollup: .running),
+            elbowY: 14, hasChildStub: true)
+        #expect(!root.hasElbow && root.width == 0 && root.hasChildStub)
+
+        let deep = PCodeActivityRails(
+            row: .init(agentID: "d", depth: 6, isLastSibling: true,
+                       ancestorRails: [true, false, true, false, true],
+                       descendantCount: 0, isFolded: false, rollup: nil),
+            elbowY: 14, hasChildStub: false)
+        #expect(deep.levels == PCodeActivityRails.maxIndentLevels)
+        #expect(deep.passThrough == [true, false, true])
+    }
+
+    @Test
+    func subtreeChipSummaryNamesTheHiddenState() {
+        #expect(PCodeAgentSubtreeChip.summary(count: 1, isFolded: false, rollup: .settled) == "1 sub-agent")
+        #expect(PCodeAgentSubtreeChip.summary(count: 3, isFolded: true, rollup: .waiting)
+            == "3 sub-agents, waiting on an answer (hidden)")
+        #expect(PCodeAgentSubtreeChip.summary(count: 2, isFolded: true, rollup: .failed)
+            == "2 sub-agents, with a failure (hidden)")
+    }
 }

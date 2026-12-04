@@ -1088,6 +1088,8 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     let commandsStore: PCodeInspectorCommandsStore
     let treeStore: PCodeConversationTreeStore
     let browserStore: PCodeInspectorBrowserStore
+    /// `PCODE_DEBUG_ACTIVITY_FILE`'s poller (`startDebugActivityFeed`).
+    var debugActivityTimer: Timer?
     /// Wired by `PCodeLiveTranscriptPane` so the conversation tree can scroll the active transcript
     /// to a turn. False when the transcript has no such turn (yet).
     var onScrollToTurn: ((String) -> Bool)?

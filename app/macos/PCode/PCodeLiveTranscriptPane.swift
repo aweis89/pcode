@@ -1190,6 +1190,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             controller.liveThinkingMode = nil
             wireSurfaceRecovery(composer: composer)
         }
+        paneFor()?.startDebugActivityFeed()
         controller.onHostEvent = { event in
             let forward: @MainActor () -> Void = {
                 guard let pane = paneFor() else { return }

@@ -136,8 +136,11 @@ launch. `--json` prints the raw reply.
 - **`make app-test` runs the last build's copy of the tests.** After editing
   `app/macos/Tests`, rebuild (`app/scripts/build.sh --no-install`) first.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
-  task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`; jobs and `/btw` need a
-  real model.
+  task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`, and the inspector's
+  Activity tab with `PCODE_DEBUG_ACTIVITY_FILE=<json file>`: a list of
+  `transcript.jsonl` records (`ToolStarted`, `ToolSummary`, `WorkerStatus`,
+  with `parent_call_id` for nesting) that replaces the pane's sub-agents and
+  commands whenever the file changes. Jobs and `/btw` need a real model.
 - **Shared worktrees collide.** Another session may be building and
   relaunching in the same Ghostty worktree. Commit only your own paths
   (`git commit <paths>`, never `-a`), and use your own `APP_NAME`, bundle ID
