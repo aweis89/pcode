@@ -36,9 +36,9 @@ enum PCodeSidebarRow: Identifiable {
         }
     }
 
-    /// The backlog task an open pane was started for (`PCodeSessionPane.launchedTaskID`).
-    var launchedTaskID: String? {
-        if case .pane(let pane) = self { return pane.launchedTaskID }
+    /// The backlog task an open pane is gliding in from (`PCodeSessionPane.launchGlideTaskID`).
+    var launchGlideTaskID: String? {
+        if case .pane(let pane) = self { return pane.launchGlideTaskID }
         return nil
     }
 

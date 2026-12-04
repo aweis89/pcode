@@ -987,6 +987,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The backlog task this pane was started for, so the sidebar hides that task's row the
     /// moment the pane exists rather than when the host binds it seconds later.
     var launchedTaskID: String?
+    /// `launchedTaskID` only while the start animation runs: the session row shares the
+    /// backlog row's matched-geometry id just long enough to glide in. Kept longer, it would
+    /// pair the transition planner's remove/insert copies on every later section move.
+    var launchGlideTaskID: String?
     /// The session host pcode attaches to (`pcode;host;<id>`), even before turn 1 creates a session id.
     @Published var hostID: String?
     /// Last non-empty host id seen for this pane, kept across client teardown so closing stops the host.
@@ -4489,12 +4493,16 @@ final class PCodeWorkspace: ObservableObject {
         taskWatcher.setProjects(paths)
     }
 
-    /// Tasks whose session pane is open in `projectPath`, even before the host binds it.
-    func launchedTaskIDs(in projectPath: String) -> Set<String> {
+    /// Tasks with a session pane open in `projectPath`, even before the host binds the session.
+    /// Terminal panes have no composer, so `launchedTaskID` covers them.
+    func startingTaskIDs(in projectPath: String) -> Set<String> {
         let normalized = Self.normalizePath(projectPath)
-        return Set(panes.compactMap { pane in
-            pane.projectPath == normalized ? pane.launchedTaskID : nil
-        })
+        var ids = Set<String>()
+        for pane in panes where self.projectPath(for: pane) == normalized {
+            if let id = pane.launchedTaskID { ids.insert(id) }
+            if let id = pane.composer?.pendingTaskID { ids.insert(id) }
+        }
+        return ids
     }
 
     func tasks(for projectPath: String) -> [PCodeTask] {
@@ -4649,7 +4657,7 @@ final class PCodeWorkspace: ObservableObject {
             selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
         }
-        if panes.contains(where: { $0.composer?.pendingTaskID == latest.id }) {
+        if panes.contains(where: { $0.launchedTaskID == latest.id || $0.composer?.pendingTaskID == latest.id }) {
             selectedPane?.composer?.showToast("Task \(latest.id) is already starting.")
             return nil
         }
@@ -4680,11 +4688,17 @@ final class PCodeWorkspace: ObservableObject {
         ) else { return nil }
         pane.openedLabel = latest.title
         pane.launchedTaskID = latest.id
+        pane.launchGlideTaskID = latest.id
         adopt(pane)
         // One animated transaction: the backlog row leaves as the session row arrives, so the
         // shared `matchedGeometryEffect` id glides the row into its session slot.
         withAnimation(PCodeSidebarMotion.taskLaunchAnimation) {
             panes.insert(pane, at: 0)
+        }
+        // Drop the shared id once the glide has landed. No redraw needed: the next render
+        // (e.g. a section move) reads the cleared value.
+        DispatchQueue.main.asyncAfter(deadline: .now() + PCodeMotion.scaled(0.5)) { [weak pane] in
+            pane?.launchGlideTaskID = nil
         }
         schedulePresize()
         saveOpen()
@@ -4874,10 +4888,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        let startingIDs = Set(
-            panes.filter { self.projectPath(for: $0) == normalized }
-                .compactMap { $0.composer?.pendingTaskID }
-        )
+        let startingIDs = startingTaskIDs(in: normalized)
         return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots, startingTaskIDs: startingIDs)
     }
 
@@ -7970,7 +7981,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                     )
                     .matchedGeometryEffect(
                         id: PCodeSidebarBacklogSection.launchGeometryID(
-                            taskID: entry.row.launchedTaskID,
+                            // A duplicated row (`#dup`) must not share the id with its twin.
+                            taskID: renderItem.id.contains("#dup") ? nil : entry.row.launchGlideTaskID,
                             fallback: renderItem.id
                         ),
                         in: taskLaunchNamespace
