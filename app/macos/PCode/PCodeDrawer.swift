@@ -110,7 +110,7 @@ final class PCodeDrawer: NSObject, ObservableObject {
             thread = PCodeBtwThreadModel(host: host, thread: name, initialAsides: initialAsides)
             fonts = PCodePickFonts.of(surfaceView?.surface)
         }
-        lastThread = name
+        if !name.isEmpty { lastThread = name }
         wantsInputFocusOnOpen = focusInput
         // Shown beside the terminal without taking its keyboard: typing goes on
         // in pcode's editor, which replies to the thread.

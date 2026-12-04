@@ -1005,7 +1005,7 @@ struct PCodeTaskEffortPill: View {
                 PCodeEffortPopover(
                     activeEffort: effort.isEmpty ? inherited : effort,
                     colorScheme: colorScheme,
-                    shortcutHint: nil
+                    shortcut: nil
                 ) { level in
                     shown = false
                     // Re-picking the inherited level keeps following it rather than pinning it.

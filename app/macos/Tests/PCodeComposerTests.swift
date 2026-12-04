@@ -842,6 +842,58 @@ struct PCodeComposerTests {
         session.closeBtw()
     }
 
+    @MainActor
+    @Test func bareBtwWithNoThreadsOpensAnEmptySideChat() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        #expect(PCodeComposerSession.isBareBtw(" /btw "))
+        #expect(PCodeComposerSession.isBareBtw("/side"))
+        #expect(!PCodeComposerSession.isBareBtw("/btw why?"))
+        #expect(session.submit("/btw"))
+        #expect(session.btwDrawer.isOpen)
+        #expect(session.btwDrawer.thread?.thread == PCodeComposerSession.newBtwThread)
+        // Thread actions need a thread; nothing reaches the host.
+        #expect(!session.submitBtw("/merge") { _ in })
+        #expect(session.btwError == "No side thread yet: ask a question first.")
+        session.closeBtw()
+        #expect(session.btwDrawer.lastThread == nil)
+        // Ctrl+Q opens it the same way.
+        session.toggleBtw()
+        #expect(session.btwDrawer.thread?.thread == PCodeComposerSession.newBtwThread)
+        // Ctrl+\ from a new thread reaches even a single existing one.
+        session.asideOrder = ["a1"]
+        session.asides = ["a1": ["id": "a1", "thread": "t1", "question": "First?", "status": "answered", "read": true]]
+        session.startNewBtwThread()
+        #expect(session.nextBtwThread())
+        #expect(session.btwDrawer.thread?.thread == "t1")
+        session.closeBtw()
+    }
+
+    @Test func btwPillsTargetWord() {
+        typealias S = PCodeComposerSession
+        #expect(S.btwTargetWord(model: nil, effort: nil) == nil)
+        #expect(S.btwTargetWord(model: "openai:gpt-5", effort: nil) == "$openai:gpt-5")
+        #expect(S.btwTargetWord(model: "openai:gpt-5", effort: "high") == "$openai:gpt-5+high")
+        #expect(S.btwTargetWord(model: nil, effort: "low") == "+low")
+        #expect(S.btwTargetWord(model: "opus", effort: nil) == nil)  // No provider: not a target word.
+        #expect(S.btwTargetWord(model: nil, effort: "bogus") == nil)
+        #expect(S.btwTargeted("why?", target: "+high") == "+high why?")
+        #expect(S.btwTargeted("why?", target: nil) == "why?")
+        // A question naming its own target keeps it alone.
+        #expect(S.btwTargeted("why? $anthropic:opus", target: "+high") == "why? $anthropic:opus")
+        #expect(S.btwTargeted("why? +low", target: "+high") == "why? +low")
+        #expect(S.btwTargeted("cost is $5 +1", target: "+high") == "+high cost is $5 +1")
+        // Read as the host reads target words: closing punctuation off, a provider-shaped prefix.
+        #expect(S.btwTargeted("why? +low.", target: "+high") == "why? +low.")
+        #expect(S.btwTargeted("see $openai:gpt-5+high,", target: "+low") == "see $openai:gpt-5+high,")
+        #expect(S.btwTargeted("echo $PATH:/usr/bin", target: "+high") == "+high echo $PATH:/usr/bin")
+        #expect(S.btwTargeted("is $foo: set", target: "+high") == "+high is $foo: set")
+    }
+
     // MARK: Blank pane
 
     @Test func newPaneWithNothingSentIsBlank() {

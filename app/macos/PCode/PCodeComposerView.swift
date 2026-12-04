@@ -471,7 +471,9 @@ struct PCodeNativeSessionPaneContent: View {
         let base = NSColor(ghostty.config.backgroundColor)
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.04, of: .white)
-            : base.blended(withFraction: 0.022, of: theme.foreground)
+            // Light needs a bigger step for the same perceived contrast; this lands a touch
+            // darker than the card (0.035), so the card reads as sitting on the shelf.
+            : base.blended(withFraction: 0.06, of: theme.foreground)
         return Color(nsColor: lifted ?? theme.promptBackground)
     }
 
@@ -2162,12 +2164,12 @@ private struct PCodeSandboxPopover: View {
     }
 }
 
-/// Popover anchored to a thinking effort pill (the composer's, or a backlog task's).
+/// Popover anchored to the composer toolbar's (or `/btw` side chat's) thinking effort pill.
 struct PCodeEffortPopover: View {
     let activeEffort: String
     let colorScheme: ColorScheme
-    /// The shortcut that steps effort here; nil where there is none (a task's pill).
-    var shortcutHint: String? = "⌘⌥P / ⌘⌥N"
+    /// The keys that step the effort, shown in the heading when it has them.
+    var shortcut: String? = "⌘⌥P / ⌘⌥N"
     let onSelect: (String) -> Void
 
     private static let options: [(id: String, title: String, subtitle: String)] = [
@@ -2191,8 +2193,8 @@ struct PCodeEffortPopover: View {
                 Text("Thinking Effort")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer(minLength: 8)
-                if let shortcutHint {
-                    Text(shortcutHint)
+                if let shortcut {
+                    Text(shortcut)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                 }

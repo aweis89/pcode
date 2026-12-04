@@ -45,6 +45,7 @@ import hashlib
 import json
 import os
 import resource
+import select
 import signal
 import socket
 import subprocess
@@ -254,50 +255,89 @@ def claim(
         }
     except Exception:  # noqa: BLE001 - a spare is an optimization; spawn instead.
         return None
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(CLAIM_TIMEOUT)
-            client.connect(str(sock))
-            client.sendall(_line(job))
-            answer = json.loads(client.makefile("rb").readline() or b"null")
-            pid = answer.get("pid") if isinstance(answer, dict) and answer.get("ok") else None
-            if not isinstance(pid, int) or pid <= 0:
-                return None
-            # Only now does the spare go ahead: a claimer that gave up before
-            # this never sends it, so the session never gets two hosts.
-            client.sendall(_line({"go": True}))
+        client.settimeout(CLAIM_TIMEOUT)
+        client.connect(str(sock))
+        client.sendall(_line(job))
+        # Unbuffered, so nothing after the answer (an early exit status) is read past.
+        with client.makefile("rb", buffering=0) as reader:
+            answer = json.loads(reader.readline() or b"null")
+        pid = answer.get("pid") if isinstance(answer, dict) and answer.get("ok") else None
+        if not isinstance(pid, int) or pid <= 0:
+            client.close()
+            return None
+        # Only now does the spare go ahead: a claimer that gave up before
+        # this never sends it, so the session never gets two hosts.
+        client.sendall(_line({"go": True}))
     except OSError, ValueError:
+        client.close()
         return None
-    return _started.get(pid) or AdoptedProcess(pid)
+    if pid in _started:  # A spare this process started, running the session itself.
+        client.close()
+        return _started[pid]
+    return AdoptedProcess(pid, client)
 
 
 class AdoptedProcess:
-    """A claimed spare that some other pcode started, behind `Popen`'s API.
+    """A host some spare started for us, behind `Popen`'s API.
 
-    Its exit status is not ours to collect: once it has gone, `returncode` is -1.
+    Not our child, so its exit status is not ours to collect: the spare that
+    forked it reaps it and sends the status on `channel`, the claim's
+    connection. Without that (the spare exited first, or ran the session
+    itself) nobody can tell: once it has gone, `returncode` is -1 and
+    `status_known` False.
     """
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, channel: socket.socket | None = None) -> None:
         self.pid = pid
         self.returncode: int | None = None
+        self.status_known = False
+        self._channel = channel
+        self._received = b""
 
     def poll(self) -> int | None:
-        if self.returncode is None:
-            try:
-                os.kill(self.pid, 0)
-            except ProcessLookupError:
-                self.returncode = -1
-            except PermissionError:
-                pass
+        if self.returncode is None and self._channel is not None:
+            self._read(0)
+        if self.returncode is None and self._channel is None and not _exists(self.pid):
+            self.returncode = -1
         return self.returncode
 
     def wait(self, timeout: float | None = None) -> int:
         deadline = None if timeout is None else time.monotonic() + timeout
         while self.poll() is None:
-            if deadline is not None and time.monotonic() > deadline:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
                 raise subprocess.TimeoutExpired(f"pid {self.pid}", timeout or 0)
-            time.sleep(0.5)
+            if self._channel is not None:
+                self._read(remaining)
+            else:
+                _wait_for_exit(self.pid, remaining)
         return self.returncode  # type: ignore[return-value]
+
+    def _read(self, timeout: float | None) -> None:
+        """Take in what the spare sent within `timeout` (None: until it sends or goes)."""
+        channel = self._channel
+        assert channel is not None
+        try:
+            channel.settimeout(timeout)
+            data = channel.recv(256)
+        except BlockingIOError, TimeoutError:
+            return
+        except OSError:
+            data = b""
+        self._received += data
+        if data and b"\n" not in self._received:
+            return
+        channel.close()
+        self._channel = None
+        try:
+            code = json.loads(self._received.partition(b"\n")[0]).get("exit")
+        except ValueError, AttributeError:
+            code = None
+        if type(code) is int:
+            self.returncode = code
+            self.status_known = True
 
     def send_signal(self, signum: int) -> None:
         # Not once it has gone: its pid may belong to someone else by now.
@@ -310,6 +350,41 @@ class AdoptedProcess:
 
     def kill(self) -> None:
         self.send_signal(signal.SIGKILL)
+
+
+def _exists(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def _wait_for_exit(pid: int, timeout: float | None) -> None:
+    """Return once `pid` has probably exited, or `timeout` (None: no limit) has passed.
+
+    With kqueue (macOS) the kernel says when, at no cost while waiting;
+    elsewhere this sleeps briefly and leaves the caller to check.
+    """
+    step = 0.5 if timeout is None else max(0.0, min(timeout, 0.5))
+    if not hasattr(select, "kqueue"):
+        time.sleep(step)
+        return
+    started = time.monotonic()
+    with contextlib.closing(select.kqueue()) as queue:
+        event = select.kevent(
+            pid,
+            filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+            fflags=select.KQ_NOTE_EXIT,
+        )
+        with contextlib.suppress(OSError):  # ESRCH: gone already.
+            queue.control([event], 1, timeout)
+    if time.monotonic() - started < 0.01:
+        # Gone, or a zombie not yet reaped: don't spin while its parent gets to it.
+        time.sleep(min(step, 0.05))
 
 
 # --- The spare's side ---
@@ -378,10 +453,63 @@ def _single_threaded() -> bool:
         return False
 
 
-def _forked_child(job: dict) -> None:
+class _Children:
+    """The hosts this spare forked, reaped as they exit, each status sent to its claimer.
+
+    Reaped promptly, so none lingers as a zombie that liveness checks
+    (`kill(pid, 0)`) would take for a host. SIGCHLD only writes to a pipe the
+    spare's `select` watches: no work happens inside a signal handler, and no
+    thread is needed.
+    """
+
+    def __init__(self) -> None:
+        self.wake, self._wake_w = os.pipe()
+        for fd in (self.wake, self._wake_w):
+            os.set_blocking(fd, False)
+        signal.set_wakeup_fd(self._wake_w)
+        # A Python handler, so the interpreter's C handler writes the wakeup fd.
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+        # Each forked host's claim connection, kept to report its exit status on.
+        self._claimers: dict[int, socket.socket] = {}
+
+    def add(self, pid: int, connection: socket.socket) -> None:
+        self._claimers[pid] = connection
+
+    def reap(self) -> None:
+        with contextlib.suppress(OSError):
+            while os.read(self.wake, 512):
+                pass
+        while True:
+            try:
+                pid, status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if not pid:
+                return
+            connection = self._claimers.pop(pid, None)
+            if connection is not None:
+                # A claimer that has gone (or never cared) is no reason to stop.
+                with contextlib.suppress(OSError):
+                    connection.settimeout(1)
+                    connection.sendall(_line({"exit": os.waitstatus_to_exitcode(status)}))
+                connection.close()
+
+    def leave(self) -> None:
+        """In a forked child: none of this is the host's."""
+        signal.set_wakeup_fd(-1)
+        # The spare's handler is gone with its pipe; a host must see its own children.
+        signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        for fd in (self.wake, self._wake_w):
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        for connection in self._claimers.values():
+            connection.close()
+        self._claimers.clear()
+
+
+def _forked_child(job: dict, children: _Children) -> None:
     """Make the child a process of its own, as `spawn_host`'s `start_new_session` would."""
-    # Ignored in the spare so the kernel reaps its children; a host must see its own.
-    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    children.leave()
     os.setsid()
     _retitle(job)
 
@@ -442,10 +570,7 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
     `release` is called before answering a claim the spare takes or ends on,
     so the claimer finds the lock free when it starts the next spare.
     """
-    if fork:
-        # The kernel reaps forked hosts as they exit, so none lingers as a
-        # zombie that liveness checks (`kill(pid, 0)`) would take for a host.
-        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    children = _Children() if fork else None
     with contextlib.suppress(OSError):
         sock.unlink()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -461,10 +586,22 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
         server.settimeout(CHECK_SECONDS)
         print(f"spare waiting on {sock}", file=sys.stderr, flush=True)
         idle_until = time.monotonic() + MAX_IDLE_SECONDS
+        watched = [server] if children is None else [server, children.wake]
+        # A deadline, so hosts exiting more often than this cannot put the check off.
+        check_at = time.monotonic() + CHECK_SECONDS
         while True:
             try:
+                wait = max(0.0, check_at - time.monotonic())
+                readable, _, _ = select.select(watched, [], [], wait)
+                if children is not None and children.wake in readable:
+                    children.reap()
+                if server not in readable:
+                    if readable and time.monotonic() < check_at:
+                        continue  # Only a host exiting: not yet time to check.
+                    raise TimeoutError
                 connection, _ = server.accept()
             except TimeoutError:
+                check_at = time.monotonic() + CHECK_SECONDS
                 if _stale(started):
                     print("spare: pcode changed; exiting", file=sys.stderr, flush=True)
                     return None
@@ -489,7 +626,7 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
                     if reason == "stale":
                         return None
                     continue
-                if fork:
+                if children is not None:
                     try:
                         child = os.fork()
                     except OSError as error:
@@ -498,13 +635,15 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
                             connection.sendall(_line({"ok": False, "reason": "fork failed"}))
                         continue
                     if child:
-                        # The child answers. The spare's copy closes now, reader too
-                        # (it keeps the socket open), so a child that dies before
-                        # answering leaves its claimer an end of file to fall back on.
+                        # The child answers; the spare keeps a copy of the connection
+                        # to send its exit status on once it has reaped it. A child
+                        # that dies before answering leaves its claimer that status
+                        # instead of a yes, so it spawns as before.
+                        children.add(child, connection.dup())
                         reader.close()
                         idle_until = time.monotonic() + MAX_IDLE_SECONDS
                         continue
-                    _forked_child(job)
+                    _forked_child(job, children)
                 # Gone from the socket before saying yes, so no second claimer gets
                 # one. A forked child only lets go of its copy of the lock.
                 release()
@@ -517,7 +656,7 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
                 if not (isinstance(go, dict) and go.get("go")):
                     # The claimer gave up and spawns its own; this process is done.
                     print("spare: claim abandoned; exiting", file=sys.stderr, flush=True)
-                    if fork:
+                    if children is not None:
                         # A forked child: none of the spare's exit handlers are its own.
                         os._exit(0)
                     return None

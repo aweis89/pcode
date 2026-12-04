@@ -333,6 +333,8 @@ final class PCodeComposerSession: ObservableObject {
     @Published private(set) var btwThreadCount = 0
     /// Inline refusal or error shown inside the `/btw` side chat card.
     @Published var btwError: String?
+    /// Whether one of the side chat's pill popovers is up, so Peek's Esc leaves it to them.
+    var btwPopoverOpen = false
     private var successor: String?
     private var connectDeadline = Date.distantFuture
     private var spawnAttempts = 0
@@ -1062,6 +1064,11 @@ final class PCodeComposerSession: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
         onUserSubmit?()
+        if Self.isBareBtw(text) {
+            // Without a host yet there is nothing to show; queued, the host would only refuse.
+            openBtw(focusInput: true)
+            return true
+        }
         if text.hasPrefix("/"), !Self.isPathPrompt(text, catalog: completion.catalog) {
             switch completion.catalog.handling(for: text) {
             case .session: send(.command(text))
