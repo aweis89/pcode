@@ -66,14 +66,11 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         }
         set {
             let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let index = extra.firstIndex(where: { $0.key == "model" }) {
-                if clean.isEmpty {
-                    extra.remove(at: index)
-                } else {
-                    extra[index] = PCodeTaskExtraField(key: "model", value: clean)
-                }
-            } else if !clean.isEmpty {
-                extra.append(PCodeTaskExtraField(key: "model", value: clean))
+            let index = extra.firstIndex { $0.key == "model" }
+            // Drop hand-edited duplicates too, so both readers agree on one value.
+            extra.removeAll { $0.key == "model" }
+            if !clean.isEmpty {
+                extra.insert(PCodeTaskExtraField(key: "model", value: clean), at: min(index ?? extra.count, extra.count))
             }
         }
     }

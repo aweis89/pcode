@@ -88,7 +88,8 @@ class Task:
 
         Kept as a forward-compatible extra field, so older readers round-trip it untouched.
         """
-        return dict(self.extra).get("model", "").strip()
+        # The first `model:` wins, as in PCodeTaskStore.swift.
+        return next((value.strip() for key, value in self.extra if key == "model"), "")
 
     def to_dict(self) -> dict:
         data = {

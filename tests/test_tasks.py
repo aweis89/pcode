@@ -326,6 +326,39 @@ def test_task_model_field_round_trips_and_seeds_spawn(tmp_path, monkeypatch):
         assert spawned[-1]["model"] == "preview"
 
 
+def test_cli_task_model_beats_saved_default(tmp_path, monkeypatch):
+    import dataclasses
+    from unittest.mock import patch
+
+    from pcode import app as pcode_app
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    store = TaskStore(project)
+    plain = store.create("Default model")
+    picked = store.save(
+        dataclasses.replace(store.create("Own model"), extra=(("model", "anthropic:claude-x"),))
+    )
+    monkeypatch.setattr(pcode_app, "load_preferences", lambda **_: {"model": "saved:default"})
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+
+    def launch(task_id):
+        monkeypatch.setattr(
+            "sys.argv",
+            ["pcode", "--no-host", "-C", str(project), "--no-worktree", "--task", task_id],
+        )
+        with patch("pcode.app.PreviewApp") as preview_app:
+            preview_app.return_value.hosted = False
+            preview_app.return_value.moved_to_host = False
+            pcode_app.main()
+        return preview_app.call_args.kwargs["model"]
+
+    assert launch(picked.id) == "anthropic:claude-x"
+    assert launch(plain.id) == "saved:default"
+
+
 def test_todo_command_adds_to_backlog(tmp_path, monkeypatch):
     from pcode.app import PreviewApp
 

@@ -130,8 +130,9 @@ struct PCodeQuickAddTaskOverlay: View {
                         .toggleStyle(.checkbox)
                         .font(.caption)
 
-                    PCodeTaskModelPill(model: $model, projectPath: selectedProject)
+                    PCodeTaskModelPill(model: $model, projectPath: selectedProject, showsProvider: false)
                         .id(selectedProject)
+                        .frame(maxWidth: 150, alignment: .leading)
 
                     Spacer()
 
@@ -817,6 +818,8 @@ private struct CancelShortcutIf: ViewModifier {
 struct PCodeTaskModelPill: View {
     @Binding var model: String
     let projectPath: String
+    /// Off where width is tight (quick add): the name alone, truncating.
+    var showsProvider = true
 
     @State private var picker: PCodePicker?
     @State private var defaultModel: String = ""
@@ -833,7 +836,7 @@ struct PCodeTaskModelPill: View {
                     Image(systemName: "cpu")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary.opacity(0.7))
-                    if let provider = parts.provider {
+                    if showsProvider, let provider = parts.provider {
                         Text(provider)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary.opacity(0.65))
@@ -871,7 +874,7 @@ struct PCodeTaskModelPill: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
         .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
-        .fixedSize(horizontal: true, vertical: false)
+        .fixedSize(horizontal: showsProvider, vertical: false)
         .pickerPopover(picker, dismiss: dismiss) { picker in
             PCodeNativePickerView(
                 picker: picker, title: "Model", icon: "cpu", shortcut: nil,
@@ -912,7 +915,8 @@ struct PCodeTaskModelPill: View {
             models, providers: PCodeNativeCommands.modelProviders(models), current: current)
         next.showLocal(list) { id, _ in
             guard let id, !id.isEmpty else { return }
-            model = id
+            // Re-picking the default keeps following it rather than pinning today's value.
+            model = (model.isEmpty && id == defaultModel) ? "" : id
         }
         guard next.payload != nil else { return }
         picker = next

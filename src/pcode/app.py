@@ -5317,7 +5317,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
 
         set_project_root(workspace)
         apply_profile_env(workspace)
-        if not args.resume and not args.model:
+        # A task's own model beats the saved default, so that fallback waits for the claim.
+        if not args.resume and not args.model and not args.task:
             args.model = load_preferences().get("model")
         if rejected := rejected_project_keys():
             print(
@@ -5341,8 +5342,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             claimed_task = task_store.claim(args.task)
             if not args.prompt:
                 args.prompt = claimed_task.prompt_text()
-            if not args.model and claimed_task.model:
-                args.model = claimed_task.model
+            if not args.model:
+                args.model = claimed_task.model or load_preferences().get("model")
             if (
                 worktree_arg is None
                 and not args.no_worktree
