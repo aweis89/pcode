@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -14,7 +15,7 @@ import pytest
 
 from pcode import spare_host
 from pcode.host_protocol import list_hosts
-from pcode.remote import spawn_host
+from pcode.remote import exit_message, spawn_host
 
 
 @pytest.fixture
@@ -112,8 +113,24 @@ def test_an_adopted_host_is_signalled_only_while_it_runs():
     assert adopted.poll() is None
     adopted.terminate()
     child.wait(10)  # Reaped here, as its real parent would.
+    # No spare to report it: gone, with no status anyone can read.
     assert adopted.wait(5) == -1
+    assert not adopted.status_known
+    assert "status" not in exit_message(adopted, None)
     adopted.kill()  # Gone: nothing is signalled.
+
+
+def test_an_adopted_host_reports_the_status_its_spare_sends():
+    ours, spares = socket.socketpair()
+    adopted = spare_host.AdoptedProcess(os.getpid(), ours)
+    with pytest.raises(subprocess.TimeoutExpired):
+        adopted.wait(0.05)
+    spares.sendall(b'{"exit": ')  # Split, as a stream may deliver it.
+    assert adopted.poll() is None
+    spares.sendall(b"3}\n")
+    spares.close()
+    assert adopted.wait(5) == 3 and adopted.status_known
+    assert "(status 3)" in exit_message(adopted, None)
 
 
 def test_each_new_session_is_forked_from_the_spare_with_its_own_environment(host_dir, tmp_path):
@@ -150,8 +167,10 @@ def test_each_new_session_is_forked_from_the_spare_with_its_own_environment(host
         # The spare is still the one waiting, and nobody started another.
         assert spare.poll() is None and sock.exists()
         assert list(spare_host._started) == [spare.pid]
-        # A host that exits is reaped, not left a zombie that looks alive.
-        hosts[0].terminate()
+        # A host that exits is reaped, not left a zombie that looks alive, and
+        # its claimer hears how it exited.
+        hosts[0].kill()
+        assert hosts[0].wait(10) == -signal.SIGKILL and hosts[0].status_known
         _wait_for(lambda: not _alive(hosts[0].pid), "stopped host still listed by the kernel")
     finally:
         for process in hosts:

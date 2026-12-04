@@ -253,8 +253,11 @@ Each one merges on its own and leaves the app working.
    became the fork server: same socket, lock, key and claim protocol, so
    `spawn_host` and the app are unchanged. Each claim is answered by a forked
    child, which becomes the host in a session of its own; the spare keeps
-   waiting. `SIGCHLD` is ignored in the spare so the kernel reaps hosts, and
-   reset in each child. With more than one thread after its imports, the spare
+   waiting. The spare reaps each host as it exits (SIGCHLD wakes its `select`
+   through a wakeup pipe) and sends the exit status on the claim's connection,
+   which the claimer keeps open, so `AdoptedProcess.returncode` is real. If
+   the spare has gone first, the claimer falls back to kqueue `NOTE_EXIT` and
+   the status is unknown (`status_known` is False). With more than one thread after its imports, the spare
    serves one claim without forking, as before. Every spawn is warm, for
    terminals too. `anthropic:` and `google-cloud:` are still unverified
    (`dev/fork_spike.py`).
