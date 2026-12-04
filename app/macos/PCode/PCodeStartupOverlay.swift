@@ -372,8 +372,8 @@ struct PCodeGyroSpinner: View {
 
 /// Selectable activity-strip spinner styles; clicking the indicator cycles through them.
 enum PCodeActivitySpinnerStyle: String, CaseIterable {
-    case helix = "helix"
     case shimmerArc = "shimmer+arc"
+    case helix = "helix"
     case shimmerDot = "shimmer+dot"
     case gyro = "gyro"
 
@@ -388,7 +388,7 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
 
     func next() -> Self {
         let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .helix }
+        guard let idx = all.firstIndex(of: self) else { return .shimmerArc }
         return all[(idx + 1) % all.count]
     }
 }
@@ -644,10 +644,10 @@ struct PCodeStripActivityIndicator: View {
     let isLight: Bool
 
     @AppStorage("pcode.activitySpinnerStyle")
-    private var styleRaw: String = PCodeActivitySpinnerStyle.helix.rawValue
+    private var styleRaw: String = PCodeActivitySpinnerStyle.shimmerArc.rawValue
 
     private var style: PCodeActivitySpinnerStyle {
-        PCodeActivitySpinnerStyle(rawValue: styleRaw) ?? .helix
+        PCodeActivitySpinnerStyle(rawValue: styleRaw) ?? .shimmerArc
     }
 
     var body: some View {
