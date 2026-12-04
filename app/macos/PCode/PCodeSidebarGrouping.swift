@@ -3,7 +3,7 @@ import SwiftUI
 
 /// How session rows are ordered inside each sidebar project folder.
 enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
-    /// Conveyor-belt grouping: Needs you -> Running -> Inactive (starred, then newest).
+    /// Conveyor-belt grouping: Inbox -> Running -> Inactive (starred, then newest).
     case byStatus = "status"
     /// Classic order: drafts, starred, open, hosted, recent.
     case classic = "classic"
@@ -17,7 +17,7 @@ enum PCodeSidebarSortMode: String, CaseIterable, Equatable {
 
     var shortHelp: String {
         switch self {
-        case .byStatus: return "Sessions grouped by status (Needs you, Running, Idle)"
+        case .byStatus: return "Sessions grouped by status (Inbox, Running, Idle)"
         case .classic: return "Sessions grouped by open, hosted, and recent"
         }
     }
@@ -34,7 +34,7 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     var title: String? {
         switch self {
         case .drafts: return nil
-        case .needsYou: return "Needs you"
+        case .needsYou: return "Inbox"
         case .running: return "Running"
         case .inactive: return "Idle"
         }
@@ -49,11 +49,11 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     }
 }
 
-/// Pins the selected row in `Needs you` while the user is reading or resolving it so it
+/// Pins the selected row in `Inbox` while the user is reading or resolving it so it
 /// does not jump out from under the cursor when dwell marks it read or an error is cleared.
 struct PCodeSidebarStickyRow: Equatable {
     let key: String
-    /// Preserves the row's sub-priority inside `Needs you` if it was waiting when selected.
+    /// Preserves the row's sub-priority inside `Inbox` if it was waiting when selected.
     let wasWaiting: Bool
     /// Preserves the row's queue arrival timestamp while sticky.
     let arrivedAt: Date?
@@ -72,7 +72,7 @@ enum PCodeSidebarGrouping {
         let isUnread: Bool
         /// When the row began waiting for user input/approval.
         let waitingSince: Date?
-        /// When the row's latest turn finished or failed (queue order in `Needs you`).
+        /// When the row's latest turn finished or failed (queue order in `Inbox`).
         let finishedAt: Date?
         /// When the row started running (start order in `Running`).
         let runningSince: Date?
@@ -128,7 +128,7 @@ enum PCodeSidebarGrouping {
         let memberTiers: [ID: Int]
     }
 
-    /// Return a sticky pin when selecting a row that is currently in `Needs you`; nil otherwise.
+    /// Return a sticky pin when selecting a row that is currently in `Inbox`; nil otherwise.
     static func sticky(
         forSelectedKey key: String?,
         isDraft: Bool,
@@ -419,7 +419,7 @@ enum PCodeSidebarGrouping {
         familySections(candidates, sticky: sticky).map { Section(kind: $0.kind, ids: $0.ids) }
     }
 
-    /// Quiet folders (no `Needs you` and no `Running` rows) show no section headers so
+    /// Quiet folders (no `Inbox` and no `Running` rows) show no section headers so
     /// they look identical to classic mode.
     static func shouldShowSectionHeaders<ID>(for sections: [Section<ID>]) -> Bool {
         sections.contains { $0.kind == .needsYou || $0.kind == .running }
@@ -574,10 +574,10 @@ struct PCodeSidebarRowIdentitySnapshot: Equatable {
 
 /// Pure, deterministic, zero-delay planner for sidebar row transition identities.
 ///
-/// Rows that stay in relative order (including a `Needs you` row settling into `Idle` at the
+/// Rows that stay in relative order (including an `Inbox` row settling into `Idle` at the
 /// same relative row position when headers disappear, or a row shifting only because another
 /// row jumped past it) keep their SwiftUI identity and glide smoothly. Rows that relocate
-/// across other rows (such as `Needs you` -> `Idle` past `Running` or newer `Idle` sessions,
+/// across other rows (such as `Inbox` -> `Idle` past `Running` or newer `Idle` sessions,
 /// or starring/unstarring across >= 2 rows within a section) receive a bumped render ID so the
 /// old slot tucks away cleanly and the new slot settles in without colliding text.
 struct PCodeSidebarTransitionPlanner {
@@ -971,7 +971,7 @@ enum PCodeSidebarMotion {
         reduceMotion: Bool
     ) -> AnyTransition {
         guard !reduceMotion else { return .identity }
-        // Only `Needs you` has a single unambiguous exit direction (downward to Running/Idle);
+        // Only `Inbox` has a single unambiguous exit direction (downward to Running/Idle);
         // other sections can exit either up or down (e.g. unstarring at the top of Idle).
         let exitOffsetY: CGFloat = section == .needsYou ? 5 : 0
         let enterOffsetY: CGFloat

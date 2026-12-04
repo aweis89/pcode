@@ -178,7 +178,7 @@ enum PCodeForkWorkspaceProbe {
 /// Nesting rules:
 /// - Parents and children present in the same folder always stay together as one family (never split
 ///   across status sections or classic tiers); a family floats to its highest-priority member.
-/// - In active status sections (`Needs you`, `Running`), `foldQuietBranches` keeps active/selected
+/// - In active status sections (`Inbox`, `Running`), `foldQuietBranches` keeps active/selected
 ///   paths expanded while tucking quiet/idle siblings behind a collapse pill or inline disclosure row.
 /// - Visual indentation caps at `maxVisualDepth` (2) so titles stay readable in narrow sidebars.
 /// - Tree connector lines always align at or to the right of their parent's title start

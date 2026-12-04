@@ -993,7 +993,7 @@ struct PCodeSidebarTests {
         let t2 = Date(timeIntervalSince1970: 200)
         let t3 = Date(timeIntervalSince1970: 300)
 
-        // Selecting an unread row pins it in `Needs you` with its arrival time.
+        // Selecting an unread row pins it in `Inbox` with its arrival time.
         let sticky = PCodeSidebarGrouping.sticky(
             forSelectedKey: "s:mid",
             isDraft: false,
@@ -1004,7 +1004,7 @@ struct PCodeSidebarTests {
         )
         #expect(sticky == PCodeSidebarStickyRow(key: "s:mid", wasWaiting: false, arrivedAt: t2))
 
-        // After dwell marks "mid" read, it stays in the exact same slot inside Needs you.
+        // After dwell marks "mid" read, it stays in the exact same slot inside Inbox.
         let whileReading = PCodeSidebarGrouping.sections([
             makeGroupCandidate("early", isUnread: true, finishedAt: t1),
             makeGroupCandidate("mid", isUnread: false, finishedAt: t2, recencyDate: t2),
@@ -1176,7 +1176,7 @@ struct PCodeSidebarTests {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)
 
-        // Selecting a failed row pins it in Needs you; after Clear Error (idle, read) it stays pinned until deselect.
+        // Selecting a failed row pins it in Inbox; after Clear Error (idle, read) it stays pinned until deselect.
         let failedSticky = PCodeSidebarGrouping.sticky(
             forSelectedKey: "s:err",
             isDraft: false,
@@ -1206,7 +1206,7 @@ struct PCodeSidebarTests {
         let t4 = Date(timeIntervalSince1970: 400)
 
         // Family A: idle parent `pA` with a waiting child `cA-wait`, a running child `cA-run`,
-        // and an idle child `cA-idle`. Whole family moves to Needs you; activeCount counts ONLY
+        // and an idle child `cA-idle`. Whole family moves to Inbox; activeCount counts ONLY
         // `cA-wait` (1), not the idle parent or running/idle siblings.
         // Family B: running parent `pB` with an idle child `cB-idle`. Whole family moves to Running;
         // activeCount counts ONLY `pB` (1).
@@ -1228,13 +1228,13 @@ struct PCodeSidebarTests {
         let sections = PCodeSidebarGrouping.familySections(candidates)
         #expect(sections.map(\.kind) == [.needsYou, .running, .inactive])
 
-        // Needs you: Family A (waiting at t1) comes before solo-wait (waiting at t2).
+        // Inbox: Family A (waiting at t1) comes before solo-wait (waiting at t2).
         // Active count is 2 (cA-wait + solo-wait), NOT 5.
         let needs = sections[0]
         #expect(needs.activeCount == 2)
         #expect(needs.activeIDs == ["cA-wait", "cA-run", "solo-wait"])
 
-        // Laying out Needs you with quiet folding keeps pA -> cA-wait, cA-run visible and tucks cA-idle!
+        // Laying out Inbox with quiet folding keeps pA -> cA-wait, cA-run visible and tucks cA-idle!
         let needsNodes = PCodeSidebarForkTree.layoutNodes(
             items: needs.ids.map { id in
                 let cand = candidates.first { $0.id == id }!
@@ -1263,7 +1263,7 @@ struct PCodeSidebarTests {
             #expect(toggle.parentSessionID == "pA" && toggle.hiddenTotalCount == 1 && toggle.isLastSibling)
             #expect(r4.depth == 0)
         } else {
-            Issue.record("Unexpected layout nodes in Needs you: \(needsNodes)")
+            Issue.record("Unexpected layout nodes in Inbox: \(needsNodes)")
         }
 
         // Running: Family B (pB + cB-idle), activeCount = 1; folding tucks cB-idle behind pB's pill.
@@ -1325,7 +1325,7 @@ struct PCodeSidebarTests {
             makeGroupCandidate("other-unread", isUnread: true, finishedAt: t1),
         ]
 
-        // While reading `child` after dwell clears unread, the whole family stays pinned in Needs you.
+        // While reading `child` after dwell clears unread, the whole family stays pinned in Inbox.
         let pinned = PCodeSidebarGrouping.familySections(candidates, sticky: sticky)
         #expect(pinned.map(\.kind) == [.needsYou])
         #expect(Set(pinned[0].ids) == ["other-unread", "parent", "child"])
@@ -1364,7 +1364,7 @@ struct PCodeSidebarTests {
         ])
         #expect(repeated == initial)
 
-        // Row "a" moves from Needs you down into Idle past "r" and "b":
+        // Row "a" moves from Inbox down into Idle past "r" and "b":
         // only "a" bumps generation (fromAbove); "r", "b", "c" keep their IDs to glide cleanly.
         let movedDown = planner.resolve([
             snap("r", .running),
@@ -1377,7 +1377,7 @@ struct PCodeSidebarTests {
         #expect(movedDown["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
         #expect(movedDown["c"] == .init(renderID: "c#0", arrivalDirection: .neutral))
 
-        // Row "a" moves back up from Idle to Needs you (e.g. Mark as Unread):
+        // Row "a" moves back up from Idle to Inbox (e.g. Mark as Unread):
         // only "a" bumps generation (fromBelow).
         let movedUp = planner.resolve([
             snap("a", .needsYou),
@@ -1389,7 +1389,7 @@ struct PCodeSidebarTests {
         #expect(movedUp["r"] == .init(renderID: "r#0", arrivalDirection: .neutral))
         #expect(movedUp["b"] == .init(renderID: "b#0", arrivalDirection: .neutral))
 
-        // Quiet transition where "r" finishes and "a" stays at index 0 moving Needs you -> Idle
+        // Quiet transition where "r" finishes and "a" stays at index 0 moving Inbox -> Idle
         // without crossing any row: "a" keeps its identity (no flicker/blink).
         _ = planner.resolve([
             snap("a", .needsYou),
@@ -1414,7 +1414,7 @@ struct PCodeSidebarTests {
             PCodeSidebarRowIdentitySnapshot(rowID: $0, section: $1)
         }
 
-        // Two rows leave Needs you at once past two Running rows: Running rows stay intact.
+        // Two rows leave Inbox at once past two Running rows: Running rows stay intact.
         _ = planner.resolve([
             snap("n1", .needsYou),
             snap("n2", .needsYou),
@@ -1509,7 +1509,7 @@ struct PCodeSidebarTests {
             PCodeSidebarRowIdentitySnapshot(rowID: $0, section: $1)
         }
 
-        // Case A: "a" jumps Needs you -> Idle below "c" at the same time "b" transitions
+        // Case A: "a" jumps Inbox -> Idle below "c" at the same time "b" transitions
         // Running -> Idle above "c". "b" did not cross any row (stays in backbone), only "a" relocates.
         _ = planner.resolve([
             snap("a", .needsYou),
@@ -1525,7 +1525,7 @@ struct PCodeSidebarTests {
         #expect(simultaneous["c"] == .init(renderID: "c#0", arrivalDirection: .neutral))
         #expect(simultaneous["a"] == .init(renderID: "a#1", arrivalDirection: .fromAbove))
 
-        // Case B: Adjacent 1-slot swap within Idle while two other rows leave for Needs you.
+        // Case B: Adjacent 1-slot swap within Idle while two other rows leave for Inbox.
         // Section-local delta for "a"/"b" is 1 (< 2), so neither falsely relocates.
         var localPlanner = PCodeSidebarTransitionPlanner()
         _ = localPlanner.resolve([
@@ -1674,7 +1674,7 @@ struct PCodeSidebarTests {
         #expect(mixed[2].id == "quiet-forks-dup-1#0")
         #expect(mixed[3].id == "section-inactive")
 
-        // When a family with an inline quiet toggle moves across a stationary row (Running -> Needs you),
+        // When a family with an inline quiet toggle moves across a stationary row (Running -> Inbox),
         // the toggle relocates cohesively (bumped generation + fromBelow) alongside its parent row.
         let familyTransition = PCodeSidebarFolderTransitionState()
         let stationary = PCodeSidebarForkTree.Entry(

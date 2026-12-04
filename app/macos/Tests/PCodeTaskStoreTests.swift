@@ -199,7 +199,7 @@ struct PCodeTaskStoreTests {
                 worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil,
                 updatedDate: now.addingTimeInterval(-5)
             ),
-            // Old closed, read, idle session should NOT clutter Needs you.
+            // Old closed, read, idle session should NOT clutter Inbox.
             PCodeBoardSessionSnapshot(
                 sessionID: "s-old", paneID: nil, title: "Old session", activity: .idle,
                 failureReason: nil, isUnread: false, isOpenPane: false, isHosted: false,
@@ -222,7 +222,7 @@ struct PCodeTaskStoreTests {
         #expect(columns[.running]?.map(\.task?.id) == ["run00001"])
         #expect(columns[.running]?.first?.planLabel == "2/5")
 
-        // Needs you order: Waiting -> Failed (ad-hoc) -> Unread (reviewTask)
+        // Inbox order: Waiting -> Failed (ad-hoc) -> Unread (reviewTask)
         #expect(columns[.needsYou]?.map(\.sessionID) == ["s-wait", "s-adhoc", "s-rev"])
         #expect(columns[.needsYou]?.first?.needsYouReason == .waiting)
         #expect(columns[.needsYou]?.last?.canMerge == true)

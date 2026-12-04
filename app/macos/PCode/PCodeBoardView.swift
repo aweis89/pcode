@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 ///
 /// Five columns:
 /// - Manual: `Backlog` and `Ready` (backed directly by local task files).
-/// - Automatic: `Running`, `Needs you`, and `Done` (derived live from session state).
+/// - Automatic: `Running`, `Inbox`, and `Done` (derived live from session state).
 struct PCodeBoardView: View {
     @ObservedObject var workspace: PCodeWorkspace
     @EnvironmentObject var ghostty: Ghostty.App

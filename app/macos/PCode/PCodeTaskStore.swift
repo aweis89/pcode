@@ -119,7 +119,7 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
         case .backlog: return "Backlog"
         case .ready: return "Ready"
         case .running: return "Running"
-        case .needsYou: return "Needs you"
+        case .needsYou: return "Inbox"
         case .done: return "Done"
         }
     }
@@ -129,7 +129,7 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// Why a card is sitting in the "Needs you" column.
+/// Why a card is sitting in the "Inbox" column.
 enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     case waiting
     case failed(String?)
@@ -1047,7 +1047,7 @@ enum PCodeTaskBoard {
             columns[column, default: []].append(card)
         }
 
-        // Active sessions not started from a task card still appear in Running / Needs you,
+        // Active sessions not started from a task card still appear in Running / Inbox,
         // keeping the board a true second view of the sessions you already have.
         for session in sessions where !claimedSessions.contains(session.sessionID) {
             if session.activity == .running {

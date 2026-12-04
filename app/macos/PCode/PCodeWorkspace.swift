@@ -2027,7 +2027,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
     }
-    /// Pins the selected row inside `Needs you` so dwell-read or clearing an error does not
+    /// Pins the selected row inside `Inbox` so dwell-read or clearing an error does not
     /// move it out from under the cursor until the user selects another session or sends a prompt.
     @Published private(set) var statusGroupSticky: PCodeSidebarStickyRow?
     /// Tracks when each row entered `.running` or `.waiting` for stable start-order sorting.
@@ -3152,9 +3152,9 @@ final class PCodeWorkspace: ObservableObject {
     /// Parent session IDs whose nested forks are currently collapsed in Idle / Classic mode.
     @Published var collapsedForkParents: Set<String> = []
     /// Parent session IDs whose quiet/idle forks have been explicitly expanded while the
-    /// family is in an active status section (`Needs you` / `Running`).
+    /// family is in an active status section (`Inbox` / `Running`).
     @Published var expandedActiveForkParents: Set<String> = []
-    /// Per folder path, the status sections (`Needs you` / `Running` / `Idle`) the user collapsed.
+    /// Per folder path, the status sections (`Inbox` / `Running` / `Idle`) the user collapsed.
     @Published var collapsedStatusSections: [String: Set<PCodeSidebarSectionKind>] = [:]
     /// Per folder, how many recent sessions to show once the user clicked
     /// "Show more…" (`initialRecentLimit` otherwise); collapsing resets it.
@@ -5341,7 +5341,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Pin the currently selected pane inside `Needs you` when it enters that section while
+    /// Pin the currently selected pane inside `Inbox` when it enters that section while
     /// already selected (e.g. finished while unfocused, failed, or paused for approval), so
     /// dwell-reading or clearing the error does not jump it out from under the cursor.
     private func pinSelectedIfInNeedsYou() {
@@ -5615,7 +5615,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Toggle whether `sessionID`'s quiet/idle forks are expanded while its family is in an
-    /// active status section (`Needs you` / `Running`).
+    /// active status section (`Inbox` / `Running`).
     func toggleActiveForksExpanded(_ sessionID: String) {
         peek.clearHoverAndUnpinned()
         if expandedActiveForkParents.contains(sessionID) {
@@ -5656,7 +5656,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Expand `sessionID` and its fork ancestors inside active status sections (used when
-    /// creating an idle background fork under a parent in `Needs you` / `Running`).
+    /// creating an idle background fork under a parent in `Inbox` / `Running`).
     private func revealActiveFork(sessionID: String) {
         var current: String? = sessionID
         var seen: Set<String> = []
@@ -5668,7 +5668,7 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Drop stale `expandedActiveForkParents` entries once their family leaves `Needs you`/`Running`,
+    /// Drop stale `expandedActiveForkParents` entries once their family leaves `Inbox`/`Running`,
     /// so quiet forks start neatly folded again the next time the family becomes active.
     private func pruneExpandedActiveForkParents() {
         guard !expandedActiveForkParents.isEmpty else { return }
@@ -5743,7 +5743,7 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     /// Visual display items for `group`, including status section headers when
-    /// `sidebarSortMode == .byStatus` and the folder has active (`Needs you` / `Running`) rows.
+    /// `sidebarSortMode == .byStatus` and the folder has active (`Inbox` / `Running`) rows.
     func folderDisplayItems(
         for group: PCodeProjectGroup,
         collapsedParents: Set<String>? = nil
@@ -8887,7 +8887,7 @@ private struct PCodeSessionRow<Actions: View>: View {
 }
 
 /// Compact tree-connected disclosure button shown beneath a parent's active forks in
-/// `Needs you` / `Running` to reveal folded idle siblings inline.
+/// `Inbox` / `Running` to reveal folded idle siblings inline.
 private struct PCodeSidebarQuietForksRow: View {
     let toggle: PCodeSidebarForkTree.QuietToggle
     let onExpand: () -> Void
