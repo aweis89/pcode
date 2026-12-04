@@ -2162,10 +2162,12 @@ private struct PCodeSandboxPopover: View {
     }
 }
 
-/// Popover anchored to the composer toolbar's thinking effort pill.
-private struct PCodeEffortPopover: View {
+/// Popover anchored to the composer toolbar's (or `/btw` side chat's) thinking effort pill.
+struct PCodeEffortPopover: View {
     let activeEffort: String
     let colorScheme: ColorScheme
+    /// The keys that step the effort, shown in the heading when it has them.
+    var shortcut: String? = "⌘⌥P / ⌘⌥N"
     let onSelect: (String) -> Void
 
     private static let options: [(id: String, title: String, subtitle: String)] = [
@@ -2189,9 +2191,11 @@ private struct PCodeEffortPopover: View {
                 Text("Thinking Effort")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer(minLength: 8)
-                Text("⌘⌥P / ⌘⌥N")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                }
             }
             .padding(.horizontal, 4)
 

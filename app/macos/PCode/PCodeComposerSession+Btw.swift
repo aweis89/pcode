@@ -2,7 +2,8 @@ import AppKit
 import Foundation
 
 /// The `/btw` side chat for a native-composer pane: opens immediately on `/btw QUESTION`,
-/// on `read_asides` (bare `/btw`), on Ctrl+Q, or when an answer arrives in the background.
+/// on bare `/btw` or Ctrl+Q (empty, ready for a first question, when there are no threads
+/// yet), or when an answer arrives in the background.
 /// Follow-ups go through the side chat's dedicated mini-composer so the main composer
 /// always stays dedicated to the main conversation.
 extension PCodeComposerSession {
@@ -22,11 +23,13 @@ extension PCodeComposerSession {
     }
 
     /// `read_asides`: show `wanted` or the newest thread (Ctrl+\ steps to the others).
+    /// With no thread at all it opens on `newBtwThread`, ready for a first question.
     func openBtw(thread wanted: String? = nil, focusInput: Bool = true) {
         let current = asideList
-        guard let host = hostID ?? existingHostID, let thread = wanted ?? Self.latestThread(current) else {
-            return showToast("No side questions yet: ask one with /btw QUESTION.")
+        guard let host = hostID ?? existingHostID else {
+            return showToast("The session isn't connected yet.")
         }
+        let thread = wanted ?? Self.latestThread(current) ?? Self.newBtwThread
         btwError = nil
         btwDrawer.show(
             host: host,
@@ -34,7 +37,44 @@ extension PCodeComposerSession {
             initialAsides: current.compactMap(PCodeAsideState.init(json:)),
             focusInput: focusInput
         )
-        markThreadRead(thread)
+        if thread != Self.newBtwThread { markThreadRead(thread) }
+    }
+
+    /// The side chat's "no thread yet" state: what it sends starts a new `/btw` thread.
+    static let newBtwThread = ""
+
+    /// Show the side chat ready for a new question, beside any existing threads.
+    func startNewBtwThread() {
+        openBtw(thread: Self.newBtwThread, focusInput: true)
+    }
+
+    /// Bare `/btw` (or `/side`): the side chat, which the app opens itself so an empty
+    /// one is ready for a first question rather than the host refusing.
+    static func isBareBtw(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == "/btw" || trimmed == "/side"
+    }
+
+    /// The `$PROVIDER:MODEL[+EFFORT]` or `+EFFORT` word the side chat's model and
+    /// effort pills add to what it sends (`pcode.aside.word_target`); nil sends as is.
+    static func btwTargetWord(model: String?, effort: String?) -> String? {
+        let model = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let effort = (effort ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let suffix = effortLevels.contains(effort) ? "+\(effort)" : ""
+        let parts = PCodeSessionMetadataDisplay.splitModel(model)
+        if parts.provider != nil, !model.contains(where: \.isWhitespace) { return "$\(model)\(suffix)" }
+        return suffix.isEmpty ? nil : suffix
+    }
+
+    /// `text` with `target` in front, unless it already names a target of its own
+    /// (two would read as asking two models, which a follow-up refuses).
+    static func btwTargeted(_ text: String, target: String?) -> String {
+        guard let target else { return text }
+        let namesOwn = text.split(whereSeparator: \.isWhitespace).contains { word in
+            (word.hasPrefix("$") && word.contains(":"))
+                || (word.hasPrefix("+") && effortLevels.contains(word.dropFirst().lowercased()))
+        }
+        return namesOwn ? text : "\(target) \(text)"
     }
 
     /// Switch the open side chat directly to `thread`.
@@ -97,8 +137,9 @@ extension PCodeComposerSession {
     }
 
     /// Submit from the dedicated `/btw` mini-composer. Returns true when the draft
-    /// should clear; on host failure `onRestore` puts the draft back.
-    func submitBtw(_ raw: String, onRestore: @escaping (String) -> Void) -> Bool {
+    /// should clear; on host failure `onRestore` puts the draft back. `target` is the
+    /// pills' `btwTargetWord`, added to a question that names none itself.
+    func submitBtw(_ raw: String, target: String? = nil, onRestore: @escaping (String) -> Void) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, btwDrawer.isOpen, let thread = btwDrawer.thread?.thread else { return false }
         btwError = nil
@@ -107,8 +148,19 @@ extension PCodeComposerSession {
         let argument = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
         // `/etc/hosts …` is a path, so a follow-up question.
         if !text.hasPrefix("/") || first.dropFirst().contains("/") {
-            askHostBtw("follow_up_aside", [thread, text], restoring: text, onRestore: onRestore)
+            let question = Self.btwTargeted(text, target: target)
+            if thread == Self.newBtwThread {
+                // The host opens the new thread here once it starts (`read_asides`).
+                sendSessionCommand("/btw \(question)")
+            } else {
+                askHostBtw("follow_up_aside", [thread, question], restoring: text, onRestore: onRestore)
+            }
             return true
+        }
+        let needsThread: Set<String> = ["/merge", "/summarize", "/copy"]
+        if thread == Self.newBtwThread, needsThread.contains(first) {
+            btwError = "No side thread yet: ask a question first."
+            return false
         }
         switch first {
         case "/close":
@@ -131,7 +183,11 @@ extension PCodeComposerSession {
             copyBtwAnswer(thread)
             return true
         case "/btw", "/side":
-            sendSessionCommand(text)
+            if argument.isEmpty {
+                openBtw(focusInput: true)
+            } else {
+                sendSessionCommand("\(first) \(Self.btwTargeted(argument, target: target))")
+            }
             return true
         default:
             btwError = "Unknown side command: \(first)"

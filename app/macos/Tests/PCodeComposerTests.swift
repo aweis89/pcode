@@ -842,6 +842,47 @@ struct PCodeComposerTests {
         session.closeBtw()
     }
 
+    @MainActor
+    @Test func bareBtwWithNoThreadsOpensAnEmptySideChat() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        #expect(PCodeComposerSession.isBareBtw(" /btw "))
+        #expect(PCodeComposerSession.isBareBtw("/side"))
+        #expect(!PCodeComposerSession.isBareBtw("/btw why?"))
+        #expect(session.submit("/btw"))
+        #expect(session.btwDrawer.isOpen)
+        #expect(session.btwDrawer.thread?.thread == PCodeComposerSession.newBtwThread)
+        // Thread actions need a thread; nothing reaches the host.
+        #expect(!session.submitBtw("/merge") { _ in })
+        #expect(session.btwError == "No side thread yet: ask a question first.")
+        session.closeBtw()
+        #expect(session.btwDrawer.lastThread == nil)
+        // Ctrl+Q opens it the same way.
+        session.toggleBtw()
+        #expect(session.btwDrawer.thread?.thread == PCodeComposerSession.newBtwThread)
+        session.closeBtw()
+    }
+
+    @Test func btwPillsTargetWord() {
+        typealias S = PCodeComposerSession
+        #expect(S.btwTargetWord(model: nil, effort: nil) == nil)
+        #expect(S.btwTargetWord(model: "openai:gpt-5", effort: nil) == "$openai:gpt-5")
+        #expect(S.btwTargetWord(model: "openai:gpt-5", effort: "high") == "$openai:gpt-5+high")
+        #expect(S.btwTargetWord(model: nil, effort: "low") == "+low")
+        #expect(S.btwTargetWord(model: "opus", effort: nil) == nil)  // No provider: not a target word.
+        #expect(S.btwTargetWord(model: nil, effort: "bogus") == nil)
+        #expect(S.btwTargeted("why?", target: "+high") == "+high why?")
+        #expect(S.btwTargeted("why?", target: nil) == "why?")
+        // A question naming its own target keeps it alone.
+        #expect(S.btwTargeted("why? $anthropic:opus", target: "+high") == "why? $anthropic:opus")
+        #expect(S.btwTargeted("why? +low", target: "+high") == "why? +low")
+        #expect(S.btwTargeted("cost is $5 +1", target: "+high") == "+high cost is $5 +1")
+    }
+
     // MARK: Blank pane
 
     @Test func newPaneWithNothingSentIsBlank() {
