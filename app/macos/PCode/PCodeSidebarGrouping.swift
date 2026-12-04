@@ -49,6 +49,37 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     }
 }
 
+/// How a session row lays out its lines.
+enum PCodeSidebarRowLayout {
+    /// Whether a row fits on one line, its age right-aligned on the title line. Idle rows
+    /// with nothing else to say do; rows with change stats keep a second line for the
+    /// chip, and Inbox and Running rows stay two-line so they read as the active group.
+    /// Outside status sections (classic order, the unread list) the row's own status
+    /// stands in for its section: unread or busy rows keep two lines.
+    static func isSingleLine(
+        section: PCodeSidebarSectionKind?,
+        activity: PCodeSessionPane.Activity?,
+        unread: Bool,
+        hasChangeStats: Bool
+    ) -> Bool {
+        if hasChangeStats { return false }
+        switch section {
+        case .needsYou?, .running?:
+            return false
+        case .drafts?, .inactive?:
+            return true
+        case nil:
+            return !unread && (activity == nil || activity == .idle)
+        }
+    }
+
+    /// The left status slot is the row's one status mark: a running, waiting or failed
+    /// turn shows its activity icon, otherwise an unread response shows the blue dot.
+    static func showsUnreadDot(activity: PCodeSessionPane.Activity?, unread: Bool) -> Bool {
+        unread && (activity == nil || activity == .idle)
+    }
+}
+
 /// Pins the selected row in `Inbox` while the user is reading or resolving it so it
 /// does not jump out from under the cursor when dwell marks it read or an error is cleared.
 struct PCodeSidebarStickyRow: Equatable {
@@ -437,8 +468,11 @@ enum PCodeSidebarGrouping {
         let count: Int
     }
 
-    /// A collapsed section keeps its header even in a quiet folder (which otherwise shows
-    /// none), so its hidden rows always have a way back. Untitled sections never collapse.
+    /// Only Idle gets a header in normal use: a thin divider under the active rows, whose
+    /// status icons (spinner, waiting and unread dots) already say which is which, so
+    /// Inbox and Running need no label. A collapsed section keeps its header even in a
+    /// quiet folder (which otherwise shows none), so its hidden rows always have a way
+    /// back. Untitled sections never collapse.
     static func headerState(
         kind: PCodeSidebarSectionKind,
         showHeaders: Bool,
@@ -451,7 +485,7 @@ enum PCodeSidebarGrouping {
         }
         let isCollapsed = collapsedKinds.contains(kind)
         return HeaderState(
-            showsHeader: showHeaders || isCollapsed,
+            showsHeader: (showHeaders && kind == .inactive) || isCollapsed,
             isCollapsed: isCollapsed,
             count: isCollapsed ? rowCount : activeCount
         )
@@ -1055,14 +1089,17 @@ struct PCodeSidebarSortControl: View {
     }
 }
 
-/// Subtle dim divider and label separating conveyor-belt sections inside an active folder.
-/// Clicking it collapses or expands the section's rows.
+/// Subtle dim divider and label inside an active folder: in practice the thin Idle line
+/// under the active rows, or a collapsed section's way back (see `headerState`).
+/// Clicking it collapses or expands the section's rows; the chevron only shows while
+/// collapsed or hovered, so the expanded divider stays a quiet line.
 struct PCodeSidebarStatusSectionHeader: View {
     let section: PCodeSidebarSectionKind
     let count: Int
     let isFirst: Bool
     var isCollapsed: Bool = false
     var onToggle: () -> Void = {}
+    @State private var hovering = false
 
     var body: some View {
         if let title = section.title {
@@ -1087,8 +1124,9 @@ struct PCodeSidebarStatusSectionHeader: View {
                 .font(.system(size: 7, weight: .semibold))
                 .foregroundStyle(.tertiary)
                 .frame(width: 8)
+                .opacity(isCollapsed || hovering ? 1 : 0)
             Text(title.uppercased())
-                .font(.system(size: 9, weight: .semibold))
+                .font(.system(size: 8.5, weight: .medium))
                 .kerning(0.45)
                 .foregroundStyle(labelColor)
                 .lineLimit(1)
@@ -1106,16 +1144,17 @@ struct PCodeSidebarStatusSectionHeader: View {
         }
         .padding(.leading, PCodeSidebarLayout.rowPadding)
         .padding(.trailing, 6)
-        .padding(.top, isFirst ? 2 : 6)
-        .padding(.bottom, 2)
+        .padding(.top, isFirst ? 2 : 5)
+        .padding(.bottom, 1)
         .contentShape(Rectangle())
+        .onHover { hovering = $0 }
     }
 
     private var labelColor: Color {
         switch section {
         case .needsYou: return Color.accentColor.opacity(0.85)
         case .running: return Color.secondary.opacity(0.85)
-        case .inactive, .drafts: return Color.secondary.opacity(0.6)
+        case .inactive, .drafts: return Color.secondary.opacity(0.5)
         }
     }
 }

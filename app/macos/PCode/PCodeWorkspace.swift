@@ -6712,6 +6712,12 @@ enum PCodeSidebarLayout {
     /// Where a row's title starts; "Show more" lines align to it.
     static let rowTitleInset: CGFloat = rowPadding + rowStatusSlot + rowStatusGap
 
+    /// Which edges of a scrolled folder section fade: those with rows past them.
+    /// `contentFrame` is the rows' frame in the scroll view's coordinate space.
+    static func edgeFades(contentFrame: CGRect, viewportHeight: CGFloat) -> (top: Bool, bottom: Bool) {
+        (top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
+    }
+
     static func clampedFolderHeight(_ proposed: CGFloat) -> CGFloat {
         guard proposed.isFinite, proposed > 0 else { return minFolderHeight }
         return min(maxFolderHeight, max(minFolderHeight, proposed))
@@ -7360,9 +7366,8 @@ struct PCodeWorkspaceView: View {
                         // spring when folders collapse/expand or switch to/from custom heights.
                         VStack(alignment: .leading, spacing: 2) {
                             if !layout.activeGroups.isEmpty {
-                                if showSectionLabels {
-                                    folderSectionLabel("Active")
-                                }
+                                // No "Active" label: active folders lead the list, and the
+                                // "Inactive" label below already marks the boundary.
                                 ForEach(layout.activeGroups) { group in
                                     folderSection(
                                         group,
@@ -7685,6 +7690,8 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
     var folderName: String? = nil
     /// Optional fork-tree layout metadata (present inside folder sections).
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    /// The status section the row sits in (nil in classic order and the unread list).
+    var section: PCodeSidebarSectionKind? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
 
@@ -7720,6 +7727,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             isSelected: pane.id == workspace.selected,
             isStarred: workspace.isStarred(sessionID),
             forkEntry: forkEntry,
+            section: section,
             onSelect: { workspace.select(pane) },
             onToggleStar: sessionID.map { id in { workspace.toggleStar(id) } },
             onToggleForkCollapse: onToggleForkCollapse,
@@ -7741,6 +7749,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         PCodeSessionRow(
             title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
             subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
+            section: section,
             activity: resolution.activity,
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
@@ -7763,6 +7772,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         PCodeSessionRow(
             title: hosted.title,
             subtitle: subtitle(worktreeName: hosted.info.worktreeName, updatedDate: hosted.updatedDate),
+            section: section,
             activity: resolution.activity,
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
@@ -7785,6 +7795,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         PCodeSessionRow(
             title: info.label,
             subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
+            section: section,
             activity: resolution.activity,
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
@@ -7820,6 +7831,10 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
     @State private var handleHovered = false
+    /// Which edges of a custom-height section have rows scrolled past them.
+    @State private var scrollFades = (top: false, bottom: false)
+    // Generic types can't hold static stored properties.
+    private static var scrollSpace: String { "PCodeFolderScroll" }
 
     var body: some View {
         let collapsed = workspace.collapsedFolders.contains(group.path)
@@ -7860,8 +7875,20 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             reduceMotion ? nil : PCodeSidebarMotion.reorder,
                             value: orderKeys
                         )
+                        .background(GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: PCodeFolderScrollFrameKey.self,
+                                value: proxy.frame(in: .named(Self.scrollSpace)))
+                        })
+                    }
+                    .coordinateSpace(name: Self.scrollSpace)
+                    .onPreferenceChange(PCodeFolderScrollFrameKey.self) { frame in
+                        let fades = PCodeSidebarLayout.edgeFades(contentFrame: frame, viewportHeight: customHeight)
+                        if fades != scrollFades { scrollFades = fades }
                     }
                     .frame(height: customHeight)
+                    // Rows cut by the section's edges fade out instead of being sliced.
+                    .mask(PCodeSidebarEdgeFade(top: scrollFades.top, bottom: scrollFades.bottom))
                 } else {
                     PCodeFolderRowsView(
                         workspace: workspace,
@@ -7953,6 +7980,31 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     }
 }
 
+/// A mask for a scrolled sidebar section: opaque in the middle, a short fade at the top
+/// and bottom so a partly visible row fades into the edge rather than being hard-cut.
+/// Each edge fades only while there is more content past it.
+private struct PCodeSidebarEdgeFade: View {
+    static let fadeHeight: CGFloat = 14
+    var top: Bool
+    var bottom: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            LinearGradient(colors: [.black.opacity(top ? 0 : 1), .black], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.fadeHeight)
+            Color.black
+            LinearGradient(colors: [.black, .black.opacity(bottom ? 0 : 1)], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.fadeHeight)
+        }
+    }
+}
+
+/// The scrolled folder content's frame in its ScrollView's coordinate space.
+private struct PCodeFolderScrollFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
+}
+
 /// Mounted only while a project folder is expanded so `PCodeSidebarFolderTransitionState`
 /// resets cleanly when the folder collapses or switches between auto-fit and custom-height scroll.
 private struct PCodeFolderRowsView<RowMenu: View>: View {
@@ -7970,14 +8022,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
-        // Backlog sits just above the idle sessions: the Idle header when headers show,
-        // otherwise the first idle row (quiet folders hide headers). With no idle items
-        // (classic sort, or nothing idle) it falls back to the end of the folder. Kept
-        // inside the single ForEach so rows moving between sections still animate as moves.
-        let backlogAnchorID = renderItems.first { renderItem in
-            if case .header(.inactive, _, _, _) = renderItem.item { return true }
-            return renderItem.item.rowSection == .inactive
-        }?.id
         // "Show more…" pages the Idle rows, so it hides along with them.
         let idleCollapsed = renderItems.contains {
             if case .header(.inactive, _, _, true) = $0.item { return true }
@@ -7985,13 +8029,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
         }
         VStack(alignment: .leading, spacing: 2) {
             ForEach(renderItems) { renderItem in
-                if renderItem.id == backlogAnchorID {
-                    PCodeSidebarBacklogSection(
-                        workspace: workspace,
-                        projectPath: group.path,
-                        launchNamespace: taskLaunchNamespace
-                    )
-                }
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
                     PCodeSidebarStatusSectionHeader(
@@ -8022,6 +8059,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         row: entry.row,
                         now: now,
                         forkEntry: entry,
+                        section: section,
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
@@ -8055,14 +8093,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
             }
 
-            if backlogAnchorID == nil {
-                PCodeSidebarBacklogSection(
-                    workspace: workspace,
-                    projectPath: group.path,
-                    launchNamespace: taskLaunchNamespace
-                )
-            }
-
             if group.remainingRecentCount > 0, !idleCollapsed {
                 let remaining = group.remainingRecentCount
                 let next = min(remaining, PCodeWorkspace.recentPageSize)
@@ -8094,6 +8124,13 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            // A quiet footer under the folder's sessions, out of the status flow.
+            PCodeSidebarBacklogSection(
+                workspace: workspace,
+                projectPath: group.path,
+                launchNamespace: taskLaunchNamespace
+            )
         }
         // Stay leading-aligned once a dragged section switches into a ScrollView.
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -8555,6 +8592,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var isSelected = false
     var isStarred = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
+    var section: PCodeSidebarSectionKind? = nil
     var onSelect: () -> Void
     var onToggleStar: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
@@ -8572,17 +8610,21 @@ private struct PCodePaneRow<Actions: View>: View {
                 onHoverChange: onHoverChange,
                 actions: actions)
         } else {
-            sessionRow
+            PCodeChangeStatsReader(changesStore: pane.changesStore) { hasChangeStats in
+                sessionRow(hasChangeStats: hasChangeStats)
+            }
         }
     }
 
-    @ViewBuilder private var sessionRow: some View {
+    @ViewBuilder private func sessionRow(hasChangeStats: Bool) -> some View {
         let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
         let responseDate = pane.lastResponseDate(saved: info)
         PCodeSessionRow(
             title: title,
             subtitle: PCodeWorkspace.sessionSubtitle(
                 folderName: folderName, updatedDate: responseDate, now: now),
+            section: section,
+            hasChangeStats: hasChangeStats,
             activity: activity,
             failureHelp: failureHelp,
             unread: pane.unseen,
@@ -8598,6 +8640,17 @@ private struct PCodePaneRow<Actions: View>: View {
             onOpenBrowser: onOpenBrowser,
             onHoverChange: onHoverChange,
             actions: actions)
+    }
+}
+
+/// Hands its content whether the session's change chip is showing, redrawing when that changes,
+/// so the row can pick its one- or two-line layout.
+private struct PCodeChangeStatsReader<Content: View>: View {
+    @ObservedObject var changesStore: PCodeSessionChangesStore
+    @ViewBuilder var content: (Bool) -> Content
+
+    var body: some View {
+        content(PCodeSidebarSessionChangeStats.isVisible(changesStore))
     }
 }
 
@@ -8625,12 +8678,18 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
 
 /// A sidebar row; its actions are a click to select, star button, right-click menu, and hover … button.
 ///
-/// Weight carries unread and the leading dot carries status: an unread row has a
-/// semibold, full-contrast title and a small accent dot at its trailing edge (where the
-/// … button appears on hover); a read row is regular weight and slightly dimmed.
+/// The leading slot is the row's one status mark: the running spinner, the waiting or
+/// failed dot, or the accent unread dot (`PCodeSidebarRowLayout.showsUnreadDot`). An
+/// unread row's title is also full contrast; a read row is slightly dimmed. Idle rows
+/// with no change stats fit on one line with their age at the trailing end
+/// (`PCodeSidebarRowLayout.isSingleLine`).
 private struct PCodeSessionRow<Actions: View>: View {
     var title: String
     var subtitle: String?
+    /// The status section the row sits in (nil in classic order and the unread list).
+    var section: PCodeSidebarSectionKind? = nil
+    /// Whether the change chip is showing (`PCodeSidebarSessionChangeStats.isVisible`).
+    var hasChangeStats = false
     /// Resolved conversation status (idle draws nothing).
     var activity: PCodeSessionPane.Activity?
     /// Optional tooltip override when `activity == .failed`.
@@ -8676,43 +8735,30 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
+        let singleLine = PCodeSidebarRowLayout.isSingleLine(
+            section: section, activity: activity, unread: unread, hasChangeStats: hasChangeStats)
         // A row with no subtitle (a draft without a worktree, a session with no
         // date) keeps its controls on the title line rather than gaining a blank
         // one; a starred row or parent with a fork toggle keeps the line so its badge stays visible.
         let hasForkToggle = (forkEntry?.collapseControl ?? .none) != .none && onToggleForkCollapse != nil
-        let hasSecondLine = !subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle
+        let hasSecondLine = !singleLine
+            && (!subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle || hasChangeStats)
         let isNested = forkEntry?.isNested == true
         let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
-        let hasNestedStatus = isNested && (isDraft || (activity != nil && activity != .idle))
+        let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
+        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || (activity != nil && activity != .idle))
         HStack(spacing: isNested ? 0 : PCodeSidebarLayout.rowStatusGap) {
             if !isNested {
-                Group {
-                    if isDraft {
-                        Image(systemName: "square.and.pencil")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
-                    }
-                }
-                .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+                statusMark(showsUnreadDot: showsUnreadDot)
             }
-            // The title gets the whole first line; the change chip, star and … menu
-            // sit at the trailing end of the subtitle line, so the title isn't cut
-            // short to make room for them (or for the menu while it's hidden).
+            // A two-line row gives the title the whole first line; the change chip,
+            // star and … menu sit at the trailing end of the subtitle line, so the
+            // title isn't cut short to make room for them. A single-line row puts
+            // them, and its age, at the end of the title line.
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     if hasNestedStatus {
-                        Group {
-                            if isDraft {
-                                Image(systemName: "square.and.pencil")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
-                            }
-                        }
-                        .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+                        statusMark(showsUnreadDot: showsUnreadDot)
                     } else if !isNested && forkEntry?.isFork == true {
                         // Orphan fork whose parent is not in this folder keeps the branch badge.
                         Image(systemName: "arrow.triangle.branch")
@@ -8721,15 +8767,18 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .help(forkHelpText)
                     }
                     Text(title)
-                        .fontWeight(unread ? .semibold : .regular)
                         .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
-                    if !hasSecondLine { trailingControls }
+                    if !hasSecondLine {
+                        trailingControls(inlineAge: singleLine ? subtitleText : "")
+                    }
                 }
+                // Same height for every single-line row, whichever controls it shows.
+                .frame(minHeight: 16)
                 if hasSecondLine {
                     HStack(spacing: 4) {
                         Text(subtitleText)
@@ -8739,7 +8788,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityHidden(true)
-                        trailingControls
+                        trailingControls(inlineAge: "")
                     }
                     // Sized to the chip (the tallest control) so it never spills
                     // toward the title.
@@ -8781,7 +8830,26 @@ private struct PCodeSessionRow<Actions: View>: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
-    @ViewBuilder private var trailingControls: some View {
+    /// The row's one status mark (see the type comment), in the fixed leading slot.
+    @ViewBuilder private func statusMark(showsUnreadDot: Bool) -> some View {
+        Group {
+            if isDraft {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            } else if showsUnreadDot {
+                PCodeUnreadDot()
+                    .help("Unread response")
+            } else {
+                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
+            }
+        }
+        .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+    }
+
+    /// Fork pill, browser, change chip, star, then the … menu. `inlineAge` is a
+    /// single-line row's age: it holds the menu's slot at rest and gives way to it on hover.
+    @ViewBuilder private func trailingControls(inlineAge: String) -> some View {
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .none:
@@ -8826,16 +8894,20 @@ private struct PCodeSessionRow<Actions: View>: View {
             .buttonStyle(.plain)
             .help(isStarred ? "Unstar session" : "Star session")
         }
-        // The unread dot and the … button share the trailing slot: the dot at rest,
-        // the button on hover. With neither showing the slot folds to zero width, so
-        // a starred row's star sits flush right. The Menu stays in the tree either
-        // way: removing it when hover ends could tear it down while its menu is open.
-        let showSlot = unread || hovering
-        ZStack {
-            if unread {
-                PCodeUnreadDot()
+        // A single-line row's age and the … button share the trailing slot: the age
+        // at rest, the button on hover. With neither showing the slot folds to zero
+        // width, so a starred row's star sits flush right. The Menu stays in the tree
+        // either way: removing it when hover ends could tear it down while its menu is open.
+        let showSlot = !inlineAge.isEmpty || hovering
+        ZStack(alignment: .trailing) {
+            if !inlineAge.isEmpty {
+                Text(inlineAge)
+                    .font(.caption)
+                    .foregroundStyle(Color.secondary.opacity(0.8))
+                    .lineLimit(1)
+                    .fixedSize()
                     .opacity(hovering ? 0 : 1)
-                    .help("Unread response")
+                    .accessibilityHidden(true)
             }
             Menu {
                 actions()
@@ -9498,8 +9570,9 @@ private struct PCodeProjectLauncher: View {
 
 /// A session's conversation status: a turn running is an accent dot with an orbiting arc,
 /// waiting on user input is amber, failed/incomplete is red, and idle draws nothing.
-/// Unread is shown separately (semibold title and trailing dot), so a failed or running
-/// session with an unread response shows both.
+/// It shares the row's leading slot with the unread dot and takes precedence: a busy or
+/// failed row with an unread response shows its activity, and only its full-contrast
+/// title says it is unread.
 private struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
     var failureHelp: String? = nil

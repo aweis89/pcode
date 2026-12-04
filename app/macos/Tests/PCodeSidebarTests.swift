@@ -547,6 +547,21 @@ struct PCodeSidebarTests {
         #expect(PCodeSidebarLayout.clampedFolderHeight(.nan) == PCodeSidebarLayout.minFolderHeight)
     }
 
+    @Test func scrolledFolderFadesOnlyEdgesWithRowsPastThem() {
+        func fades(minY: CGFloat, height: CGFloat) -> (top: Bool, bottom: Bool) {
+            PCodeSidebarLayout.edgeFades(
+                contentFrame: CGRect(x: 0, y: minY, width: 200, height: height), viewportHeight: 200)
+        }
+        // At the top with more below: only the bottom fades.
+        #expect(fades(minY: 0, height: 400) == (top: false, bottom: true))
+        // Mid-scroll: both.
+        #expect(fades(minY: -100, height: 400) == (top: true, bottom: true))
+        // Scrolled to the end: only the top.
+        #expect(fades(minY: -200, height: 400) == (top: true, bottom: false))
+        // Everything fits: neither.
+        #expect(fades(minY: 0, height: 150) == (top: false, bottom: false))
+    }
+
     @Test func sessionSubtitleOmitsWorktreeAndCombinesFolderAndRelativeTime() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let fourHoursAgo = now.addingTimeInterval(-4 * 3600)
@@ -1105,10 +1120,17 @@ struct PCodeSidebarTests {
                 kind: kind, showHeaders: showHeaders, collapsedKinds: collapsed,
                 activeCount: 1, rowCount: 3)
         }
+        // Inbox and Running rows speak through their status marks: no header unless
+        // collapsed, when it is the way back to the hidden rows.
         #expect(state(.running, showHeaders: true, collapsed: [])
-            == .init(showsHeader: true, isCollapsed: false, count: 1))
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+        #expect(state(.needsYou, showHeaders: true, collapsed: [])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
         #expect(state(.running, showHeaders: true, collapsed: [.running])
             == .init(showsHeader: true, isCollapsed: true, count: 3))
+        // Idle is the one divider, under a folder's active rows.
+        #expect(state(.inactive, showHeaders: true, collapsed: [])
+            == .init(showsHeader: true, isCollapsed: false, count: 1))
         // A quiet folder shows no headers, except for a section whose rows are hidden.
         #expect(state(.inactive, showHeaders: false, collapsed: [])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
@@ -1117,6 +1139,43 @@ struct PCodeSidebarTests {
         // Drafts have no header, so they can never be collapsed out of reach.
         #expect(state(.drafts, showHeaders: true, collapsed: [.drafts])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
+    }
+
+    @Test func idleRowsWithoutChangeStatsFitOnOneLine() {
+        func single(
+            _ section: PCodeSidebarSectionKind?,
+            activity: PCodeSessionPane.Activity? = .idle,
+            unread: Bool = false,
+            stats: Bool = false
+        ) -> Bool {
+            PCodeSidebarRowLayout.isSingleLine(
+                section: section, activity: activity, unread: unread, hasChangeStats: stats)
+        }
+        #expect(single(.inactive))
+        #expect(single(.inactive, activity: nil))
+        #expect(single(.drafts))
+        // Change stats need their own line.
+        #expect(!single(.inactive, stats: true))
+        // Inbox and Running stay two-line, even for a selected row pinned in Inbox after reading.
+        #expect(!single(.needsYou))
+        #expect(!single(.needsYou, unread: true))
+        #expect(!single(.running, activity: .running))
+        // Classic order and the unread list go by the row's own status.
+        #expect(single(nil))
+        #expect(!single(nil, unread: true))
+        #expect(!single(nil, activity: .running))
+        #expect(!single(nil, activity: .waiting))
+        #expect(!single(nil, activity: .failed))
+        #expect(!single(nil, stats: true))
+    }
+
+    @Test func unreadDotYieldsTheStatusSlotToActivity() {
+        #expect(PCodeSidebarRowLayout.showsUnreadDot(activity: .idle, unread: true))
+        #expect(PCodeSidebarRowLayout.showsUnreadDot(activity: nil, unread: true))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .idle, unread: false))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .running, unread: true))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .waiting, unread: true))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .failed, unread: true))
     }
 
     @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {
