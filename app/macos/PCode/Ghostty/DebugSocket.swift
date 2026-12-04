@@ -354,7 +354,7 @@ enum DebugCommands {
     /// (keystrokes of two `type`s mixed into one terminal).
     static let drivingCommands: Set<String> = [
         "key", "type", "click", "drag", "move", "scroll", "activate", "focus",
-        "menu", "press", "settings", "sidebar", "peek",
+        "menu", "press", "choose", "settings", "sidebar", "peek",
     ]
     /// Main thread only: whether a driving command is playing, and those waiting.
     private static var driving = false
@@ -439,6 +439,7 @@ enum DebugCommands {
             case "record": try DebugSnapshot.record(args, finish)
             case "menu": try performMenu(args, finish)
             case "press": try pressButton(args, finish)
+            case "choose": try choosePopUpItem(args, finish)
             default:
                 // pcode's own commands (`peek`), when its code is built in.
                 guard try PCodeHooks.shared.debugCommand(cmd, args, finish) else {
@@ -508,6 +509,43 @@ enum DebugCommands {
             return
         }
         throw Failure("no button \(title)")
+    }
+
+    /// `{"cmd": "choose", "item": "Nord", "current": "Ghostty Config (default)"}`:
+    /// pick an item in a visible pop-up button (a SwiftUI menu `Picker`) without
+    /// opening its menu, whose tracking loop synthetic events can't reach.
+    /// `current` (the title it shows now) picks the pop-up when several have `item`.
+    static func choosePopUpItem(_ args: [String: Any], _ finish: @escaping Reply) throws {
+        guard let title = args["item"] as? String else { throw Failure("choose needs an item") }
+        let current = args["current"] as? String
+        func find(_ view: NSView) -> NSPopUpButton? {
+            if let popup = view as? NSPopUpButton, popup.isEnabled, !popup.isHidden,
+               current.map({ sameTitle(popup.titleOfSelectedItem ?? "", $0) }) ?? true,
+               popup.itemArray.contains(where: { sameTitle($0.title, title) })
+            {
+                return popup
+            }
+            for sub in view.subviews { if let found = find(sub) { return found } }
+            return nil
+        }
+        for window in NSApp.windows where window.isVisible {
+            guard let root = window.contentView?.superview ?? window.contentView,
+                  let popup = find(root),
+                  let item = popup.itemArray.first(where: { sameTitle($0.title, title) })
+            else { continue }
+            DispatchQueue.main.async {
+                popup.select(item)
+                // SwiftUI listens on the item's action; plain pop-ups on the button's.
+                if let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                } else {
+                    popup.sendAction(popup.action, to: popup.target)
+                }
+            }
+            finish(["item": item.title, "window": window.title])
+            return
+        }
+        throw Failure("no pop-up with item \(title)")
     }
 
     // MARK: Windows, surfaces, coordinates
