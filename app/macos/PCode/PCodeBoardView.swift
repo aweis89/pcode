@@ -725,6 +725,8 @@ struct PCodeSidebarBacklogSection: View {
                             if readyCount > 0 {
                                 Text("\(readyCount) ready")
                                     .font(.system(size: 9.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .foregroundStyle(.green)
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 1)
