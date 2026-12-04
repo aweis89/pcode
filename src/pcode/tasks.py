@@ -91,6 +91,14 @@ class Task:
         # The first `model:` wins, as in PCodeTaskStore.swift.
         return next((value.strip() for key, value in self.extra if key == "model"), "")
 
+    @property
+    def effort(self) -> str:
+        """The thinking effort to start this task's session with (`effort:`); empty for the
+        model's saved effort. Applies to that session only, never to the saved preference.
+        """
+        value = next((value.strip().lower() for key, value in self.extra if key == "effort"), "")
+        return value if value in ("low", "medium", "high", "xhigh", "default") else ""
+
     def to_dict(self) -> dict:
         data = {
             "id": self.id,

@@ -641,6 +641,9 @@ class SessionController:
         # Pending local task ID (`--task ID` or `/todo` take) to bind once a
         # saved session exists, so the card points at this session on disk.
         self.task_id: str | None = None
+        # A started task's own effort (`effort:`): this session only, never saved,
+        # and dropped by /effort or a switch to another model.
+        self.session_effort: str | None = None
         self._saved_session = None
         self.resuming = False
         # Whether the resumed conversation is on screen already (a terminal
@@ -1299,7 +1302,7 @@ class SessionController:
             loaded.subagents,
             self.advisor,
         )
-        apply_effort(agent, self.model, effort_for(self.model))
+        apply_effort(agent, self.model, self.effort_for(self.model))
         apply_thinking(agent, self.model, self.activity.thinking_mode)
         self.extensions = loaded
         self.runtime.replace_agent(agent)
@@ -3919,7 +3922,7 @@ class SessionController:
             loaded.subagents,
             self.advisor,
         )
-        apply_effort(agent, self.model, effort_for(self.model))
+        apply_effort(agent, self.model, self.effort_for(self.model))
         apply_thinking(agent, self.model, self.activity.thinking_mode)
         self.extensions = loaded
         self.runtime.replace_agent(agent)
@@ -4089,7 +4092,7 @@ class SessionController:
         agent = await asyncio.to_thread(
             create_agent, model, self.workspace, capabilities, subagents, self.advisor
         )
-        apply_effort(agent, model, effort_for(model))
+        apply_effort(agent, model, self.effort_for(model))
         apply_thinking(agent, model, self.activity.thinking_mode)
         save = self.save_sessions or getattr(self.runtime, "session_factory", None) is not None
         factory = (lambda: self._create_session(model)) if save else None
@@ -4111,6 +4114,8 @@ class SessionController:
             await self._finish_startup(AgentRuntime(agent, session_factory=factory))
         else:
             self.runtime = AgentRuntime(agent, session_factory=factory)
+        if model != self.model:
+            self.session_effort = None
         self.model = model
         await self.runtime.refresh_context()
         self._persist_session_context()
@@ -4130,6 +4135,12 @@ class SessionController:
         self.warn_without_credentials()
 
     # --- Effort ---
+
+    def effort_for(self, model: str | None) -> str | None:
+        """The effort to build `model`'s agent with: this session's own, else the saved one."""
+        if self.session_effort and model == self.model:
+            return self.session_effort
+        return effort_for(model)
 
     def current_effort(self) -> str:
         if not self.model:
@@ -4164,6 +4175,7 @@ class SessionController:
         # Replace rather than mutate: a request already sent keeps its settings,
         # and a running turn's next request reads the new ones.
         apply_effort(agent, self.model, value)
+        self.session_effort = None
         # On Gemini a level and readable thinking share one setting, so
         # `default` must hand it back to the thinking mode.
         apply_thinking(agent, self.model, self.activity.thinking_mode)
@@ -5133,7 +5145,7 @@ class SessionController:
                 raise
             agent = getattr(runtime, "agent", None)
             if agent is not None:
-                apply_effort(agent, self.model, effort_for(self.model))
+                apply_effort(agent, self.model, self.effort_for(self.model))
                 apply_thinking(agent, self.model, self.activity.thinking_mode)
             await self._finish_startup(runtime)
         elif self.resuming:

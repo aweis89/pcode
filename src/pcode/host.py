@@ -2068,6 +2068,12 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         controller._session_id = session_id
         controller.worktree_owner = session_id
         controller.task_id = pending_task_id
+        if pending_task_id:
+            from pcode.tasks import TaskError, TaskStore
+
+            with contextlib.suppress(OSError, TaskError):
+                effort = TaskStore(task_project).get(pending_task_id).effort
+                controller.session_effort = effort or None
         controller.activity.thinking_mode = thinking_mode_preference()
         controller.register_skills()
         await host.serve()

@@ -1164,7 +1164,8 @@ struct PCodePeekOverlay: View {
                 },
                 onDismiss: { restoreFocus in
                     peek.dismiss(restoreFocus: restoreFocus)
-                }
+                },
+                onEngage: { peek.engage() }
             )
             .id(taskTarget.id)
             .environmentObject(ghostty)

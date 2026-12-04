@@ -61,17 +61,34 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
     /// The model to start this task's session with (`model:` frontmatter); empty for the default.
     /// Stored as an extra field, matching `Task.model` in `src/pcode/tasks.py`.
     var model: String {
+        get { extraValue("model") }
+        set { setExtraValue("model", newValue) }
+    }
+
+    static let efforts: Set<String> = ["low", "medium", "high", "xhigh", "default"]
+
+    /// The thinking effort to start this task's session with (`effort:` frontmatter); empty
+    /// for the model's saved effort. Matches `Task.effort` in `src/pcode/tasks.py`, which
+    /// applies it to that session only.
+    var effort: String {
         get {
-            extra.first { $0.key == "model" }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let value = extraValue("effort").lowercased()
+            return Self.efforts.contains(value) ? value : ""
         }
-        set {
-            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let index = extra.firstIndex { $0.key == "model" }
-            // Drop hand-edited duplicates too, so both readers agree on one value.
-            extra.removeAll { $0.key == "model" }
-            if !clean.isEmpty {
-                extra.insert(PCodeTaskExtraField(key: "model", value: clean), at: min(index ?? extra.count, extra.count))
-            }
+        set { setExtraValue("effort", Self.efforts.contains(newValue) ? newValue : "") }
+    }
+
+    private func extraValue(_ key: String) -> String {
+        extra.first { $0.key == key }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private mutating func setExtraValue(_ key: String, _ value: String) {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let index = extra.firstIndex { $0.key == key }
+        // Drop hand-edited duplicates too, so both readers agree on one value.
+        extra.removeAll { $0.key == key }
+        if !clean.isEmpty {
+            extra.insert(PCodeTaskExtraField(key: key, value: clean), at: min(index ?? extra.count, extra.count))
         }
     }
 

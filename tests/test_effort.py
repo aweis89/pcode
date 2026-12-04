@@ -360,3 +360,22 @@ def test_an_effort_set_on_a_gated_model_would_still_reach_the_provider():
 
     body = anthropic_request_body("claude-haiku-4-5", send)
     assert body["output_config"]["effort"] == "high"
+
+
+def test_task_session_effort_applies_to_its_model_only_and_is_never_saved():
+    from pcode.preferences import model_efforts
+
+    output = StringIO()
+    app = PreviewApp(
+        model="openai-codex:test",
+        runtime=SimpleNamespace(agent=SimpleNamespace(model=None, model_settings={})),
+        console=Console(file=output, color_system=None),
+        session_effort="high",
+    )
+    assert app.current_effort() == "high"
+    assert "openai-codex:test" not in model_efforts()
+    # Another model, or the session after /effort, falls back to the saved level.
+    assert app.controller.effort_for("openai-codex:other") is None
+    app.handle("/effort low")
+    assert app.controller.session_effort is None
+    assert app.controller.effort_for("openai-codex:test") == "low"

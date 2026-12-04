@@ -243,6 +243,7 @@ struct PCodeTaskDetailSheet: View {
     @State private var title: String
     @State private var bodyText: String
     @State private var model: String
+    @State private var effort: String
     @State private var ready: Bool
     @State private var done: Bool
     @State private var blockedBy: Set<String>
@@ -268,6 +269,7 @@ struct PCodeTaskDetailSheet: View {
         _title = State(initialValue: task.title)
         _bodyText = State(initialValue: task.body)
         _model = State(initialValue: task.model)
+        _effort = State(initialValue: task.effort)
         _ready = State(initialValue: task.ready)
         _done = State(initialValue: task.done)
         _blockedBy = State(initialValue: Set(task.blockedBy))
@@ -335,6 +337,7 @@ struct PCodeTaskDetailSheet: View {
         title.trimmingCharacters(in: .whitespacesAndNewlines) != savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
             || bodyText != savedTask.body
             || model != savedTask.model
+            || effort != savedTask.effort
             || ready != savedTask.ready
             || done != savedTask.done
             || blockedBy != Set(savedTask.blockedBy)
@@ -367,6 +370,20 @@ struct PCodeTaskDetailSheet: View {
                 editBody(snap: snap)
             } else {
                 readerBody(snap: snap)
+                if savedTask.sessionID.isEmpty && !done && !hasUnsavedChanges {
+                    PCodeTaskStartBox(
+                        workspace: workspace,
+                        projectPath: projectPath,
+                        task: savedTask,
+                        canStart: canStart,
+                        startHelp: startHelp,
+                        onStarting: onDismiss
+                    )
+                    .id(savedTask.id)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 14)
+                }
             }
 
             Divider().overlay(hairlineColor)
@@ -576,6 +593,7 @@ struct PCodeTaskDetailSheet: View {
                 PCodeTaskPromptEditor(
                     text: $bodyText,
                     model: $model,
+                    effort: $effort,
                     projectPath: projectPath,
                     canStart: canStart && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                     startHelp: startHelp,
@@ -713,24 +731,6 @@ struct PCodeTaskDetailSheet: View {
                     }
                 }
                 .controlSize(.regular)
-
-                if savedTask.sessionID.isEmpty && !done {
-                    Button {
-                        let latest = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? savedTask
-                        workspace.startTask(latest, projectPath: projectPath)
-                        onDismiss()
-                    } label: {
-                        Label("Start Session", systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .disabled(!canStart)
-                    .help(
-                        activeBlockerTitles.isEmpty
-                            ? "Start this task in a new worktree session"
-                            : "Blocked by: \(activeBlockerTitles.joined(separator: ", "))"
-                    )
-                }
             }
         }
         .padding(.horizontal, 20)
@@ -745,6 +745,7 @@ struct PCodeTaskDetailSheet: View {
         copy.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.body = bodyText
         copy.model = model
+        copy.effort = effort
         copy.ready = ready
         copy.done = done
         copy.blockedBy = Array(blockedBy).sorted()
@@ -756,6 +757,7 @@ struct PCodeTaskDetailSheet: View {
         title = task.title
         bodyText = task.body
         model = task.model
+        effort = task.effort
         ready = task.ready
         done = task.done
         blockedBy = Set(task.blockedBy)
@@ -785,6 +787,7 @@ struct PCodeTaskDetailSheet: View {
         updated.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.body = bodyText
         updated.model = model
+        updated.effort = effort
         updated.ready = done ? false : ready
         updated.done = done
         updated.blockedBy = Array(activeBlockedByIDs).sorted()
@@ -820,6 +823,8 @@ struct PCodeTaskModelPill: View {
     let projectPath: String
     /// Off where width is tight (quick add): the name alone, truncating.
     var showsProvider = true
+    /// Runs when the picker opens (a hover Peek pins itself).
+    var onOpen: () -> Void = {}
 
     @State private var picker: PCodePicker?
     @State private var defaultModel: String = ""
@@ -902,6 +907,7 @@ struct PCodeTaskModelPill: View {
         }
         // The click that closed the popover also lands here: don't reopen it.
         guard Date().timeIntervalSince(dismissedAt) > 0.3 else { return }
+        onOpen()
         var models = PCodeCatalogStore().load(workspace: projectPath)?.models ?? []
         let current = shown.isEmpty ? nil : shown
         if let current, !models.contains(current) {
@@ -923,19 +929,138 @@ struct PCodeTaskModelPill: View {
     }
 }
 
+/// A task's thinking effort pill: the task's own level, or the model's saved one (dimmed),
+/// opening the composer's effort popover. `effort` is empty for the saved level. Hidden for
+/// models without effort control.
+struct PCodeTaskEffortPill: View {
+    @Binding var effort: String
+    /// The task's model; empty for the project's default.
+    let model: String
+    let projectPath: String
+    var onOpen: () -> Void = {}
+
+    @State private var effectiveModel = ""
+    @State private var inherited = ""
+    @State private var shown = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var label: String {
+        PCodeSessionMetadataDisplay.normalizedEffort(effort.isEmpty ? inherited : effort) ?? "Default"
+    }
+
+    var body: some View {
+        Group {
+            if PCodeSessionSeed.supportsEffort(model: effectiveModel) {
+                pill
+            }
+        }
+        .onAppear(perform: resolve)
+        .onChange(of: model) { _, _ in resolve() }
+    }
+
+    private var pill: some View {
+        HStack(spacing: 3.5) {
+            Button {
+                onOpen()
+                shown.toggle()
+            } label: {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.7))
+                    Text(label)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if effort.isEmpty {
+                        Text("default")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary.opacity(0.5))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(effort.isEmpty
+                ? "Start with this model's saved thinking effort; click to choose one for this task"
+                : "Start with \(label) thinking effort (this session only)")
+            .popover(isPresented: $shown, arrowEdge: .top) {
+                PCodeEffortPopover(
+                    activeEffort: effort.isEmpty ? inherited : effort,
+                    colorScheme: colorScheme,
+                    shortcutHint: nil
+                ) { level in
+                    shown = false
+                    // Re-picking the inherited level keeps following it rather than pinning it.
+                    effort = (effort.isEmpty && level == inherited) ? "" : level
+                }
+            }
+
+            if !effort.isEmpty {
+                Button { effort = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+                .help("Use this model's saved thinking effort")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+        .fixedSize()
+    }
+
+    private func resolve() {
+        let resolved = model.isEmpty
+            ? PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
+            : model
+        effectiveModel = resolved
+        let saved = PCodeSessionSeed.effort(forModel: resolved, workspace: projectPath, projectPath: projectPath)
+        inherited = PCodeTask.efforts.contains(saved) ? saved : "default"
+    }
+}
+
+/// Attaches ⌘↩ only while `enabled`, so a Peek's start box never answers ⌘↩ meant for
+/// the session composer in the same window.
+private struct CommandReturnShortcutIf: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.keyboardShortcut(.return, modifiers: .command)
+        } else {
+            content
+        }
+    }
+}
+
 /// A task's prompt, edited in a card styled like the session composer: same surface,
-/// prose font and toolbar, with the model pill and a Start button in place of the
-/// send-mode (steering) pill and Send. ⌘↩ starts.
+/// prose font and toolbar, with the model and effort pills and a Start button in place
+/// of the send-mode (steering) pill and Send. ⌘↩ starts.
 struct PCodeTaskPromptEditor: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject private var typography = PCodeTypography.shared
 
     @Binding var text: String
     @Binding var model: String
+    @Binding var effort: String
     let projectPath: String
     let canStart: Bool
     let startHelp: String
+    var placeholder = "What should the session do? This is its first prompt, after the title."
+    /// Where other ⌘↩ handlers share the window (a Peek over a session), ⌘↩ starts only
+    /// while the editor has focus.
+    var startShortcutNeedsFocus = false
+    /// The user started interacting (typing, a pill), so a hover Peek should stay open.
+    var onEngage: () -> Void = {}
     let onStart: () -> Void
+
+    @FocusState private var editorFocused: Bool
 
     private static let cornerRadius: CGFloat = 14
     private static let toolbarHeight: CGFloat = 34
@@ -960,7 +1085,7 @@ struct PCodeTaskPromptEditor: View {
         VStack(spacing: 0) {
             ZStack(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text("What should the session do? This is its first prompt, after the title.")
+                    Text(placeholder)
                         .font(Font(font))
                         .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
                         .padding(.horizontal, 15)
@@ -974,15 +1099,19 @@ struct PCodeTaskPromptEditor: View {
                     .scrollContentBackground(.hidden)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 10)
+                    .focused($editorFocused)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack(spacing: 8) {
-                PCodeTaskModelPill(model: $model, projectPath: projectPath)
+                PCodeTaskModelPill(model: $model, projectPath: projectPath, onOpen: onEngage)
+                PCodeTaskEffortPill(effort: $effort, model: model, projectPath: projectPath, onOpen: onEngage)
                 Spacer(minLength: 8)
-                Text("⌘↩ start")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
+                if !startShortcutNeedsFocus || editorFocused {
+                    Text("⌘↩ start")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                }
                 Button(action: onStart) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 11.5, weight: .bold))
@@ -991,7 +1120,7 @@ struct PCodeTaskPromptEditor: View {
                         .background(Circle().fill(canStart ? Color(nsColor: theme.accent) : Color.primary.opacity(0.07)))
                 }
                 .buttonStyle(.plain)
-                .keyboardShortcut(.return, modifiers: .command)
+                .modifier(CommandReturnShortcutIf(enabled: !startShortcutNeedsFocus || editorFocused))
                 .disabled(!canStart)
                 .help(startHelp)
             }
@@ -1011,6 +1140,82 @@ struct PCodeTaskPromptEditor: View {
             shape
                 .strokeBorder(ghostty.config.foregroundColor.opacity(theme.isDark ? 0.12 : 0.10), lineWidth: 1)
                 .allowsHitTesting(false))
+        .onChange(of: editorFocused) { _, focused in
+            if focused { onEngage() }
+        }
+    }
+}
+
+/// The start box under a backlog task's reader (hover Peek and task popup): extra prompt
+/// text for this session, appended to the task when it starts, plus the task's model and
+/// effort, which save as soon as they're picked.
+struct PCodeTaskStartBox: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let projectPath: String
+    let task: PCodeTask
+    let canStart: Bool
+    let startHelp: String
+    var startShortcutNeedsFocus = false
+    var onEngage: () -> Void = {}
+    /// Runs just before the session starts (close the Peek or popup).
+    let onStarting: () -> Void
+
+    @State private var addition = ""
+    @State private var model: String
+    @State private var effort: String
+
+    init(
+        workspace: PCodeWorkspace,
+        projectPath: String,
+        task: PCodeTask,
+        canStart: Bool,
+        startHelp: String,
+        startShortcutNeedsFocus: Bool = false,
+        onEngage: @escaping () -> Void = {},
+        onStarting: @escaping () -> Void
+    ) {
+        self.workspace = workspace
+        self.projectPath = projectPath
+        self.task = task
+        self.canStart = canStart
+        self.startHelp = startHelp
+        self.startShortcutNeedsFocus = startShortcutNeedsFocus
+        self.onEngage = onEngage
+        self.onStarting = onStarting
+        _model = State(initialValue: task.model)
+        _effort = State(initialValue: task.effort)
+    }
+
+    var body: some View {
+        PCodeTaskPromptEditor(
+            text: $addition,
+            model: $model,
+            effort: $effort,
+            projectPath: projectPath,
+            canStart: canStart,
+            startHelp: startHelp,
+            placeholder: "Add to the prompt for this session (optional, appended to the task)",
+            startShortcutNeedsFocus: startShortcutNeedsFocus,
+            onEngage: onEngage,
+            onStart: start
+        )
+        .frame(height: 132)
+        // Kept locally so a pick shows at once; the file catches up via the watcher.
+        .onChange(of: model) { _, _ in saveLaunchOptions() }
+        .onChange(of: effort) { _, _ in saveLaunchOptions() }
+        .onChange(of: task.model) { _, value in if value != model { model = value } }
+        .onChange(of: task.effort) { _, value in if value != effort { effort = value } }
+    }
+
+    private func saveLaunchOptions() {
+        workspace.setTaskLaunchOptions(model: model, effort: effort, id: task.id, projectPath: projectPath)
+    }
+
+    private func start() {
+        guard canStart else { return }
+        saveLaunchOptions()
+        onStarting()
+        workspace.startTask(task, projectPath: projectPath, addingPrompt: addition)
     }
 }
 
@@ -1191,6 +1396,8 @@ struct PCodeTaskPeekCard: View {
     let fallbackTask: PCodeTask
     let onOpenDetail: (_ startInEditMode: Bool) -> Void
     let onDismiss: (_ restoreFocus: Bool) -> Void
+    /// Pins the Peek once the user types or opens a picker, so it doesn't close under them.
+    var onEngage: () -> Void = {}
 
     @State private var copiedID = false
     @State private var copiedBody = false
@@ -1348,6 +1555,24 @@ struct PCodeTaskPeekCard: View {
                 }
             )
 
+            if current.sessionID.isEmpty && !current.done {
+                PCodeTaskStartBox(
+                    workspace: workspace,
+                    projectPath: projectPath,
+                    task: current,
+                    canStart: canStart,
+                    startHelp: activeBlockerTitles.isEmpty
+                        ? "Start this task in a new worktree session (⌘↩ while typing)"
+                        : "Blocked by: \(activeBlockerTitles.joined(separator: ", "))",
+                    startShortcutNeedsFocus: true,
+                    onEngage: onEngage,
+                    onStarting: { onDismiss(false) }
+                )
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
+            }
+
             Divider().overlay(hairlineColor)
 
             HStack(spacing: 10) {
@@ -1375,23 +1600,6 @@ struct PCodeTaskPeekCard: View {
                     workspace.setTaskDone(!current.done, id: current.id, projectPath: projectPath)
                 }
                 .controlSize(.regular)
-
-                if current.sessionID.isEmpty && !current.done {
-                    Button {
-                        onDismiss(false)
-                        workspace.startTask(current, projectPath: projectPath)
-                    } label: {
-                        Label("Start Session", systemImage: "play.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.regular)
-                    .disabled(!canStart)
-                    .help(
-                        activeBlockerTitles.isEmpty
-                            ? "Start this task in a new worktree session"
-                            : "Blocked by: \(activeBlockerTitles.joined(separator: ", "))"
-                    )
-                }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 11)

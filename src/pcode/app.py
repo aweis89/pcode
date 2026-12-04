@@ -68,7 +68,6 @@ from pcode.preferences import (
     apply_effort,
     apply_thinking,
     canonical,
-    effort_for,
     hints_preference,
     load_preferences,
     overlay_popups,
@@ -217,6 +216,7 @@ class PreviewApp:
         initial_prompt: str | None = None,
         session_id: str | None = None,
         task_id: str | None = None,
+        session_effort: str | None = None,
         host=None,
     ) -> None:
         terminal_color.configure(load_preferences().get("color_depth"))
@@ -248,6 +248,7 @@ class PreviewApp:
         # The conversation itself, with this terminal as its view.
         self.controller = SessionController(self, self.activity, runtime or self.preview)
         self.controller.task_id = task_id
+        self.controller.session_effort = session_effort or None
         self.send_mode = load_preferences().get("send_mode", "steering")
         # Ctrl+S picks a mode for the next prompt only; the saved default stands.
         self.send_mode_once: str | None = None
@@ -330,7 +331,7 @@ class PreviewApp:
         self._loops: list = []
         agent = getattr(self.runtime, "agent", None)
         if agent is not None and model:
-            apply_effort(agent, model, effort_for(model))
+            apply_effort(agent, model, self.controller.effort_for(model))
         if agent is not None and model:
             apply_thinking(agent, model, self.activity.thinking_mode)
         glyph_setting = load_preferences().get("glyphs", SETTINGS["glyphs"].default)
@@ -5367,6 +5368,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 initial_prompt=args.prompt,
                 session_id=session_id,
                 task_id=claimed_task.id if claimed_task is not None else None,
+                session_effort=claimed_task.effort if claimed_task is not None else None,
                 # Keep stdout for the reply alone when printing.
                 console=Console(stderr=True) if args.print else None,
             )

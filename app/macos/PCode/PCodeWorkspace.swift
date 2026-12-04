@@ -4598,6 +4598,37 @@ final class PCodeWorkspace: ObservableObject {
         return saved
     }
 
+    /// Saves a task's launch options as soon as they're picked, so the Peek, the task
+    /// popup and the board all show the same model and effort.
+    func setTaskLaunchOptions(model: String, effort: String, id: String, projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        guard var latest = PCodeTaskStore.get(id: id, projectPath: normalized),
+              latest.model != model || latest.effort != effort else { return }
+        latest.model = model
+        latest.effort = effort
+        _ = saveTask(latest, projectPath: normalized)
+    }
+
+    /// Starts `task` after appending `addedPrompt` to its body, so the card keeps a record
+    /// of everything the session was told.
+    @discardableResult
+    func startTask(_ task: PCodeTask, projectPath: String, addingPrompt addedPrompt: String) -> PCodeSessionPane? {
+        let normalized = Self.normalizePath(projectPath)
+        var latest = PCodeTaskStore.get(id: task.id, projectPath: normalized) ?? task
+        let addition = addedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Only a card that can still start gets the addition; startTask reports why not.
+        if !addition.isEmpty, latest.sessionID.isEmpty, !latest.done {
+            let body = latest.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            latest.body = body.isEmpty ? addition : "\(body)\n\n\(addition)"
+            guard let saved = saveTask(latest, projectPath: normalized) else {
+                selectedPane?.composer?.showToast("Could not save task \(latest.id).")
+                return nil
+            }
+            latest = saved
+        }
+        return startTask(latest, projectPath: normalized)
+    }
+
     func setTaskReady(_ ready: Bool, id: String, projectPath: String) {
         let normalized = Self.normalizePath(projectPath)
         _ = try? PCodeTaskStore.setReady(ready, id: id, projectPath: normalized)
@@ -4687,7 +4718,8 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: normalized,
             sessionID: nil,
             taskID: latest.id,
-            model: latest.model
+            model: latest.model,
+            effort: latest.effort
         ) else { return nil }
         pane.openedLabel = latest.title
         pane.launchedTaskID = latest.id
@@ -6391,6 +6423,7 @@ final class PCodeWorkspace: ObservableObject {
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
         model: String = "",
+        effort: String = "",
         initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
@@ -6419,6 +6452,7 @@ final class PCodeWorkspace: ObservableObject {
                 fork: fork,
                 taskID: taskID,
                 model: model,
+                effort: effort,
                 initialInfo: initialInfo
             )
         }
@@ -6476,6 +6510,7 @@ final class PCodeWorkspace: ObservableObject {
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
         model: String = "",
+        effort: String = "",
         initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
@@ -6495,6 +6530,10 @@ final class PCodeWorkspace: ObservableObject {
         if !model.isEmpty {
             seed.model = model
             seed.effort = PCodeSessionSeed.effort(forModel: model, workspace: directory, projectPath: projectPath)
+        }
+        // A task's own effort: the host applies it to this session only.
+        if !effort.isEmpty, PCodeSessionSeed.supportsEffort(model: seed.model) {
+            seed.effort = effort
         }
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,

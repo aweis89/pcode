@@ -326,6 +326,18 @@ def test_task_model_field_round_trips_and_seeds_spawn(tmp_path, monkeypatch):
         assert spawned[-1]["model"] == "preview"
 
 
+def test_task_effort_field_reads_only_known_levels(tmp_path, monkeypatch):
+    import dataclasses
+
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    store = TaskStore(tmp_path)
+    task = store.create("Effort")
+    assert task.effort == ""
+    saved = store.save(dataclasses.replace(task, extra=(("effort", "High"),)))
+    assert store.get(saved.id).effort == "high"
+    assert dataclasses.replace(task, extra=(("effort", "turbo"),)).effort == ""
+
+
 def test_cli_task_model_beats_saved_default(tmp_path, monkeypatch):
     import dataclasses
     from unittest.mock import patch
