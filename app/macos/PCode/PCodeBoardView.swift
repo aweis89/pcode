@@ -626,6 +626,11 @@ private struct PCodeBoardCardView: View {
                     workspace.startTask(task, projectPath: projectPath)
                 }
                 .disabled(card.isBlocked)
+                Button("Start with Prompt…") {
+                    workspace.peek.dismiss(restoreFocus: false)
+                    workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
+                }
+                .disabled(card.isBlocked)
             }
             if card.sessionID != nil {
                 Button("Open Session") {
@@ -667,16 +672,27 @@ private struct PCodeBoardCardView: View {
 struct PCodeSidebarBacklogSection: View {
     @ObservedObject var workspace: PCodeWorkspace
     let projectPath: String
+    /// Shared with the folder's session rows; see `launchGeometryID`.
+    let launchNamespace: Namespace.ID
     @ObservedObject private var experimental = PCodeExperimental.shared
 
     @State private var hoveredTaskID: String?
+
+    /// One id for a task's backlog row and the session row started from it, so starting the
+    /// task glides one into the other. Rows not tied to a task get a unique id instead.
+    static func launchGeometryID(taskID: String?, fallback: String) -> String {
+        taskID.map { "task:\($0)" } ?? "row:\(fallback)"
+    }
 
     private var allTasks: [PCodeTask] {
         workspace.tasks(for: projectPath)
     }
 
     private var pendingTasks: [PCodeTask] {
-        let open = allTasks.filter { !$0.done && $0.sessionID.isEmpty }
+        // A task leaves the list the moment its session pane opens, not when the host binds
+        // the session (`sessionID`) seconds later.
+        let launched = workspace.startingTaskIDs(in: projectPath)
+        let open = allTasks.filter { !$0.done && $0.sessionID.isEmpty && !launched.contains($0.id) }
         return open.filter(\.ready) + open.filter { !$0.ready }
     }
 
@@ -794,6 +810,10 @@ struct PCodeSidebarBacklogSection: View {
                             isHovered ? Color.primary.opacity(0.06) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 5)
                         )
+                        .matchedGeometryEffect(
+                            id: Self.launchGeometryID(taskID: task.id, fallback: task.id),
+                            in: launchNamespace
+                        )
                         .contentShape(Rectangle())
                         .onHover { hovering in
                             if hovering { hoveredTaskID = task.id }
@@ -822,6 +842,11 @@ struct PCodeSidebarBacklogSection: View {
                             Button("Start in New Worktree Session") {
                                 workspace.peek.dismiss(restoreFocus: false)
                                 workspace.startTask(task, projectPath: projectPath)
+                            }
+                            .disabled(isBlocked)
+                            Button("Start with Prompt…") {
+                                workspace.peek.dismiss(restoreFocus: false)
+                                workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
                             }
                             .disabled(isBlocked)
                             Divider()

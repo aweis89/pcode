@@ -36,6 +36,12 @@ enum PCodeSidebarRow: Identifiable {
         }
     }
 
+    /// The backlog task an open pane is gliding in from (`PCodeSessionPane.launchGlideTaskID`).
+    var launchGlideTaskID: String? {
+        if case .pane(let pane) = self { return pane.launchGlideTaskID }
+        return nil
+    }
+
     /// The same for a session whatever kind of row shows it (`PCodeUnread.key`).
     var key: String {
         switch self {

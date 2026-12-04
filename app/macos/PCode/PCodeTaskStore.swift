@@ -58,6 +58,23 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         return cleanBody.isEmpty ? cleanTitle : cleanBody
     }
 
+    /// The model to start this task's session with (`model:` frontmatter); empty for the default.
+    /// Stored as an extra field, matching `Task.model` in `src/pcode/tasks.py`.
+    var model: String {
+        get {
+            extra.first { $0.key == "model" }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let index = extra.firstIndex { $0.key == "model" }
+            // Drop hand-edited duplicates too, so both readers agree on one value.
+            extra.removeAll { $0.key == "model" }
+            if !clean.isEmpty {
+                extra.insert(PCodeTaskExtraField(key: "model", value: clean), at: min(index ?? extra.count, extra.count))
+            }
+        }
+    }
+
     /// First non-empty line of the body for compact card previews.
     var bodyPreview: String? {
         for raw in body.components(separatedBy: .newlines) {
@@ -635,6 +652,7 @@ enum PCodeTaskStore {
         blockedBy: [String] = [],
         discoveredFrom: String = "",
         sessionID: String = "",
+        model: String = "",
         root: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> PCodeTask {
@@ -646,7 +664,7 @@ enum PCodeTaskStore {
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
             .trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
-        let task = PCodeTask(
+        var task = PCodeTask(
             id: newTaskID(existing: existing),
             title: cleanTitle,
             body: normalizedBody,
@@ -658,6 +676,7 @@ enum PCodeTaskStore {
             discoveredFrom: cleanSingleLine(discoveredFrom),
             sessionID: cleanSingleLine(sessionID)
         )
+        task.model = cleanSingleLine(model)
         let dir = projectDirectory(for: projectPath, root: root, environment: environment)
         let content = try format(task)
         try atomicWrite(content, to: dir.appendingPathComponent("\(task.id).md"))

@@ -1225,23 +1225,10 @@ final class PCodeComposerSession: ObservableObject {
 
     private func openLocalModelPicker(models: [String]) {
         let current = state.model.isEmpty ? nil : state.model
-        var providers: [String] = []
-        var seenProviders: Set<String> = []
-        for entry in models {
-            if let colon = entry.firstIndex(of: ":") {
-                let prefix = String(entry[..<colon])
-                if !prefix.isEmpty, seenProviders.insert(prefix).inserted {
-                    providers.append(prefix)
-                }
-            }
-        }
-        if seenProviders.insert("chain").inserted {
-            providers.append("chain")
-        }
         cancelWithoutRefocus(modelPicker)
         modelPicker = PCodeNativeCommands.chooseModel(
             values: models,
-            providers: providers,
+            providers: PCodeNativeCommands.modelProviders(models),
             current: current,
             context: .live(session: self, client: client)
         ) { [weak self] choice in

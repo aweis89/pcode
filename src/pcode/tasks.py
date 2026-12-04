@@ -82,6 +82,15 @@ class Task:
             return f"{title}\n\n{body}"
         return body or title
 
+    @property
+    def model(self) -> str:
+        """The model to start this task's session with (`model:`); empty for the default.
+
+        Kept as a forward-compatible extra field, so older readers round-trip it untouched.
+        """
+        # The first `model:` wins, as in PCodeTaskStore.swift.
+        return next((value.strip() for key, value in self.extra if key == "model"), "")
+
     def to_dict(self) -> dict:
         data = {
             "id": self.id,

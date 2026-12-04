@@ -38,6 +38,11 @@ struct PCodeInspectorModelsTests {
         #expect(PCodeInspectorState.shouldUseOverlay(containerWidth: 700))
         #expect(!PCodeInspectorState.shouldUseOverlay(containerWidth: 940))
 
+        let key = PCodeInspectorState.openByDefaultKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+
         let state = PCodeInspectorState()
         #expect(state.isOpen)
         #expect(state.diffScope == .session)
@@ -62,6 +67,27 @@ struct PCodeInspectorModelsTests {
         state.close()
         #expect(!state.isOpen)
         #expect(!state.isExpanded)
+    }
+
+    @Test @MainActor func userCloseBecomesTheDefaultForNewInspectors() {
+        let key = PCodeInspectorState.openByDefaultKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer { UserDefaults.standard.set(previous, forKey: key) }
+        UserDefaults.standard.removeObject(forKey: key)
+
+        // Code-driven opens and closes leave the default alone.
+        let state = PCodeInspectorState()
+        state.close()
+        #expect(PCodeInspectorState().isOpen)
+
+        state.openChanges()
+        state.setOpenByUser(false)
+        #expect(!state.isOpen)
+        #expect(!PCodeInspectorState().isOpen)
+
+        state.toggle()
+        #expect(state.isOpen)
+        #expect(PCodeInspectorState().isOpen)
     }
 
     @Test func changeKindMapsOperationStrings() {

@@ -97,6 +97,28 @@ struct PCodeTaskStoreTests {
         }
     }
 
+    @Test func modelIsAnExtraFieldThatRoundTrips() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-tests-\(UUID().uuidString)")
+        let project = tmp.appendingPathComponent("repo")
+        let root = tmp.appendingPathComponent("tasks")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let created = try PCodeTaskStore.create(
+            projectPath: project.path, title: "Pick a model", model: " anthropic:claude-x ", root: root)
+        #expect(created.model == "anthropic:claude-x")
+        let text = try PCodeTaskStore.format(created)
+        #expect(text.contains("\nmodel: anthropic:claude-x\n"))
+        var parsed = try PCodeTaskStore.parse(text)
+        #expect(parsed.model == "anthropic:claude-x")
+
+        parsed.model = "openai:gpt-y"
+        #expect(parsed.extra.filter { $0.key == "model" }.count == 1)
+        parsed.model = ""
+        #expect(parsed.extra.isEmpty)
+        #expect(try !PCodeTaskStore.format(parsed).contains("model:"))
+    }
+
     @Test func diskCRUDAndBindSession() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pcode-task-tests-\(UUID().uuidString)")
         let project = tmp.appendingPathComponent("repo")

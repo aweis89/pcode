@@ -765,7 +765,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 label: "Close inspector",
                 help: isOverlay ? "Close inspector (Esc / ⌘I)" : "Close inspector (⌘I)"
             ) {
-                closePanel()
+                inspectorState.setOpenByUser(false)
             }
         }
         .padding(.leading, 8)

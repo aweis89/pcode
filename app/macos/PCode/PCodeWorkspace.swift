@@ -984,6 +984,13 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// sidebar names it straight away rather than as a new session until pcode
     /// boots and reports a title or the saved-session list catches up.
     var openedLabel: String?
+    /// The backlog task this pane was started for, so the sidebar hides that task's row the
+    /// moment the pane exists rather than when the host binds it seconds later.
+    var launchedTaskID: String?
+    /// `launchedTaskID` only while the start animation runs: the session row shares the
+    /// backlog row's matched-geometry id just long enough to glide in. Kept longer, it would
+    /// pair the transition planner's remove/insert copies on every later section move.
+    var launchGlideTaskID: String?
     /// The session host pcode attaches to (`pcode;host;<id>`), even before turn 1 creates a session id.
     @Published var hostID: String?
     /// Last non-empty host id seen for this pane, kept across client teardown so closing stops the host.
@@ -4486,6 +4493,18 @@ final class PCodeWorkspace: ObservableObject {
         taskWatcher.setProjects(paths)
     }
 
+    /// Tasks with a session pane open in `projectPath`, even before the host binds the session.
+    /// Terminal panes have no composer, so `launchedTaskID` covers them.
+    func startingTaskIDs(in projectPath: String) -> Set<String> {
+        let normalized = Self.normalizePath(projectPath)
+        var ids = Set<String>()
+        for pane in panes where self.projectPath(for: pane) == normalized {
+            if let id = pane.launchedTaskID { ids.insert(id) }
+            if let id = pane.composer?.pendingTaskID { ids.insert(id) }
+        }
+        return ids
+    }
+
     func tasks(for projectPath: String) -> [PCodeTask] {
         let normalized = Self.normalizePath(projectPath)
         guard !normalized.isEmpty else { return [] }
@@ -4553,6 +4572,7 @@ final class PCodeWorkspace: ObservableObject {
         body: String = "",
         ready: Bool = false,
         blockedBy: [String] = [],
+        model: String = "",
         projectPath: String
     ) -> PCodeTask? {
         let normalized = Self.normalizePath(projectPath)
@@ -4561,7 +4581,8 @@ final class PCodeWorkspace: ObservableObject {
             title: title,
             body: body,
             ready: ready,
-            blockedBy: blockedBy
+            blockedBy: blockedBy,
+            model: model
         ) else {
             return nil
         }
@@ -4638,7 +4659,7 @@ final class PCodeWorkspace: ObservableObject {
             selectedPane?.composer?.showToast("Blocked by: \(blockers.map(\.title).joined(separator: ", "))")
             return nil
         }
-        if panes.contains(where: { $0.composer?.pendingTaskID == latest.id }) {
+        if panes.contains(where: { $0.launchedTaskID == latest.id || $0.composer?.pendingTaskID == latest.id }) {
             selectedPane?.composer?.showToast("Task \(latest.id) is already starting.")
             return nil
         }
@@ -4665,11 +4686,23 @@ final class PCodeWorkspace: ObservableObject {
             directory: normalized,
             projectPath: normalized,
             sessionID: nil,
-            taskID: latest.id
+            taskID: latest.id,
+            model: latest.model
         ) else { return nil }
         pane.openedLabel = latest.title
+        pane.launchedTaskID = latest.id
+        pane.launchGlideTaskID = latest.id
         adopt(pane)
-        panes.insert(pane, at: 0)
+        // One animated transaction: the backlog row leaves as the session row arrives, so the
+        // shared `matchedGeometryEffect` id glides the row into its session slot.
+        withAnimation(PCodeSidebarMotion.taskLaunchAnimation) {
+            panes.insert(pane, at: 0)
+        }
+        // Drop the shared id once the glide has landed. No redraw needed: the next render
+        // (e.g. a section move) reads the cleared value.
+        DispatchQueue.main.asyncAfter(deadline: .now() + PCodeMotion.scaled(0.5)) { [weak pane] in
+            pane?.launchGlideTaskID = nil
+        }
         schedulePresize()
         saveOpen()
         if !latest.promptText.isEmpty {
@@ -4858,10 +4891,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
 
-        let startingIDs = Set(
-            panes.filter { self.projectPath(for: $0) == normalized }
-                .compactMap { $0.composer?.pendingTaskID }
-        )
+        let startingIDs = startingTaskIDs(in: normalized)
         return PCodeTaskBoard.buildColumns(tasks: projectTasks, sessions: snapshots, startingTaskIDs: startingIDs)
     }
 
@@ -6360,6 +6390,7 @@ final class PCodeWorkspace: ObservableObject {
         sessionID: String?,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
+        model: String = "",
         initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
@@ -6387,6 +6418,7 @@ final class PCodeWorkspace: ObservableObject {
                 sessionID: sessionID,
                 fork: fork,
                 taskID: taskID,
+                model: model,
                 initialInfo: initialInfo
             )
         }
@@ -6443,6 +6475,7 @@ final class PCodeWorkspace: ObservableObject {
         existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
+        model: String = "",
         initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
@@ -6457,6 +6490,11 @@ final class PCodeWorkspace: ObservableObject {
         // Forking from an earlier turn must not display the source session's full-conversation context.
         if fork?.turnID != nil {
             seed.context = ""
+        }
+        // A task's own model (the host starts with it too): shown before the host reports.
+        if !model.isEmpty {
+            seed.model = model
+            seed.effort = PCodeSessionSeed.effort(forModel: model, workspace: directory, projectPath: projectPath)
         }
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,
@@ -7892,6 +7930,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var transitionState = PCodeSidebarFolderTransitionState()
+    /// Shared with the Backlog rows so a started task's row glides into its session row.
+    @Namespace private var taskLaunchNamespace
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
@@ -7911,7 +7951,11 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(renderItems) { renderItem in
                 if renderItem.id == backlogAnchorID {
-                    PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                    PCodeSidebarBacklogSection(
+                        workspace: workspace,
+                        projectPath: group.path,
+                        launchNamespace: taskLaunchNamespace
+                    )
                 }
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
@@ -7946,6 +7990,14 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
+                    .matchedGeometryEffect(
+                        id: PCodeSidebarBacklogSection.launchGeometryID(
+                            // A duplicated row (`#dup`) must not share the id with its twin.
+                            taskID: renderItem.id.contains("#dup") ? nil : entry.row.launchGlideTaskID,
+                            fallback: renderItem.id
+                        ),
+                        in: taskLaunchNamespace
+                    )
                     .transition(
                         PCodeSidebarMotion.rowTransition(
                             section: section,
@@ -7969,7 +8021,11 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             }
 
             if backlogAnchorID == nil {
-                PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                PCodeSidebarBacklogSection(
+                    workspace: workspace,
+                    projectPath: group.path,
+                    launchNamespace: taskLaunchNamespace
+                )
             }
 
             if group.remainingRecentCount > 0, !idleCollapsed {

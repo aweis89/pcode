@@ -109,7 +109,7 @@ def test_stream_runs_real_coder_read_tool_and_retains_history(tmp_path):
             "The file contains the workspace marker.",
         ]
         assert any(isinstance(e, TextDelta) for e in events)
-        assert any(isinstance(e, RunStatus) and "read_file" in e.text for e in events)
+        assert any(isinstance(e, RunStatus) and e.text.startswith("Reading · ") for e in events)
         assert any(isinstance(e, ToolSummary) and e.name == "read_file" for e in events)
         assert runtime.turns == 1
         assert runtime.history

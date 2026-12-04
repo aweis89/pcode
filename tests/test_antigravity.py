@@ -4698,7 +4698,7 @@ def test_antigravity_tool_started_emits_while_tool_is_still_running(
 
     seen, started_before_gate, status_before_gate = run(exercise())
     assert started_before_gate
-    assert status_before_gate == "Running run_command · pytest…"
+    assert status_before_gate == "Running command · pytest…"
     starts = [e for e in seen if isinstance(e, ToolStarted) and e.call_id == "gate-1"]
     summaries = [e for e in seen if isinstance(e, ToolSummary) and e.call_id == "gate-1"]
     assert len(starts) == 1
