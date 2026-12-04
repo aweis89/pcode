@@ -626,6 +626,11 @@ private struct PCodeBoardCardView: View {
                     workspace.startTask(task, projectPath: projectPath)
                 }
                 .disabled(card.isBlocked)
+                Button("Start with Prompt…") {
+                    workspace.peek.dismiss(restoreFocus: false)
+                    workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
+                }
+                .disabled(card.isBlocked)
             }
             if card.sessionID != nil {
                 Button("Open Session") {
@@ -837,6 +842,11 @@ struct PCodeSidebarBacklogSection: View {
                             Button("Start in New Worktree Session") {
                                 workspace.peek.dismiss(restoreFocus: false)
                                 workspace.startTask(task, projectPath: projectPath)
+                            }
+                            .disabled(isBlocked)
+                            Button("Start with Prompt…") {
+                                workspace.peek.dismiss(restoreFocus: false)
+                                workspace.editingTask = PCodeTaskEditTarget(projectPath: projectPath, task: task, startInEditMode: true)
                             }
                             .disabled(isBlocked)
                             Divider()

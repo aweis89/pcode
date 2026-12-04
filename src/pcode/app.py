@@ -4940,6 +4940,8 @@ def _run_hosted(args: argparse.Namespace) -> None:
             claimed_task = task_store.claim(args.task)
             if not args.prompt:
                 args.prompt = claimed_task.prompt_text()
+            if not args.model and claimed_task.model:
+                args.model = claimed_task.model
             if (
                 worktree_arg is None
                 and not args.no_worktree
@@ -5339,6 +5341,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
             claimed_task = task_store.claim(args.task)
             if not args.prompt:
                 args.prompt = claimed_task.prompt_text()
+            if not args.model and claimed_task.model:
+                args.model = claimed_task.model
             if (
                 worktree_arg is None
                 and not args.no_worktree

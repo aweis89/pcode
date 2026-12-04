@@ -46,6 +46,25 @@ extension PCodeNativeCommands {
         "together": "Together", "vercel": "Vercel", "vllm": "vLLM", "xai": "xAI", "zai": "Z.ai",
     ]
 
+    /// The providers a locally built model picker accepts custom ids for: each
+    /// `provider:` prefix in `models`, in order, plus `chain`.
+    static func modelProviders(_ models: [String]) -> [String] {
+        var providers: [String] = []
+        var seen: Set<String> = []
+        for entry in models {
+            if let colon = entry.firstIndex(of: ":") {
+                let prefix = String(entry[..<colon])
+                if !prefix.isEmpty, seen.insert(prefix).inserted {
+                    providers.append(prefix)
+                }
+            }
+        }
+        if seen.insert("chain").inserted {
+            providers.append("chain")
+        }
+        return providers
+    }
+
     /// The model picker, as `pcode.model_ui` builds it: one row per model labelled
     /// `Provider · model`, matched by id or by provider and model name, the current
     /// one marked, and a typed `provider:model-id` offered as a row of its own.

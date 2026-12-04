@@ -4572,6 +4572,7 @@ final class PCodeWorkspace: ObservableObject {
         body: String = "",
         ready: Bool = false,
         blockedBy: [String] = [],
+        model: String = "",
         projectPath: String
     ) -> PCodeTask? {
         let normalized = Self.normalizePath(projectPath)
@@ -4580,7 +4581,8 @@ final class PCodeWorkspace: ObservableObject {
             title: title,
             body: body,
             ready: ready,
-            blockedBy: blockedBy
+            blockedBy: blockedBy,
+            model: model
         ) else {
             return nil
         }
@@ -4684,7 +4686,8 @@ final class PCodeWorkspace: ObservableObject {
             directory: normalized,
             projectPath: normalized,
             sessionID: nil,
-            taskID: latest.id
+            taskID: latest.id,
+            model: latest.model
         ) else { return nil }
         pane.openedLabel = latest.title
         pane.launchedTaskID = latest.id
@@ -6387,6 +6390,7 @@ final class PCodeWorkspace: ObservableObject {
         sessionID: String?,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
+        model: String = "",
         initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane? {
         let fm = FileManager.default
@@ -6414,6 +6418,7 @@ final class PCodeWorkspace: ObservableObject {
                 sessionID: sessionID,
                 fork: fork,
                 taskID: taskID,
+                model: model,
                 initialInfo: initialInfo
             )
         }
@@ -6470,6 +6475,7 @@ final class PCodeWorkspace: ObservableObject {
         existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
+        model: String = "",
         initialInfo: PCodeSessionInfo? = nil
     ) -> PCodeSessionPane {
         let launchHostID = existingHostID ?? Self.newHostID()
@@ -6484,6 +6490,11 @@ final class PCodeWorkspace: ObservableObject {
         // Forking from an earlier turn must not display the source session's full-conversation context.
         if fork?.turnID != nil {
             seed.context = ""
+        }
+        // A task's own model (the host starts with it too): shown before the host reports.
+        if !model.isEmpty {
+            seed.model = model
+            seed.effort = PCodeSessionSeed.effort(forModel: model, workspace: directory, projectPath: projectPath)
         }
         let session = PCodeComposerSession(
             directory: directory, resumeSessionID: sessionID, launchHostID: launchHostID,

@@ -21,6 +21,7 @@ struct PCodeQuickAddTaskOverlay: View {
     @State private var bodyText: String = ""
     @State private var showNotes: Bool = false
     @State private var markReady: Bool = false
+    @State private var model: String = ""
     @State private var selectedProject: String
     @FocusState private var titleFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -129,6 +130,9 @@ struct PCodeQuickAddTaskOverlay: View {
                         .toggleStyle(.checkbox)
                         .font(.caption)
 
+                    PCodeTaskModelPill(model: $model, projectPath: selectedProject)
+                        .id(selectedProject)
+
                     Spacer()
 
                     Text("⏎ Add")
@@ -166,6 +170,7 @@ struct PCodeQuickAddTaskOverlay: View {
             title: trimmed,
             body: bodyText,
             ready: markReady,
+            model: model,
             projectPath: selectedProject
         )
         onDismiss()
@@ -236,6 +241,7 @@ struct PCodeTaskDetailSheet: View {
     @State private var savedTask: PCodeTask
     @State private var title: String
     @State private var bodyText: String
+    @State private var model: String
     @State private var ready: Bool
     @State private var done: Bool
     @State private var blockedBy: Set<String>
@@ -260,6 +266,7 @@ struct PCodeTaskDetailSheet: View {
         _savedTask = State(initialValue: task)
         _title = State(initialValue: task.title)
         _bodyText = State(initialValue: task.body)
+        _model = State(initialValue: task.model)
         _ready = State(initialValue: task.ready)
         _done = State(initialValue: task.done)
         _blockedBy = State(initialValue: Set(task.blockedBy))
@@ -326,6 +333,7 @@ struct PCodeTaskDetailSheet: View {
     private var hasUnsavedChanges: Bool {
         title.trimmingCharacters(in: .whitespacesAndNewlines) != savedTask.title.trimmingCharacters(in: .whitespacesAndNewlines)
             || bodyText != savedTask.body
+            || model != savedTask.model
             || ready != savedTask.ready
             || done != savedTask.done
             || blockedBy != Set(savedTask.blockedBy)
@@ -416,6 +424,14 @@ struct PCodeTaskDetailSheet: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+            if !isEditing && !model.isEmpty {
+                Label(PCodeSessionMetadataDisplay.splitModel(model).name, systemImage: "cpu")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("Starts with \(model)")
+            }
 
             if !savedTask.discoveredFrom.isEmpty {
                 Button {
@@ -510,10 +526,25 @@ struct PCodeTaskDetailSheet: View {
 
     // MARK: - Edit Mode
 
-    private func editBody(snap: PCodeTypographySnapshot) -> some View {
-        let editorFont = snap.codeNSFont(scale: 0.96)
+    private var startHelp: String {
+        if !savedTask.sessionID.isEmpty { return "Already started" }
+        if done { return "Reopen the task to start it" }
+        if !activeBlockerTitles.isEmpty { return "Blocked by: \(activeBlockerTitles.joined(separator: ", "))" }
+        return "Save and start this task in a new worktree session (⌘↩)"
+    }
 
-        return VStack(alignment: .leading, spacing: 14) {
+    private func saveAndStart() {
+        guard canStart else { return }
+        guard let latest = persist() else {
+            flashNotice("Could not save")
+            return
+        }
+        workspace.startTask(latest, projectPath: projectPath)
+        onDismiss()
+    }
+
+    private func editBody(snap: PCodeTypographySnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("Title")
                     .font(.system(size: 11, weight: .medium))
@@ -533,7 +564,7 @@ struct PCodeTaskDetailSheet: View {
 
             VStack(alignment: .leading, spacing: 5) {
                 HStack {
-                    Text("Details (Markdown)")
+                    Text("Prompt (Markdown)")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -541,18 +572,14 @@ struct PCodeTaskDetailSheet: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                 }
-                TextEditor(text: $bodyText)
-                    .font(Font(editorFont))
-                    .lineSpacing(4)
-                    .scrollContentBackground(.hidden)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.primary.opacity(isDark ? 0.055 : 0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(isDark ? 0.14 : 0.12), lineWidth: 1)
-                    )
+                PCodeTaskPromptEditor(
+                    text: $bodyText,
+                    model: $model,
+                    projectPath: projectPath,
+                    canStart: canStart && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    startHelp: startHelp,
+                    onStart: saveAndStart
+                )
             }
             .frame(maxHeight: .infinity)
 
@@ -716,6 +743,7 @@ struct PCodeTaskDetailSheet: View {
         var copy = savedTask
         copy.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.body = bodyText
+        copy.model = model
         copy.ready = ready
         copy.done = done
         copy.blockedBy = Array(blockedBy).sorted()
@@ -726,6 +754,7 @@ struct PCodeTaskDetailSheet: View {
         savedTask = task
         title = task.title
         bodyText = task.body
+        model = task.model
         ready = task.ready
         done = task.done
         blockedBy = Set(task.blockedBy)
@@ -754,6 +783,7 @@ struct PCodeTaskDetailSheet: View {
         var updated = PCodeTaskStore.get(id: savedTask.id, projectPath: projectPath) ?? savedTask
         updated.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         updated.body = bodyText
+        updated.model = model
         updated.ready = done ? false : ready
         updated.done = done
         updated.blockedBy = Array(activeBlockedByIDs).sorted()
@@ -777,6 +807,206 @@ private struct CancelShortcutIf: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+// MARK: - Task Model Pill & Prompt Editor
+
+/// The composer's model pill for a task: shows the task's model (or the project's
+/// default, dimmed) and opens the same model picker. `model` is empty for the default.
+struct PCodeTaskModelPill: View {
+    @Binding var model: String
+    let projectPath: String
+
+    @State private var picker: PCodePicker?
+    @State private var defaultModel: String = ""
+    @State private var dismissedAt = Date.distantPast
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var shown: String { model.isEmpty ? defaultModel : model }
+
+    var body: some View {
+        let parts = PCodeSessionMetadataDisplay.splitModel(shown)
+        HStack(spacing: 3.5) {
+            Button(action: open) {
+                HStack(spacing: 3.5) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary.opacity(0.7))
+                    if let provider = parts.provider {
+                        Text(provider)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary.opacity(0.65))
+                            .lineLimit(1)
+                    }
+                    Text(parts.name.isEmpty ? "Default model" : parts.name)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if model.isEmpty {
+                        Text("default")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.secondary.opacity(0.5))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(model.isEmpty ? "Start with the default model; click to choose one" : "Start with \(model)")
+
+            if !model.isEmpty {
+                Button { model = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+                .help("Use the default model")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+        .fixedSize(horizontal: true, vertical: false)
+        .pickerPopover(picker, dismiss: dismiss) { picker in
+            PCodeNativePickerView(
+                picker: picker, title: "Model", icon: "cpu", shortcut: nil,
+                placeholder: "Search, or provider:model-id", showsNote: false,
+                rowText: PCodeNativePickerView.modelText)
+                .frame(width: 300)
+                .environment(\.colorScheme, colorScheme)
+        }
+        .onAppear {
+            defaultModel = PCodeSessionSeed.load(directory: projectPath, projectPath: projectPath).model
+        }
+        .onDisappear { picker?.cancel() }
+    }
+
+    private func dismiss() {
+        guard let open = picker else { return }
+        dismissedAt = Date()
+        open.cancel()
+    }
+
+    private func open() {
+        if let open = picker {
+            open.cancel()
+            return
+        }
+        // The click that closed the popover also lands here: don't reopen it.
+        guard Date().timeIntervalSince(dismissedAt) > 0.3 else { return }
+        var models = PCodeCatalogStore().load(workspace: projectPath)?.models ?? []
+        let current = shown.isEmpty ? nil : shown
+        if let current, !models.contains(current) {
+            models.insert(current, at: 0)
+        }
+        let next = PCodePicker()
+        next.onClosed = { [weak next] in
+            if picker === next { picker = nil }
+        }
+        let list = PCodeNativeCommands.modelList(
+            models, providers: PCodeNativeCommands.modelProviders(models), current: current)
+        next.showLocal(list) { id, _ in
+            guard let id, !id.isEmpty else { return }
+            model = id
+        }
+        guard next.payload != nil else { return }
+        picker = next
+    }
+}
+
+/// A task's prompt, edited in a card styled like the session composer: same surface,
+/// prose font and toolbar, with the model pill and a Start button in place of the
+/// send-mode (steering) pill and Send. ⌘↩ starts.
+struct PCodeTaskPromptEditor: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject private var typography = PCodeTypography.shared
+
+    @Binding var text: String
+    @Binding var model: String
+    let projectPath: String
+    let canStart: Bool
+    let startHelp: String
+    let onStart: () -> Void
+
+    private static let cornerRadius: CGFloat = 14
+    private static let toolbarHeight: CGFloat = 34
+
+    private var theme: PCodeTranscriptTheme {
+        PCodeTranscriptTheme.make(
+            background: NSColor(ghostty.config.backgroundColor),
+            foreground: NSColor(ghostty.config.foregroundColor))
+    }
+
+    private var cardSurfaceColor: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let lifted = theme.isDark
+            ? base.blended(withFraction: 0.075, of: .white)
+            : base.blended(withFraction: 0.035, of: theme.foreground)
+        return Color(nsColor: lifted ?? theme.promptBackground)
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        let font = typography.snapshot.proseNSFont()
+        VStack(spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("What should the session do? This is its first prompt, after the title.")
+                        .font(Font(font))
+                        .foregroundStyle(ghostty.config.foregroundColor.opacity(0.38))
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 10)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $text)
+                    .font(Font(font))
+                    .foregroundStyle(ghostty.config.foregroundColor)
+                    .lineSpacing(3)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 8) {
+                PCodeTaskModelPill(model: $model, projectPath: projectPath)
+                Spacer(minLength: 8)
+                Text("⌘↩ start")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+                Button(action: onStart) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(canStart ? Color.white : Color.primary.opacity(0.28))
+                        .frame(width: 24, height: 24)
+                        .background(Circle().fill(canStart ? Color(nsColor: theme.accent) : Color.primary.opacity(0.07)))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!canStart)
+                .help(startHelp)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 7)
+            .frame(height: Self.toolbarHeight)
+        }
+        .background(
+            shape
+                .fill(cardSurfaceColor)
+                .shadow(
+                    color: .black.opacity(theme.isDark ? 0.28 : 0.08),
+                    radius: theme.isDark ? 12 : 10,
+                    x: 0,
+                    y: theme.isDark ? 3 : 2))
+        .overlay(
+            shape
+                .strokeBorder(ghostty.config.foregroundColor.opacity(theme.isDark ? 0.12 : 0.10), lineWidth: 1)
+                .allowsHitTesting(false))
     }
 }
 
