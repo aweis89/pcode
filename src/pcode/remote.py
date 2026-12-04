@@ -816,7 +816,7 @@ async def wait_for_host(
     deadline = time.monotonic() + timeout
     while True:
         if process is not None and process.poll() is not None:
-            raise HostError(_exit_message(process.returncode, log))
+            raise HostError(exit_message(process, log))
         if process is None and not path.exists() and not path.with_suffix(".json").exists():
             # Neither socket nor entry: it stopped (both go together), as
             # opposed to starting up, which writes the entry long before the socket.
@@ -832,7 +832,8 @@ async def wait_for_host(
         await asyncio.sleep(0.05)
 
 
-def _exit_message(code: int, log: Path | None) -> str:
+def exit_message(process, log: Path | None) -> str:
+    """Why a host `spawn_host` started is not running: its status, when known, and its log."""
     tail = ""
     if log is not None:
         try:
@@ -840,7 +841,11 @@ def _exit_message(code: int, log: Path | None) -> str:
             tail = "\n".join(lines[-8:])
         except OSError:
             pass
-    message = f"The session host exited during startup (status {code})."
+    message = "The session host exited during startup"
+    # A host forked from a spare that has gone too has no status anyone can read.
+    if getattr(process, "status_known", True):
+        message += f" (status {process.returncode})"
+    message += "."
     if tail:
         message += f"\n{tail}"
     if log is not None:

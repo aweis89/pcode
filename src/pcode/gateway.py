@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pcode.host_protocol import HostEntry, find_host, socket_path
-from pcode.remote import HostError, RemoteController, notify_host, spawn_host
+from pcode.remote import HostError, RemoteController, exit_message, notify_host, spawn_host
 from pcode.remote_profile import LIMIT_PREFIX, RemoteProfile
 from pcode.rpc import RemoteError
 from pcode.runtime import Message, TextDelta
@@ -360,7 +360,9 @@ class CollectView(HeadlessView):
 _children: set[asyncio.Task] = set()
 
 
-def _reap(process: subprocess.Popen) -> None:
+def _reap(process) -> None:
+    if not isinstance(process, subprocess.Popen):
+        return  # Forked from a spare, which reaps it.
     task = asyncio.get_running_loop().create_task(asyncio.to_thread(process.wait))
     _children.add(task)
     task.add_done_callback(_children.discard)
@@ -403,12 +405,7 @@ async def start_session(
     deadline = time.monotonic() + timeout
     while not path.exists():
         if process.poll() is not None:
-            tail = log.read_text(errors="replace").strip().splitlines()[-8:]
-            raise HostError(
-                f"The session host exited during startup (status {process.returncode}).\n"
-                + "\n".join(tail)
-                + f"\nLog: {log}"
-            )
+            raise HostError(exit_message(process, log))
         if time.monotonic() > deadline:
             raise HostError(f"The session host did not start within {timeout:.0f}s; see {log}.")
         await asyncio.sleep(0.05)

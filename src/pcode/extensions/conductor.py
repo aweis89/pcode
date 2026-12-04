@@ -73,8 +73,10 @@ def _resume_lock(session_id: str) -> asyncio.Lock:
     return lock
 
 
-def _reap(process: subprocess.Popen) -> None:
+def _reap(process) -> None:
     """Reap a long-lived resumed host when it exits without blocking asyncio shutdown."""
+    if not isinstance(process, subprocess.Popen):
+        return  # Forked from a spare, which reaps it.
     threading.Thread(target=process.wait, name="conductor-reap", daemon=True).start()
 
 
@@ -245,14 +247,8 @@ async def _resume_session_host(
         deadline = time.monotonic() + timeout
         while not sock.exists():
             if process.poll() is not None:
-                tail = ""
-                try:
-                    tail = "\n".join(log.read_text(errors="replace").strip().splitlines()[-8:])
-                except OSError:
-                    pass
                 raise ToolFailed(
-                    f"Failed to resume session {info.id} (host exited {process.returncode})."
-                    + (f"\n{tail}" if tail else "")
+                    f"Failed to resume session {info.id}. {remote.exit_message(process, log)}"
                 )
             if time.monotonic() > deadline:
                 try:
