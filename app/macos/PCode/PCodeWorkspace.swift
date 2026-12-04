@@ -1914,7 +1914,7 @@ final class PCodeWorkspace: ObservableObject {
     weak var window: NSWindow?
     private var observers: [NSObjectProtocol] = []
     private var typographySizeSubscription: AnyCancellable?
-    private var typographyCodeFamilySubscription: AnyCancellable?
+    private var ghosttyOverrideSubscription: AnyCancellable?
     private var lastTypographySize: Double = PCodeTypography.shared.size
     private static let openKey = "PCodeWorkspaceOpenSessions"
     private static let selectedKey = "PCodeWorkspaceSelectedSession"
@@ -2061,11 +2061,7 @@ final class PCodeWorkspace: ObservableObject {
                     DispatchQueue.main.async(execute: apply)
                 }
             }
-        typographyCodeFamilySubscription = PCodeTypography.shared.$codeFamily
-            .map(PCodeTypographySnapshot.normalizedFamily)
-            .removeDuplicates()
-            .dropFirst()
-            .debounce(for: .zero, scheduler: DispatchQueue.main)
+        ghosttyOverrideSubscription = PCodeTypography.shared.ghosttyOverridePublisher
             .sink { [weak self] _ in
                 self?.ghostty.reloadConfig()
             }
