@@ -5460,6 +5460,35 @@ struct PCodeTranscriptTests {
         #expect(toggles == 1)
     }
 
+    @Test @MainActor func disclosureHeaderSeesLinksUnderTheClickSoItDoesNotToggle() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "open", failed: false, elapsedSeconds: 0.3,
+            command: "open", output: "a\nb")
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let text = NSMutableAttributedString(
+            string: "https://example.com",
+            attributes: [.font: font, .link: URL(string: "https://example.com")!])
+        text.append(NSAttributedString(string: "  plain words after the link", attributes: [.font: font]))
+        let card = PCodeToolCardView()
+        _ = card.configure(
+            call: call,
+            isExpanded: false,
+            attributedText: text,
+            width: 600,
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {})
+        let button = card.headerTapButton
+        let textFrame = card.textView.frame
+        let onLink = button.convert(NSPoint(x: textFrame.minX + 4, y: textFrame.midY), from: card)
+        #expect(button.linkURL(at: onLink)?.host == "example.com")
+        let pastText = button.convert(NSPoint(x: textFrame.maxX - 2, y: textFrame.midY), from: card)
+        #expect(button.linkURL(at: pastText) == nil)
+        let onIcon = button.convert(NSPoint(x: 10, y: textFrame.midY), from: card)
+        #expect(button.linkURL(at: onIcon) == nil)
+    }
+
     @Test @MainActor func mixedOutcomeToolGroupKeepsNeutralSurfaceAndStackPosition() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot

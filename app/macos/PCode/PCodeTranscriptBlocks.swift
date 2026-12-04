@@ -3179,6 +3179,20 @@ final class PCodeDisclosureHeaderButton: NSButton {
         return nil
     }
 
+    /// The link under `point` (in this button's coordinates) in the enclosing row's text,
+    /// using the same lookup the document view uses to open links on click.
+    func linkURL(at point: NSPoint) -> URL? {
+        var ancestor = superview
+        while let current = ancestor {
+            if let row = current as? PCodeTranscriptRowHosting {
+                guard let textView = row.primaryTextView else { return nil }
+                return textView.linkURL(at: textView.convert(point, from: self))
+            }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
     /// Whether a press from `start` to `end` with `clickCount` is a toggle click.
     static func isToggleClick(from start: NSPoint, to end: NSPoint, clickCount: Int) -> Bool {
         clickCount <= 1 && hypot(end.x - start.x, end.y - start.y) <= clickSlop
@@ -3232,9 +3246,10 @@ final class PCodeDisclosureHeaderButton: NSButton {
             return
         }
         let start = mouseDownLocation
+        // A click on a link opens it (the document view's mouseUp does that) instead of toggling.
         let shouldToggle = !isDragging && !isMultiClick && start.map {
             Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
-        } == true
+        } == true && linkURL(at: convert(event.locationInWindow, from: nil)) == nil
         mouseDownLocation = nil
         isDragging = false
         isMultiClick = false
