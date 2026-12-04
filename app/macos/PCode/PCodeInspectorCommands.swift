@@ -698,17 +698,15 @@ extension PCodeInspectorActivityView {
 
     @ViewBuilder
     func commandElapsedLabel(for item: PCodeInspectorCommandItem) -> some View {
+        let prominence = PCodeActivityRowProminence.forCommand(
+            status: item.status, elapsedSeconds: item.elapsedSeconds)
         if item.isRunning, let startedAt = item.startedAt {
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                let elapsed = max(0, context.date.timeIntervalSince(startedAt))
-                Text(PCodePeekToolCall.formatDuration(elapsed))
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                PCodeActivityDurationText(
+                    seconds: max(0, context.date.timeIntervalSince(startedAt)), prominence: prominence)
             }
         } else if let elapsed = item.elapsedSeconds, elapsed >= 0.05 {
-            Text(PCodePeekToolCall.formatDuration(elapsed))
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.tertiary)
+            PCodeActivityDurationText(seconds: elapsed, prominence: prominence)
         }
     }
 

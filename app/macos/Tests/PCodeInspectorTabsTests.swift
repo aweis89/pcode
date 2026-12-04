@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
 
@@ -1675,5 +1676,49 @@ struct PCodeInspectorTabsTests {
         #expect(PCodeInspectorActivityView.statusLabel(for: exited) == "Exited 2")
         let running = PCodeInspectorCommandItem(id: "c", command: "x", status: .running)
         #expect(PCodeInspectorActivityView.statusLabel(for: running) == "Running")
+    }
+
+    // MARK: - Activity row prominence
+
+    @Test
+    func slowThresholdIsTenSecondsInclusive() {
+        #expect(PCodeActivityRowProminence.slowThreshold == 10)
+        #expect(!PCodeActivityRowProminence.isSlow(nil))
+        #expect(!PCodeActivityRowProminence.isSlow(9.99))
+        #expect(PCodeActivityRowProminence.isSlow(10))
+        #expect(PCodeActivityRowProminence.isSlow(65))
+    }
+
+    @Test
+    func commandProminenceQuietsOnlyFastSuccesses() {
+        typealias P = PCodeActivityRowProminence
+        #expect(P.forCommand(status: .succeeded, elapsedSeconds: 0.1) == .quiet)
+        #expect(P.forCommand(status: .succeeded, elapsedSeconds: nil) == .quiet)
+        #expect(P.forCommand(status: .succeeded, elapsedSeconds: 65) == .slow)
+        #expect(P.forCommand(status: .running, elapsedSeconds: nil) == .running)
+        // A failure stays loud however quick it was, and however slow.
+        #expect(P.forCommand(status: .exitedNonZero, elapsedSeconds: 0.1) == .nonZeroExit)
+        #expect(P.forCommand(status: .failed, elapsedSeconds: 30) == .failed)
+        #expect(P.nonZeroExit.tint == .orange)
+        #expect(P.failed.tint == .red)
+        #expect(P.quiet.tint == nil && P.slow.tint == nil && P.running.tint == nil)
+    }
+
+    @Test
+    func agentProminenceNeverQuiet() {
+        typealias P = PCodeActivityRowProminence
+        #expect(P.forAgent(status: .running) == .running)
+        #expect(P.forAgent(status: .waiting) == .running)
+        #expect(P.forAgent(status: .failed) == .failed)
+        #expect(P.forAgent(status: .completed) == .normal)
+        #expect(P.forAgent(status: .cancelled) == .normal)
+    }
+
+    @Test
+    func rowPositionMarksRunEnds() {
+        #expect(PCodeActivityRowPosition(index: 0, count: 1) == .only)
+        #expect(PCodeActivityRowPosition(index: 0, count: 3) == .init(isFirst: true, isLast: false))
+        #expect(PCodeActivityRowPosition(index: 1, count: 3) == .init(isFirst: false, isLast: false))
+        #expect(PCodeActivityRowPosition(index: 2, count: 3) == .init(isFirst: false, isLast: true))
     }
 }

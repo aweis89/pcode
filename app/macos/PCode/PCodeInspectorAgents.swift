@@ -1231,7 +1231,11 @@ extension PCodeInspectorActivityView {
 
     // MARK: - Agent Card
 
-    func agentCard(_ agent: PCodeInspectorAgentItem, depth: Int = 0) -> AnyView {
+    func agentCard(
+        _ agent: PCodeInspectorAgentItem,
+        depth: Int = 0,
+        position: PCodeActivityRowPosition = .only
+    ) -> AnyView {
         let isExpanded = expandedAgentIDs.contains(agent.id)
         let childAgents = depth < 4 ? agentsStore.childAgents(of: agent.id) : []
 
@@ -1239,7 +1243,9 @@ extension PCodeInspectorActivityView {
             PCodeActivityCard(
                 isSelected: selectedEntryID == PCodeActivityEntry.id(agent: agent.id),
                 isNested: depth > 0,
-                isExpanded: isExpanded
+                isExpanded: isExpanded,
+                position: position,
+                tint: PCodeActivityRowProminence.forAgent(status: agent.status).tint
             ) {
                 agentHeaderRow(agent, isExpanded: isExpanded)
             } detail: {
@@ -1278,9 +1284,11 @@ extension PCodeInspectorActivityView {
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .foregroundStyle(.secondary)
 
-                            VStack(alignment: .leading, spacing: 6) {
-                                ForEach(childAgents) { child in
-                                    agentCard(child, depth: depth + 1)
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(childAgents.enumerated()), id: \.element.id) { index, child in
+                                    agentCard(
+                                        child, depth: depth + 1,
+                                        position: PCodeActivityRowPosition(index: index, count: childAgents.count))
                                         .id(PCodeActivityEntry.id(agent: child.id))
                                 }
                             }
@@ -1377,6 +1385,7 @@ extension PCodeInspectorActivityView {
             kindLabel: "Sub-agent",
             statusLabel: Self.statusLabel(for: agent.status),
             isExpanded: isExpanded,
+            prominence: PCodeActivityRowProminence.forAgent(status: agent.status),
             status: { statusIndicator(for: agent.status) },
             trailing: {
                 if let workerID = agent.workerID, !workerID.isEmpty {
@@ -1628,15 +1637,16 @@ extension PCodeInspectorActivityView {
     func elapsedLabel(for agent: PCodeInspectorAgentItem) -> some View {
         if agent.isActive, let startedAt = agent.startedAt {
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                let elapsed = max(0, context.date.timeIntervalSince(startedAt))
-                Text(PCodePeekToolCall.formatDuration(elapsed))
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                Text(PCodePeekToolCall.formatDuration(max(0, context.date.timeIntervalSince(startedAt))))
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 30, alignment: .trailing)
             }
         } else if let elapsed = agent.elapsedSeconds, elapsed >= 0.05 {
             Text(PCodePeekToolCall.formatDuration(elapsed))
-                .font(.system(size: 10.5, design: .monospaced))
+                .font(.system(size: 10.5).monospacedDigit())
                 .foregroundStyle(.tertiary)
+                .frame(minWidth: 30, alignment: .trailing)
         }
     }
 

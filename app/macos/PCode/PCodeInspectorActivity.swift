@@ -200,39 +200,145 @@ struct PCodeActivityEntry: Identifiable, Equatable, Sendable {
 
 // MARK: - Shared row
 
-/// The frame every Activity entry sits in: a header row, and its detail when expanded.
+/// Where a row sits in its run of rows: runs share one rounded surface, so only the first
+/// row rounds its top corners, only the last its bottom ones, and rows after the first draw
+/// a hairline above themselves.
+struct PCodeActivityRowPosition: Equatable, Sendable {
+    let isFirst: Bool
+    let isLast: Bool
+
+    static let only = PCodeActivityRowPosition(isFirst: true, isLast: true)
+
+    init(isFirst: Bool, isLast: Bool) {
+        self.isFirst = isFirst
+        self.isLast = isLast
+    }
+
+    init(index: Int, count: Int) {
+        self.init(isFirst: index == 0, isLast: index == count - 1)
+    }
+}
+
+/// How loudly a row asks for attention. Settled fast successes recede so that running,
+/// failing and slow work stands out in a long list.
+enum PCodeActivityRowProminence: Equatable, Sendable {
+    /// Settled and unremarkable: secondary text, faint duration.
+    case quiet
+    case normal
+    case running
+    /// Took at least `slowThreshold`: its duration is set more prominently.
+    case slow
+    case nonZeroExit
+    case failed
+
+    /// A command running or taking at least this long is worth noticing.
+    static let slowThreshold: TimeInterval = 10
+
+    static func isSlow(_ elapsed: TimeInterval?) -> Bool {
+        guard let elapsed else { return false }
+        return elapsed >= slowThreshold
+    }
+
+    static func forCommand(
+        status: PCodeInspectorCommandItem.Status,
+        elapsedSeconds: TimeInterval?
+    ) -> PCodeActivityRowProminence {
+        switch status {
+        case .running: return .running
+        case .failed: return .failed
+        case .exitedNonZero: return .nonZeroExit
+        case .succeeded: return isSlow(elapsedSeconds) ? .slow : .quiet
+        }
+    }
+
+    static func forAgent(status: PCodeInspectorAgentItem.Status) -> PCodeActivityRowProminence {
+        switch status {
+        case .running, .waiting: return .running
+        case .failed: return .failed
+        case .completed, .cancelled: return .normal
+        }
+    }
+
+    var isQuiet: Bool { self == .quiet }
+
+    /// The status color washed over the row, if any.
+    var tint: Color? {
+        switch self {
+        case .failed: return .red
+        case .nonZeroExit: return .orange
+        case .quiet, .normal, .running, .slow: return nil
+        }
+    }
+}
+
+/// A row's duration, right-aligned in monospaced digits. Slow ones read louder.
+struct PCodeActivityDurationText: View {
+    let seconds: TimeInterval
+    let prominence: PCodeActivityRowProminence
+
+    var body: some View {
+        let isSlow = PCodeActivityRowProminence.isSlow(seconds)
+        Text(PCodePeekToolCall.formatDuration(seconds))
+            .font(.system(size: isSlow ? 10.5 : 10, weight: isSlow ? .semibold : .regular).monospacedDigit())
+            .foregroundStyle(style(isSlow: isSlow))
+            .frame(minWidth: 30, alignment: .trailing)
+    }
+
+    private func style(isSlow: Bool) -> AnyShapeStyle {
+        if isSlow { return AnyShapeStyle(.primary) }
+        return prominence.isQuiet ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.secondary)
+    }
+}
+
+/// The frame every Activity entry sits in: a plain row on its run's shared surface, and its
+/// detail when expanded.
 struct PCodeActivityCard<Header: View, Detail: View>: View {
     let isSelected: Bool
     let isNested: Bool
     let isExpanded: Bool
+    var position: PCodeActivityRowPosition = .only
+    var tint: Color?
     @ViewBuilder let header: () -> Header
     @ViewBuilder let detail: () -> Detail
 
     @Environment(\.colorScheme) private var colorScheme
 
+    private static var radius: CGFloat { 8 }
+
     var body: some View {
         let isDark = colorScheme == .dark
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: position.isFirst ? Self.radius : 0,
+            bottomLeadingRadius: position.isLast ? Self.radius : 0,
+            bottomTrailingRadius: position.isLast ? Self.radius : 0,
+            topTrailingRadius: position.isFirst ? Self.radius : 0,
+            style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
+            if !position.isFirst {
+                Rectangle()
+                    .fill(Color.primary.opacity(isDark ? 0.09 : 0.07))
+                    .frame(height: 0.5)
+                    .padding(.leading, 10)
+            }
             header()
+                .background(tint.map { $0.opacity(isDark ? 0.10 : 0.07) } ?? .clear)
             if isExpanded {
-                Divider().opacity(0.6)
+                Divider().opacity(0.5)
                 detail()
+                    .background(Color.primary.opacity(isDark ? 0.025 : 0.02))
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.primary.opacity(isDark ? (isNested ? 0.035 : 0.05) : (isNested ? 0.025 : 0.035)))
+            shape.fill(Color.primary.opacity(isDark ? (isNested ? 0.035 : 0.045) : (isNested ? 0.025 : 0.03)))
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    isSelected && isExpanded
-                        ? Color.accentColor.opacity(isDark ? 0.5 : 0.4)
-                        : Color.primary.opacity(isDark ? 0.10 : 0.08),
-                    lineWidth: 1
-                )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(alignment: .leading) {
+            if isSelected && isExpanded {
+                Rectangle()
+                    .fill(Color.accentColor.opacity(isDark ? 0.75 : 0.6))
+                    .frame(width: 2)
+            }
+        }
+        .clipShape(shape)
     }
 }
 
@@ -247,6 +353,7 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
     let kindLabel: String
     let statusLabel: String
     let isExpanded: Bool
+    var prominence: PCodeActivityRowProminence = .normal
     @ViewBuilder let status: () -> Status
     @ViewBuilder let trailing: () -> Trailing
     let action: () -> Void
@@ -270,7 +377,7 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
                         .font(titleIsCode
                             ? .system(size: 11.5, design: .monospaced)
                             : .system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(prominence.isQuiet && !isExpanded ? .secondary : .primary)
                         .lineLimit(isExpanded && !titleIsCode ? 3 : 1)
                         .truncationMode(.tail)
                     if let subtitle {
@@ -297,8 +404,8 @@ struct PCodeActivityRowHeader<Status: View, Trailing: View>: View {
             }
             .padding(.leading, 10)
             .padding(.trailing, 9)
-            .padding(.vertical, 7)
-            .frame(minHeight: 32)
+            .padding(.vertical, 5)
+            .frame(minHeight: 28)
             .background(Color.primary.opacity(hovered ? 0.03 : 0))
             .contentShape(Rectangle())
         }
@@ -580,7 +687,8 @@ struct PCodeInspectorActivityView: View {
 
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 6) {
+                    // Spacing 0: each run of rows shares one surface, split by hairlines.
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         if !activeEntries.isEmpty {
                             if !settledEntries.isEmpty {
                                 Text("Active")
@@ -588,11 +696,9 @@ struct PCodeInspectorActivityView: View {
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 2)
                                     .padding(.top, 2)
+                                    .padding(.bottom, 4)
                             }
-                            ForEach(activeEntries) { entry in
-                                row(for: entry)
-                                    .id(entry.id)
-                            }
+                            rows(activeEntries)
                         }
 
                         ForEach(turnGroups) { group in
@@ -603,10 +709,9 @@ struct PCodeInspectorActivityView: View {
                                     turnID: group.turnID
                                 )
                             }
-                            ForEach(group.entries) { entry in
-                                row(for: entry)
-                                    .id(entry.id)
-                            }
+                            let hasHeader = showTurnHeaders && group.turnIndex != nil
+                            let isFirstRun = activeEntries.isEmpty && group.id == turnGroups.first?.id
+                            rows(group.entries, gapBefore: hasHeader || isFirstRun ? 0 : 10)
                         }
                     }
                     .padding(8)
@@ -649,7 +754,8 @@ struct PCodeInspectorActivityView: View {
                     Spacer(minLength: 4)
                 }
                 .padding(.horizontal, 2)
-                .padding(.top, 6)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -661,7 +767,8 @@ struct PCodeInspectorActivityView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .padding(.horizontal, 2)
-                .padding(.top, 6)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
         }
     }
 
@@ -675,29 +782,42 @@ struct PCodeInspectorActivityView: View {
         }
     }
 
+    /// A run of rows on one shared surface; `gapBefore` separates it from what's above.
+    private func rows(_ entries: [PCodeActivityEntry], gapBefore: CGFloat = 0) -> some View {
+        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            row(for: entry, position: PCodeActivityRowPosition(index: index, count: entries.count))
+                .padding(.top, index == 0 ? gapBefore : 0)
+                .id(entry.id)
+        }
+    }
+
     @ViewBuilder
-    private func row(for entry: PCodeActivityEntry) -> some View {
+    private func row(for entry: PCodeActivityEntry, position: PCodeActivityRowPosition) -> some View {
         switch entry.kind {
         case .agent:
             if let agent = agentsStore.agent(for: entry.itemID) {
-                agentCard(agent, depth: 0)
+                agentCard(agent, depth: 0, position: position)
             }
         case .command:
             if let command = commandsStore.command(for: entry.itemID) {
-                commandCard(command)
+                commandCard(command, position: position)
             }
         }
     }
 
-    private func commandCard(_ item: PCodeInspectorCommandItem) -> some View {
+    private func commandCard(_ item: PCodeInspectorCommandItem, position: PCodeActivityRowPosition) -> some View {
         let isExpanded = expandedCommandIDs.contains(item.id)
         let parentWorkerID: String? = item.parentCallID.isEmpty
             ? nil
             : agentsStore.agent(for: item.parentCallID)?.workerID
+        let prominence = PCodeActivityRowProminence.forCommand(
+            status: item.status, elapsedSeconds: item.elapsedSeconds)
         return PCodeActivityCard(
             isSelected: selectedEntryID == PCodeActivityEntry.id(command: item.id),
             isNested: false,
-            isExpanded: isExpanded
+            isExpanded: isExpanded,
+            position: position,
+            tint: prominence.tint
         ) {
             PCodeActivityRowHeader(
                 title: item.displayTitle,
@@ -707,6 +827,7 @@ struct PCodeInspectorActivityView: View {
                 kindLabel: item.isBackgroundJob ? "Background job" : "Command",
                 statusLabel: Self.statusLabel(for: item),
                 isExpanded: isExpanded,
+                prominence: prominence,
                 status: { commandStatusIcon(for: item.status) },
                 trailing: {
                     if let parentWorkerID, !parentWorkerID.isEmpty {
