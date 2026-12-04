@@ -1021,6 +1021,40 @@ struct PCodeTranscriptTests {
 
     // MARK: - Rich Block Document View Mounting & Selection
 
+    @Test @MainActor func tableClicksReachTheCellUnderThemInEveryRowAndColumn() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        func cell(_ text: String) -> PCodeMarkdownTableCell { PCodeMarkdownTableCell(markdown: text, plainText: text) }
+        let urls = (0..<3).map { r in (0..<3).map { c in "https://r\(r)c\(c).example.com" } }
+        let table = PCodeMarkdownTable(
+            headers: [cell("A"), cell("B"), cell("C")],
+            alignments: [.left, .left, .left],
+            rows: urls.map { $0.map(cell) })
+        doc.setItems([PCodeTranscriptItem(id: "table", payload: .table(table), spacingAfter: 10)], pinToBottom: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let frame = try #require(doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first).frame
+
+        var found: [String: CGPoint] = [:]
+        for y in stride(from: frame.minY, to: frame.maxY, by: 2) {
+            for x in stride(from: frame.minX, to: frame.maxX, by: 4) {
+                let point = CGPoint(x: x, y: y)
+                if let url = doc.linkURL(at: point)?.absoluteString, found[url] == nil { found[url] = point }
+            }
+        }
+        #expect(Set(found.keys) == Set(urls.flatMap { $0 }))
+        // A click on the middle cell's link selects from that cell, not the last row's or column's.
+        let middle = try #require(found[urls[1][1]])
+        let lines = table.plainText.components(separatedBy: "\n")
+        // Past the header line and body row 0, then row 1's first cell and its tab.
+        let middleStart = (lines[0] as NSString).length + 1 + (lines[1] as NSString).length + 1
+            + (urls[1][0] as NSString).length + 1
+        let offset = try #require(doc.selectionPosition(at: middle)?.utf16Offset)
+        #expect(offset >= middleStart && offset <= middleStart + (urls[1][1] as NSString).length)
+    }
+
     @Test @MainActor func tableCellsOpenLinksAndSelectPartOfTheirText() throws {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

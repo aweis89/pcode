@@ -2320,22 +2320,21 @@ private final class PCodeTableGridView: NSView {
     /// The cell under `point`, clamped to the nearest row and column, and its text origin.
     private func cell(near point: CGPoint) -> (cell: CellText, origin: CGPoint)? {
         guard !cells.isEmpty, !columnWidths.isEmpty else { return nil }
-        var y: CGFloat = 0
-        var row = cells.count - 1
-        for (idx, h) in rowHeights.enumerated() where point.y < y + h {
-            row = idx
-            break
-        }
-        y = rowHeights.prefix(row).reduce(0, +)
-        var x: CGFloat = 0
-        var col = columnWidths.count - 1
-        for (idx, w) in columnWidths.enumerated() where point.x < x + w {
-            col = idx
-            break
-        }
-        x = columnWidths.prefix(col).reduce(0, +)
-        guard col < cells[row].count else { return nil }
+        let (row, y) = Self.span(containing: point.y, in: rowHeights)
+        let (col, x) = Self.span(containing: point.x, in: columnWidths)
+        guard row < cells.count, col < cells[row].count else { return nil }
         return (cells[row][col], CGPoint(x: x + Self.cellPadX, y: y + Self.cellPadY))
+    }
+
+    /// The index of the span holding `position` among consecutive `sizes` (clamped to the
+    /// last), and where that span starts.
+    private static func span(containing position: CGFloat, in sizes: [CGFloat]) -> (index: Int, start: CGFloat) {
+        var start: CGFloat = 0
+        for (idx, size) in sizes.enumerated() {
+            if position < start + size || idx == sizes.count - 1 { return (idx, start) }
+            start += size
+        }
+        return (0, 0)
     }
 
     /// Caret offset in the table's `plainText` for `point` in this view's coordinates.
