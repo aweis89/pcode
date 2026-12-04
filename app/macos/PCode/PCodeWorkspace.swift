@@ -3149,6 +3149,10 @@ final class PCodeWorkspace: ObservableObject {
     ) {
         didSet { UserDefaults.standard.set(Array(collapsedFolders), forKey: Self.collapsedKey) }
     }
+    /// Whether the inactive folders below the active ones are unfolded (folded by default).
+    @Published var inactiveFoldersExpanded: Bool = PCodeInactiveFolders.isExpanded() {
+        didSet { PCodeInactiveFolders.setExpanded(inactiveFoldersExpanded) }
+    }
     /// Parent session IDs whose nested forks are currently collapsed in Idle / Classic mode.
     @Published var collapsedForkParents: Set<String> = []
     /// Parent session IDs whose quiet/idle forks have been explicitly expanded while the
@@ -4072,6 +4076,11 @@ final class PCodeWorkspace: ObservableObject {
             NSSound.beep()
             return
         }
+    }
+
+    func toggleInactiveFolders() {
+        peek.clearHoverAndUnpinned()
+        inactiveFoldersExpanded.toggle()
     }
 
     func toggleCollapsed(_ path: String) {
@@ -7213,90 +7222,128 @@ struct PCodeWorkspaceView: View {
         return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
     }
 
-    /// Window-wide controls. They cover browsers too, so they sit above the Browsers section.
-    private var sidebarToolbar: some View {
-        HStack(spacing: 6) {
-            Spacer(minLength: 4)
-            Button {
-                if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(workspace.sessionSearchActive ? Color.accentColor : Color.primary)
-            }
-            .help("Search sessions by title and conversation (⌘⇧O)")
-            Button { workspace.toggleShell() } label: { Image(systemName: "terminal") }
-                .help("Toggle the shell under this session (⌘J)")
-            Button { workspace.openDirectoryPicker() } label: { Image(systemName: "folder.badge.plus") }
-                .help("Open or add project… (⌘⇧N)")
-            Button { workspace.newSession() } label: { Image(systemName: "square.and.pencil") }
-                .help("New session in current project (⌘N)")
-            if experimental.enabled {
-                Button { workspace.toggleBoard() } label: {
-                    Image(systemName: "rectangle.3.group")
-                        .foregroundStyle(workspace.showingBoard ? Color.accentColor : Color.primary)
-                }
-                .help("Toggle Task Board (⌥⌘B)")
-            }
-            Button { workspace.toggleGlobalBrowser() } label: {
-                Image(systemName: "globe")
-                    .foregroundStyle(
-                        (workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut)
-                            ? Color.accentColor
-                            : Color.primary
-                    )
-            }
-            .help("Global Browser (⌥⌘G)")
-            Button { workspace.toggleSidebarAutoHide() } label: {
-                if workspace.sidebarAutoHide {
-                    Image(systemName: "sidebar.left")
-                        .foregroundStyle(Color.accentColor)
-                } else {
-                    Image(systemName: "sidebar.left")
-                }
-            }
-            .help(workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)")
-            Button { workspace.toggleInspector() } label: { Image(systemName: "sidebar.right") }
-                .help("Toggle Session Inspector (⌘I)")
+    /// The sidebar's one header row: search, the Unread filter and sort order on the left;
+    /// create (new session, add folder) and views (shell, board, browser) on the right.
+    /// The sidebar and inspector toggles live in the window title bar. Narrower sidebars
+    /// get a shorter Unread pill, then fold the views group into a … menu.
+    private var sidebarHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            sidebarHeaderRow(unread: .full, foldViews: false)
+            sidebarHeaderRow(unread: .compact, foldViews: false)
+            sidebarHeaderRow(unread: .compact, foldViews: true)
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.horizontal, 10)
+        .padding(.top, 7)
         .padding(.bottom, 6)
     }
 
-    /// The Projects title and its `Unread` toggle. Neither applies to browsers, so this sits
-    /// below the Browsers section.
-    private var projectsHeader: some View {
-        HStack(spacing: 8) {
-            Text(workspace.unreadFilterOn ? "Unread" : "Projects")
-                .font(.headline)
-                .lineLimit(1)
-            PCodeUnreadFilterToggle(
-                count: workspace.unreadCount,
-                isOn: workspace.unreadFilterOn,
-                action: { workspace.toggleUnreadFilter() }
-            )
-            // Next/Previous Unread with nothing unread: a short nudge, no sound.
-            .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
-            Spacer(minLength: 0)
-            if !workspace.unreadFilterOn {
-                PCodeSidebarSortControl(
-                    mode: workspace.sidebarSortMode,
-                    onSelect: { workspace.setSidebarSortMode($0) }
+    private func sidebarHeaderRow(unread: PCodeUnreadFilterToggle.Style, foldViews: Bool) -> some View {
+        // Tight spacing: the full row (with the experimental board) is ~224pt and has to
+        // fit the default 250pt sidebar.
+        HStack(spacing: 1) {
+            sidebarIconButton(
+                "magnifyingglass",
+                active: workspace.sessionSearchActive,
+                help: "Search sessions by title and conversation (⌘⇧O)"
+            ) {
+                if workspace.sessionSearchActive { workspace.endSessionSearch() } else { workspace.beginSessionSearch() }
+            }
+            if !workspace.sessionSearchActive {
+                PCodeUnreadFilterToggle(
+                    count: workspace.unreadCount,
+                    isOn: workspace.unreadFilterOn,
+                    style: unread,
+                    action: { workspace.toggleUnreadFilter() }
                 )
+                // Next/Previous Unread with nothing unread: a short nudge, no sound.
+                .modifier(PCodeNudge(trigger: workspace.nothingUnreadSignal))
+                .padding(.horizontal, 1)
+                if !workspace.unreadFilterOn {
+                    PCodeSidebarSortControl(
+                        mode: workspace.sidebarSortMode,
+                        onSelect: { workspace.setSidebarSortMode($0) }
+                    )
+                }
+            }
+            Spacer(minLength: 4)
+            sidebarIconButton("square.and.pencil", help: "New session in current project (⌘N)") {
+                workspace.newSession()
+            }
+            sidebarIconButton("folder.badge.plus", help: "Open or add project… (⌘⇧N)") {
+                workspace.openDirectoryPicker()
+            }
+            sidebarHeaderDivider
+            if foldViews {
+                sidebarViewsMenu
+            } else {
+                sidebarIconButton("terminal", help: "Toggle the shell under this session (⌘J)") {
+                    workspace.toggleShell()
+                }
+                if experimental.enabled {
+                    sidebarIconButton("rectangle.3.group", active: workspace.showingBoard, help: "Toggle Task Board (⌥⌘B)") {
+                        workspace.toggleBoard()
+                    }
+                }
+                sidebarIconButton("globe", active: globalBrowserShowing, help: "Global Browser (⌥⌘G)") {
+                    workspace.toggleGlobalBrowser()
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+    }
+
+    private var globalBrowserShowing: Bool {
+        workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut
+    }
+
+    private func sidebarIconButton(
+        _ systemName: String,
+        active: Bool = false,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .foregroundStyle(active ? Color.accentColor : Color.primary)
+                .frame(width: 18, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+    }
+
+    private var sidebarHeaderDivider: some View {
+        Rectangle()
+            .fill(Color.primary.opacity(0.14))
+            .frame(width: 1, height: 14)
+            .padding(.horizontal, 2.5)
+            .accessibilityHidden(true)
+    }
+
+    /// The views group folded into one menu, for sidebars too narrow for the full row.
+    private var sidebarViewsMenu: some View {
+        Menu {
+            Button("Toggle Shell (⌘J)") { workspace.toggleShell() }
+            if experimental.enabled {
+                Button("Toggle Task Board (⌥⌘B)") { workspace.toggleBoard() }
+            }
+            Button("Global Browser (⌥⌘G)") { workspace.toggleGlobalBrowser() }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .foregroundStyle(workspace.showingBoard || globalBrowserShowing ? Color.accentColor : Color.primary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 24, height: 22)
+        .fixedSize()
+        .help("Shell, Task Board and Global Browser")
     }
 
     private var sidebar: some View {
         VStack(spacing: 0) {
-            sidebarToolbar
+            sidebarHeader
             if workspace.sessionSearchActive {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else {
-                projectsHeader
                 sessionList
             }
         }
@@ -7364,16 +7411,14 @@ struct PCodeWorkspaceView: View {
                         unreadList(now: now)
                     } else {
                         let layout = sidebarFolderLayoutSnapshot()
-                        let showSectionLabels = !layout.activeGroups.isEmpty && !layout.inactiveGroups.isEmpty
                         let activePaths = layout.activeGroups.map(\.path)
-                        let inactivePaths = layout.inactiveGroups.map(\.path)
                         // Animate auto-fit expanded folders at the folder-list level so section-header
                         // changes glide the resize divider and lower folders in sync. Suppress the
                         // spring when folders collapse/expand or switch to/from custom heights.
                         VStack(alignment: .leading, spacing: 2) {
                             if !layout.activeGroups.isEmpty {
                                 // No "Active" label: active folders lead the list, and the
-                                // "Inactive" label below already marks the boundary.
+                                // `Inactive · N` line below marks the boundary.
                                 ForEach(layout.activeGroups) { group in
                                     folderSection(
                                         group,
@@ -7385,17 +7430,22 @@ struct PCodeWorkspaceView: View {
                                 }
                             }
                             if !layout.inactiveGroups.isEmpty {
-                                if showSectionLabels {
-                                    folderSectionLabel("Inactive")
-                                        .padding(.top, 6)
-                                }
-                                ForEach(layout.inactiveGroups) { group in
+                                PCodeInactiveFolderList(
+                                    groups: layout.inactiveGroups,
+                                    collapsible: PCodeInactiveFolders.isCollapsible(
+                                        activeCount: layout.activeGroups.count,
+                                        inactiveCount: layout.inactiveGroups.count),
+                                    expanded: workspace.inactiveFoldersExpanded,
+                                    pinned: Set(workspace.selectedPane.map { [PCodeWorkspace.normalizePath($0.projectPath)] } ?? []),
+                                    onToggle: { workspace.toggleInactiveFolders() }
+                                ) { group, sectionPaths in
                                     folderSection(
                                         group,
                                         displayItems: layout.itemsByPath[group.path] ?? [],
                                         orderKeys: layout.orderKeysByPath[group.path] ?? [],
-                                        sectionPaths: inactivePaths,
-                                        now: now
+                                        sectionPaths: sectionPaths,
+                                        now: now,
+                                        inactiveStyle: true
                                     )
                                 }
                             }
@@ -7414,23 +7464,13 @@ struct PCodeWorkspaceView: View {
         }
     }
 
-    private func folderSectionLabel(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(.system(size: 9.5, weight: .semibold))
-            .kerning(0.4)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .padding(.leading, 6)
-            .padding(.top, 2)
-            .padding(.bottom, 2)
-    }
-
     private func folderSection(
         _ group: PCodeProjectGroup,
         displayItems: [PCodeSidebarFolderItem],
         orderKeys: [String],
         sectionPaths: [String],
-        now: Date
+        now: Date,
+        inactiveStyle: Bool = false
     ) -> some View {
         PCodeFolderSectionView(
             workspace: workspace,
@@ -7440,6 +7480,7 @@ struct PCodeWorkspaceView: View {
             orderKeys: orderKeys,
             sectionPaths: sectionPaths,
             now: now,
+            inactiveStyle: inactiveStyle,
             dividerColor: ghostty.config.splitDividerColor,
             folderMenu: { folderMenu(group) },
             rowMenu: { rowMenu($0) }
@@ -7830,6 +7871,9 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     let orderKeys: [String]
     let sectionPaths: [String]
     let now: Date
+    /// In the Inactive list: a tighter header without the profile chip (its tag group
+    /// names the profile once).
+    var inactiveStyle = false
     let dividerColor: Color
     @ViewBuilder var folderMenu: () -> FolderMenu
     @ViewBuilder var rowMenu: (PCodeSidebarRow) -> RowMenu
@@ -7855,6 +7899,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             PCodeFolderHeader(
                 group: group,
                 isCollapsed: collapsed,
+                compact: inactiveStyle,
                 unreadCount: group.unreadCount(workspace.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) }
@@ -8411,18 +8456,103 @@ struct PCodeResizeHandle: NSViewRepresentable {
 
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
 /// unread count, and hover + button.
+/// The inactive folders under the active ones: a quiet `Inactive · N ›` line that
+/// unfolds them, grouped by profile tag (untagged first, then each tag named once).
+/// With no active folders there's no line; the folders show directly.
+private struct PCodeInactiveFolderList<Folder: View>: View {
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
+    let groups: [PCodeProjectGroup]
+    let collapsible: Bool
+    let expanded: Bool
+    /// Folders that stay drawn while folded (the selected session's).
+    let pinned: Set<String>
+    let onToggle: () -> Void
+    /// A folder section, given the paths it may be reordered among (its tag group).
+    @ViewBuilder var folder: (PCodeProjectGroup, [String]) -> Folder
+
+    var body: some View {
+        let visible = Set(PCodeInactiveFolders.visiblePaths(
+            groups.map(\.path), collapsible: collapsible, expanded: expanded, pinned: pinned))
+        let byPath = Dictionary(groups.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let tagGroups = PCodeInactiveFolders.grouped(groups.map(\.path)) { profileStore.tag(forProject: $0) }
+
+        VStack(alignment: .leading, spacing: 2) {
+            if collapsible {
+                PCodeInactiveFoldersLine(count: groups.count, expanded: expanded, onToggle: onToggle)
+            }
+            ForEach(tagGroups, id: \.tag) { tagGroup in
+                let shown = tagGroup.paths.filter(visible.contains)
+                if !shown.isEmpty {
+                    if let tag = tagGroup.tag {
+                        Text(tag)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .padding(.leading, 10)
+                            .padding(.top, 5)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    ForEach(shown, id: \.self) { path in
+                        if let group = byPath[path] {
+                            folder(group, tagGroup.paths)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `Inactive · 14 ›`: folds and unfolds the inactive folders.
+private struct PCodeInactiveFoldersLine: View {
+    let count: Int
+    let expanded: Bool
+    let onToggle: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 4) {
+                Text("Inactive")
+                Text("·")
+                Text("\(count)")
+                    .monospacedDigit()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(hovering ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+            .lineLimit(1)
+            .padding(.leading, 10)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 6)
+        .onHover { hovering = $0 }
+        .help(expanded ? "Hide inactive folders" : "Show inactive folders")
+        .accessibilityLabel("Inactive folders, \(count)")
+        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+    }
+}
+
 private struct PCodeFolderHeader: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
     let isCollapsed: Bool
+    /// Tighter rows and no profile chip (the Inactive list groups folders by profile).
+    var compact = false
     let unreadCount: Int
     let onToggle: () -> Void
     let onNewSession: () -> Void
     @State private var hovering = false
 
     private var nonDefaultProfileName: String? {
-        let profile = profileStore.profile(forProject: group.path)
-        return profile.isDefault ? nil : profile.name
+        guard !compact else { return nil }
+        return profileStore.tag(forProject: group.path)
     }
 
     var body: some View {
@@ -8509,7 +8639,7 @@ private struct PCodeFolderHeader: View {
             .frame(minWidth: 18)
         }
         .textCase(nil)
-        .padding(.vertical, 4)
+        .padding(.vertical, compact ? 2.5 : 4)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
@@ -9748,35 +9878,66 @@ private struct PCodeWindowTitleBar: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
+    /// Room for one toggle at each end: the sidebar's after the traffic lights, the
+    /// inspector's at the trailing edge.
+    private static let toggleWidth: CGFloat = 26
+    private static let trailingInset: CGFloat = 12
+
+    private var showingGlobalBrowserTitle: Bool {
+        workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             ghostty.config.backgroundColor
                 .allowsHitTesting(false)
 
             Group {
-                if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard {
+                let leading = leadingClearance + Self.toggleWidth
+                let trailing = Self.trailingInset + Self.toggleWidth
+                if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
                         store: workspace.globalBrowserStore,
-                        leadingClearance: leadingClearance
+                        leadingClearance: leading,
+                        trailingClearance: trailing
                     )
                 } else if let pane = workspace.selectedPane {
                     PCodeActiveSessionTitleContent(
                         pane: pane,
                         workspace: workspace,
                         usageStore: workspace.usageStore,
-                        leadingClearance: leadingClearance
+                        leadingClearance: leading,
+                        trailingClearance: trailing
                     )
                     .id(pane.id)
                 } else {
                     PCodeEmptyTitleContent(
                         workspace: workspace,
                         usageStore: workspace.usageStore,
-                        leadingClearance: leadingClearance
+                        leadingClearance: leading,
+                        trailingClearance: trailing
                     )
                 }
             }
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            HStack(spacing: 0) {
+                titleBarToggle(
+                    "sidebar.left",
+                    active: workspace.sidebarAutoHide,
+                    help: workspace.sidebarAutoHide ? "Keep sidebar visible (⌥⌘S)" : "Auto-hide sidebar (⌥⌘S)"
+                ) { workspace.toggleSidebarAutoHide() }
+                    .padding(.leading, leadingClearance - 4)
+                Spacer(minLength: 0)
+                titleBarToggle("sidebar.right", help: "Toggle Session Inspector (⌘I)") {
+                    workspace.toggleInspector()
+                }
+                .disabled(workspace.selectedPane == nil && !showingGlobalBrowserTitle)
+                .padding(.trailing, Self.trailingInset - 4)
+            }
+            .opacity(controlActiveState == .inactive ? 0.55 : 1)
+            .frame(maxHeight: .infinity)
 
             Rectangle()
                 .fill(ghostty.config.splitDividerColor.opacity(0.65))
@@ -9785,6 +9946,23 @@ private struct PCodeWindowTitleBar: View {
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
+    }
+
+    private func titleBarToggle(
+        _ systemName: String,
+        active: Bool = false,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .frame(width: Self.toggleWidth, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(help)
     }
 }
 
@@ -9967,15 +10145,15 @@ private struct PCodeEmptyTitleContent: View {
     @ObservedObject var usageStore: PCodeUsageStore
     @Environment(\.controlActiveState) private var controlActiveState
     let leadingClearance: CGFloat
+    let trailingClearance: CGFloat
 
     @State private var usageClock = Date()
     private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
-    private static let trailingInset: CGFloat = 12
 
     var body: some View {
         PCodeTitleBarLayout(
             leadingInset: leadingClearance,
-            trailingInset: Self.trailingInset,
+            trailingInset: trailingClearance,
             spacing: 12
         ) {
             Color.clear.frame(width: 0, height: 1)
@@ -9991,7 +10169,7 @@ private struct PCodeEmptyTitleContent: View {
                 isPopoverPresented: $workspace.usagePopoverShown)
         }
         .padding(.leading, leadingClearance)
-        .padding(.trailing, Self.trailingInset)
+        .padding(.trailing, trailingClearance)
         .onAppear {
             workspace.window?.title = "pcode"
             usageClock = Date()
@@ -10022,12 +10200,12 @@ private struct PCodeActiveSessionTitleContent: View {
     @ObservedObject var usageStore: PCodeUsageStore
     @Environment(\.controlActiveState) private var controlActiveState
     let leadingClearance: CGFloat
+    let trailingClearance: CGFloat
 
     @State private var wasRunning = false
     @State private var usageClock = Date()
 
     private static let usageRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
-    private static let trailingInset: CGFloat = 12
 
     private var savedInfo: PCodeSessionInfo? {
         workspace.info(for: pane)
@@ -10193,7 +10371,7 @@ private struct PCodeActiveSessionTitleContent: View {
     var body: some View {
         PCodeTitleBarLayout(
             leadingInset: leadingClearance,
-            trailingInset: Self.trailingInset,
+            trailingInset: trailingClearance,
             spacing: 12
         ) {
             projectPill.clipped()
@@ -10201,7 +10379,7 @@ private struct PCodeActiveSessionTitleContent: View {
             trailingCluster.clipped()
         }
         .padding(.leading, leadingClearance)
-        .padding(.trailing, Self.trailingInset)
+        .padding(.trailing, trailingClearance)
         .onAppear {
             syncWindowTitle()
             wasRunning = pane.activity == .running

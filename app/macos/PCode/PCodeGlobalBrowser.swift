@@ -190,6 +190,7 @@ struct PCodeGlobalBrowserView: View {
 struct PCodeGlobalBrowserTitleContent: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
     var leadingClearance: CGFloat
+    var trailingClearance: CGFloat = 12
 
     private var title: String {
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -210,7 +211,7 @@ struct PCodeGlobalBrowserTitleContent: View {
                 .truncationMode(.tail)
         }
         .padding(.leading, leadingClearance)
-        .padding(.trailing, 12)
+        .padding(.trailing, trailingClearance)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 }

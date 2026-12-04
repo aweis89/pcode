@@ -1764,3 +1764,56 @@ struct PCodeSidebarTests {
         #expect(afterMove[3].id == "s:other-2#0")
     }
 }
+
+// Inactive folder list (`PCodeInactiveFolders`).
+extension PCodeSidebarTests {
+    private static let inactiveTags = [
+        "/p/api": "work",
+        "/p/infra": "work",
+        "/p/site": "Acme",
+        "/p/blank": "",
+    ]
+
+    @Test func groupsUntaggedFirstThenTagsByName() {
+        let groups = PCodeInactiveFolders.grouped(
+            ["/p/api", "/p/dotfiles", "/p/site", "/p/infra", "/p/blank"]
+        ) { Self.inactiveTags[$0] }
+        #expect(groups == [
+            .init(tag: nil, paths: ["/p/dotfiles", "/p/blank"]),
+            .init(tag: "Acme", paths: ["/p/site"]),
+            .init(tag: "work", paths: ["/p/api", "/p/infra"]),
+        ])
+    }
+
+    @Test func groupingKeepsSidebarOrderWithinATag() {
+        let groups = PCodeInactiveFolders.grouped(["/p/infra", "/p/api"]) { Self.inactiveTags[$0] }
+        #expect(groups == [.init(tag: "work", paths: ["/p/infra", "/p/api"])])
+        #expect(PCodeInactiveFolders.grouped([]) { Self.inactiveTags[$0] }.isEmpty)
+    }
+
+    @Test func collapsesOnlyUnderActiveFolders() {
+        #expect(PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 5))
+        #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 0, inactiveCount: 5))
+        #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 0))
+    }
+
+    @Test func foldedSectionStillShowsPinnedFolders() {
+        let paths = ["/p/a", "/p/b", "/p/c"]
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false, pinned: []).isEmpty)
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false, pinned: ["/p/b", "/p/x"]) == ["/p/b"])
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: true, pinned: []) == paths)
+        // No active folders: no fold, everything shows.
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: false, expanded: false, pinned: []) == paths)
+    }
+
+    @Test func expandedStatePersistsAndDefaultsToFolded() throws {
+        let suite = "pcode-inactive-folders-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
+        PCodeInactiveFolders.setExpanded(true, in: defaults)
+        #expect(PCodeInactiveFolders.isExpanded(in: defaults))
+        PCodeInactiveFolders.setExpanded(false, in: defaults)
+        #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
+    }
+}

@@ -185,6 +185,69 @@ enum PCodeFolderOrdering {
     }
 }
 
+/// Pure layout of the sidebar's inactive folders: below active folders they fold behind
+/// one `Inactive · N` line, and when shown they're grouped by profile tag.
+enum PCodeInactiveFolders {
+    static let expandedKey = "PCodeWorkspaceInactiveFoldersExpanded"
+
+    /// Whether the user unfolded the inactive folders; folded until they do.
+    static func isExpanded(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: expandedKey)
+    }
+
+    static func setExpanded(_ expanded: Bool, in defaults: UserDefaults = .standard) {
+        defaults.set(expanded, forKey: expandedKey)
+    }
+
+    /// Folders sharing a profile tag (`nil`: no tag), in sidebar order.
+    struct TagGroup: Equatable {
+        let tag: String?
+        let paths: [String]
+    }
+
+    /// Untagged folders first, then one group per tag sorted by name; each group keeps
+    /// the folders' relative order from `paths`.
+    static func grouped(_ paths: [String], tag: (String) -> String?) -> [TagGroup] {
+        var untagged: [String] = []
+        var byTag: [String: [String]] = [:]
+        for path in paths {
+            if let name = tag(path), !name.isEmpty {
+                byTag[name, default: []].append(path)
+            } else {
+                untagged.append(path)
+            }
+        }
+        var groups: [TagGroup] = untagged.isEmpty ? [] : [TagGroup(tag: nil, paths: untagged)]
+        let tags = byTag.keys.sorted { lhs, rhs in
+            let order = lhs.localizedCaseInsensitiveCompare(rhs)
+            return order == .orderedSame ? lhs < rhs : order == .orderedAscending
+        }
+        for name in tags {
+            groups.append(TagGroup(tag: name, paths: byTag[name] ?? []))
+        }
+        return groups
+    }
+
+    /// The `Inactive · N` line only makes sense under active folders; with none, the
+    /// inactive folders are the whole list and show directly.
+    static func isCollapsible(activeCount: Int, inactiveCount: Int) -> Bool {
+        activeCount > 0 && inactiveCount > 0
+    }
+
+    /// The inactive folders to draw: all of them unless the section is collapsed, and then
+    /// only the `pinned` ones (the selected session's folder), so what the user is looking
+    /// at never disappears behind the fold.
+    static func visiblePaths(
+        _ paths: [String],
+        collapsible: Bool,
+        expanded: Bool,
+        pinned: Set<String>
+    ) -> [String] {
+        guard collapsible, !expanded else { return paths }
+        return paths.filter(pinned.contains)
+    }
+}
+
 /// Sidebar-local drag state for reordering project folders. Kept off `PCodeWorkspace`
 /// so high-frequency `dropUpdated` hover changes never redraw the detail pane or toolbar.
 @MainActor
@@ -327,6 +390,14 @@ struct PCodeFolderDropDelegate: DropDelegate {
             return false
         }
         let edge = PCodeFolderOrdering.dropEdge(locationY: info.location.y, sectionHeight: sectionHeight)
+        // `sectionPaths` can be narrower than the section (one tag group of Inactive):
+        // a drop outside it is no reorder.
+        guard PCodeFolderOrdering.wouldChangeVisibleOrder(
+            moving: dragged.path, target: targetPath, edge: edge, visiblePaths: sectionPaths)
+        else {
+            dragState.end()
+            return false
+        }
         let moved = onMove(dragged.path, targetPath, edge, targetIsActive)
         dragState.end()
         return moved

@@ -415,6 +415,12 @@ final class PCodeProfileStore: ObservableObject {
         config.resolve(forPath: projectPath).profile
     }
 
+    /// The sidebar's tag for a project: its profile's name, or nil for the Default profile.
+    func tag(forProject projectPath: String?) -> String? {
+        let profile = profile(forProject: projectPath)
+        return profile.isDefault ? nil : profile.name
+    }
+
     func overrideID(forProject projectPath: String?) -> UUID? {
         config.overrideID(forPath: projectPath)
     }

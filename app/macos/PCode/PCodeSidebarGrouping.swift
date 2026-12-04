@@ -1039,7 +1039,7 @@ enum PCodeSidebarMotion {
 
 // MARK: - Sidebar UI pieces
 
-/// Compact sort-mode picker in the sidebar's Projects header.
+/// Compact sort-mode picker in the sidebar's header row.
 struct PCodeSidebarSortControl: View {
     let mode: PCodeSidebarSortMode
     let onSelect: (PCodeSidebarSortMode) -> Void
