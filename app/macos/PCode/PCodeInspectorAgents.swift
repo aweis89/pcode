@@ -2166,7 +2166,7 @@ extension PCodeInspectorActivityView {
                             } label: {
                                 Text(
                                     step == slice.remainingLines
-                                        ? "Show \(slice.remainingLines) more lines"
+                                        ? "Show \(slice.remainingLines) more \(slice.remainingLines == 1 ? "line" : "lines")"
                                         : "Show \(step) more lines (\(slice.remainingLines) remaining)"
                                 )
                                 .font(.system(size: 10.5, weight: .medium))

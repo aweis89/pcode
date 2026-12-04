@@ -2562,7 +2562,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
     override var isFlipped: Bool { true }
 
-    private static let headerTapHeight: CGFloat = 26
+    private static let headerHeight: CGFloat = 26
+    /// An expanded card's header takes clicks only on its first text line, so line 2 (the
+    /// command) starts selections normally.
+    private static let expandedHeaderHitHeight: CGFloat = 18
     private static let bottomCollapseBarHeight: CGFloat = 24
 
     override init(frame frameRect: NSRect) {
@@ -2937,7 +2940,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let showsElapsed = showLiveElapsed || settledElapsedText != nil
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
-        let headerHeight: CGFloat = 26
+        let headerHeight = Self.headerHeight
 
         // Secondary controls sit left of the shared duration column (see `PCodeToolRowColumns`).
         let leftPad: CGFloat = 26
@@ -2963,8 +2966,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         // toggles it; line 2+ (command & output body) stays plain text. A drag still selects.
         headerTapButton.isHidden = !canExpand
         if canExpand {
-            let tapHeight = isExpanded ? 18 : contentHeight
-            headerTapButton.frame = CGRect(x: 0, y: 0, width: width, height: tapHeight)
+            // Expanded: the full 26pt band tints on hover, but only the top line takes clicks.
+            headerTapButton.frame = CGRect(x: 0, y: 0, width: width, height: isExpanded ? headerHeight : contentHeight)
+            headerTapButton.hitHeight = isExpanded ? Self.expandedHeaderHitHeight : nil
             headerTapButton.setAccessibilityLabel("\(isExpanded ? "Collapse" : "Expand") \(call.displayName)")
         }
 
@@ -3142,8 +3146,9 @@ enum PCodeToolRowColumns {
     }
 }
 
-/// Invisible hit target over a disclosure row's header: a single click (no drag) toggles
-/// the row, as native disclosure rows do. Mouse events are forwarded to the transcript
+/// Invisible hit target over a disclosure row's header: a click without a drag toggles
+/// the row, as native disclosure rows do; the second click of a double-click doesn't
+/// toggle it again, and a click on a link opens the link instead. Mouse events are forwarded to the transcript
 /// document view, so a drag that starts on the header still makes a model-owned text
 /// selection, and right-clicks get the transcript's context menu. Without a document
 /// view (standalone or in tests) it behaves as a plain button. Being an `NSButton` keeps
@@ -3156,12 +3161,17 @@ final class PCodeDisclosureHeaderButton: NSButton {
     private var mouseDownLocation: NSPoint?
     private var isDragging = false
     private var isMultiClick = false
+    /// The document view that took this press's mouseDown. Held for the whole gesture so a
+    /// row unmounted mid-press still finishes the document's drag state on mouseUp.
+    private weak var gestureDocument: PCodeTranscriptDocumentView?
+    /// When set, only the top `hitHeight` points take clicks; the rest of the frame (still
+    /// tinted on hover) passes clicks through to the text below.
+    var hitHeight: CGFloat?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         isBordered = false
         title = ""
-        focusRingType = .none
         wantsLayer = true
     }
 
@@ -3193,6 +3203,14 @@ final class PCodeDisclosureHeaderButton: NSButton {
         return nil
     }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard hit === self, let hitHeight else { return hit }
+        let local = convert(point, from: superview)
+        let fromTop = isFlipped ? local.y : bounds.height - local.y
+        return fromTop <= hitHeight ? self : nil
+    }
+
     /// Whether a press from `start` to `end` with `clickCount` is a toggle click.
     static func isToggleClick(from start: NSPoint, to end: NSPoint, clickCount: Int) -> Bool {
         clickCount <= 1 && hypot(end.x - start.x, end.y - start.y) <= clickSlop
@@ -3215,7 +3233,8 @@ final class PCodeDisclosureHeaderButton: NSButton {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let doc = transcriptDocumentView else {
+        gestureDocument = transcriptDocumentView
+        guard let doc = gestureDocument else {
             super.mouseDown(with: event)
             return
         }
@@ -3226,8 +3245,8 @@ final class PCodeDisclosureHeaderButton: NSButton {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let doc = transcriptDocumentView else {
-            super.mouseDragged(with: event)
+        guard let doc = gestureDocument else {
+            if mouseDownLocation == nil { super.mouseDragged(with: event) }
             return
         }
         if !isDragging, let start = mouseDownLocation,
@@ -3241,18 +3260,22 @@ final class PCodeDisclosureHeaderButton: NSButton {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard let doc = transcriptDocumentView else {
-            super.mouseUp(with: event)
+        guard let doc = gestureDocument else {
+            if mouseDownLocation == nil { super.mouseUp(with: event) }
+            mouseDownLocation = nil
             return
         }
         let start = mouseDownLocation
-        // A click on a link opens it (the document view's mouseUp does that) instead of toggling.
-        let shouldToggle = !isDragging && !isMultiClick && start.map {
+        // Toggle only if the row is still mounted in the same document (not recycled
+        // mid-press). A click on a link opens it (the document view's mouseUp does that)
+        // instead of toggling.
+        let shouldToggle = !isDragging && !isMultiClick && transcriptDocumentView === doc && start.map {
             Self.isToggleClick(from: $0, to: event.locationInWindow, clickCount: event.clickCount)
         } == true && linkURL(at: convert(event.locationInWindow, from: nil)) == nil
         mouseDownLocation = nil
         isDragging = false
         isMultiClick = false
+        gestureDocument = nil
         doc.mouseUp(with: event)
         if shouldToggle, let action {
             NSApp.sendAction(action, to: target, from: self)
@@ -3533,6 +3556,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         case .tool(let call):
             name = call.displayName
             detail = call.summaryText
+            // Durations stay inline here on purpose: window rows share one text view, so
+            // they can't use the right-aligned `PCodeToolRowColumns` label.
             if let elapsed = call.formattedElapsed { detail += "  \(elapsed)" }
         case .diff(let diff):
             name = diff.displayToolName

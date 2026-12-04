@@ -5515,6 +5515,122 @@ struct PCodeTranscriptTests {
         #expect(button.linkURL(at: onIcon) == nil)
     }
 
+    // MARK: Header click through real mouse events
+
+    /// A windowed transcript holding one collapsed, expandable tool row.
+    @MainActor private func headerClickHarness() -> (NSWindow, PCodeTranscriptDocumentView) {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        let call = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "git status --short", failed: false, elapsedSeconds: 1.4,
+            command: "git status --short", output: "M file.swift\nM other.swift")
+        let doc = scrollView.transcriptDocumentView
+        doc.setItems([PCodeTranscriptItem(id: "call-1", payload: .tool(call, isExpanded: false), spacingAfter: 5)],
+                     pinToBottom: false)
+        doc.layoutSubtreeIfNeeded()
+        return (window, doc)
+    }
+
+    @MainActor private func mountedHeaderButton(in doc: PCodeTranscriptDocumentView) -> PCodeDisclosureHeaderButton? {
+        doc.subviews.compactMap { $0 as? PCodeToolCardView }.first?.headerTapButton
+    }
+
+    @MainActor private func sendMouse(
+        _ type: NSEvent.EventType, at windowPoint: NSPoint, clickCount: Int = 1,
+        to button: PCodeDisclosureHeaderButton, in window: NSWindow
+    ) throws {
+        let event = try #require(NSEvent.mouseEvent(
+            with: type, location: windowPoint, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clickCount, pressure: 1))
+        switch type {
+        case .leftMouseDown: button.mouseDown(with: event)
+        case .leftMouseDragged: button.mouseDragged(with: event)
+        default: button.mouseUp(with: event)
+        }
+    }
+
+    @Test @MainActor func headerStillClickTogglesOnce() throws {
+        let (window, doc) = headerClickHarness()
+        defer { window.contentView = nil }
+        let button = try #require(mountedHeaderButton(in: doc))
+        let point = button.convert(NSPoint(x: 120, y: 12), to: nil)
+        try sendMouse(.leftMouseDown, at: point, to: button, in: window)
+        try sendMouse(.leftMouseDragged, at: NSPoint(x: point.x + 1, y: point.y), to: button, in: window)
+        try sendMouse(.leftMouseUp, at: NSPoint(x: point.x + 1, y: point.y), to: button, in: window)
+        #expect(doc.isItemExpanded(id: "call-1"))
+        #expect(doc.selection == nil)
+    }
+
+    @Test @MainActor func headerDragSelectsTextWithoutToggling() throws {
+        let (window, doc) = headerClickHarness()
+        defer { window.contentView = nil }
+        let button = try #require(mountedHeaderButton(in: doc))
+        let start = button.convert(NSPoint(x: 30, y: 12), to: nil)
+        let end = NSPoint(x: start.x + 120, y: start.y)
+        try sendMouse(.leftMouseDown, at: start, to: button, in: window)
+        try sendMouse(.leftMouseDragged, at: NSPoint(x: start.x + 60, y: start.y), to: button, in: window)
+        try sendMouse(.leftMouseDragged, at: end, to: button, in: window)
+        try sendMouse(.leftMouseUp, at: end, to: button, in: window)
+        #expect(!doc.isItemExpanded(id: "call-1"))
+        let selection = try #require(doc.selection)
+        #expect(!selection.isEmpty)
+    }
+
+    @Test @MainActor func headerDoubleClickTogglesOnceInTotal() throws {
+        let (window, doc) = headerClickHarness()
+        defer { window.contentView = nil }
+        let first = try #require(mountedHeaderButton(in: doc))
+        let point = first.convert(NSPoint(x: 120, y: 12), to: nil)
+        try sendMouse(.leftMouseDown, at: point, clickCount: 1, to: first, in: window)
+        try sendMouse(.leftMouseUp, at: point, clickCount: 1, to: first, in: window)
+        #expect(doc.isItemExpanded(id: "call-1"))
+        // The row remounted expanded; the second click lands on whatever header is there now.
+        let second = try #require(mountedHeaderButton(in: doc))
+        try sendMouse(.leftMouseDown, at: point, clickCount: 2, to: second, in: window)
+        try sendMouse(.leftMouseUp, at: point, clickCount: 2, to: second, in: window)
+        #expect(doc.isItemExpanded(id: "call-1"))
+    }
+
+    @Test @MainActor func headerClickOnLinkDoesNotToggle() throws {
+        let (window, doc) = headerClickHarness()
+        defer { window.contentView = nil }
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let call = PCodePeekToolCall(
+            id: 2, name: "shell", detail: "open", failed: false, elapsedSeconds: 0.3,
+            command: "open", output: "a\nb")
+        let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        let text = NSMutableAttributedString(
+            string: "https://example.com",
+            attributes: [.font: font, .link: URL(string: "https://example.com")!])
+        text.append(NSAttributedString(string: "  plain words", attributes: [.font: font]))
+        // A standalone card below every transcript row, so the document view finds no link of
+        // its own there (nothing opens) and only the header's link check decides.
+        let card = PCodeToolCardView()
+        var toggles = 0
+        let height = card.configure(
+            call: call, isExpanded: false, attributedText: text, width: 600, theme: theme,
+            selectedRange: nil, onToggle: { toggles += 1 })
+        card.frame = CGRect(x: 0, y: doc.frame.height + 40, width: 600, height: height)
+        doc.addSubview(card)
+        defer { card.removeFromSuperview() }
+
+        let button = card.headerTapButton
+        let onLink = card.convert(NSPoint(x: card.textView.frame.minX + 4, y: card.textView.frame.midY), to: nil)
+        try sendMouse(.leftMouseDown, at: onLink, to: button, in: window)
+        try sendMouse(.leftMouseUp, at: onLink, to: button, in: window)
+        #expect(toggles == 0)
+
+        // Control: a still click off the link on the same header does toggle.
+        let offLink = card.convert(NSPoint(x: card.textView.frame.maxX - 2, y: card.textView.frame.midY), to: nil)
+        try sendMouse(.leftMouseDown, at: offLink, to: button, in: window)
+        try sendMouse(.leftMouseUp, at: offLink, to: button, in: window)
+        #expect(toggles == 1)
+    }
+
     @Test @MainActor func mixedOutcomeToolGroupKeepsNeutralSurfaceAndStackPosition() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let snap = PCodeTypography.shared.snapshot
