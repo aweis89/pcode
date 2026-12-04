@@ -587,17 +587,21 @@ def _wait_for_claim(sock: Path, started: str, release, *, fork: bool = True) -> 
         print(f"spare waiting on {sock}", file=sys.stderr, flush=True)
         idle_until = time.monotonic() + MAX_IDLE_SECONDS
         watched = [server] if children is None else [server, children.wake]
+        # A deadline, so hosts exiting more often than this cannot put the check off.
+        check_at = time.monotonic() + CHECK_SECONDS
         while True:
             try:
-                readable, _, _ = select.select(watched, [], [], CHECK_SECONDS)
+                wait = max(0.0, check_at - time.monotonic())
+                readable, _, _ = select.select(watched, [], [], wait)
                 if children is not None and children.wake in readable:
                     children.reap()
                 if server not in readable:
-                    if readable:
+                    if readable and time.monotonic() < check_at:
                         continue  # Only a host exiting: not yet time to check.
                     raise TimeoutError
                 connection, _ = server.accept()
             except TimeoutError:
+                check_at = time.monotonic() + CHECK_SECONDS
                 if _stale(started):
                     print("spare: pcode changed; exiting", file=sys.stderr, flush=True)
                     return None
