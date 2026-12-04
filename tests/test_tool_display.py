@@ -417,6 +417,18 @@ def test_the_status_line_says_what_runs_in_plain_words_never_a_tool_name():
     # A wait names the command its job runs, or just the id when it is unknown.
     assert status(("wait_for_job", {"job_id": "j1"})) == "Waiting on command · make lint…"
     assert status(("wait_for_job", {"job_id": "j9"})) == "Waiting on command · j9…"
+    # Trimmed and purpose-first, as the `shell` call that started it was.
+    translator.runtime.jobs["j2"] = SimpleNamespace(
+        command="cd /tmp && python -c 'print(1)'\necho two", purpose="checking"
+    )
+    waited = status(("wait_for_job", {"job_id": "j2"}))
+    assert (
+        waited
+        == "Waiting on command · "
+        + target("shell", {"command": translator.runtime.jobs["j2"].command, "purpose": "checking"})
+        + "…"
+    )
+    assert waited.startswith("Waiting on command · checking · ") and "echo two" not in waited
     assert status(("read_file", {"path": "a.py"})) == "Reading · a.py…"
     assert status(("mcp_tool_xyz", {})) == "Running tool…"
     assert status(("read_file", {"path": "a.py"}), ("grep", {"pattern": "x"})) == (

@@ -90,8 +90,7 @@ STATUS = {
 }
 # Any other tool (MCP, extensions) gets this rather than its name.
 STATUS_FALLBACK = "Running tool"
-_STATUS_PHASES = frozenset(STATUS.values()) | {STATUS_FALLBACK}
-_TOOLS_PHASE = re.compile(r"Running \d+ tools")
+_STATUS_PHASES = frozenset(STATUS.values())
 
 
 def status_phrase(name: str) -> str:
@@ -107,8 +106,11 @@ def is_tool_phase(phase: str) -> bool:
     """Whether a status phase was written for a running tool call.
 
     Once that call settles the status is stale and the model has the turn.
+    `Running` also covers the fallback, parallel calls, and a host still on
+    older code, which writes `Running <tool>`; a user's own `!` command is
+    guarded by its caller.
     """
-    return phase in _STATUS_PHASES or _TOOLS_PHASE.fullmatch(phase) is not None
+    return phase in _STATUS_PHASES or phase.startswith("Running ")
 
 
 def plain(value: str, limit: int | None = 90) -> str:
