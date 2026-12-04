@@ -674,8 +674,11 @@ final class PCodeInspectorState: ObservableObject {
     static let diffWrapLinesKey = "PCodeInspectorDiffWrapLines"
     static let commandWrapLinesKey = "PCodeInspectorCommandWrapLines"
     static let showFileListKey = "PCodeInspectorShowFileList"
+    /// Whether a new session's inspector starts open: the last open/close the user chose
+    /// with the close button or ⌘I (`setOpenByUser`).
+    static let openByDefaultKey = "PCodeInspectorOpenByDefault"
 
-    @Published var isOpen: Bool = true {
+    @Published var isOpen: Bool = PCodeInspectorState.storedOpenByDefault() {
         didSet {
             if !isOpen { dismissTransientOverlays() }
         }
@@ -749,6 +752,12 @@ final class PCodeInspectorState: ObservableObject {
     @Published var focusedAgentID: String?
     @Published var focusedCommandID: String?
 
+    private static func storedOpenByDefault() -> Bool {
+        // Absent means "never chosen": the inspector starts open.
+        UserDefaults.standard.object(forKey: openByDefaultKey) == nil
+            || UserDefaults.standard.bool(forKey: openByDefaultKey)
+    }
+
     private static func storedShowFileList() -> Bool {
         // Absent means "never chosen": the list is shown.
         UserDefaults.standard.object(forKey: showFileListKey) == nil
@@ -771,9 +780,22 @@ final class PCodeInspectorState: ObservableObject {
         return min(upper, max(floor, total * clampedFraction))
     }
 
+    /// ⌘I: flips the inspector and makes the result the default for new sessions.
     func toggle() {
-        isOpen.toggle()
-        if !isOpen { isExpanded = false }
+        setOpenByUser(!isOpen)
+    }
+
+    /// An explicit open or close by the user (close button, ⌘I), remembered as the
+    /// default for new sessions. Opens the code does on the user's behalf (a diff chip,
+    /// a command link) and transient dismissals (an overlay's Esc) go through `close()`
+    /// and the `open…` helpers instead, and leave the default alone.
+    func setOpenByUser(_ open: Bool) {
+        if open {
+            isOpen = true
+        } else {
+            close()
+        }
+        UserDefaults.standard.set(open, forKey: Self.openByDefaultKey)
     }
 
     func close() {
