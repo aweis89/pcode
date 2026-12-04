@@ -10,6 +10,11 @@ protocol PCodeTranscriptRowHosting: NSView {
     func setSelectedRange(_ range: NSRange?)
     /// Current selectable text UTF-16 length.
     var selectableTextLength: Int { get }
+    /// UTF-16 caret offset into the selectable text for `point` (this row's coordinates), or
+    /// `nil` when the row has no text layout to hit-test.
+    func selectionOffset(at point: CGPoint) -> Int?
+    /// The allowed link URL strictly under `point` (this row's coordinates).
+    func linkURL(at point: CGPoint) -> URL?
     /// Update hover state (managed centrally by the document view's single `NSTrackingArea`).
     func setHovered(_ hovered: Bool)
     /// Reset transient state (scroll offsets, in-flight tasks, copy flash, selection) before pooling.
@@ -20,6 +25,16 @@ protocol PCodeTranscriptRowHosting: NSView {
 
 extension PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {}
+
+    func selectionOffset(at point: CGPoint) -> Int? {
+        guard let textView = primaryTextView else { return nil }
+        return textView.utf16Offset(at: textView.convert(point, from: self))
+    }
+
+    func linkURL(at point: CGPoint) -> URL? {
+        guard let textView = primaryTextView else { return nil }
+        return textView.linkURL(at: textView.convert(point, from: self))
+    }
 
     func resetForTranscriptReuse() {
         setHovered(false)
@@ -2157,13 +2172,75 @@ private final class PCodeTableGridView: NSView {
         let alignment: PCodeMarkdownTable.Alignment
     }
 
+    /// One cell laid out with TextKit at its drawn width, so clicks and drags can be mapped to
+    /// characters, and where its text sits in the table's `plainText` (the selection space).
+    final class CellText {
+        let storage: NSTextStorage
+        let layoutManager = NSLayoutManager()
+        let container: NSTextContainer
+        let plainStart: Int
+        let plainLength: Int
+
+        init(_ attributed: NSAttributedString, width: CGFloat, plainStart: Int, plainLength: Int) {
+            storage = NSTextStorage(attributedString: attributed)
+            container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            storage.addLayoutManager(layoutManager)
+            self.plainStart = plainStart
+            self.plainLength = plainLength
+        }
+
+        /// This cell's characters within `range` of the table's `plainText`.
+        func localRange(of range: NSRange) -> NSRange? {
+            let cell = NSRange(location: plainStart, length: plainLength)
+            guard let overlap = range.intersection(cell), overlap.length > 0 else { return nil }
+            let location = min(overlap.location - plainStart, storage.length)
+            let length = min(overlap.length, storage.length - location)
+            return length > 0 ? NSRange(location: location, length: length) : nil
+        }
+
+        /// Caret offset in the table's `plainText` for `point` relative to the text's origin.
+        func plainOffset(at point: CGPoint) -> Int {
+            guard storage.length > 0, point.y >= 0 else { return plainStart }
+            // `usedRect` reports only what is already laid out; it never lays out by itself.
+            layoutManager.ensureLayout(for: container)
+            if point.y > layoutManager.usedRect(for: container).maxY {
+                return plainStart + plainLength
+            }
+            var fraction: CGFloat = 0
+            let index = layoutManager.characterIndex(
+                for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &fraction)
+            var offset = min(index, storage.length)
+            if fraction >= 0.5, offset < storage.length {
+                offset = NSMaxRange((storage.string as NSString).rangeOfComposedCharacterSequence(at: offset))
+            }
+            return plainStart + min(offset, plainLength)
+        }
+
+        /// The allowed link strictly under `point` relative to the text's origin.
+        func linkURL(at point: CGPoint) -> URL? {
+            guard storage.length > 0 else { return nil }
+            let glyph = layoutManager.glyphIndex(for: point, in: container, fractionOfDistanceThroughGlyph: nil)
+            let glyphRect = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            guard glyphRect.contains(point) else { return nil }
+            let index = layoutManager.characterIndexForGlyph(at: glyph)
+            guard index < storage.length else { return nil }
+            let raw = storage.attribute(.link, at: index, effectiveRange: nil)
+            let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
+            guard let url, PCodeTranscriptMarkdown.isAllowedLinkURL(url) else { return nil }
+            return url
+        }
+    }
+
     var columnWidths: [CGFloat] = []
     var rowHeights: [CGFloat] = []
-    var rows: [[CellLayout]] = []
+    var cells: [[CellText]] = []
     var hasHeader = false
     var headerFill: NSColor = .clear
     var gridColor: NSColor = .separatorColor
-    var isSelected = false
+    var selectedRange: NSRange?
 
     static let cellPadX: CGFloat = 10
     static let cellPadY: CGFloat = 7
@@ -2178,18 +2255,13 @@ private final class PCodeTableGridView: NSView {
         let totalWidth = columnWidths.reduce(0, +)
         let totalHeight = rowHeights.reduce(0, +)
 
-        if isSelected {
-            ctx.setFillColor(NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: totalWidth, height: totalHeight))
-        }
-
         if hasHeader, let firstH = rowHeights.first {
             ctx.setFillColor(headerFill.cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: totalWidth, height: firstH))
         }
 
         var y: CGFloat = 0
-        for (rowIdx, row) in rows.enumerated() {
+        for (rowIdx, row) in cells.enumerated() {
             let h = rowHeights[rowIdx]
             var x: CGFloat = 0
             for (colIdx, width) in columnWidths.enumerated() {
@@ -2201,7 +2273,7 @@ private final class PCodeTableGridView: NSView {
                         width: max(1, width - Self.cellPadX * 2),
                         height: max(1, h - Self.cellPadY * 2))
                     if drawRect.intersects(dirtyRect) {
-                        cell.attributed.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
+                        draw(cell, at: drawRect.origin, in: ctx)
                     }
                 }
                 x += width
@@ -2226,6 +2298,57 @@ private final class PCodeTableGridView: NSView {
                 ctx.fill(CGRect(x: colX - px, y: 0, width: px, height: totalHeight))
             }
         }
+    }
+
+    private func draw(_ cell: CellText, at origin: CGPoint, in ctx: CGContext) {
+        let layoutManager = cell.layoutManager
+        if let range = selectedRange, let local = cell.localRange(of: range) {
+            ctx.setFillColor(NSColor.selectedTextBackgroundColor.cgColor)
+            let glyphs = layoutManager.glyphRange(forCharacterRange: local, actualCharacterRange: nil)
+            layoutManager.enumerateEnclosingRects(
+                forGlyphRange: glyphs,
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                in: cell.container
+            ) { rect, _ in
+                ctx.fill(rect.offsetBy(dx: origin.x, dy: origin.y))
+            }
+        }
+        let all = layoutManager.glyphRange(for: cell.container)
+        layoutManager.drawGlyphs(forGlyphRange: all, at: origin)
+    }
+
+    /// The cell under `point`, clamped to the nearest row and column, and its text origin.
+    private func cell(near point: CGPoint) -> (cell: CellText, origin: CGPoint)? {
+        guard !cells.isEmpty, !columnWidths.isEmpty else { return nil }
+        var y: CGFloat = 0
+        var row = cells.count - 1
+        for (idx, h) in rowHeights.enumerated() where point.y < y + h {
+            row = idx
+            break
+        }
+        y = rowHeights.prefix(row).reduce(0, +)
+        var x: CGFloat = 0
+        var col = columnWidths.count - 1
+        for (idx, w) in columnWidths.enumerated() where point.x < x + w {
+            col = idx
+            break
+        }
+        x = columnWidths.prefix(col).reduce(0, +)
+        guard col < cells[row].count else { return nil }
+        return (cells[row][col], CGPoint(x: x + Self.cellPadX, y: y + Self.cellPadY))
+    }
+
+    /// Caret offset in the table's `plainText` for `point` in this view's coordinates.
+    func plainOffset(at point: CGPoint, plainLength: Int) -> Int {
+        if point.y < 0 { return 0 }
+        if point.y >= rowHeights.reduce(0, +) { return plainLength }
+        guard let (cell, origin) = cell(near: point) else { return plainLength }
+        return cell.plainOffset(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+    }
+
+    func linkURL(at point: CGPoint) -> URL? {
+        guard bounds.contains(point), let (cell, origin) = cell(near: point) else { return nil }
+        return cell.linkURL(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
     }
 }
 
@@ -2253,11 +2376,19 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
     }
 
     func setSelectedRange(_ range: NSRange?) {
-        let selected = (range?.length ?? 0) > 0
-        if gridView.isSelected != selected {
-            gridView.isSelected = selected
+        let range = (range?.length ?? 0) > 0 ? range : nil
+        if gridView.selectedRange != range {
+            gridView.selectedRange = range
             gridView.needsDisplay = true
         }
+    }
+
+    func selectionOffset(at point: CGPoint) -> Int? {
+        gridView.plainOffset(at: gridView.convert(point, from: self), plainLength: plainLength)
+    }
+
+    func linkURL(at point: CGPoint) -> URL? {
+        gridView.linkURL(at: gridView.convert(point, from: self))
     }
 
     func resetForTranscriptReuse() {
@@ -2324,9 +2455,9 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
 
         gridView.columnWidths = colWidths
         gridView.rowHeights = rowHeights
-        gridView.rows = allRows
+        gridView.cells = Self.cellTexts(table, rows: allRows, columnWidths: colWidths)
         gridView.hasHeader = hasHeader
-        gridView.isSelected = (selectedRange?.length ?? 0) > 0
+        gridView.selectedRange = (selectedRange?.length ?? 0) > 0 ? selectedRange : nil
         gridView.frame = CGRect(x: 0, y: 0, width: totalW, height: totalH)
 
         applyLayerColors()
@@ -2361,6 +2492,33 @@ final class PCodeTableBlockView: NSView, PCodeTranscriptRowHosting {
             buildRow(
                 cells, alignments: table.alignments, colCount: colCount,
                 isHeader: isHeader, typography: typography, theme: theme)
+        }
+    }
+
+    /// Lays out each rendered cell at its column's text width, recording where its text sits
+    /// in `table.plainText` (cells joined by tabs, rows by newlines), so a point in the grid
+    /// maps to a selection offset. Padding cells past a short row's end sit at that row's end.
+    private static func cellTexts(
+        _ table: PCodeMarkdownTable,
+        rows: [[PCodeTableGridView.CellLayout]],
+        columnWidths: [CGFloat]
+    ) -> [[PCodeTableGridView.CellText]] {
+        let sourceRows = (table.headers.isEmpty ? [] : [table.headers]) + table.rows
+        var lineStart = 0
+        return zip(sourceRows, rows).map { source, rendered in
+            let lengths = source.map { ($0.plainText as NSString).length }
+            let lineLength = lengths.reduce(0, +) + max(0, lengths.count - 1)
+            var start = lineStart
+            let texts = rendered.enumerated().map { col, layout in
+                let width = max(1, columnWidths[col] - PCodeTableGridView.cellPadX * 2)
+                let length = col < lengths.count ? lengths[col] : 0
+                let cellStart = col < lengths.count ? start : lineStart + lineLength
+                if col < lengths.count { start += length + 1 }
+                return PCodeTableGridView.CellText(
+                    layout.attributed, width: width, plainStart: cellStart, plainLength: length)
+            }
+            lineStart += lineLength + 1
+            return texts
         }
     }
 
@@ -3195,8 +3353,7 @@ final class PCodeDisclosureHeaderButton: NSButton {
         var ancestor = superview
         while let current = ancestor {
             if let row = current as? PCodeTranscriptRowHosting {
-                guard let textView = row.primaryTextView else { return nil }
-                return textView.linkURL(at: textView.convert(point, from: self))
+                return row.linkURL(at: row.convert(point, from: self))
             }
             ancestor = current.superview
         }

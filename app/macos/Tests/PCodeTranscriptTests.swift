@@ -1021,6 +1021,57 @@ struct PCodeTranscriptTests {
 
     // MARK: - Rich Block Document View Mounting & Selection
 
+    @Test @MainActor func tableCellsOpenLinksAndSelectPartOfTheirText() throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 400)
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        defer { window.contentView = nil }
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let url = "https://example.com/projects/p/traces/6e8cd9552321891446b5a2c549a58f19?view=spans&span=59bbbde9f9972628f30e278846c0fe99"
+        let table = PCodeMarkdownTable(
+            headers: [],
+            alignments: [.left, .left],
+            rows: [[PCodeMarkdownTableCell(markdown: url, plainText: url),
+                    PCodeMarkdownTableCell(markdown: "alpha beta", plainText: "alpha beta")]])
+        doc.setItems([PCodeTranscriptItem(id: "table", payload: .table(table), spacingAfter: 10)], pinToBottom: false)
+        scrollView.layoutSubtreeIfNeeded()
+        let tableView = try #require(doc.subviews.compactMap { $0 as? PCodeTableBlockView }.first)
+        let origin = tableView.frame.origin
+
+        // The URL wraps inside its cell; both its first and its last row open the full link.
+        let firstLine = CGPoint(x: origin.x + 16, y: origin.y + 12)
+        #expect(doc.linkURL(at: firstLine)?.absoluteString == url)
+        let cellBottom = CGPoint(x: origin.x + 16, y: tableView.frame.maxY - 12)
+        #expect(doc.linkURL(at: cellBottom)?.absoluteString == url)
+
+        // Find where "alpha" starts and ends in the second cell, then drag across just that word.
+        let start = (url as NSString).length + 1
+        let y = origin.y + 12
+        let xs = stride(from: origin.x, to: tableView.frame.maxX, by: 1)
+        let startX = try #require(xs.first { doc.selectionPosition(at: CGPoint(x: $0, y: y))?.utf16Offset == start })
+        let endX = try #require(xs.first { doc.selectionPosition(at: CGPoint(x: $0, y: y))?.utf16Offset == start + 5 })
+        func send(_ type: NSEvent.EventType, _ x: CGFloat) throws {
+            let event = try #require(NSEvent.mouseEvent(
+                with: type, location: doc.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: doc.mouseDown(with: event)
+            case .leftMouseDragged: doc.mouseDragged(with: event)
+            default: doc.mouseUp(with: event)
+            }
+        }
+        try send(.leftMouseDown, startX)
+        try send(.leftMouseDragged, endX)
+        try send(.leftMouseUp, endX)
+        #expect(doc.selectedPlainText() == "alpha")
+        // Drawing a partial selection inside a cell must not trip over the layout.
+        let rep = try #require(tableView.bitmapImageRepForCachingDisplay(in: tableView.bounds))
+        tableView.cacheDisplay(in: tableView.bounds, to: rep)
+    }
+
     @Test @MainActor func copiedSubAgentReportCodeUsesRealNewlines() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)

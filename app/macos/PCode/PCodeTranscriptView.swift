@@ -5191,14 +5191,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private func selectionPosition(at docPoint: CGPoint) -> PCodeTranscriptSelection.Position? {
+    func selectionPosition(at docPoint: CGPoint) -> PCodeTranscriptSelection.Position? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx)
         else { return nil }
         let id = items[idx].id
-        if let rowView = mountedViews[id], let textView = rowView.primaryTextView {
-            let localPt = textView.convert(docPoint, from: self)
-            let offset = textView.utf16Offset(at: localPt)
+        if let rowView = mountedViews[id],
+           let offset = rowView.selectionOffset(at: rowView.convert(docPoint, from: self))
+        {
             return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
         }
         let entry = layoutEngine.entries[idx]
@@ -5207,15 +5207,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         return PCodeTranscriptSelection.Position(itemIndex: idx, utf16Offset: offset)
     }
 
-    private func linkURL(at docPoint: CGPoint) -> URL? {
+    func linkURL(at docPoint: CGPoint) -> URL? {
         guard let idx = layoutEngine.itemIndex(atY: docPoint.y),
               items.indices.contains(idx),
               let rowView = mountedViews[items[idx].id],
-              rowView.frame.contains(docPoint),
-              let textView = rowView.primaryTextView
+              rowView.frame.contains(docPoint)
         else { return nil }
-        let localPt = textView.convert(docPoint, from: self)
-        return textView.linkURL(at: localPt)
+        return rowView.linkURL(at: rowView.convert(docPoint, from: self))
     }
 
     private func openLink(_ url: URL) {
