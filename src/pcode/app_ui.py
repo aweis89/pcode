@@ -24,7 +24,7 @@ MAX_WAIT_SECONDS = 120.0  # The app caps `wait` there too.
 # them the longest wait. The app drops a queued command whose client has gone.
 SLOW_COMMANDS = frozenset(
     {"record", "key", "type", "click", "drag", "move", "scroll", "activate", "focus"}
-    | {"menu", "press", "settings", "sidebar", "peek"}
+    | {"menu", "press", "choose", "settings", "sidebar", "peek"}
 )
 OFF_EXIT = 3  # argparse already exits 2 for a usage error.
 
@@ -76,6 +76,8 @@ about to do, and never quit or restart it unless asked):
   scroll  {"at": [x, y], "dy": 3}           positive scrolls up (back)
   menu    {"title": "New Session"}         a main-menu item
   press   {"title": "Cancel"}              a button in a dialog or sheet
+  choose  {"item": "Nord", "current": "Ghostty Config (default)"}
+          pick a pop-up menu item; "current" (the shown title) says which pop-up
   focus / activate  {"surface": "a1b2"} / {"window": 0}
   settings {"action": "show" | "hide"}
   sidebar {"width": 260, "auto_hide": true, "revealed": true, "reset": true}

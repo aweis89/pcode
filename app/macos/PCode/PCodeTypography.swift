@@ -375,6 +375,8 @@ final class PCodeTypography: ObservableObject {
         static let weight = "PCodeTypographyWeight"
         static let proseFamily = "PCodeTypographyProseFamily"
         static let codeFamily = "PCodeTypographyCodeFamily"
+        static let lightTheme = "PCodeThemeLight"
+        static let darkTheme = "PCodeThemeDark"
     }
 
     private let defaults: UserDefaults
@@ -440,6 +442,56 @@ final class PCodeTypography: ObservableObject {
         }
     }
 
+    /// Pcode-only Ghostty theme for light appearance (`nil` = the user's Ghostty config).
+    @Published var lightTheme: String? {
+        didSet {
+            let normalized = PCodeTheme.normalized(lightTheme)
+            if normalized != lightTheme {
+                lightTheme = normalized
+                return
+            }
+            guard lightTheme != oldValue else { return }
+            persistTheme(lightTheme, key: Keys.lightTheme)
+        }
+    }
+
+    /// Pcode-only Ghostty theme for dark appearance (`nil` = the user's Ghostty config).
+    @Published var darkTheme: String? {
+        didSet {
+            let normalized = PCodeTheme.normalized(darkTheme)
+            if normalized != darkTheme {
+                darkTheme = normalized
+                return
+            }
+            guard darkTheme != oldValue else { return }
+            persistTheme(darkTheme, key: Keys.darkTheme)
+        }
+    }
+
+    private func persistTheme(_ value: String?, key: String) {
+        if let value {
+            defaults.set(value, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    /// Emits after any setting the Ghostty override file carries changes, so the caller
+    /// can reload Ghostty's config (which re-syncs and re-reads the override).
+    var ghosttyOverridePublisher: AnyPublisher<Void, Never> {
+        Publishers.CombineLatest3(
+            $codeFamily.map(PCodeTypographySnapshot.normalizedFamily),
+            $lightTheme.map(PCodeTheme.normalized),
+            $darkTheme.map(PCodeTheme.normalized))
+            .map { [$0.0, $0.1, $0.2] }
+            .removeDuplicates()
+            .dropFirst()
+            // @Published emits in willSet; hop so didSet has run before the file is written.
+            .debounce(for: .zero, scheduler: DispatchQueue.main)
+            .map { _ in () }
+            .eraseToAnyPublisher()
+    }
+
     /// Current immutable snapshot for AppKit layout and rendering.
     var snapshot: PCodeTypographySnapshot {
         PCodeTypographySnapshot(
@@ -496,6 +548,8 @@ final class PCodeTypography: ObservableObject {
             defaults.string(forKey: Keys.proseFamily))
         self.codeFamily = PCodeTypographySnapshot.normalizedFamily(
             defaults.string(forKey: Keys.codeFamily))
+        self.lightTheme = PCodeTheme.normalized(defaults.string(forKey: Keys.lightTheme))
+        self.darkTheme = PCodeTheme.normalized(defaults.string(forKey: Keys.darkTheme))
     }
 
     static func clampSize(_ value: Double) -> Double {
@@ -523,6 +577,8 @@ final class PCodeTypography: ObservableObject {
         weight = .medium
         proseFamily = nil
         codeFamily = nil
+        lightTheme = nil
+        darkTheme = nil
     }
 
     /// Prose/body font according to the selected style preset.
@@ -619,10 +675,13 @@ final class PCodeTypography: ObservableObject {
         PCode.statePath("ghostty-typography.conf")
     }
 
-    /// Generates the Ghostty config snippet for the given monospace family.
+    /// Generates the Ghostty config snippet for the given monospace family and theme choice.
     static func ghosttyOverrideConfigText(
         codeFamily: String?,
-        codeFamilyAvailable: Bool
+        codeFamilyAvailable: Bool,
+        theme: PCodeTheme.Pair = PCodeTheme.Pair(),
+        userTheme: PCodeTheme.Pair = PCodeTheme.Pair(),
+        noThemePath: String = ""
     ) -> String {
         let resolved = PCodeTypographySnapshot.normalizedFamily(codeFamily)
             ?? (codeFamilyAvailable ? defaultCodeFamily : nil)
@@ -645,6 +704,11 @@ final class PCodeTypography: ObservableObject {
             }
         }
         lines.append("font-size = \(Int(defaultSize))")
+        if let themeLine = PCodeTheme.overrideLine(
+            choice: theme, fallback: userTheme, noThemePath: noThemePath)
+        {
+            lines.append(themeLine)
+        }
         return lines.joined(separator: "\n") + "\n"
     }
 
@@ -663,11 +727,22 @@ final class PCodeTypography: ObservableObject {
         let targetPath = path ?? Self.ghosttyOverrideFilePath
         let url = URL(fileURLWithPath: targetPath)
         let dir = url.deletingLastPathComponent()
+        let choice = PCodeTheme.Pair(light: lightTheme, dark: darkTheme)
+        // Empty theme file for a defaulted side the user's config leaves unset.
+        let noThemePath = dir.appendingPathComponent("ghostty-theme-none").path
         let content = Self.ghosttyOverrideConfigText(
             codeFamily: codeFamily,
-            codeFamilyAvailable: codeFamilyAvailable)
+            codeFamilyAvailable: codeFamilyAvailable,
+            theme: choice,
+            // Only read the user's config when a picker is set; it's re-read on every
+            // config load, so edits to their `theme` still flow through.
+            userTheme: choice == PCodeTheme.Pair() ? PCodeTheme.Pair() : PCodeTheme.userThemePair(),
+            noThemePath: noThemePath)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if !FileManager.default.fileExists(atPath: noThemePath) {
+                FileManager.default.createFile(atPath: noThemePath, contents: Data())
+            }
             if let existing = try? String(contentsOf: url, encoding: .utf8), existing == content {
                 return targetPath
             }

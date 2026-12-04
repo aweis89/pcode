@@ -199,6 +199,22 @@ struct PCodeSettingsView: View {
                 Divider()
                     .padding(.vertical, 2)
 
+                settingRow("Light Theme") {
+                    PCodeThemePicker(selection: $typography.lightTheme, appearance: .light)
+                }
+
+                settingRow("Dark Theme") {
+                    VStack(alignment: .leading, spacing: 4) {
+                        PCodeThemePicker(selection: $typography.darkTheme, appearance: .dark)
+                        Text("Pcode only; your Ghostty terminal keeps its own theme.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider()
+                    .padding(.vertical, 2)
+
                 settingRow("Prompt Style") {
                     Picker("", selection: $transcriptPrefs.promptStyle) {
                         ForEach(PCodePromptStyle.cycleOrder) { style in
@@ -321,6 +337,8 @@ struct PCodeSettingsView: View {
             && typography.weight == .medium
             && typography.proseFamily == nil
             && typography.codeFamily == nil
+            && typography.lightTheme == nil
+            && typography.darkTheme == nil
     }
 
     private var previewCard: some View {
@@ -375,6 +393,34 @@ struct PCodeSettingsView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         PCodeSettingRow(label: label, content: content)
+    }
+}
+
+/// Menu of Ghostty themes for one appearance: the user's config, featured themes, then
+/// every other bundled theme classified as that appearance.
+struct PCodeThemePicker: View {
+    @Binding var selection: String?
+    let appearance: PCodeTheme.Appearance
+
+    var body: some View {
+        let options = PCodeTheme.pickerOptions(for: appearance, themes: PCodeTheme.bundledThemes)
+        Picker("", selection: $selection) {
+            Text("Ghostty Config (default)").tag(String?.none)
+            Divider()
+            ForEach(options.featured, id: \.self) { Text($0).tag(String?.some($0)) }
+            Divider()
+            ForEach(options.others, id: \.self) { Text($0).tag(String?.some($0)) }
+            // Keep a stored choice selectable even if it's no longer bundled.
+            if let selection, !options.featured.contains(selection),
+               !options.others.contains(selection)
+            {
+                Divider()
+                Text(selection).tag(String?.some(selection))
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize()
     }
 }
 
