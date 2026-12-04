@@ -943,6 +943,12 @@ enum PCodeSidebarMotion {
         .snappy(duration: PCodeMotion.scaled(PCodeMotion.listReorderDuration), extraBounce: 0)
     }
 
+    /// A started backlog task gliding up into its new session row; a touch slower than a
+    /// reorder since it usually travels across the whole folder.
+    static var taskLaunchAnimation: Animation {
+        .smooth(duration: PCodeMotion.scaled(0.38), extraBounce: 0)
+    }
+
     /// Section headers clear out faster than surviving rows glide into their slot so ghost
     /// labels never overlap rising titles, and appear once the opened gap is clear.
     static func headerTransition(reduceMotion: Bool) -> AnyTransition {

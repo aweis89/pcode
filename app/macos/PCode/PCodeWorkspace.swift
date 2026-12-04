@@ -984,6 +984,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// sidebar names it straight away rather than as a new session until pcode
     /// boots and reports a title or the saved-session list catches up.
     var openedLabel: String?
+    /// The backlog task this pane was started for, so the sidebar hides that task's row the
+    /// moment the pane exists rather than when the host binds it seconds later.
+    var launchedTaskID: String?
     /// The session host pcode attaches to (`pcode;host;<id>`), even before turn 1 creates a session id.
     @Published var hostID: String?
     /// Last non-empty host id seen for this pane, kept across client teardown so closing stops the host.
@@ -4486,6 +4489,14 @@ final class PCodeWorkspace: ObservableObject {
         taskWatcher.setProjects(paths)
     }
 
+    /// Tasks whose session pane is open in `projectPath`, even before the host binds it.
+    func launchedTaskIDs(in projectPath: String) -> Set<String> {
+        let normalized = Self.normalizePath(projectPath)
+        return Set(panes.compactMap { pane in
+            pane.projectPath == normalized ? pane.launchedTaskID : nil
+        })
+    }
+
     func tasks(for projectPath: String) -> [PCodeTask] {
         let normalized = Self.normalizePath(projectPath)
         guard !normalized.isEmpty else { return [] }
@@ -4668,8 +4679,13 @@ final class PCodeWorkspace: ObservableObject {
             taskID: latest.id
         ) else { return nil }
         pane.openedLabel = latest.title
+        pane.launchedTaskID = latest.id
         adopt(pane)
-        panes.insert(pane, at: 0)
+        // One animated transaction: the backlog row leaves as the session row arrives, so the
+        // shared `matchedGeometryEffect` id glides the row into its session slot.
+        withAnimation(PCodeSidebarMotion.taskLaunchAnimation) {
+            panes.insert(pane, at: 0)
+        }
         schedulePresize()
         saveOpen()
         if !latest.promptText.isEmpty {
@@ -7892,6 +7908,8 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var transitionState = PCodeSidebarFolderTransitionState()
+    /// Shared with the Backlog rows so a started task's row glides into its session row.
+    @Namespace private var taskLaunchNamespace
 
     var body: some View {
         let renderItems = transitionState.resolve(displayItems, reduceMotion: reduceMotion)
@@ -7911,7 +7929,11 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(renderItems) { renderItem in
                 if renderItem.id == backlogAnchorID {
-                    PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                    PCodeSidebarBacklogSection(
+                        workspace: workspace,
+                        projectPath: group.path,
+                        launchNamespace: taskLaunchNamespace
+                    )
                 }
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
@@ -7946,6 +7968,13 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
+                    .matchedGeometryEffect(
+                        id: PCodeSidebarBacklogSection.launchGeometryID(
+                            taskID: entry.row.launchedTaskID,
+                            fallback: renderItem.id
+                        ),
+                        in: taskLaunchNamespace
+                    )
                     .transition(
                         PCodeSidebarMotion.rowTransition(
                             section: section,
@@ -7969,7 +7998,11 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             }
 
             if backlogAnchorID == nil {
-                PCodeSidebarBacklogSection(workspace: workspace, projectPath: group.path)
+                PCodeSidebarBacklogSection(
+                    workspace: workspace,
+                    projectPath: group.path,
+                    launchNamespace: taskLaunchNamespace
+                )
             }
 
             if group.remainingRecentCount > 0, !idleCollapsed {
