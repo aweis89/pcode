@@ -12,13 +12,19 @@
 #   app/scripts/prune.sh --dry-run  # only say what would go
 set -eu
 
-cd "$(dirname "$0")/../../builds" 2>/dev/null || { echo "no builds/ yet"; exit 0; }
+cd -P "$(dirname "$0")/../../builds" 2>/dev/null || { echo "no builds/ yet"; exit 0; }
 
 dry=false
 [ "${1:-}" = "--dry-run" ] && dry=true
 
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 keep=$(readlink current 2>/dev/null || true)
+# A terminal started through the current symlink hides which bundle it runs
+# (current may have moved on since), so leave everything alone.
+if pgrep -a -f "$PWD/current/Contents/MacOS/" >/dev/null 2>&1; then
+    echo "skip: a terminal runs via builds/current; quit it (or launch with 'open') to prune"
+    exit 0
+fi
 pruned=0
 
 for app in pcode-*.app; do

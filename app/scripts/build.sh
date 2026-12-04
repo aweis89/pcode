@@ -35,7 +35,7 @@
 #   GHOSTTY_VERSION  passed to zig as -Dversion-string
 #   ZIG_FLAGS        extra zig build flags
 #
-# Launch: builds/current/Contents/MacOS/ghostty
+# Launch: open builds/current (or make app-restart)
 set -eu
 
 caller=$(pwd)
