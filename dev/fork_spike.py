@@ -166,7 +166,7 @@ async def burst(mode: str, model: str, host_dir: Path, workspace: Path, count: i
     """Start `count` hosts at once, as reopening the app does; when the last one attaches."""
     from pcode import gateway
     from pcode.host_protocol import find_host, socket_path
-    from pcode.remote import spawn_host
+    from pcode.remote import HostError, spawn_host
 
     begun = time.perf_counter()
     hosts = [
@@ -180,7 +180,8 @@ async def burst(mode: str, model: str, host_dir: Path, workspace: Path, count: i
     async def attach(identity: str) -> float:
         path = socket_path(identity, host_dir)
         while True:
-            with contextlib.suppress(OSError, LookupError):
+            # The socket file appears at bind(), a moment before listen().
+            with contextlib.suppress(OSError, LookupError, HostError):
                 if path.exists():
                     entry = find_host(identity, host_dir)
                     async with gateway.attached(entry, gateway.CollectView()):
