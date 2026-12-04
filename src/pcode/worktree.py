@@ -1003,7 +1003,7 @@ def leave_worktree(
         # A finished worker whose result this branch already holds no longer
         # pins it (`children_reason`).
         try:
-            settle(linked.main)
+            settle(linked.main, linked.path)
         except WorktreeError:
             pass  # An unreadable record: the guards below stay conservative.
         owners = owners_of(linked)

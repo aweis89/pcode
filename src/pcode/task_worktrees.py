@@ -23,6 +23,8 @@ import psutil
 
 from pcode import worktree as wt
 
+# Records `settle` never needs to look at.
+_SETTLED = {"integrated", "discarded", "conflicted"}
 _STATUSES = {"running", "completed", "failed", "cancelled", "conflicted", "integrated", "discarded"}
 
 
@@ -448,20 +450,29 @@ def discard_integrated(tree: wt.Worktree, record: TaskRecord) -> None:
     manager.discard(record.task_id)
 
 
-def settle(repo: Path) -> None:
-    """`_settle` every task of this repository, skipping any whose parent is busy.
+def settle(repo: Path, parent: Path | None = None) -> None:
+    """`_settle` this repository's tasks (only `parent`'s, if given), skipping busy parents.
 
+    Records are pre-filtered from their raw JSON: validating each one costs a
+    git process, which a session exit should not pay for every old task.
     Takes each parent's lock, so never call it while holding one.
     """
     main = wt.main_checkout(repo) or repo
-    for record in records(main):
-        if record.status in {"integrated", "discarded", "conflicted"}:
+    manager = TaskWorktrees(main)
+    wanted = str(parent.resolve()) if parent is not None else None
+    for path in sorted(manager.directory.glob("*.json")):
+        try:
+            raw = json.loads(path.read_text())
+        except OSError, ValueError:
             continue
-        manager = TaskWorktrees(main)
-        manager.parent = Path(record.parent)
+        if not isinstance(raw, dict) or raw.get("status") in _SETTLED:
+            continue
+        if wanted is not None and raw.get("parent") != wanted:
+            continue
+        manager.parent = Path(str(raw.get("parent")))
         try:
             with manager._lock():
-                current = manager._read(record.task_id)
+                current = manager._read(path.stem)
                 if manager._settle(current):
                     manager._save(current)
         except wt.WorktreeError, OSError:
