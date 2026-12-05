@@ -613,6 +613,57 @@ struct PCodeSidebarTests {
         #expect(PCodeSidebarLayout.clampedFolderHeight(2000) == PCodeSidebarLayout.maxFolderHeight)
         #expect(PCodeSidebarLayout.clampedFolderHeight(0) == PCodeSidebarLayout.minFolderHeight)
         #expect(PCodeSidebarLayout.clampedFolderHeight(.nan) == PCodeSidebarLayout.minFolderHeight)
+        // Explicit maxHeight caps at content height and never expands a tiny folder past its content.
+        #expect(PCodeSidebarLayout.clampedFolderHeight(300, maxHeight: 150) == 150)
+        #expect(PCodeSidebarLayout.clampedFolderHeight(100, maxHeight: 28) == 28)
+        #expect(PCodeSidebarLayout.clampedFolderHeight(10, maxHeight: 28) == 28)
+        // Very tall folders allow caps larger than the fallback ceiling when contentHeight is known.
+        #expect(PCodeSidebarLayout.clampedFolderHeight(1900, maxHeight: 2200) == 1900)
+    }
+
+    @Test func effectiveFolderHeightNeverExceedsContentAndAutoShrinks() {
+        // Overflowing content stays capped at customHeight.
+        #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 560) == 300)
+        // Collapsing a subsection (e.g. Idle or forks) shrinks content below customHeight: auto-shrinks with no empty space.
+        #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 180) == 180)
+        // Single-row content shorter than minFolderHeight never inflates to minFolderHeight.
+        #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 28) == 28)
+        // Tiny customHeight still respects minFolderHeight when content is taller.
+        #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 10, contentHeight: 200) == PCodeSidebarLayout.minFolderHeight)
+        // Before the first layout pass measures contentHeight (0), fall back to the clamped customHeight.
+        #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: 300, contentHeight: 0) == 300)
+        #expect(PCodeSidebarLayout.effectiveFolderHeight(customHeight: .nan, contentHeight: 200) == PCodeSidebarLayout.minFolderHeight)
+    }
+
+    @Test func resolvedFolderResizeCapsAtContentAndSnapsToAutoFit() {
+        // Short folders at or within snap tolerance of minFolderHeight cannot be resized.
+        #expect(!PCodeSidebarLayout.canResizeFolder(contentHeight: 0))
+        #expect(!PCodeSidebarLayout.canResizeFolder(contentHeight: 28))
+        #expect(!PCodeSidebarLayout.canResizeFolder(contentHeight: PCodeSidebarLayout.minFolderHeight + PCodeSidebarLayout.folderAutoFitSnapTolerance))
+        #expect(PCodeSidebarLayout.canResizeFolder(contentHeight: 54))
+
+        // Dragging inside the valid range sets a custom height.
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 180, contentHeight: 300) == .custom(180))
+        // Dragging below minimum clamps to minFolderHeight.
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 10, contentHeight: 300) == .custom(PCodeSidebarLayout.minFolderHeight))
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: -50, contentHeight: 300) == .custom(PCodeSidebarLayout.minFolderHeight))
+        // Dragging within snap tolerance of, or past, full content height snaps back to auto-fit.
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 296, contentHeight: 300) == .autoFit)
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 300, contentHeight: 300) == .autoFit)
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 500, contentHeight: 300) == .autoFit)
+        // Just outside the snap tolerance stays custom.
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 295, contentHeight: 300) == .custom(295))
+        // Non-resizable tiny folder always resolves to auto-fit.
+        #expect(PCodeSidebarLayout.resolvedFolderResize(proposedHeight: 100, contentHeight: 28) == .autoFit)
+    }
+
+    @Test func folderResizeCursorDirectionReflectsAvailableRange() {
+        // Full height (auto-fit or auto-shrunk): can only drag up to shrink.
+        #expect(PCodeSidebarLayout.folderResizeCursorDirection(visibleHeight: 300, contentHeight: 300) == .upOnly)
+        // Minimum height: can only drag down to expand.
+        #expect(PCodeSidebarLayout.folderResizeCursorDirection(visibleHeight: PCodeSidebarLayout.minFolderHeight, contentHeight: 300) == .downOnly)
+        // Mid-range: can drag either direction.
+        #expect(PCodeSidebarLayout.folderResizeCursorDirection(visibleHeight: 180, contentHeight: 300) == .both)
     }
 
     @Test func scrolledFolderFadesOnlyEdgesWithRowsPastThem() {
@@ -630,6 +681,18 @@ struct PCodeSidebarTests {
         #expect(fades(minY: 0, height: 150) == .init(top: false, bottom: false))
         // Same rows, section dragged taller until they fit: the bottom fade goes.
         #expect(fades(minY: 0, height: 400, viewport: 420) == .init(top: false, bottom: false))
+        // Known contentHeight that fits clears fades immediately even before scroll frame catches up.
+        #expect(PCodeSidebarLayout.edgeFades(
+            contentFrame: CGRect(x: 0, y: 0, width: 200, height: 400),
+            contentHeight: 180,
+            viewportHeight: 180
+        ) == .init(top: false, bottom: false))
+        // Initial frame entering ScrollView before preference fires still fades bottom when overflowing.
+        #expect(PCodeSidebarLayout.edgeFades(
+            contentFrame: .zero,
+            contentHeight: 400,
+            viewportHeight: 200
+        ) == .init(top: false, bottom: true))
     }
 
     @Test func sessionSubtitleOmitsWorktreeAndCombinesFolderAndRelativeTime() {

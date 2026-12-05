@@ -3898,9 +3898,9 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    func setFolderHeight(_ height: CGFloat, for path: String) {
+    func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
         let normalized = Self.normalizePath(path)
-        folderHeights[normalized] = PCodeSidebarLayout.clampedFolderHeight(height)
+        folderHeights[normalized] = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
     }
 
     func resetFolderHeight(for path: String) {
@@ -7382,7 +7382,11 @@ enum PCodeSidebarLayout {
     static let hideGraceMargin: CGFloat = 12
     /// Bounds for user-dragged folder section heights in the sidebar.
     static let minFolderHeight: CGFloat = 44
-    static let maxFolderHeight: CGFloat = 800
+    /// Fallback ceiling when a folder's natural content height is not yet measured
+    /// (for example when loading persisted values from UserDefaults on startup).
+    static let maxFolderHeight: CGFloat = 1600
+    /// Dragging within this many points of a folder's full content height snaps back to auto-fit.
+    static let folderAutoFitSnapTolerance: CGFloat = 4
     /// A session row's horizontal padding, status-dot slot, and gap before the title.
     static let rowPadding: CGFloat = 6
     static let rowStatusSlot: CGFloat = 12
@@ -7396,15 +7400,103 @@ enum PCodeSidebarLayout {
         var bottom = false
     }
 
-    /// The edges of a scrolled folder section with rows past them. `contentFrame` is the
-    /// rows' frame in the scroll view's coordinate space.
-    static func edgeFades(contentFrame: CGRect, viewportHeight: CGFloat) -> EdgeFades {
-        EdgeFades(top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
+    /// Result of dragging a folder section's bottom resize handle to a proposed height.
+    enum FolderResizeOutcome: Equatable {
+        /// Cap the section at `height` (strictly below the folder's full content height).
+        case custom(CGFloat)
+        /// Full content fits (dragged to or past content height, or too short to resize).
+        case autoFit
     }
 
-    static func clampedFolderHeight(_ proposed: CGFloat) -> CGFloat {
-        guard proposed.isFinite, proposed > 0 else { return minFolderHeight }
-        return min(maxFolderHeight, max(minFolderHeight, proposed))
+    /// Allowed drag directions for a vertical folder resize handle, used to pick the macOS cursor.
+    enum FolderResizeCursorDirection: Equatable {
+        case both
+        /// At full content height: can only drag up to shrink.
+        case upOnly
+        /// At minimum height: can only drag down to expand.
+        case downOnly
+    }
+
+    /// The edges of a scrolled folder section with rows past them. `contentFrame` is the
+    /// rows' frame in the scroll view's coordinate space. When `contentHeight` is known,
+    /// sections whose full content fits never show fades even before scroll geometry updates.
+    static func edgeFades(
+        contentFrame: CGRect,
+        contentHeight: CGFloat = 0,
+        viewportHeight: CGFloat
+    ) -> EdgeFades {
+        if contentHeight > 0 && contentHeight <= viewportHeight + 1 {
+            return EdgeFades(top: false, bottom: false)
+        }
+        if contentFrame == .zero && contentHeight > viewportHeight + 1 {
+            return EdgeFades(top: false, bottom: true)
+        }
+        return EdgeFades(top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
+    }
+
+    static func clampedFolderHeight(_ proposed: CGFloat, maxHeight: CGFloat? = nil) -> CGFloat {
+        let upper: CGFloat
+        if let maxHeight, maxHeight.isFinite, maxHeight > 0 {
+            upper = maxHeight
+        } else {
+            upper = maxFolderHeight
+        }
+        let lower = min(minFolderHeight, upper)
+        guard proposed.isFinite, proposed > 0 else { return lower }
+        return min(upper, max(lower, proposed))
+    }
+
+    /// Whether a folder with the given natural content height has enough room to be resized.
+    /// Folders at or near `minFolderHeight` cannot shrink meaningfully and must never expand into empty space.
+    static func canResizeFolder(contentHeight: CGFloat) -> Bool {
+        contentHeight.isFinite && contentHeight > minFolderHeight + folderAutoFitSnapTolerance
+    }
+
+    /// Visible height of a folder section with a user-set height cap.
+    /// Once `contentHeight` is measured, never exceeds it, so collapsing subsections or closing
+    /// sessions auto-shrinks the section instead of leaving empty space.
+    static func effectiveFolderHeight(customHeight: CGFloat, contentHeight: CGFloat) -> CGFloat {
+        let candidate = customHeight.isFinite && customHeight > 0 ? customHeight : minFolderHeight
+        guard contentHeight.isFinite, contentHeight > 0 else {
+            return clampedFolderHeight(candidate)
+        }
+        let lower = min(minFolderHeight, contentHeight)
+        return min(contentHeight, max(lower, candidate))
+    }
+
+    /// Resolve a drag target height against a folder's measured natural content height.
+    /// Never exceeds `contentHeight`, and snaps back to `.autoFit` when dragged to (within
+    /// `folderAutoFitSnapTolerance`) or past the full content height.
+    static func resolvedFolderResize(
+        proposedHeight: CGFloat,
+        contentHeight: CGFloat
+    ) -> FolderResizeOutcome {
+        guard contentHeight.isFinite, contentHeight > 0 else {
+            return .custom(clampedFolderHeight(proposedHeight))
+        }
+        guard canResizeFolder(contentHeight: contentHeight) else {
+            return .autoFit
+        }
+        guard proposedHeight.isFinite, proposedHeight > 0 else {
+            return .custom(minFolderHeight)
+        }
+        if proposedHeight >= contentHeight - folderAutoFitSnapTolerance {
+            return .autoFit
+        }
+        return .custom(max(minFolderHeight, proposedHeight))
+    }
+
+    /// Cursor direction for a resizable folder's bottom handle based on its visible vs full content height.
+    static func folderResizeCursorDirection(
+        visibleHeight: CGFloat,
+        contentHeight: CGFloat
+    ) -> FolderResizeCursorDirection {
+        guard canResizeFolder(contentHeight: contentHeight) else { return .both }
+        let atTop = visibleHeight <= minFolderHeight + 0.5
+        let atBottom = visibleHeight >= contentHeight - 0.5
+        if atBottom && !atTop { return .upOnly }
+        if atTop && !atBottom { return .downOnly }
+        return .both
     }
 
     /// How wide session search draws: room for snippets, never narrower than the sidebar,
@@ -8582,6 +8674,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @State private var measuredHeight: CGFloat = 0
     @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
+    @State private var dragLastProposedHeight: CGFloat?
     @State private var handleHovered = false
     /// Which edges of a custom-height section have rows scrolled past them.
     @State private var scrollFades = PCodeSidebarLayout.EdgeFades()
@@ -8594,6 +8687,15 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     var body: some View {
         let collapsed = workspace.collapsedFolders.contains(group.path)
         let customHeight = workspace.folderHeights[group.path]
+        let effectiveHeight = customHeight.map {
+            PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
+        }
+        let visibleHeight = effectiveHeight ?? measuredHeight
+        let isOverflowing: Bool = {
+            guard let effectiveHeight, measuredHeight > 0 else { return false }
+            return measuredHeight > effectiveHeight + 0.5
+        }()
+        let canResize = PCodeSidebarLayout.canResizeFolder(contentHeight: measuredHeight)
 
         VStack(alignment: .leading, spacing: 0) {
             PCodeFolderHeader(
@@ -8617,7 +8719,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
             .contextMenu { folderMenu() }
 
             if !collapsed {
-                if let customHeight {
+                if let effectiveHeight {
                     ScrollView(.vertical) {
                         PCodeFolderRowsView(
                             workspace: workspace,
@@ -8631,19 +8733,25 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             reduceMotion ? nil : PCodeSidebarMotion.reorder,
                             value: orderKeys
                         )
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                            updateMeasuredHeight(newHeight, customHeight: customHeight)
+                        }
                         .background(GeometryReader { proxy in
                             Color.clear.preference(
                                 key: PCodeFolderScrollFrameKey.self,
                                 value: proxy.frame(in: .named(Self.scrollSpace)))
                         })
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(isOverflowing ? .automatic : .never)
                     .coordinateSpace(name: Self.scrollSpace)
                     .onPreferenceChange(PCodeFolderScrollFrameKey.self) { frame in
                         scrollContent.frame = frame
-                        updateScrollFades(viewportHeight: customHeight)
+                        updateScrollFades(viewportHeight: effectiveHeight)
                     }
-                    .onChange(of: customHeight) { updateScrollFades(viewportHeight: $0) }
-                    .frame(height: customHeight)
+                    .onChange(of: effectiveHeight) { updateScrollFades(viewportHeight: $0) }
+                    .onChange(of: measuredHeight) { _ in updateScrollFades(viewportHeight: effectiveHeight) }
+                    .frame(height: effectiveHeight)
                     // Rows cut by the section's edges fade out instead of being sliced.
                     .mask(PCodeSidebarEdgeFade(top: scrollFades.top, bottom: scrollFades.bottom))
                 } else {
@@ -8656,14 +8764,37 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         rowMenu: rowMenu
                     )
                     .clipped()
-                    .background(GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { measuredHeight = proxy.size.height }
-                            .onChange(of: proxy.size.height) { measuredHeight = $0 }
-                    })
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                        updateMeasuredHeight(newHeight, customHeight: nil)
+                    }
                 }
 
-                folderResizeDivider(currentHeight: customHeight ?? measuredHeight)
+                folderResizeDivider(
+                    visibleHeight: visibleHeight,
+                    contentHeight: measuredHeight,
+                    canResize: canResize,
+                    isCapped: isOverflowing,
+                    hasStoredHeight: customHeight != nil
+                )
+            }
+        }
+        .onChange(of: collapsed) { isCollapsed in
+            if isCollapsed {
+                measuredHeight = 0
+                scrollFades = .init()
+                scrollContent.frame = .zero
+                handleHovered = false
+            }
+        }
+        .onChange(of: canResize) { resizable in
+            if !resizable {
+                handleHovered = false
+            }
+        }
+        .onChange(of: customHeight == nil) { isAutoFit in
+            if isAutoFit {
+                scrollFades = .init()
+                scrollContent.frame = .zero
             }
         }
         .background(GeometryReader { proxy in
@@ -8701,44 +8832,111 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         )
     }
 
+    private func updateMeasuredHeight(_ newHeight: CGFloat, customHeight: CGFloat?) {
+        guard newHeight.isFinite, newHeight >= 0, abs(newHeight - measuredHeight) > 0.5 else { return }
+        let hadMeasurement = measuredHeight > 0
+        let oldEffective = customHeight.map {
+            PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: measuredHeight)
+        }
+        let newEffective = customHeight.map {
+            PCodeSidebarLayout.effectiveFolderHeight(customHeight: $0, contentHeight: newHeight)
+        }
+        // Smoothly glide when collapsing/expanding subsections auto-shrinks or re-grows a capped folder,
+        // while keeping initial expand/mount and active drags instant.
+        let shouldAnimate = hadMeasurement
+            && !reduceMotion
+            && dragStartHeight == nil
+            && customHeight != nil
+            && oldEffective != newEffective
+        if shouldAnimate {
+            withAnimation(PCodeSidebarMotion.reorder) {
+                measuredHeight = newHeight
+            }
+        } else {
+            measuredHeight = newHeight
+        }
+    }
+
     private func updateScrollFades(viewportHeight: CGFloat) {
-        let fades = PCodeSidebarLayout.edgeFades(contentFrame: scrollContent.frame, viewportHeight: viewportHeight)
+        let fades = PCodeSidebarLayout.edgeFades(
+            contentFrame: scrollContent.frame,
+            contentHeight: measuredHeight,
+            viewportHeight: viewportHeight
+        )
         if fades != scrollFades { scrollFades = fades }
     }
 
-    private func folderResizeDivider(currentHeight: CGFloat) -> some View {
-        ZStack {
+    private func folderResizeDivider(
+        visibleHeight: CGFloat,
+        contentHeight: CGFloat,
+        canResize: Bool,
+        isCapped: Bool,
+        hasStoredHeight: Bool
+    ) -> some View {
+        let active = canResize && (handleHovered || dragStartHeight != nil)
+        let cursorDirection = PCodeSidebarLayout.folderResizeCursorDirection(
+            visibleHeight: visibleHeight,
+            contentHeight: contentHeight
+        )
+        return ZStack {
             Rectangle()
-                .fill(
-                    handleHovered || dragStartHeight != nil
-                        ? Color.accentColor.opacity(0.6)
-                        : dividerColor.opacity(0.6)
-                )
-                .frame(height: handleHovered || dragStartHeight != nil ? 2 : 1)
+                .fill(active ? Color.accentColor.opacity(0.6) : dividerColor.opacity(0.6))
+                .frame(height: active ? 2 : 1)
                 .padding(.horizontal, 4)
 
-            PCodeResizeHandle(
-                orientation: .vertical,
-                onHover: { handleHovered = $0 },
-                onDoubleClick: { workspace.resetFolderHeight(for: group.path) },
-                onDragStart: {
-                    dragStartHeight = PCodeSidebarLayout.clampedFolderHeight(currentHeight)
-                    workspace.isResizingSidebar = true
-                },
-                onDragChanged: { delta in
-                    let start = dragStartHeight ?? PCodeSidebarLayout.clampedFolderHeight(currentHeight)
-                    workspace.setFolderHeight(start + delta, for: group.path)
-                },
-                onDragEnded: {
-                    dragStartHeight = nil
-                    workspace.isResizingSidebar = false
-                }
-            )
+            if canResize {
+                PCodeResizeHandle(
+                    orientation: .vertical,
+                    verticalConstraint: cursorDirection,
+                    onHover: { handleHovered = $0 },
+                    onDoubleClick: { workspace.resetFolderHeight(for: group.path) },
+                    onDragStart: {
+                        dragStartHeight = visibleHeight
+                        dragLastProposedHeight = nil
+                        workspace.isResizingSidebar = true
+                    },
+                    onDragChanged: { delta in
+                        let currentContent = measuredHeight
+                        let start = dragStartHeight ?? visibleHeight
+                        let proposed = start + delta
+                        dragLastProposedHeight = proposed
+                        switch PCodeSidebarLayout.resolvedFolderResize(
+                            proposedHeight: proposed,
+                            contentHeight: currentContent
+                        ) {
+                        case .custom(let clamped):
+                            workspace.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
+                        case .autoFit:
+                            // Keep the ScrollView mounted at full content height until release so dragging
+                            // back up never remounts mid-drag, while still showing zero empty space.
+                            if workspace.folderHeights[group.path] != nil {
+                                workspace.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
+                            }
+                        }
+                    },
+                    onDragEnded: {
+                        if let proposed = dragLastProposedHeight,
+                           PCodeSidebarLayout.resolvedFolderResize(
+                               proposedHeight: proposed,
+                               contentHeight: measuredHeight
+                           ) == .autoFit {
+                            workspace.resetFolderHeight(for: group.path)
+                        }
+                        dragStartHeight = nil
+                        dragLastProposedHeight = nil
+                        workspace.isResizingSidebar = false
+                    }
+                )
+            }
         }
         .frame(height: 9)
-        .help(workspace.folderHeights[group.path] != nil
-              ? "Drag to resize section · Double-click to auto-fit"
-              : "Drag to adjust section height")
+        .help(
+            !canResize
+                ? ""
+                : (isCapped || hasStoredHeight
+                    ? "Drag to resize section · Double-click to auto-fit"
+                    : "Drag up to limit section height")
+        )
     }
 }
 
@@ -9115,6 +9313,7 @@ struct PCodeResizeHandle: NSViewRepresentable {
     }
 
     let orientation: Orientation
+    var verticalConstraint: PCodeSidebarLayout.FolderResizeCursorDirection = .both
     var onHover: ((Bool) -> Void)?
     var onDoubleClick: (() -> Void)?
     var onDragStart: (() -> Void)?
@@ -9129,6 +9328,7 @@ struct PCodeResizeHandle: NSViewRepresentable {
 
     func updateNSView(_ view: HandleView, context: Context) {
         view.orientation = orientation
+        view.verticalConstraint = verticalConstraint
         view.onHover = onHover
         view.onDoubleClick = onDoubleClick
         view.onDragStart = onDragStart
@@ -9144,6 +9344,15 @@ struct PCodeResizeHandle: NSViewRepresentable {
         var orientation: Orientation = .horizontal {
             didSet {
                 if orientation != oldValue { window?.invalidateCursorRects(for: self) }
+            }
+        }
+        var verticalConstraint: PCodeSidebarLayout.FolderResizeCursorDirection = .both {
+            didSet {
+                guard verticalConstraint != oldValue else { return }
+                window?.invalidateCursorRects(for: self)
+                if isHovered || dragOrigin != nil {
+                    cursor.set()
+                }
             }
         }
         var onHover: ((Bool) -> Void)?
@@ -9206,7 +9415,16 @@ struct PCodeResizeHandle: NSViewRepresentable {
         }
 
         private var cursor: NSCursor {
-            orientation == .horizontal ? .resizeLeftRight : .resizeUpDown
+            switch orientation {
+            case .horizontal:
+                return .resizeLeftRight
+            case .vertical:
+                switch verticalConstraint {
+                case .both: return .resizeUpDown
+                case .upOnly: return .resizeUp
+                case .downOnly: return .resizeDown
+                }
+            }
         }
 
         override func resetCursorRects() {
