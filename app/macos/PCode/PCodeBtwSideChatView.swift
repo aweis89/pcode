@@ -569,7 +569,9 @@ struct PCodeBtwSideChatCard: View {
         .onDisappear {
             filePicker?.cancel()
             modelPicker?.cancel()
-            session.btwPopoverOpen = false
+            if drawer.thread === model || !drawer.visible {
+                session.btwPopoverOpen = false
+            }
         }
     }
 

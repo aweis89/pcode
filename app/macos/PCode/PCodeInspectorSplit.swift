@@ -587,7 +587,14 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                                     .fill(inspectorBackground)
                                     .shadow(color: Color.black.opacity(isOverlay ? 0.28 : 0), radius: 14, x: -4, y: 0)
                             )
-                            .transition(reduceMotion ? .opacity : .move(edge: .trailing))
+                            .transition(
+                                inspectorState.activeTab == .browser
+                                    ? .asymmetric(
+                                        insertion: reduceMotion ? .opacity : .move(edge: .trailing),
+                                        removal: .identity
+                                    )
+                                    : (reduceMotion ? .opacity : .move(edge: .trailing))
+                            )
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
@@ -658,7 +665,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
                 .allowsHitTesting(btwOpen)
-                .animation(panelAnimation, value: btwDrawer.visible)
+                .animation(panelAnimation, value: btwOpen)
                 .zIndex(6)
             }
             .background(

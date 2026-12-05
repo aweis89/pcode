@@ -468,6 +468,8 @@ final class PCodePeekRevealHostView: NSView {
     private var startedToken: UUID?
     private var completedToken: UUID?
     private var fallbackWork: DispatchWorkItem?
+    /// Unit tests instantiate this view without attaching it to an `NSWindow`.
+    var allowsOffscreenAnimationForTesting = false
 
     override var isFlipped: Bool { true }
 
@@ -492,6 +494,7 @@ final class PCodePeekRevealHostView: NSView {
         layer?.addSublayer(veilLayer)
         layer?.addSublayer(frameLayer)
         layer?.addSublayer(reduceMotionLayer)
+        updateBackingScale()
     }
 
     required init?(coder: NSCoder) {
@@ -516,21 +519,43 @@ final class PCodePeekRevealHostView: NSView {
             reduceMotion: overlay.reduceMotion,
             onComplete: overlay.onComplete
         )
+        let isNewToken = pendingConfig?.token != config.token
         pendingConfig = config
-        if startedToken != config.token {
+        if isNewToken && startedToken != config.token {
+            // Stop any prior token's animations before starting or waiting for the new token.
+            fallbackWork?.cancel()
+            fallbackWork = nil
+            startedToken = nil
+            veilLayer.removeAllAnimations()
+            frameLayer.removeAllAnimations()
+            reduceMotionLayer.removeAllAnimations()
             needsLayout = true
             startIfReady()
-            scheduleFallbackIfNotStarted(for: config.token)
+            scheduleFallbackIfNotStarted(for: config)
         }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil {
+            updateBackingScale()
             startIfReady()
         } else {
             cancelPending()
         }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateBackingScale()
+    }
+
+    private func updateBackingScale() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        layer?.contentsScale = scale
+        veilLayer.contentsScale = scale
+        frameLayer.contentsScale = scale
+        reduceMotionLayer.contentsScale = scale
     }
 
     override func layout() {
@@ -558,11 +583,13 @@ final class PCodePeekRevealHostView: NSView {
         reduceMotionLayer.removeAllAnimations()
     }
 
-    private func scheduleFallbackIfNotStarted(for token: UUID) {
+    private func scheduleFallbackIfNotStarted(for config: Config) {
+        let token = config.token
+        let onComplete = config.onComplete
         guard startedToken != token else { return }
         fallbackWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.complete(token: token)
+            self?.complete(token: token, callback: onComplete)
         }
         fallbackWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
@@ -571,6 +598,7 @@ final class PCodePeekRevealHostView: NSView {
     private func startIfReady() {
         guard let config = pendingConfig,
               startedToken != config.token,
+              window != nil || allowsOffscreenAnimationForTesting,
               bounds.width > 1,
               bounds.height > 1
         else { return }
@@ -578,18 +606,23 @@ final class PCodePeekRevealHostView: NSView {
         startedToken = config.token
         fallbackWork?.cancel()
         fallbackWork = nil
+        updateBackingScale()
 
+        let token = config.token
+        let onComplete = config.onComplete
         let duration = PCodeMotion.scaled(config.reduceMotion ? 0.10 : PCodeMotion.peekExpandDuration)
         guard duration > 0.001 else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            veilLayer.removeAllAnimations()
+            frameLayer.removeAllAnimations()
+            reduceMotionLayer.removeAllAnimations()
             veilLayer.isHidden = true
             frameLayer.isHidden = true
             reduceMotionLayer.isHidden = true
             CATransaction.commit()
-            let token = config.token
             DispatchQueue.main.async { [weak self] in
-                self?.complete(token: token)
+                self?.complete(token: token, callback: onComplete)
             }
             return
         }
@@ -621,7 +654,6 @@ final class PCodePeekRevealHostView: NSView {
         let timing = PCodeMotion.easeOutCubic
         let fadeTiming = PCodeMotion.easeOut
         let fadeDuration = duration * 0.85
-        let token = config.token
 
         // Prepare end-state model values with actions disabled so completion never snaps back.
         CATransaction.begin()
@@ -666,7 +698,7 @@ final class PCodePeekRevealHostView: NSView {
         // Install GPU-composited Core Animations with exact completion handoff.
         CATransaction.begin()
         CATransaction.setCompletionBlock { [weak self] in
-            self?.complete(token: token)
+            self?.complete(token: token, callback: onComplete)
         }
 
         if config.reduceMotion {
@@ -735,18 +767,17 @@ final class PCodePeekRevealHostView: NSView {
 
         // Safety net in case the layer is detached before Core Animation runs its completion block.
         let safety = DispatchWorkItem { [weak self] in
-            self?.complete(token: token)
+            self?.complete(token: token, callback: onComplete)
         }
         fallbackWork = safety
         DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.12, execute: safety)
     }
 
-    private func complete(token: UUID) {
-        guard completedToken != token else { return }
-        guard pendingConfig?.token == token || startedToken == token else { return }
+    private func complete(token: UUID, callback: () -> Void) {
+        guard completedToken != token, pendingConfig?.token == token else { return }
         completedToken = token
         fallbackWork?.cancel()
         fallbackWork = nil
-        pendingConfig?.onComplete()
+        callback()
     }
 }

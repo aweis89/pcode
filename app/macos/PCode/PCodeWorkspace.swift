@@ -1879,7 +1879,11 @@ final class PCodeWorkspace: ObservableObject {
     }
     @Published var selected: UUID?
     /// When true (and not popped out), shows the Global Browser full-width in the main window.
-    @Published var showingGlobalBrowser = false
+    @Published var showingGlobalBrowser = false {
+        didSet {
+            if showingGlobalBrowser { peekPromotion = nil }
+        }
+    }
     /// When true, `globalBrowserStore` is hosted in its own detached macOS window.
     @Published var isGlobalBrowserPoppedOut = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
@@ -1940,7 +1944,11 @@ final class PCodeWorkspace: ObservableObject {
     /// Timestamps of recent live kqueue attention arrivals (guards against polling-lag wipes).
     private var liveAttentionReceivedAt: [String: Date] = [:]
     @Published private(set) var tasksByProject: [String: [PCodeTask]] = [:]
-    @Published var showingBoard = false
+    @Published var showingBoard = false {
+        didSet {
+            if showingBoard { peekPromotion = nil }
+        }
+    }
     @Published var boardProjectPath: String?
     @Published var showingQuickAddTask = false
     @Published var quickAddProjectPath: String?
@@ -7486,9 +7494,6 @@ struct PCodeWorkspaceView: View {
                                     sidebar
                                         .frame(width: panelWidth)
                                         .background(sidebarBackground)
-                                        .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
-                                            if !sidebarVisible { onScreen = false }
-                                        }
                                         .onHover { workspace.sidebarHoverChanged($0) }
 
                                     Rectangle()
@@ -7502,6 +7507,9 @@ struct PCodeWorkspaceView: View {
                                 .frame(width: panelWidth + 1, height: geometry.size.height)
                                 .transition(reduceMotion ? .opacity : .move(edge: .leading))
                             }
+                        }
+                        .transformEnvironment(\.pcodeWindowOnScreen) { onScreen in
+                            if !sidebarVisible { onScreen = false }
                         }
                         .frame(
                             width: panelWidth + 1,
