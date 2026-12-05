@@ -414,6 +414,8 @@ enum PCodeConductorWorkspaceRPC {
             return closePanes(params: params, workspace: workspace)
         case "open_session":
             return openSession(params: params, workspace: workspace)
+        case "open_host":
+            return openHost(params: params, workspace: workspace)
         case "update_task":
             return updateTask(params: params, workspace: workspace)
         default:
@@ -777,6 +779,7 @@ enum PCodeConductorWorkspaceRPC {
             return [
                 "ok": true,
                 "session_id": pane.sessionID ?? pane.id.uuidString,
+                "host_id": pane.hostID ?? pane.launchHostID ?? "",
                 "action": "selected_open_pane",
             ]
         }
@@ -789,7 +792,92 @@ enum PCodeConductorWorkspaceRPC {
                 "action": "opened_session",
             ]
         }
+        if let live = resolveLiveHost(selector: selector) {
+            guard let pane = workspace.openHost(
+                hostID: live.hostID,
+                directory: live.workspace,
+                sessionID: live.sessionID.isEmpty ? nil : live.sessionID,
+                model: live.model,
+                title: live.title.isEmpty ? nil : live.title,
+                select: true
+            ) else {
+                return ["ok": false, "error": "Could not attach to host '\(live.hostID)'."]
+            }
+            if dismissConductor { workspace.dismissConductor() }
+            return [
+                "ok": true,
+                "host_id": live.hostID,
+                "session_id": pane.sessionID ?? live.sessionID,
+                "action": "opened_host_pane",
+            ]
+        }
         return ["ok": false, "error": "No session matching '\(selector)'."]
+    }
+
+    @MainActor
+    private static func openHost(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        var hostID = ((params["host_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostID.isEmpty else {
+            return ["ok": false, "error": "Provide a host_id."]
+        }
+        var sessionID = ((params["session_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var directory = ((params["directory"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let projectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var model = ((params["model"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effort = ((params["effort"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let taskID = ((params["task_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var title = ((params["title"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldSelect = (params["select"] as? Bool) ?? true
+        let dismissConductor = (params["dismiss_conductor"] as? Bool) ?? false
+
+        if directory.isEmpty, let live = resolveLiveHost(selector: hostID) {
+            hostID = live.hostID
+            if sessionID.isEmpty { sessionID = live.sessionID }
+            directory = live.workspace
+            if model.isEmpty { model = live.model }
+            if title.isEmpty { title = live.title }
+        }
+        guard !directory.isEmpty else {
+            return ["ok": false, "error": "No running host or directory found for '\(hostID)'."]
+        }
+        if PCodeConductor.isConductorWorkspace(directory)
+            || (!projectPath.isEmpty && PCodeConductor.isConductorWorkspace(projectPath))
+            || workspace.conductorPane?.hostID == hostID
+            || workspace.conductorPane?.launchHostID == hostID
+        {
+            return ["ok": false, "error": "Cannot open Conductor's own host as a project pane."]
+        }
+        guard let pane = workspace.openHost(
+            hostID: hostID,
+            directory: directory,
+            projectPath: projectPath.isEmpty ? nil : projectPath,
+            sessionID: sessionID.isEmpty ? nil : sessionID,
+            model: model,
+            effort: effort,
+            taskID: taskID.isEmpty ? nil : taskID,
+            title: title.isEmpty ? nil : title,
+            select: shouldSelect
+        ) else {
+            return ["ok": false, "error": "Could not open pane for host '\(hostID)'."]
+        }
+        if dismissConductor { workspace.dismissConductor() }
+        return [
+            "ok": true,
+            "host_id": hostID,
+            "session_id": pane.sessionID ?? sessionID,
+            "action": "opened_host_pane",
+        ]
     }
 
     @MainActor
@@ -850,11 +938,80 @@ enum PCodeConductorWorkspaceRPC {
         let profilePanes = workspace.panes.filter { pane in
             PCodeProfileStore.shared.profile(forProject: workspace.projectPath(for: pane)).id == targetProfile
         }
-        if let exact = profilePanes.first(where: { $0.sessionID == selector || $0.id.uuidString == selector }) {
+        if let exact = profilePanes.first(where: {
+            $0.sessionID == selector
+                || $0.hostID == selector
+                || $0.launchHostID == selector
+                || $0.id.uuidString == selector
+        }) {
             return exact
         }
-        let matches = profilePanes.filter { $0.sessionID?.hasPrefix(selector) == true }
+        let matches = profilePanes.filter {
+            $0.sessionID?.hasPrefix(selector) == true
+                || $0.hostID?.hasPrefix(selector) == true
+                || $0.launchHostID?.hasPrefix(selector) == true
+        }
         return matches.count == 1 ? matches.first : nil
+    }
+
+    struct LiveHostRecord: Equatable {
+        let hostID: String
+        let sessionID: String
+        let workspace: String
+        let model: String
+        let title: String
+    }
+
+    /// Look up a live non-Conductor host by host ID or session ID (exact match or unique prefix)
+    /// directly from `hosts/<id>.json` so `open_session` / `open_host` work even before
+    /// `PCodeHistoryWatcher` indexes a newly started session.
+    static func resolveLiveHost(
+        selector: String,
+        in directory: URL = PCodeSessionInfo.hostRoot,
+        isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
+    ) -> LiveHostRecord? {
+        let needle = selector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return nil }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        let uid = Darwin.getuid()
+        var exactMatches: [LiveHostRecord] = []
+        var prefixMatches: [LiveHostRecord] = []
+        for file in files where file.pathExtension == "json" {
+            var st = stat()
+            guard Darwin.lstat(file.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_uid == uid,
+                  let data = try? Data(contentsOf: file),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let hostID = obj["id"] as? String, PCode.valid(hostID, length: 1...64),
+                  hostID == file.deletingPathExtension().lastPathComponent,
+                  let pid = (obj["pid"] as? NSNumber)?.int32Value, pid > 0,
+                  isAlive(pid),
+                  (obj["state"] as? String) != "stopped",
+                  (obj["conductor"] as? Bool) != true,
+                  let ws = obj["workspace"] as? String, !ws.isEmpty,
+                  !PCodeConductor.isConductorWorkspace(ws)
+            else { continue }
+            let sid = (obj["session_id"] as? String) ?? ""
+            let record = LiveHostRecord(
+                hostID: hostID,
+                sessionID: sid,
+                workspace: ws,
+                model: (obj["model"] as? String) ?? "",
+                title: (obj["title"] as? String) ?? ""
+            )
+            if hostID == needle || (!sid.isEmpty && sid == needle) {
+                exactMatches.append(record)
+            } else if hostID.hasPrefix(needle) || (!sid.isEmpty && sid.hasPrefix(needle)) {
+                prefixMatches.append(record)
+            }
+        }
+        if exactMatches.count == 1 { return exactMatches[0] }
+        if exactMatches.isEmpty, prefixMatches.count == 1 { return prefixMatches[0] }
+        return nil
     }
 
     @MainActor
@@ -1620,6 +1777,7 @@ struct PCodeConductorOverlay: View {
                     .onTapGesture { workspace.dismissConductor() }
                     .transition(.opacity)
 
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
                 PCodeConductorCardBody(
                     workspace: workspace,
                     pane: pane,
@@ -1628,18 +1786,23 @@ struct PCodeConductorOverlay: View {
                     cardBackground: cardBackground
                 )
                 .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(shape)
                 .overlay(
                     PCodeConductorCardBorder(pane: pane, isDark: theme.isDark)
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                .background(
+                    shape
+                        .fill(cardBackground)
+                        .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                )
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
-                .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
+                .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(PCodeMotion.peek(isOpen: visible, reduceMotion: reduceMotion), value: visible)
+        .allowsHitTesting(visible)
+        .animation(PCodeMotion.overlay(isOpen: visible, reduceMotion: reduceMotion), value: visible)
         .background(
             PCodeConductorEscapeMonitor(
                 shouldDismiss: { window in canDismissOnEscape(in: window) },

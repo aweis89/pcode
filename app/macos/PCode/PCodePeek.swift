@@ -1412,15 +1412,20 @@ struct PCodePeekOverlay: View {
         border: Color,
         @ViewBuilder _ content: () -> Content
     ) -> some View {
-        content()
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return content()
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(shape)
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                shape
                     .stroke(border, lineWidth: 1)
                     .allowsHitTesting(false)
             )
-            .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+            .background(
+                shape
+                    .fill(ghostty.config.backgroundColor)
+                    .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+            )
             .padding(.leading, 8)
             .padding(.trailing, 16)
             .padding(.vertical, 14)

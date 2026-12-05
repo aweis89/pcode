@@ -5293,7 +5293,20 @@ def test_conductor_mode_bridges_workspace_tools_and_instructions_on_antigravity(
         "list_tasks",
         *PARENT_ONLY_TOOLS,
     }
+    assert "start_session" in PARENT_ONLY_TOOLS
     assert expected_workspace <= set(tools_by_name)
+    start_props = tools_by_name["start_session"]["inputSchema"]["properties"]
+    assert {
+        "project",
+        "prompt",
+        "model",
+        "effort",
+        "task_id",
+        "worktree",
+        "open_pane",
+        "wait",
+        "timeout",
+    } <= set(start_props)
     assert {
         "list_hosts",
         "inspect_host",

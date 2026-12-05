@@ -1301,6 +1301,7 @@ class SessionHost:
             "session_id": self.entry.session_id,
             "workspace": self.entry.workspace,
             "model": controller.model or self.entry.model,
+            "effort": controller.current_effort(),
             "state": self.entry.state,
             "title": self.entry.title,
             "last_prompt": self.entry.last_prompt,
@@ -1916,6 +1917,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run one pcode conversation headless.")
     parser.add_argument("--id", required=True)
     parser.add_argument("--model", default="")
+    # Per-session effort override (e.g. from Conductor `start_session`); never persisted to prefs.
+    parser.add_argument("--effort", default="")
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--resume")
     parser.add_argument("--fork", action="store_true")
@@ -2182,10 +2185,15 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         controller._session_id = session_id
         controller.worktree_owner = session_id
         controller.task_id = pending_task_id
-        # The host this one replaced hands over a started task's effort.
+        # The host this one replaced hands over a started task's or session's effort.
         if host.carried is not None and (carried_effort := host.carried.pop("effort", None)):
             controller.session_effort = carried_effort
-        if pending_task_id:
+        explicit_effort = (getattr(args, "effort", "") or "").strip().lower()
+        from pcode.preferences import EFFORTS
+
+        if explicit_effort in EFFORTS:
+            controller.session_effort = explicit_effort
+        elif pending_task_id and not controller.session_effort:
             from pcode.tasks import TaskError, TaskStore
 
             with contextlib.suppress(OSError, TaskError):

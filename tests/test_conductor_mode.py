@@ -110,6 +110,7 @@ def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_pa
         "close_workspace_panes",
         "open_session",
         "update_task",
+        "start_session",
         "delegate_task",
     ):
         assert required in names
@@ -872,3 +873,574 @@ def test_fallback_sessions_and_tasks_filter_by_active_conductor_profile(
         _fallback_tasks(str(personal_repo))
     work_tasks = _fallback_tasks(str(work_repo))
     assert work_tasks["ok"] is True
+
+
+def _start_session_tool(cap: WorkspaceControlCapability):
+    return cap.get_toolset().tools["start_session"]
+
+
+@pytest.mark.anyio
+async def test_start_session_schema_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pydantic_ai import ModelRetry
+    from pydantic_ai.exceptions import ToolFailed
+
+    from pcode.conductor_tools import conductor_state_dir
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    proj_a = tmp_path / "alpha-app"
+    proj_b = tmp_path / "alpha-api"
+    proj_a.mkdir()
+    proj_b.mkdir()
+
+    async def fake_action(action: str, params: dict | None = None) -> dict:
+        if action == "get_context":
+            return {
+                "ok": True,
+                "projects": [
+                    {"name": "alpha-app", "path": str(proj_a)},
+                    {"name": "alpha-api", "path": str(proj_b)},
+                ],
+            }
+        return {"ok": True}
+
+    cap = WorkspaceControlCapability(workspace_action=fake_action, session_dir=tmp_path / "sess")
+    tool = _start_session_tool(cap)
+    schema_props = tool.tool_def.parameters_json_schema["properties"]
+    for param in (
+        "project",
+        "prompt",
+        "model",
+        "effort",
+        "task_id",
+        "worktree",
+        "open_pane",
+        "wait",
+        "timeout",
+    ):
+        assert param in schema_props
+
+    fn = tool.function
+    parent_ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+    worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"))
+
+    # Refused inside workers.
+    with pytest.raises(ToolFailed, match="only available to Conductor"):
+        await fn(worker_ctx, project=str(proj_a))
+
+    # Empty project, relative paths, and missing directory path.
+    with pytest.raises(ModelRetry, match="Provide a project"):
+        await fn(parent_ctx, project="   ")
+    for rel in (".", "..", "./foo", "../sessions", "sub/dir"):
+        with pytest.raises(ModelRetry, match="Relative project path"):
+            await fn(parent_ctx, project=rel)
+    with pytest.raises(ModelRetry, match="does not exist"):
+        await fn(parent_ctx, project=str(tmp_path / "missing"))
+
+    # Unknown and ambiguous project names.
+    with pytest.raises(ModelRetry, match="No known project"):
+        await fn(parent_ctx, project="nonexistent-proj")
+    with pytest.raises(ModelRetry, match="ambiguous"):
+        await fn(parent_ctx, project="alpha")
+
+    # Rejects Conductor's own state directory.
+    with pytest.raises(ModelRetry, match="Conductor's state directory"):
+        await fn(parent_ctx, project=str(conductor_state_dir()))
+
+    # Invalid effort (separate and +effort suffix), malformed model, and conflicting efforts.
+    with pytest.raises(ModelRetry, match="Invalid reasoning effort"):
+        await fn(parent_ctx, project=str(proj_a), effort="ultra")
+    with pytest.raises(ModelRetry, match="Invalid reasoning effort"):
+        await fn(parent_ctx, project=str(proj_a), model="anthropic:claude-sonnet-4-6+ultra")
+    with pytest.raises(ModelRetry, match="Invalid model specification"):
+        await fn(parent_ctx, project=str(proj_a), model="anthropic:claude-sonnet-4-6+high+low")
+    with pytest.raises(ModelRetry, match="Invalid model specification"):
+        await fn(parent_ctx, project=str(proj_a), model="anthropic:claude sonnet+high")
+    with pytest.raises(ModelRetry, match="Conflicting reasoning efforts"):
+        await fn(
+            parent_ctx,
+            project=str(proj_a),
+            model="anthropic:claude-sonnet-4-6+low",
+            effort="high",
+        )
+
+    # Effort on a model that does not support reasoning effort (Haiku).
+    with pytest.raises(ModelRetry, match="no effort control"):
+        await fn(parent_ctx, project=str(proj_a), model="anthropic:claude-haiku-4-5+high")
+
+    # wait=True requires a prompt or task_id; timeout must be within 1..1800.
+    with pytest.raises(ModelRetry, match="Provide a prompt"):
+        await fn(parent_ctx, project=str(proj_a), wait=True)
+    with pytest.raises(ModelRetry, match="between 1 and 1800"):
+        await fn(parent_ctx, project=str(proj_a), prompt="hi", wait=True, timeout=0)
+
+    # worktree=True requires a git repository.
+    with pytest.raises(ModelRetry, match="git repository"):
+        await fn(parent_ctx, project=str(proj_a), worktree=True)
+
+
+@pytest.mark.anyio
+async def test_start_session_model_effort_overrides_wait_and_open_pane(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import os
+    import tempfile
+
+    from pydantic_ai import Agent
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.host import SessionHost
+    from pcode.live import AgentRuntime
+    from pcode.sessions import read_info
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    project = tmp_path / "my-proj"
+    project.mkdir()
+    sessions_dir = tmp_path / "sessions"
+
+    with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+        hosts_dir = Path(raw_hosts)
+        monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+
+        spawned_calls: list[dict] = []
+        active_hosts: list[SessionHost] = []
+        loop = asyncio.get_running_loop()
+
+        def fake_spawn_host(**kwargs):
+            spawned_calls.append(dict(kwargs))
+            identity = f"aa00000{len(spawned_calls)}"
+
+            async def responder(messages, info):
+                yield f"done:{kwargs.get('model')}:{kwargs.get('effort')}"
+
+            agent = Agent(FunctionModel(stream_function=responder))
+            entry = HostEntry(
+                id=identity,
+                pid=os.getpid(),
+                model=kwargs["model"],
+                workspace=str(kwargs["workspace"]),
+                state="idle",
+            )
+            host = SessionHost(entry, directory=hosts_dir)
+            host.controller.model = kwargs["model"]
+            host.controller.workspace = kwargs["workspace"]
+            host.controller.session_dir = kwargs.get("session_dir") or sessions_dir
+            host.controller.task_id = kwargs.get("task_id")
+            host.controller.session_effort = kwargs.get("effort")
+            host.controller.runtime = AgentRuntime(
+                agent,
+                session_factory=lambda: host.controller._create_session(kwargs["model"]),
+            )
+            active_hosts.append(host)
+
+            async def _boot():
+                await host.serve()
+                host.start()
+
+            loop.create_task(_boot())
+            proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None, terminate=lambda: None)
+            return identity, proc, hosts_dir / f"{identity}.log"
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+
+        app_calls: list[tuple[str, dict]] = []
+
+        async def fake_action(action: str, params: dict | None = None) -> dict:
+            app_calls.append((action, dict(params or {})))
+            if action == "get_context":
+                return {"ok": True, "projects": [{"name": "my-proj", "path": str(project)}]}
+            if action == "open_host":
+                return {"ok": True, "action": "opened_host_pane"}
+            return {"ok": True}
+
+        cap = WorkspaceControlCapability(workspace_action=fake_action, session_dir=sessions_dir)
+        fn = _start_session_tool(cap).function
+        ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+
+        try:
+            # 1. Named project + model+effort syntax + wait=True + open_pane=True.
+            res1 = await fn(
+                ctx,
+                project="my-proj",
+                prompt="Run check",
+                model="anthropic:claude-sonnet-4-6+high",
+                worktree=False,
+                open_pane=True,
+                wait=True,
+                timeout=30.0,
+            )
+            assert res1["ok"] is True
+            assert res1["status"] == "completed"
+            assert res1["host_id"] == "aa000001"
+            assert res1["session_id"]
+            assert res1["model"] == "anthropic:claude-sonnet-4-6"
+            assert res1["pane_opened"] is True
+            assert "done:anthropic:claude-sonnet-4-6:high" in res1["reply"]
+            assert spawned_calls[0]["model"] == "anthropic:claude-sonnet-4-6"
+            assert spawned_calls[0]["effort"] == "high"
+            assert spawned_calls[0]["no_worktree"] is True
+            open_calls = [p for act, p in app_calls if act == "open_host"]
+            assert len(open_calls) == 1
+            assert open_calls[0]["host_id"] == "aa000001"
+            assert open_calls[0]["project_path"] == str(project.resolve())
+
+            # Saved preferences must NOT be overwritten by the per-session override.
+            assert load_preferences().get("effort") != "high"
+
+            # 2. Separate model + effort, wait=False -> returns populated session_id.
+            res2 = await fn(
+                ctx,
+                project=str(project),
+                prompt="Kick off background work",
+                model="openai:gpt-5.4",
+                effort="medium",
+                wait=False,
+            )
+            assert res2["ok"] is True
+            assert res2["status"] == "sent"
+            assert res2["host_id"] == "aa000002"
+            assert res2["session_id"]
+            assert spawned_calls[1]["model"] == "openai:gpt-5.4"
+            assert spawned_calls[1]["effort"] == "medium"
+
+            # 3. `+effort` syntax uses project default model with that effort, blank session.
+            detached_cap = WorkspaceControlCapability(
+                workspace_action=None, session_dir=sessions_dir
+            )
+            res3 = await _start_session_tool(detached_cap).function(
+                ctx,
+                project=str(project),
+                model="+low",
+                open_pane=True,
+                wait=False,
+            )
+            assert res3["ok"] is True
+            assert res3["status"] == "started"
+            assert res3["host_id"] == "aa000003"
+            assert res3["pane_opened"] is False
+            assert "headless" in res3["pane_note"]
+            assert spawned_calls[2]["model"] == "anthropic:claude-sonnet-4-6"
+            assert spawned_calls[2]["effort"] == "low"
+            # Confirm saved session exists on disk for session 1 with the chosen model.
+            assert (sessions_dir / res1["session_id"]).is_dir()
+            saved_info = read_info(sessions_dir / res1["session_id"])
+            assert saved_info.id == res1["session_id"]
+            assert saved_info.model == "anthropic:claude-sonnet-4-6"
+        finally:
+            for h in active_hosts:
+                await h.close()
+
+
+@pytest.mark.anyio
+async def test_start_session_links_kanban_task_and_handles_task_guards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import os
+    import tempfile
+
+    from pydantic_ai import Agent, ModelRetry
+    from pydantic_ai.exceptions import ToolFailed
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.host import SessionHost
+    from pcode.live import AgentRuntime
+    from pcode.tasks import TaskStore
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    project = tmp_path / "board-proj"
+    project.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    store = TaskStore(project)
+
+    blocker = store.create("Blocker task", body="Do first")
+    blocked_task = store.create("Blocked task", body="Wait for blocker", blocked_by=[blocker.id])
+    done_task = store.create("Done task")
+    store.update(done_task.id, done=True)
+    linked_task = store.create("Already started", session_id="existing-sess-1")
+    ready_task = store.create("Implement caching", body="Add TTL cache to fetcher", ready=True)
+    # Persist task-level model & effort frontmatter like Pcode.app does.
+    ready_task = store.save(
+        ready_task.__class__(
+            **{
+                **ready_task.__dict__,
+                "extra": (("model", "openai:gpt-5.4"), ("effort", "high")),
+            }
+        )
+    )
+    failing_task = store.create("Task whose host fails startup", ready=True)
+
+    with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+        hosts_dir = Path(raw_hosts)
+        monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+
+        seen_prompts: list[str] = []
+        spawned_calls: list[dict] = []
+        active_hosts: list[SessionHost] = []
+        loop = asyncio.get_running_loop()
+
+        def fake_spawn_host(**kwargs):
+            spawned_calls.append(dict(kwargs))
+            identity = f"bb00000{len(spawned_calls)}"
+            fail_startup = kwargs.get("task_id") == failing_task.id
+
+            async def responder(messages, info):
+                last = messages[-1].parts[-1].content if messages and messages[-1].parts else ""
+                seen_prompts.append(str(last))
+                yield "task started ok"
+
+            agent = Agent(FunctionModel(stream_function=responder))
+            entry = HostEntry(
+                id=identity,
+                pid=os.getpid(),
+                model=kwargs["model"],
+                workspace=str(kwargs["workspace"]),
+                state="idle",
+            )
+            host = SessionHost(entry, directory=hosts_dir)
+            host.controller.model = kwargs["model"]
+            host.controller.workspace = kwargs["workspace"]
+            host.controller.session_dir = kwargs.get("session_dir") or sessions_dir
+            host.controller.task_id = kwargs.get("task_id")
+            host.controller.session_effort = kwargs.get("effort")
+            if fail_startup:
+                host.controller.startup_error = RuntimeError("bad api key")
+            else:
+                host.controller.runtime = AgentRuntime(
+                    agent,
+                    session_factory=lambda: host.controller._create_session(kwargs["model"]),
+                )
+            active_hosts.append(host)
+
+            async def _boot():
+                await host.serve()
+                if not fail_startup:
+                    host.start()
+
+            loop.create_task(_boot())
+            proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None, terminate=lambda: None)
+            return identity, proc, hosts_dir / f"{identity}.log"
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+
+        cap = WorkspaceControlCapability(workspace_action=None, session_dir=sessions_dir)
+        fn = _start_session_tool(cap).function
+        ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+
+        try:
+            # Guards: missing, done, already linked, blocked.
+            with pytest.raises(ModelRetry, match="not found"):
+                await fn(ctx, project=str(project), task_id="deadbeef")
+            with pytest.raises(ModelRetry, match="already done"):
+                await fn(ctx, project=str(project), task_id=done_task.id)
+            with pytest.raises(ModelRetry, match="already has linked session"):
+                await fn(ctx, project=str(project), task_id=linked_task.id)
+            with pytest.raises(ModelRetry, match="blocked by"):
+                await fn(ctx, project=str(project), task_id=blocked_task.id)
+
+            # Starting ready_task with no explicit prompt/model/effort inherits task defaults
+            # and links task.session_id so mark_done_for_session stays in sync.
+            res = await fn(
+                ctx,
+                project=str(project),
+                task_id=ready_task.id,
+                wait=True,
+                timeout=30.0,
+            )
+            assert res["ok"] is True
+            assert res["task_id"] == ready_task.id
+            assert res["session_id"]
+            assert spawned_calls[0]["task_id"] == ready_task.id
+            assert spawned_calls[0]["model"] == "openai:gpt-5.4"
+            assert spawned_calls[0]["effort"] == "high"
+            assert "Implement caching" in seen_prompts[0]
+            assert "Add TTL cache to fetcher" in seen_prompts[0]
+
+            bound = store.get(ready_task.id)
+            assert bound.session_id == res["session_id"]
+            # Marking the session done marks the linked Kanban task done.
+            done_list = store.mark_done_for_session(res["session_id"])
+            assert [t.id for t in done_list] == [ready_task.id]
+            assert store.get(ready_task.id).done is True
+
+            # Startup failure releases the task claim so the card is not stuck.
+            with pytest.raises(ToolFailed, match="failed during startup"):
+                await fn(ctx, project=str(project), task_id=failing_task.id)
+            assert not (store.claims_dir / f"{failing_task.id}.json").exists()
+        finally:
+            for h in active_hosts:
+                await h.close()
+
+
+def test_spawn_host_and_host_parser_support_effort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+    import tempfile
+
+    from pcode import host as host_mod
+    from pcode import remote
+
+    parser = host_mod._parser()
+    parsed = parser.parse_args(
+        ["--id", "abc12345", "--model", "openai:gpt-5.4", "--effort", "high", "--workspace", "/tmp"]
+    )
+    assert parsed.effort == "high"
+
+    captured_argv: list[str] = []
+
+    def fake_popen(argv, **kwargs):
+        captured_argv.extend(argv)
+        return SimpleNamespace(pid=9999)
+
+    with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+        hosts_dir = Path(raw_hosts)
+        monkeypatch.setattr("pcode.spare_host.claim", lambda *a, **kw: None)
+        monkeypatch.setattr("pcode.spare_host.start", lambda *a, **kw: None)
+        monkeypatch.setattr(subprocess, "Popen", fake_popen)
+
+        remote.spawn_host(
+            model="openai:gpt-5.4",
+            effort="xhigh",
+            workspace=tmp_path,
+            directory=hosts_dir,
+            identity="cc112233",
+        )
+    assert "--effort" in captured_argv
+    idx = captured_argv.index("--effort")
+    assert captured_argv[idx + 1] == "xhigh"
+
+
+@pytest.mark.anyio
+async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import os
+    import tempfile
+
+    from pydantic_ai import Agent
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.host import SessionHost
+    from pcode.live import AgentRuntime
+    from pcode.tasks import TaskStore
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    project = tmp_path / "detached-proj"
+    project.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    store = TaskStore(project)
+    cancel_task = store.create("Cancelled during boot", ready=True)
+
+    with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+        hosts_dir = Path(raw_hosts)
+        monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+
+        # Seed a running host entry so detached mode can resolve "detached-proj" by name.
+        write_entry(
+            HostEntry(
+                id="ee000001",
+                pid=os.getpid(),
+                model="anthropic:claude-sonnet-4-6",
+                workspace=str(project),
+                session_id="existing-1",
+                state="idle",
+            ),
+            hosts_dir,
+        )
+
+        # 1. Detached name resolution + bare model name across providers ("gpt-5.4+high")
+        #    + SessionHost.peek() includes "effort".
+        spawned_calls: list[dict] = []
+        active_hosts: list[SessionHost] = []
+        loop = asyncio.get_running_loop()
+
+        def fake_spawn_ok(**kwargs):
+            spawned_calls.append(dict(kwargs))
+            identity = "ee000002"
+
+            async def responder(messages, info):
+                yield "ok"
+
+            agent = Agent(FunctionModel(stream_function=responder))
+            entry = HostEntry(
+                id=identity,
+                pid=os.getpid(),
+                model=kwargs["model"],
+                workspace=str(kwargs["workspace"]),
+                state="idle",
+            )
+            host = SessionHost(entry, directory=hosts_dir)
+            host.controller.model = kwargs["model"]
+            host.controller.workspace = kwargs["workspace"]
+            host.controller.session_dir = sessions_dir
+            host.controller.session_effort = kwargs.get("effort")
+            host.controller.runtime = AgentRuntime(agent)
+            active_hosts.append(host)
+
+            async def _boot():
+                await host.serve()
+                host.start()
+
+            loop.create_task(_boot())
+            proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None, terminate=lambda: None)
+            return identity, proc, hosts_dir / f"{identity}.log"
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_ok)
+
+        cap = WorkspaceControlCapability(workspace_action=None, session_dir=sessions_dir)
+        fn = _start_session_tool(cap).function
+        ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+
+        try:
+            res = await fn(ctx, project="detached-proj", model="gpt-5.4+high")
+            assert res["ok"] is True
+            assert res["model"] == "gpt-5.4"
+            assert res["effort"] == "high"
+            assert spawned_calls[0]["model"] == "gpt-5.4"
+            assert spawned_calls[0]["effort"] == "high"
+            assert "effort" in await active_hosts[0].peek()
+        finally:
+            for h in active_hosts:
+                await h.close()
+
+        # 2. Cancellation during socket-wait terminates the spawned process and releases claim.
+        terminated: list[bool] = []
+
+        def fake_spawn_hanging(**kwargs):
+            proc = SimpleNamespace(
+                pid=os.getpid(),
+                poll=lambda: None,
+                terminate=lambda: terminated.append(True),
+            )
+            return "ee000003", proc, hosts_dir / "ee000003.log"
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_hanging)
+        runner = asyncio.create_task(
+            fn(ctx, project=str(project), task_id=cancel_task.id, wait=False)
+        )
+        await asyncio.sleep(0.15)
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
+        assert terminated == [True]
+        assert not (store.claims_dir / f"{cancel_task.id}.json").exists()

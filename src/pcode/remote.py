@@ -664,6 +664,7 @@ def app_host_id(directory: Path | None = None) -> str | None:
 def spawn_host(
     *,
     model: str | None = None,
+    effort: str | None = None,
     workspace: Path,
     resume: str | None = None,
     session_dir: Path | None = None,
@@ -707,6 +708,8 @@ def spawn_host(
         "--workspace",
         str(workspace),
     ]
+    if effort:
+        argv += ["--effort", effort]
     handover = None
     if carry:
         handover = write_carry(carry, identity, directory)
