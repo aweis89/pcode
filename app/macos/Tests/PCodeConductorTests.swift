@@ -229,6 +229,183 @@ struct PCodeConductorTests {
     }
 
     @Test
+    func conductorSideCardLayoutSplitsWideWindowsAndFallsBackToOverlayWhenNarrow() {
+        #expect(PCodeConductorLayout.shouldUseOverlay(totalWidth: 700))
+        #expect(PCodeConductorLayout.shouldUseOverlay(totalWidth: PCodeConductorLayout.splitThreshold - 1))
+        #expect(!PCodeConductorLayout.shouldUseOverlay(totalWidth: PCodeConductorLayout.splitThreshold))
+        #expect(!PCodeConductorLayout.shouldUseOverlay(totalWidth: 1200))
+
+        // In split mode, main pane keeps at least minMainWidth beside the card + gap + trailing inset.
+        let splitWidth = PCodeConductorLayout.cardWidth(
+            in: 900,
+            fraction: 0.55,
+            isOverlay: false
+        )
+        let reserved = PCodeConductorLayout.reservedSplitWidth(cardWidth: splitWidth)
+        #expect(900 - reserved >= PCodeConductorLayout.minMainWidth)
+        #expect(splitWidth >= PCodeConductorLayout.minCardWidth)
+        #expect(splitWidth <= PCodeConductorLayout.maxCardWidth)
+
+        // Wide windows cap the card at maxCardWidth.
+        let wideWidth = PCodeConductorLayout.cardWidth(
+            in: 1800,
+            fraction: 0.55,
+            isOverlay: false
+        )
+        #expect(wideWidth == PCodeConductorLayout.maxCardWidth)
+
+        // Overlay mode can take up to maxOverlayFraction without reserving main width.
+        let overlayWidth = PCodeConductorLayout.cardWidth(
+            in: 600,
+            fraction: 0.75,
+            isOverlay: true
+        )
+        #expect(overlayWidth == 450)
+    }
+
+    @Test
+    func conductorWidthFractionPersistsAndClampsInDefaults() {
+        let suiteName = "com.pcode.tests.conductor.width.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Could not create scratch UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(PCodeConductorLayout.loadFraction(defaults: defaults) == PCodeConductorLayout.defaultFraction)
+
+        PCodeConductorLayout.saveFraction(0.48, defaults: defaults)
+        #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - 0.48) < 0.001)
+
+        PCodeConductorLayout.saveFraction(0.95, defaults: defaults)
+        #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - PCodeConductorLayout.maxOverlayFraction) < 0.001)
+
+        PCodeConductorLayout.saveFraction(0.05, defaults: defaults)
+        #expect(abs(PCodeConductorLayout.loadFraction(defaults: defaults) - 0.2) < 0.001)
+    }
+
+    @Test @MainActor
+    func conductorComposerEscapeInvokesCallbackOnlyWithoutActivePopover() {
+        let session = PCodeComposerSession(
+            directory: "/tmp/pcode-conductor-escape-test",
+            resumeSessionID: nil,
+            launchHostID: "conductor-escape-1",
+            isConductor: true
+        )
+        defer { session.stop() }
+
+        var escapedCount = 0
+        session.onEscape = {
+            escapedCount += 1
+            return true
+        }
+
+        // Open popover blocks Escape callback.
+        session.uiPopoverOpenCount = 1
+        #expect(session.editor.textView.onAction?(.escape) == false)
+        #expect(escapedCount == 0)
+
+        // Closing popover allows Escape callback to dismiss docked Conductor.
+        session.uiPopoverOpenCount = 0
+        #expect(session.editor.textView.onAction?(.escape) == true)
+        #expect(escapedCount == 1)
+
+        // Open /btw drawer takes Escape first and does not fire the Conductor dismiss callback.
+        session.btwDrawer.show(host: "conductor-escape-1", thread: "t1", initialAsides: [], focusInput: false)
+        #expect(session.btwDrawer.isOpen)
+        #expect(session.editor.textView.onAction?(.escape) == true)
+        #expect(!session.btwDrawer.isOpen)
+        #expect(escapedCount == 1)
+    }
+
+    @Test
+    func conductorDragResizeClampsToRenderedCeilingWithoutOvershoot() {
+        // On a wide 1800pt detail pane, maxCardWidth (640pt) is ~0.3556 of totalWidth.
+        // Dragging further left must clamp to 640 / 1800 rather than storing 0.55.
+        let wideClamped = PCodeConductorLayout.clampedDragFraction(
+            proposed: 0.70,
+            in: 1800,
+            isOverlay: false
+        )
+        #expect(abs(wideClamped - (PCodeConductorLayout.maxCardWidth / 1800)) < 0.0001)
+
+        // Dragging too narrow clamps to minCardWidth / totalWidth.
+        let minClamped = PCodeConductorLayout.clampedDragFraction(
+            proposed: 0.05,
+            in: 1200,
+            isOverlay: false
+        )
+        #expect(abs(minClamped - (PCodeConductorLayout.minCardWidth / 1200)) < 0.0001)
+
+        // On a 600pt narrow overlay pane, maxOverlayFraction (0.80 -> 480pt) applies.
+        let overlayClamped = PCodeConductorLayout.clampedDragFraction(
+            proposed: 0.95,
+            in: 600,
+            isOverlay: true
+        )
+        #expect(abs(overlayClamped - PCodeConductorLayout.maxOverlayFraction) < 0.0001)
+    }
+
+    @Test
+    func conductorEscapePolicyRespectsFocusModeAndBlockingOverlays() {
+        // Split mode: Escape dismisses only when focus is inside Conductor.
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: false,
+            isOverlay: false,
+            requireConductorFocus: true,
+            isConductorFocused: false
+        ))
+        #expect(PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: false,
+            isOverlay: false,
+            requireConductorFocus: true,
+            isConductorFocused: true
+        ))
+
+        // Narrow overlay mode: Escape dismisses even when focus is outside Conductor.
+        #expect(PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: false,
+            isOverlay: true,
+            requireConductorFocus: true,
+            isConductorFocused: false
+        ))
+
+        // Popped-out window never dismisses via the docked Escape monitor.
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: true,
+            isOverlay: true,
+            requireConductorFocus: false,
+            isConductorFocused: true
+        ))
+
+        // Active IME, sheets, Peek/search/pickers, popovers, or find bar/selection block dismissal.
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasMarkedText: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasAttachedSheetOrChildWindow: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasBlockingWorkspaceOverlay: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasActiveConductorPopoverOrMenu: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasFindBarOrTranscriptSelection: true
+        ))
+    }
+
+    @Test
     func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-conductor-per-profile-\(UUID().uuidString)", isDirectory: true)

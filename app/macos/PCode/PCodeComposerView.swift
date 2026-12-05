@@ -427,6 +427,9 @@ struct PCodeNativeSessionPaneContent: View {
     /// Fired when the user focuses the composer, opens a popover/picker, or edits inside Peek
     /// so Peek pins itself and won't auto-dismiss on mouse-out.
     var onInteract: (() -> Void)? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface) so the
+    /// transcript, dissolve fade, and composer tray blend seamlessly with the card chrome.
+    var surfaceBackground: NSColor? = nil
     /// Set only in the workspace's own detail pane, where the empty-pane block shows.
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -447,9 +450,17 @@ struct PCodeNativeSessionPaneContent: View {
     /// Room above the strip's pills inside its shelf, so they don't touch its rounded top.
     private static let stripShelfTopPadding: CGFloat = 3
 
+    private var baseBackgroundNSColor: NSColor {
+        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+    }
+
+    private var baseBackgroundColor: Color {
+        Color(nsColor: baseBackgroundNSColor)
+    }
+
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
+            background: baseBackgroundNSColor,
             foreground: NSColor(ghostty.config.foregroundColor))
     }
 
@@ -458,7 +469,7 @@ struct PCodeNativeSessionPaneContent: View {
     }
 
     private var cardSurfaceColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = baseBackgroundNSColor
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.075, of: .white)
             : base.blended(withFraction: 0.035, of: theme.foreground)
@@ -468,7 +479,7 @@ struct PCodeNativeSessionPaneContent: View {
     /// The status strip's shelf: a shade between the pane and the card, so the strip reads as
     /// part of the composer rather than floating over the transcript's last lines.
     private var stripShelfColor: Color {
-        let base = NSColor(ghostty.config.backgroundColor)
+        let base = baseBackgroundNSColor
         let lifted = theme.isDark
             ? base.blended(withFraction: 0.04, of: .white)
             // Light needs a bigger step for the same perceived contrast; this lands a touch
@@ -549,13 +560,14 @@ struct PCodeNativeSessionPaneContent: View {
                         sessionID: pane.sessionID,
                         hostID: session.hostID,
                         bottomContentInset: 0,
-                        nativePane: pane)
+                        nativePane: pane,
+                        surfaceBackground: surfaceBackground)
 
                     // Soft bottom dissolve so scrolled lines melt into the composer tray.
                     LinearGradient(
                         colors: [
-                            ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor,
+                            baseBackgroundColor.opacity(0),
+                            baseBackgroundColor,
                         ],
                         startPoint: .top,
                         endPoint: .bottom)
@@ -633,10 +645,10 @@ struct PCodeNativeSessionPaneContent: View {
                 .padding(.top, 6)
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
-                .background(ghostty.config.backgroundColor)
+                .background(baseBackgroundColor)
                 .zIndex(1)
             }
-            .background(ghostty.config.backgroundColor)
+            .background(baseBackgroundColor)
             .environment(\.colorScheme, colorScheme)
             .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: contentHeight)
             .animation(

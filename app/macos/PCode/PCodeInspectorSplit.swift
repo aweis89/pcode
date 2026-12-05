@@ -366,6 +366,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject var btwDrawer: PCodeDrawer
     @ObservedObject private var typography = PCodeTypography.shared
+    /// Temporarily yields the right-hand slot to another workspace panel (e.g. docked Conductor)
+    /// without mutating `inspectorState.isOpen`, so the session stays uncovered and the inspector
+    /// returns automatically when that panel closes.
+    let suppressInspector: Bool
     let mainContent: () -> MainContent
 
     @State private var dragStartFraction: CGFloat?
@@ -375,9 +379,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
 
     init(
         pane: PCodeSessionPane,
+        suppressInspector: Bool = false,
         @ViewBuilder mainContent: @escaping () -> MainContent
     ) {
         self.pane = pane
+        self.suppressInspector = suppressInspector
         self.inspectorState = pane.inspectorState
         self.changesStore = pane.changesStore
         self.filesStore = pane.filesStore
@@ -497,10 +503,11 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     var body: some View {
         GeometryReader { geometry in
             let totalWidth = max(1, geometry.size.width)
+            let inspectorVisible = inspectorState.isOpen && !suppressInspector
             let useOverlay = PCodeInspectorState.shouldUseOverlay(containerWidth: totalWidth)
-            let isSplit = inspectorState.isOpen && !inspectorState.isExpanded && !useOverlay
-            let isOverlay = inspectorState.isOpen && !inspectorState.isExpanded && useOverlay
-            let isExpanded = inspectorState.isOpen && inspectorState.isExpanded
+            let isSplit = inspectorVisible && !inspectorState.isExpanded && !useOverlay
+            let isOverlay = inspectorVisible && !inspectorState.isExpanded && useOverlay
+            let isExpanded = inspectorVisible && inspectorState.isExpanded
             let inspectorWidth = isSplit
                 ? PCodeInspectorState.clampedWidth(in: totalWidth, fraction: inspectorState.splitFraction)
                 : 0
@@ -509,10 +516,10 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // Keep `mainContent()` at a single invariant structural position across all states
             // so opening/closing/expanding or crossing the overlay width threshold never tears
             // down the live transcript controller or Ghostty terminal surfaces.
-            let isQuickOpenActive = inspectorState.isOpen
+            let isQuickOpenActive = inspectorVisible
                 && inspectorState.activeTab == .files
                 && inspectorState.isQuickOpenPresented
-            let isFileListDropdownActive = inspectorState.isOpen
+            let isFileListDropdownActive = inspectorVisible
                 && inspectorState.activeTab == .files
                 && inspectorState.isFileListDropdownPresented
             // The panel itself also keeps one structural position for split, overlay, and
@@ -520,12 +527,12 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
             let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
             let btwSession = pane.composer
-            let btwOpen = btwSession != nil && btwDrawer.isOpen
+            let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let btwUseOverlay = PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
             // Keep `/btw` all the way on the far right: side-by-side when the inspector is
             // closed and there is room, over the inspector column when the inspector is split
             // open (leaving the main conversation unblocked), or floating when narrow.
-            let btwIsSplit = btwOpen && !inspectorState.isOpen && !btwUseOverlay
+            let btwIsSplit = btwOpen && !inspectorVisible && !btwUseOverlay
             let btwCoversInspector = btwOpen && isSplit
             let btwIsFloatingOverlay = btwOpen && !btwIsSplit && !btwCoversInspector
             let btwCardWidth = PCodeBtwSideChatLayout.cardWidth(
@@ -578,7 +585,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                             .transition(.opacity)
                     }
 
-                    if inspectorState.isOpen {
+                    if inspectorVisible {
                         inspectorPanel(totalWidth: panelWidth, isOverlay: isOverlay)
                             .frame(width: panelWidth)
                             .frame(maxHeight: .infinity)
@@ -599,8 +606,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
                 .clipped()
-                .allowsHitTesting(inspectorState.isOpen)
-                .animation(panelAnimation, value: inspectorState.isOpen)
+                .allowsHitTesting(inspectorVisible)
+                .animation(panelAnimation, value: inspectorVisible)
 
                 if (isSplit || isOverlay) && !btwCoversInspector {
                     resizeHandle(
@@ -698,6 +705,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .onChange(of: inspectorState.isOpen) { _ in
             syncChangesStoreGitPolling()
         }
+        .onChange(of: suppressInspector) { _ in
+            syncChangesStoreGitPolling()
+        }
         .onChange(of: inspectorState.activeTab) { _ in
             syncChangesStoreGitPolling()
         }
@@ -714,7 +724,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             previous.cancelPendingGitRefresh()
             pollingChangesStore = nil
         }
-        let shouldPollGit = inspectorState.isOpen
+        let shouldPollGit = !suppressInspector
+            && inspectorState.isOpen
             && inspectorState.activeTab == .files
             && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
         if shouldPollGit {

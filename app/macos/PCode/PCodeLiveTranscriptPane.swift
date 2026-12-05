@@ -1272,6 +1272,11 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
                     pane.inspectorState.openChanges(filePath: single.path, scope: .singleEdit(callID: callID))
                 } else {
@@ -1292,12 +1297,22 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 pane.inspectorState.openAgent(callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 if pane.commandsStore.command(for: callID) != nil {
                     pane.inspectorState.openCommand(callID: callID)
                 } else if !command.isEmpty,
@@ -1494,6 +1509,9 @@ struct PCodeMainWindowTranscriptView: View {
     /// A native-composer pane: its composer owns the controller (to show prompts sent
     /// before the host attached) and stands in for `composerSurface` everywhere.
     var nativePane: PCodeSessionPane? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface) so the
+    /// transcript scroll view and dissolve gradients stay seamless with their card chrome.
+    var surfaceBackground: NSColor? = nil
     @ObservedObject private var typography = PCodeTypography.shared
     @StateObject private var controller: PCodeLiveTranscriptController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1504,7 +1522,8 @@ struct PCodeMainWindowTranscriptView: View {
         bottomContentInset: CGFloat,
         composerSurface: Ghostty.SurfaceView? = nil,
         booting: Bool = false,
-        nativePane: PCodeSessionPane? = nil
+        nativePane: PCodeSessionPane? = nil,
+        surfaceBackground: NSColor? = nil
     ) {
         self.sessionID = sessionID
         self.hostID = hostID
@@ -1512,6 +1531,7 @@ struct PCodeMainWindowTranscriptView: View {
         self.composerSurface = composerSurface
         self.booting = booting
         self.nativePane = nativePane
+        self.surfaceBackground = surfaceBackground
         _controller = StateObject(wrappedValue: nativePane?.composer?.transcript ?? PCodeLiveTranscriptController())
     }
     @State private var pendingOverlayHeight: CGFloat = 0
@@ -1546,14 +1566,22 @@ struct PCodeMainWindowTranscriptView: View {
         pendingScrollPadding + (bottomContentInset > 0 ? Self.insetFadeHeight : 0)
     }
 
+    private var baseBackgroundNSColor: NSColor {
+        surfaceBackground ?? NSColor(ghostty.config.backgroundColor)
+    }
+
+    private var baseBackgroundColor: Color {
+        Color(nsColor: baseBackgroundNSColor)
+    }
+
     private var transcriptTheme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
+            background: baseBackgroundNSColor,
             foreground: NSColor(ghostty.config.foregroundColor))
     }
 
     private var colorScheme: ColorScheme {
-        NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
+        baseBackgroundNSColor.isLightColor ? .light : .dark
     }
 
     var body: some View {
@@ -1578,13 +1606,13 @@ struct PCodeMainWindowTranscriptView: View {
                 VStack(spacing: 0) {
                     LinearGradient(
                         colors: [
-                            ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor,
+                            baseBackgroundColor.opacity(0),
+                            baseBackgroundColor,
                         ],
                         startPoint: .top,
                         endPoint: .bottom)
                         .frame(height: Self.insetFadeHeight)
-                    ghostty.config.backgroundColor
+                    baseBackgroundColor
                         .frame(height: bottomContentInset)
                 }
                 .allowsHitTesting(false)
@@ -1626,7 +1654,7 @@ struct PCodeMainWindowTranscriptView: View {
         .onChange(of: controller.visiblePendingPrompts.isEmpty) { _, isEmpty in
             if isEmpty { pendingOverlayHeight = 0 }
         }
-        .background(ghostty.config.backgroundColor)
+        .background(baseBackgroundColor)
         .environment(\.colorScheme, colorScheme)
     }
 }
