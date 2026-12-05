@@ -42,7 +42,9 @@ WINDOW_LENGTHS: dict[str, float] = {
 _BACKFILL_META_KEY = "backfill_v1"
 _DEFAULT_BACKFILL_DAYS = 8
 _RETENTION_DAYS = 90
+_PRUNE_INTERVAL_SECONDS = 86400.0
 _SQLITE_TIMEOUT = 5.0
+_last_prune_by_path: dict[Path, float] = {}
 
 _MODEL_SUFFIX_RE = re.compile(r"(?:\[[^\]]*\]|\+[^\s]+)+$")
 _OPENAI_FAMILY_RE = re.compile(r"(?:^|[-_/])(?:gpt|o1|o3|o4|codex)(?:[-_.\d]|$)")
@@ -100,15 +102,29 @@ def _connect(path: Path) -> sqlite3.Connection:
     path.parent.mkdir(parents=True, exist_ok=True)
     new_file = not path.exists()
     conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT)
-    if new_file:
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT * 1000)}")
-    conn.executescript(_SCHEMA)
+    try:
+        if new_file:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT * 1000)}")
+        conn.executescript(_SCHEMA)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _connect_readonly(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_SQLITE_TIMEOUT)
+    try:
+        conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT * 1000)}")
+    except Exception:
+        conn.close()
+        raise
     return conn
 
 
@@ -257,7 +273,10 @@ def record_usage(
     Never raises: ledger failures are logged so they cannot interrupt a model turn.
     Returns True if a row was written.
     """
-    if not provider or provider not in SUBSCRIPTION_PROVIDERS:
+    if not provider:
+        return False
+    provider = provider.partition("@")[0]
+    if provider not in SUBSCRIPTION_PROVIDERS:
         return False
     norm_model = normalize_model_name(model or "")
     if not norm_model:
@@ -326,6 +345,12 @@ def record_usage(
                     cost_usd,
                 ),
             )
+            now_mono = time.monotonic()
+            last_prune = _last_prune_by_path.get(db_path)
+            if last_prune is None or now_mono - last_prune >= _PRUNE_INTERVAL_SECONDS:
+                prune_cutoff = time.time() - _RETENTION_DAYS * 86400.0
+                conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
+                _last_prune_by_path[db_path] = now_mono
             conn.commit()
         finally:
             conn.close()
@@ -384,13 +409,13 @@ def backfill_from_sessions(
     cutoff = now_ts - max_age_days * 86400.0
     db_path = path or ledger_path()
 
-    # If live recording already started writing rows before the first backfill ran,
-    # only backfill responses strictly older than the earliest live row so we never
-    # double-count a request that was already recorded live.
+    # Fast pre-scan upper bound: if live recording already wrote rows, skip newer
+    # responses during the scan. The authoritative check also runs inside
+    # BEGIN IMMEDIATE right before inserting so concurrent live turns cannot race.
     upper_ts: float | None = None
     if db_path.exists():
         try:
-            probe = _connect(db_path)
+            probe = _connect_readonly(db_path)
             try:
                 row = probe.execute(
                     "SELECT MIN(ts) FROM usage_events WHERE source_hash IS NULL"
@@ -414,9 +439,16 @@ def backfill_from_sessions(
                 continue
             steps_db = entry / "steps.sqlite3"
             try:
-                if steps_db.stat().st_mtime < cutoff:
-                    continue
+                latest_mtime = steps_db.stat().st_mtime
             except OSError:
+                continue
+            # Resumed sessions in WAL mode update `steps.sqlite3-wal` before checkpointing.
+            wal_path = entry / "steps.sqlite3-wal"
+            try:
+                latest_mtime = max(latest_mtime, wal_path.stat().st_mtime)
+            except OSError:
+                pass
+            if latest_mtime < cutoff:
                 continue
 
             profile_id = DEFAULT_PROFILE_ID
@@ -430,7 +462,7 @@ def backfill_from_sessions(
                 pass
 
             try:
-                sconn = sqlite3.connect(f"file:{steps_db}?mode=ro", uri=True, timeout=0.5)
+                sconn = sqlite3.connect(f"{steps_db.as_uri()}?mode=ro", uri=True, timeout=0.5)
             except sqlite3.Error:
                 continue
             try:
@@ -509,28 +541,41 @@ def backfill_from_sessions(
     try:
         conn = _connect(db_path)
         try:
-            if rows_to_insert:
-                before = conn.total_changes
-                conn.executemany(
-                    """
-                    INSERT OR IGNORE INTO usage_events (
-                        ts, profile_id, provider, model,
-                        input_tokens, output_tokens, cache_read_tokens,
-                        cache_write_tokens, cache_write_1h_tokens, api_cost_usd,
-                        source_hash
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    rows_to_insert,
+            # Acquire the write lock before re-checking earliest live ts so a live
+            # request that landed during the scan cannot be inserted twice.
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT MIN(ts) FROM usage_events WHERE source_hash IS NULL"
+                ).fetchone()
+                if row and row[0] is not None:
+                    live_cutoff = float(row[0]) - 2.0
+                    rows_to_insert = [r for r in rows_to_insert if r[0] < live_cutoff]
+                if rows_to_insert:
+                    before = conn.total_changes
+                    conn.executemany(
+                        """
+                        INSERT OR IGNORE INTO usage_events (
+                            ts, profile_id, provider, model,
+                            input_tokens, output_tokens, cache_read_tokens,
+                            cache_write_tokens, cache_write_1h_tokens, api_cost_usd,
+                            source_hash
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        rows_to_insert,
+                    )
+                    inserted = conn.total_changes - before
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    (_BACKFILL_META_KEY, str(int(now_ts))),
                 )
-                inserted = conn.total_changes - before
-            conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
-                (_BACKFILL_META_KEY, str(int(now_ts))),
-            )
-            # Prune ancient rows opportunistically during backfill.
-            prune_cutoff = now_ts - _RETENTION_DAYS * 86400.0
-            conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
-            conn.commit()
+                prune_cutoff = now_ts - _RETENTION_DAYS * 86400.0
+                conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
         finally:
             conn.close()
     except OSError, sqlite3.Error:
@@ -542,12 +587,17 @@ def backfill_from_sessions(
 def _is_backfilled(db_path: Path) -> bool:
     if not db_path.exists():
         return False
-    conn = _connect(db_path)
+    try:
+        conn = _connect_readonly(db_path)
+    except sqlite3.Error:
+        return False
     try:
         return (
             conn.execute("SELECT 1 FROM meta WHERE key = ?", (_BACKFILL_META_KEY,)).fetchone()
             is not None
         )
+    except sqlite3.Error:
+        return False
     finally:
         conn.close()
 
@@ -617,7 +667,7 @@ def query_window_cost(
         resolved_profile = profile_id.strip().upper()
 
     try:
-        conn = _connect(db_path)
+        conn = _connect_readonly(db_path)
         try:
             rows = conn.execute(
                 """

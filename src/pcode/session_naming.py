@@ -92,7 +92,7 @@ async def suggest_title(model: str, prompt: str, *, workspace=None) -> str:
         response = stream.get()
         from pcode.usage_ledger import record_response
 
-        record_response(response)
+        await asyncio.to_thread(record_response, response)
         return "".join(
             part.content for part in response.parts if getattr(part, "part_kind", "") == "text"
         )

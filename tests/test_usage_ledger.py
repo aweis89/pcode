@@ -445,3 +445,257 @@ def test_attach_api_equivalents_enriches_5h_and_weekly_only(tmp_path):
         "Current session: 12% used · resets in 3h (~$3.06 API value)",
         "Current week (all models): 34% used · resets in 4d (~$6.12 API value)",
     ]
+
+    # Model-specific weekly line before `all models` must not steal the weekly annotation.
+    reordered = usage._annotate_claude_lines(
+        [
+            "Current week (Sonnet only): 5% used · resets in 4d",
+            "Current week (all models): 34% used · resets in 4d",
+        ],
+        enriched,
+    )
+    assert reordered == [
+        "Current week (Sonnet only): 5% used · resets in 4d",
+        "Current week (all models): 34% used · resets in 4d (~$6.12 API value)",
+    ]
+
+
+def test_tiny_nonzero_cost_codex_and_antigravity_annotations(tmp_path):
+    db = tmp_path / "ledger.sqlite3"
+    now = 1_800_000_000.0
+
+    # Tiny non-zero usage (< $0.0001) keeps a positive floor in JSON so Python and Swift agree.
+    usage_ledger.record_usage(
+        provider="openai-codex@work",
+        model="gpt-6-luna",
+        usage=RequestUsage(input_tokens=100, output_tokens=20),
+        timestamp=now - 60,
+        path=db,
+    )
+    codex_body = {
+        "plan_type": "plus",
+        "rate_limit": {
+            "primary_window": {
+                "used_percent": 5,
+                "limit_window_seconds": 5 * 3600,
+                "reset_at": now + 3 * 3600,
+            },
+            "secondary_window": {
+                "used_percent": 10,
+                "limit_window_seconds": 7 * 86400,
+                "reset_at": now + 5 * 86400,
+            },
+        },
+    }
+    codex_sum = usage.attach_api_equivalents(
+        usage.codex_summary(codex_body), now=now, ledger_path=db, backfill=False
+    )
+    assert codex_sum["windows"][0]["api_equivalent_usd"] == 0.0001
+    codex_text = usage.codex_lines(codex_body, now=now, api_equivalents=codex_sum)
+    assert any("(<$0.01 API value)" in line for line in codex_text)
+
+    # Antigravity multi-group enrichment and text annotation.
+    usage_ledger.record_usage(
+        provider="antigravity",
+        model="gemini-4-neon",
+        usage=RequestUsage(
+            input_tokens=1_000_000, output_tokens=100_000, cache_read_tokens=800_000
+        ),
+        timestamp=now - 60,
+        path=db,
+    )
+    usage_ledger.record_usage(
+        provider="antigravity",
+        model="claude-opus-5-5",
+        usage=RequestUsage(
+            input_tokens=1_000_000,
+            output_tokens=100_000,
+            cache_read_tokens=800_000,
+            cache_write_tokens=100_000,
+        ),
+        timestamp=now - 60,
+        path=db,
+    )
+    r5_iso = datetime.fromtimestamp(now + 2 * 3600, tz=UTC).isoformat()
+    rw_iso = datetime.fromtimestamp(now + 5 * 86400, tz=UTC).isoformat()
+    agy_body = {
+        "command": {
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini Models",
+                        "buckets": [
+                            {"window": "5h", "remaining_fraction": 0.8, "reset_time": r5_iso},
+                            {"window": "weekly", "remaining_fraction": 0.9, "reset_time": rw_iso},
+                        ],
+                    },
+                    {
+                        "name": "Claude and GPT models",
+                        "buckets": [
+                            {"window": "5h", "remaining_fraction": 0.7, "reset_time": r5_iso},
+                        ],
+                    },
+                ]
+            }
+        }
+    }
+    agy_sum = usage.attach_api_equivalents(
+        usage.antigravity_summary(agy_body), now=now, ledger_path=db, backfill=False
+    )
+    assert agy_sum["groups"][0]["windows"][0]["api_equivalent_usd"] == pytest.approx(2.22, rel=1e-4)
+    assert agy_sum["groups"][1]["windows"][0]["api_equivalent_usd"] == pytest.approx(3.06, rel=1e-4)
+    # Default windows stay in sync with groups[0].
+    assert agy_sum["windows"][0]["api_equivalent_usd"] == pytest.approx(2.22, rel=1e-4)
+    agy_text = usage.antigravity_lines(agy_body, now=now, api_equivalents=agy_sum)
+    assert any("Gemini Models (5h)" in line and "(~$2.22 API value)" in line for line in agy_text)
+    assert any(
+        "Claude and GPT models (5h)" in line and "(~$3.06 API value)" in line for line in agy_text
+    )
+
+
+def test_ensure_backfilled_idempotent_and_reads_wal_mtime(tmp_path):
+    sessions_dir = tmp_path / "sessions"
+    db = tmp_path / "ledger.sqlite3"
+    ws = tmp_path / "repo"
+    ws.mkdir()
+
+    now = 1_800_000_000.0
+    ancient = now - 30 * 86400
+    msg = {
+        "kind": "response",
+        "provider_name": "claude",
+        "model_name": "claude-opus-5-5",
+        "timestamp": datetime.fromtimestamp(now - 600, tz=UTC).isoformat(),
+        "usage": {
+            "input_tokens": 1_000_000,
+            "output_tokens": 100_000,
+            "cache_read_tokens": 800_000,
+            "cache_write_tokens": 100_000,
+        },
+    }
+    # Main steps.sqlite3 has an old mtime, but steps.sqlite3-wal was touched recently.
+    _make_session_with_responses(sessions_dir, "s-wal", ws, [("sha-wal", msg)], mtime=ancient)
+    wal = sessions_dir / "s-wal" / "steps.sqlite3-wal"
+    wal.write_bytes(b"")
+    os.utime(wal, (now, now))
+
+    inserted = usage_ledger.backfill_from_sessions(sessions_dir=sessions_dir, path=db, now=now)
+    assert inserted == 1
+
+    # Add another session after backfill_v1 was marked; ensure_backfilled is a no-op.
+    _make_session_with_responses(sessions_dir, "s-after", ws, [("sha-after", msg)], mtime=now)
+    usage_ledger.ensure_backfilled(path=db, sessions_dir=sessions_dir)
+    cost = usage_ledger.query_window_cost(
+        provider="claude", window_key="5h", reset_at=now + 3600, now=now, path=db, backfill=False
+    )
+    assert cost is not None
+    assert cost.priced_requests == 1
+
+
+def test_session_naming_records_subscription_usage(monkeypatch, tmp_path):
+    from contextlib import asynccontextmanager
+
+    from pcode import session_naming
+
+    db = tmp_path / "ledger.sqlite3"
+    monkeypatch.setenv("PCODE_USAGE_LEDGER", str(db))
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    resp = ModelResponse(
+        parts=[TextPart("Fix login bug")],
+        usage=RequestUsage(input_tokens=500, output_tokens=20),
+        model_name="claude-haiku-5-5",
+        provider_name="claude",
+        timestamp=now,
+    )
+
+    class FakeStream:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            raise StopAsyncIteration
+
+        def get(self):
+            return resp
+
+    @asynccontextmanager
+    async def fake_stream(*args, **kwargs):
+        yield FakeStream()
+
+    monkeypatch.setattr(
+        "pcode.agent.side_model",
+        lambda model, effort: SimpleNamespace(model=SimpleNamespace(system="claude"), settings={}),
+    )
+    monkeypatch.setattr("pydantic_ai.direct.model_request_stream", fake_stream)
+
+    title = asyncio.run(session_naming.suggest_title("claude:claude-haiku-5-5", "fix login"))
+    assert title == "Fix login bug"
+    cost = usage_ledger.query_window_cost(
+        provider="claude",
+        window_key="5h",
+        reset_at=now.timestamp() + 3600,
+        now=now.timestamp() + 10,
+        path=db,
+        backfill=False,
+    )
+    assert cost is not None
+    assert cost.priced_requests == 1
+    assert cost.has_cost
+
+
+def test_compaction_summarize_records_subscription_usage(monkeypatch, tmp_path):
+    from pydantic_ai.messages import ModelRequest, UserPromptPart
+    from pydantic_ai.usage import RunUsage
+
+    from pcode import compaction
+
+    db = tmp_path / "ledger.sqlite3"
+    monkeypatch.setenv("PCODE_USAGE_LEDGER", str(db))
+
+    async def fake_compact_now(strategy, messages, *, model, focus, usage):
+        if usage is not None:
+            usage.incr(
+                RequestUsage(
+                    input_tokens=1_000_000,
+                    output_tokens=100_000,
+                    cache_read_tokens=800_000,
+                    cache_write_tokens=100_000,
+                )
+            )
+        return messages  # unchanged -> returns early after finally records usage
+
+    monkeypatch.setattr(compaction, "compact_now", fake_compact_now)
+
+    async def noop_refresh(model):
+        return None
+
+    monkeypatch.setattr("pcode.model_metadata.refresh_context", noop_refresh)
+
+    class FakeModel:
+        model_id = "claude@personal:claude-opus-5-5"
+        system = "claude"
+        model_name = "claude-opus-5-5"
+        provider = None
+
+    fake_model = FakeModel()
+    run_usage = RunUsage()
+    result = asyncio.run(
+        compaction.summarize(
+            [ModelRequest(parts=[UserPromptPart("hello")])],
+            model=fake_model,
+            usage=run_usage,
+            window=200_000,
+        )
+    )
+    assert not result.changed
+    now = datetime.now(tz=UTC).timestamp()
+    cost = usage_ledger.query_window_cost(
+        provider="claude",
+        window_key="5h",
+        reset_at=now + 3600,
+        now=now + 10,
+        path=db,
+        backfill=False,
+    )
+    assert cost is not None
+    assert cost.usd == pytest.approx(3.06, rel=1e-6)

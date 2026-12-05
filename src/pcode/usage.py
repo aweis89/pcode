@@ -563,7 +563,10 @@ def attach_api_equivalents(
     if provider not in USAGE_PROVIDERS:
         return summary
 
-    from pcode.usage_ledger import WINDOW_LENGTHS, query_window_cost
+    from pcode.usage_ledger import WINDOW_LENGTHS, ensure_backfilled, query_window_cost
+
+    if backfill:
+        ensure_backfilled(path=ledger_path)
 
     now_ts = time.time() if now is None else now
 
@@ -584,10 +587,12 @@ def attach_api_equivalents(
                 profile_id=profile_id,
                 group_name=group_name,
                 path=ledger_path,
-                backfill=backfill,
+                backfill=False,
             )
             if cost is not None and cost.has_cost:
-                window["api_equivalent_usd"] = round(cost.usd, 4)
+                # Preserve a positive floor so tiny sub-0.0001 non-zero usage renders
+                # consistently as `<$0.01 API value` in both Python and Swift.
+                window["api_equivalent_usd"] = max(0.0001, round(cost.usd, 4))
                 if cost.partial:
                     window["api_equivalent_partial"] = True
 
@@ -614,13 +619,19 @@ def _annotate_claude_lines(lines: list[str], summary: dict) -> list[str]:
         return lines
     annotated: list[str] = []
     seen: set[str] = set()
+    has_weekly_all = any(_CLAUDE_WEEKLY_ALL_RE.match(line) for line in lines)
     for line in lines:
         key: str | None = None
         if "5h" in by_key and "5h" not in seen and _CLAUDE_SESSION_RE.match(line):
             key = "5h"
         elif "weekly" in by_key and "weekly" not in seen and _CLAUDE_WEEKLY_ALL_RE.match(line):
             key = "weekly"
-        elif "weekly" in by_key and "weekly" not in seen and _CLAUDE_WEEKLY_ANY_RE.match(line):
+        elif (
+            not has_weekly_all
+            and "weekly" in by_key
+            and "weekly" not in seen
+            and _CLAUDE_WEEKLY_ANY_RE.match(line)
+        ):
             key = "weekly"
         if key is not None:
             seen.add(key)

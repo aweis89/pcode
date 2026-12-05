@@ -330,8 +330,11 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
             delta_in = usage.input_tokens - before_usage[0]
             delta_out = usage.output_tokens - before_usage[1]
             if delta_in > 0 or delta_out > 0:
+                import asyncio
+
                 from pydantic_ai.usage import RequestUsage
 
+                from pcode.accounts import parse_model_spec
                 from pcode.fallback_chains import unwrap_failover
                 from pcode.usage_ledger import record_usage
 
@@ -339,23 +342,27 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
                 model_id = (
                     resolved if isinstance(resolved, str) else getattr(resolved, "model_id", "")
                 )
-                provider, _, model_name = str(model_id or "").partition(":")
-                if not model_name and not isinstance(resolved, str):
+                parsed = parse_model_spec(str(model_id or ""))
+                provider, model_name = parsed.provider, parsed.model_id
+                if not provider and not isinstance(resolved, str):
                     provider = getattr(resolved, "system", "") or ""
                     model_name = getattr(resolved, "model_name", "") or ""
-                record_usage(
-                    provider=provider,
-                    model=model_name,
-                    usage=RequestUsage(
-                        input_tokens=max(0, delta_in),
-                        output_tokens=max(0, delta_out),
-                        cache_read_tokens=max(0, usage.cache_read_tokens - before_usage[2]),
-                        cache_write_tokens=max(0, usage.cache_write_tokens - before_usage[3]),
-                        cache_write_1h_tokens=max(
-                            0, getattr(usage, "cache_write_1h_tokens", 0) - before_usage[4]
-                        ),
+                delta_usage = RequestUsage(
+                    input_tokens=max(0, delta_in),
+                    output_tokens=max(0, delta_out),
+                    cache_read_tokens=max(0, usage.cache_read_tokens - before_usage[2]),
+                    cache_write_tokens=max(0, usage.cache_write_tokens - before_usage[3]),
+                    cache_write_1h_tokens=max(
+                        0, getattr(usage, "cache_write_1h_tokens", 0) - before_usage[4]
                     ),
                 )
+                try:
+                    await asyncio.to_thread(
+                        record_usage, provider=provider, model=model_name, usage=delta_usage
+                    )
+                except asyncio.CancelledError:
+                    record_usage(provider=provider, model=model_name, usage=delta_usage)
+                    raise
     if candidate == messages:
         return CompactionResult(messages, before, before, False)
     # Harness pairs only client tool calls across the cut, so a kept response
