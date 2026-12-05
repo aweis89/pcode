@@ -155,6 +155,41 @@ class DelegationReporting(AbstractCapability):
             _parent.reset(token)
 
 
+def _tried_model_specs(model) -> list[str]:
+    from pcode.fallback_chains import FailoverModel
+
+    if model is None:
+        return []
+    if isinstance(model, FailoverModel):
+        return [c.spec for c in model.candidates]
+    if isinstance(model, str):
+        return [model]
+    tagged = getattr(model, "_pcode_model_spec", None)
+    if isinstance(tagged, str) and tagged:
+        return [tagged]
+    spec = getattr(model, "spec", None)
+    if isinstance(spec, str) and spec:
+        return [spec]
+    fallback = str(getattr(model, "model_id", "") or getattr(model, "model_name", "") or "")
+    return [fallback] if fallback else []
+
+
+def _resolve_worker_backup(spec: str):
+    from pcode.agent import resolve_candidate_model, with_effort
+    from pcode.cache_settings import model_settings
+    from pcode.preferences import effort_for
+
+    if spec.startswith("antigravity:"):
+        from pcode.antigravity import antigravity_model
+        from pcode.openai_region import track
+
+        candidate_model = track(antigravity_model(spec, worker=True))
+    else:
+        candidate_model = resolve_candidate_model(spec, side=False)
+    settings = with_effort(spec, candidate_model, model_settings(spec), effort_for(spec))
+    return candidate_model, settings
+
+
 class ResumableAgent(WrapperAgent):
     """Resend a sub-agent's request after a dropped connection, as a turn does.
 
@@ -167,39 +202,6 @@ class ResumableAgent(WrapperAgent):
     def __init__(self, wrapped, *, model=None):
         super().__init__(wrapped)
         self.override_model = model
-
-    def _tried_model_specs(self, model) -> list[str]:
-        from pcode.fallback_chains import FailoverModel
-
-        if model is None:
-            return []
-        if isinstance(model, FailoverModel):
-            return [c.spec for c in model.candidates]
-        if isinstance(model, str):
-            return [model]
-        tagged = getattr(model, "_pcode_model_spec", None)
-        if isinstance(tagged, str) and tagged:
-            return [tagged]
-        spec = getattr(model, "spec", None)
-        if isinstance(spec, str) and spec:
-            return [spec]
-        fallback = str(getattr(model, "model_id", "") or getattr(model, "model_name", "") or "")
-        return [fallback] if fallback else []
-
-    def _resolve_backup(self, spec: str):
-        from pcode.agent import resolve_candidate_model, with_effort
-        from pcode.cache_settings import model_settings
-        from pcode.preferences import effort_for
-
-        if spec.startswith("antigravity:"):
-            from pcode.antigravity import antigravity_model
-            from pcode.openai_region import track
-
-            candidate_model = track(antigravity_model(spec, worker=True))
-        else:
-            candidate_model = resolve_candidate_model(spec, side=False)
-        settings = with_effort(spec, candidate_model, model_settings(spec), effort_for(spec))
-        return candidate_model, settings
 
     async def run(self, user_prompt=None, *, message_history=None, capabilities=None, **kwargs):
         from contextlib import nullcontext
@@ -305,7 +307,7 @@ class ResumableAgent(WrapperAgent):
                             entries = active_profile_fallback_models()
                             if entries:
                                 active = kwargs.get("model") or getattr(self.wrapped, "model", None)
-                                tried = self._tried_model_specs(active)
+                                tried = _tried_model_specs(active)
                                 expanded = expand_profile_fallbacks(entries, exclude_specs=tried)
                                 if expanded:
                                     primary = tried[0] if tried else "current model"
@@ -326,7 +328,9 @@ class ResumableAgent(WrapperAgent):
                                 next_idx, _kind = nxt
                                 cand = backup_candidates[next_idx]
                                 try:
-                                    backup_model, backup_settings = self._resolve_backup(cand.spec)
+                                    backup_model, backup_settings = _resolve_worker_backup(
+                                        cand.spec
+                                    )
                                 except Exception as resolve_error:
                                     cur_idx = next_idx
                                     cur_error = resolve_error
