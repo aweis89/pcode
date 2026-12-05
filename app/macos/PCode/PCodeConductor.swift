@@ -199,6 +199,63 @@ enum PCodeConductor {
     }
 }
 
+// MARK: - Adaptive Side-Card Layout Geometry
+
+/// Sizing rules for the docked Conductor side card, mirroring `PCodeBtwSideChatLayout`:
+/// sits side-by-side on the right when `detailPane` is wide enough (keeping sessions
+/// visible and interactive on the left), and falls back to a floating right-aligned card
+/// with a light scrim on narrower windows.
+enum PCodeConductorLayout {
+    static let splitThreshold: CGFloat = 820
+    static let minMainWidth: CGFloat = 440
+    static let minCardWidth: CGFloat = 340
+    static let maxCardWidth: CGFloat = 640
+    static let defaultFraction: CGFloat = 0.42
+    static let maxSplitFraction: CGFloat = 0.55
+    static let maxOverlayFraction: CGFloat = 0.80
+    static let trailingInset: CGFloat = 12
+    static let verticalTopInset: CGFloat = 10
+    static let verticalBottomInset: CGFloat = 12
+    static let splitGap: CGFloat = 6
+    static let fractionDefaultsKey = "PCodeConductorWidthFraction"
+
+    static func shouldUseOverlay(totalWidth: CGFloat) -> Bool {
+        totalWidth < splitThreshold
+    }
+
+    static func cardWidth(
+        in totalWidth: CGFloat,
+        fraction: CGFloat,
+        isOverlay: Bool
+    ) -> CGFloat {
+        let usable = max(200, totalWidth - trailingInset - 12)
+        let floor = min(usable, minCardWidth)
+        if isOverlay {
+            let ceiling = max(floor, min(maxCardWidth, totalWidth * maxOverlayFraction))
+            return min(ceiling, max(floor, totalWidth * fraction))
+        }
+        let maxByMain = max(floor, totalWidth - minMainWidth - trailingInset - splitGap)
+        let ceiling = max(floor, min(maxCardWidth, min(maxByMain, totalWidth * maxSplitFraction)))
+        return min(ceiling, max(floor, totalWidth * fraction))
+    }
+
+    /// Width reserved beside the active session pane in side-by-side mode.
+    static func reservedSplitWidth(cardWidth: CGFloat) -> CGFloat {
+        cardWidth + trailingInset + splitGap
+    }
+
+    static func loadFraction(defaults: UserDefaults = .standard) -> CGFloat {
+        let raw = defaults.double(forKey: fractionDefaultsKey)
+        guard raw > 0.1 else { return defaultFraction }
+        return min(maxOverlayFraction, max(0.2, CGFloat(raw)))
+    }
+
+    static func saveFraction(_ fraction: CGFloat, defaults: UserDefaults = .standard) {
+        let clamped = min(maxOverlayFraction, max(0.2, fraction))
+        defaults.set(Double(clamped), forKey: fractionDefaultsKey)
+    }
+}
+
 // MARK: - Live Fleet Summary
 
 /// Live session counts across the workspace (matches what the sidebar renders).
@@ -828,14 +885,17 @@ enum PCodeConductorWorkspaceRPC {
 
 // MARK: - Conductor Header
 
-/// 34pt structural header inside the Conductor floating card and pop-out window.
+/// Header inside the Conductor side card (compact, `/btw`-styled) and pop-out window.
 struct PCodeConductorHeader: View {
+    @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let isPoppedOut: Bool
     let isDark: Bool
     let cardBackground: Color
+
+    private var foreground: Color { ghostty.config.foregroundColor }
 
     private var activeProfileName: String {
         profileStore.profile(id: workspace.conductorProfileID)?.name
@@ -861,17 +921,27 @@ struct PCodeConductorHeader: View {
         return "All projects"
     }
 
+    private var scopedProjectForInbox: String? {
+        workspace.conductorScope == .currentProject ? activeProjectName : nil
+    }
+
     var body: some View {
-        HStack(spacing: 8) {
-            // Identity glyph + title
-            HStack(spacing: 6) {
+        HStack(spacing: 6) {
+            // Subtle accent Conductor badge (sibling to /btw's warm badge)
+            HStack(spacing: 4) {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(isRunning ? Color.accentColor : Color.secondary)
+                    .font(.system(size: 10, weight: .semibold))
                 Text("Conductor")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 10.5, weight: .semibold, design: .rounded))
             }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .fill(Color.accentColor.opacity(isDark ? 0.18 : 0.13))
+            )
+            .fixedSize()
 
             // Scope chip ("All projects ▾" / current project)
             Menu {
@@ -898,23 +968,25 @@ struct PCodeConductorHeader: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                     Text(scopeLabel)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(foreground.opacity(0.86))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 150, alignment: .leading)
                 }
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                    .fill(foreground.opacity(isDark ? 0.075 : 0.055))
             )
             .help("Scope for 'this project' queries")
 
-            if profileStore.profiles.count > 1 {
+            if isPoppedOut && profileStore.profiles.count > 1 {
                 Menu {
                     ForEach(profileStore.profiles) { profile in
                         Button {
@@ -944,113 +1016,218 @@ struct PCodeConductorHeader: View {
                 .padding(.vertical, 3.5)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                        .fill(foreground.opacity(isDark ? 0.075 : 0.055))
                 )
                 .help("Account profile for Conductor (switching restarts Conductor with that profile's credentials)")
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
-            // Live fleet status strip
-            fleetStrip
+            if isPoppedOut {
+                PCodeConductorFleetStrip(workspace: workspace, fleet: fleet)
+                    .padding(.trailing, 4)
 
-            // One-click Inbox triage
-            Button {
-                let project = workspace.conductorScope == .currentProject ? activeProjectName : nil
-                workspace.summarizeInbox(projectName: project)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("Summarize Inbox")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isRunning)
-            .help("Check Inbox sessions and report what is done vs needs your attention")
-
-            // Window / conversation actions
-            HStack(spacing: 4) {
-                if !pane.isBlank {
-                    headerIconButton(
-                        systemImage: "square.and.pencil",
-                        help: "New Conductor conversation"
-                    ) {
-                        workspace.newConductorConversation()
+                // Full one-click Inbox triage pill in detached window
+                Button {
+                    workspace.summarizeInbox(projectName: scopedProjectForInbox)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Summarize Inbox")
+                            .font(.system(size: 11, weight: .medium))
                     }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(foreground.opacity(isDark ? 0.075 : 0.055))
+                    )
                 }
+                .buttonStyle(.plain)
+                .disabled(isRunning)
+                .help("Check Inbox sessions and report what is done vs needs your attention")
 
-                if isPoppedOut {
+                HStack(spacing: 4) {
+                    if !pane.isBlank {
+                        headerIconButton(
+                            systemImage: "square.and.pencil",
+                            help: "New Conductor conversation"
+                        ) {
+                            workspace.newConductorConversation()
+                        }
+                    }
+
                     headerIconButton(
                         systemImage: "dock.rectangle",
                         help: "Dock Conductor into main window"
                     ) {
                         workspace.dockConductor()
                     }
-                } else {
-                    headerIconButton(
-                        systemImage: "macwindow",
-                        help: "Pop out Conductor into separate window"
-                    ) {
-                        workspace.popOutConductor()
-                    }
+                }
+            } else {
+                // Compact side-card controls (matching /btw header density)
+                PCodeConductorCompactIconButton(
+                    systemImage: "sparkles",
+                    tint: fleet.needsAttention > 0
+                        ? .orange
+                        : (fleet.unread > 0 ? .accentColor : foreground.opacity(0.55)),
+                    foreground: foreground,
+                    isDark: isDark,
+                    help: "Summarize Inbox — check what's done vs needs your attention"
+                ) {
+                    workspace.summarizeInbox(projectName: scopedProjectForInbox)
+                }
+                .disabled(isRunning)
+                .opacity(isRunning ? 0.4 : 1)
 
-                    headerIconButton(
-                        systemImage: "xmark",
-                        iconSize: 10.5,
-                        iconWeight: .semibold,
-                        help: "Close Conductor (Esc)"
-                    ) {
-                        workspace.dismissConductor()
-                    }
+                sideCardActionsMenu
+
+                PCodeConductorCollapseButton(color: foreground, isDark: isDark) {
+                    workspace.dismissConductor()
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 36)
+        .padding(.leading, 12)
+        .padding(.trailing, isPoppedOut ? 12 : 8)
+        .frame(height: 40)
         .background(cardBackground)
     }
 
-    @ViewBuilder
-    private var fleetStrip: some View {
-        let items = fleetItems
-        if !items.isEmpty {
-            HStack(spacing: 6) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    if index > 0 {
-                        Text("·")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.quaternary)
-                    }
-                    if let action = item.action {
-                        Button(action: action) {
-                            Text(item.text)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(item.tint)
-                                .monospacedDigit()
+    private var sideCardActionsMenu: some View {
+        Menu {
+            Button {
+                workspace.summarizeInbox(projectName: scopedProjectForInbox)
+            } label: {
+                Label("Summarize Inbox", systemImage: "sparkles")
+            }
+            .disabled(isRunning)
+
+            Button {
+                workspace.newConductorConversation()
+            } label: {
+                Label("New conversation", systemImage: "square.and.pencil")
+            }
+            .disabled(pane.isBlank)
+
+            if profileStore.profiles.count > 1 {
+                Divider()
+                Menu {
+                    ForEach(profileStore.profiles) { profile in
+                        Button {
+                            workspace.setConductorProfile(profile.id)
+                        } label: {
+                            Label(
+                                profile.name,
+                                systemImage: profile.id == workspace.conductorProfileID ? "checkmark" : ""
+                            )
                         }
-                        .buttonStyle(.plain)
-                        .help(item.help ?? item.text)
-                    } else {
-                        Text(item.text)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(item.tint)
-                            .monospacedDigit()
                     }
+                } label: {
+                    Label("Profile: \(activeProfileName)", systemImage: "person.crop.circle")
                 }
             }
-            .lineLimit(1)
-            .padding(.trailing, 4)
+
+            Divider()
+
+            Button {
+                workspace.popOutConductor()
+            } label: {
+                Label("Pop out into window", systemImage: "macwindow")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(foreground.opacity(0.52))
+                .frame(width: 22, height: 20)
+                .contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Conductor actions")
     }
+
+    private func headerIconButton(
+        systemImage: String,
+        iconSize: CGFloat = 11.5,
+        iconWeight: Font.Weight = .medium,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+private struct PCodeConductorCompactIconButton: View {
+    let systemImage: String
+    let tint: Color
+    let foreground: Color
+    let isDark: Bool
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 22, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(foreground.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// Subtle double-chevron dismiss button matching `PCodeBtwCloseButton`.
+private struct PCodeConductorCollapseButton: View {
+    let color: Color
+    let isDark: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.right.2")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(color.opacity(hovered ? 0.85 : 0.42))
+                .frame(width: 22, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(color.opacity(hovered ? (isDark ? 0.10 : 0.07) : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Close Conductor (Esc)")
+        .accessibilityLabel("Close Conductor")
+    }
+}
+
+/// Live fleet counts (`N unread · N running · N needs you`) rendered inline in the
+/// detached window header or as a slim sub-strip in the docked side card.
+private struct PCodeConductorFleetStrip: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    let fleet: PCodeConductorFleetSummary
 
     private struct FleetChip {
         let text: String
@@ -1102,23 +1279,94 @@ struct PCodeConductorHeader: View {
         return result
     }
 
-    private func headerIconButton(
-        systemImage: String,
-        iconSize: CGFloat = 11.5,
-        iconWeight: Font.Weight = .medium,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: iconSize, weight: iconWeight))
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
+    var body: some View {
+        let items = fleetItems
+        if !items.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 {
+                        Text("·")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.quaternary)
+                    }
+                    if let action = item.action {
+                        Button(action: action) {
+                            Text(item.text)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(item.tint)
+                                .monospacedDigit()
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.help ?? item.text)
+                    } else {
+                        Text(item.text)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(item.tint)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(help)
+    }
+}
+
+/// Slim live status sub-bar inside the docked side card when any sessions are unread,
+/// running, or waiting/failed. Collapses completely when the fleet is quiet.
+private struct PCodeConductorFleetSubBar: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+    let isDark: Bool
+    let dividerColor: Color
+
+    private var fleet: PCodeConductorFleetSummary {
+        PCodeConductorFleetSummary.capture(from: workspace)
+    }
+
+    private var isRunning: Bool {
+        pane.activity == .running || pane.composer?.isBusy == true
+    }
+
+    private var hasCounts: Bool {
+        fleet.unread > 0 || fleet.running > 0 || fleet.needsAttention > 0
+    }
+
+    var body: some View {
+        if hasCounts {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    PCodeConductorFleetStrip(workspace: workspace, fleet: fleet)
+                    Spacer(minLength: 4)
+                    if fleet.inboxCount > 0 && !isRunning {
+                        Button {
+                            let project = workspace.conductorScope == .currentProject
+                                ? workspace.conductorFocusedProjectName
+                                : nil
+                            workspace.summarizeInbox(projectName: project)
+                        } label: {
+                            Text("Summarize")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    Capsule(style: .continuous)
+                                        .fill(Color.primary.opacity(isDark ? 0.07 : 0.05))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Summarize Inbox sessions")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 26)
+
+                Rectangle()
+                    .fill(dividerColor)
+                    .frame(height: 1)
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 
@@ -1132,8 +1380,8 @@ struct PCodeConductorEmptyView: View {
     let theme: PCodeTranscriptTheme
     @ObservedObject private var typography = PCodeTypography.shared
 
-    static let columnWidth: CGFloat = 460
-    static let keyHints = "⌥⌘K toggle  ·  ⌘L model  ·  ⌥⌘N/P effort  ·  ⇧↩ newline"
+    static let columnWidth: CGFloat = 440
+    static let keyHints = "⌥⌘K toggle  ·  ⌘L model  ·  ⌥⌘N/P effort"
 
     private var primary: Color {
         Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.72 : 0.78)
@@ -1305,7 +1553,7 @@ struct PCodeConductorEmptyView: View {
                 .allowsHitTesting(false)
         }
         .frame(maxWidth: Self.columnWidth, alignment: .leading)
-        .padding(.horizontal, 28)
+        .padding(.horizontal, 20)
         .padding(.vertical, 16)
     }
 }
@@ -1361,87 +1609,100 @@ private struct PCodeConductorQuickActionRow: View {
     }
 }
 
-// MARK: - Floating Overlay Card (Inside detailPane)
+// MARK: - Side Card Panel (Inside detailPane, /btw-styled)
 
-/// Centered floating Conductor card layered over `detailPane` so the sidebar stays
-/// live beside it and unread badges clear in view as Conductor works.
-struct PCodeConductorOverlay: View {
+/// Adaptive right-hand Conductor card layered over `detailPane`:
+/// sits side-by-side without a scrim when `detailPane` is wide enough (so you can browse
+/// and interact with sessions on the left while Conductor stays open), and falls back to
+/// a floating right-aligned card with a light dismiss scrim on narrower windows.
+struct PCodeConductorSidePanel: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let totalWidth: CGFloat
+    let cardWidth: CGFloat
+    let isOverlay: Bool
 
-    static let cardMaxWidth: CGFloat = 780
+    @State private var dragStart: CGFloat?
 
-    private var theme: PCodeTranscriptTheme {
-        PCodeTranscriptTheme.make(
-            background: NSColor(ghostty.config.backgroundColor),
-            foreground: NSColor(ghostty.config.foregroundColor)
-        )
+    private var isDark: Bool {
+        !NSColor(ghostty.config.backgroundColor).isLightColor
     }
 
     private var colorScheme: ColorScheme {
-        theme.isDark ? .dark : .light
+        isDark ? .dark : .light
     }
 
-    private var cardBackground: Color {
-        ghostty.config.backgroundColor
+    /// Surface slightly lifted from the main window background (matching `PCodeBtwSideChatCard`),
+    /// shared by both the card chrome and the transcript/composer so there is no seam.
+    private var cardSurfaceNSColor: NSColor {
+        let base = NSColor(ghostty.config.backgroundColor)
+        return base.blended(withFraction: isDark ? 0.04 : 0.02, of: isDark ? .white : .black) ?? base
+    }
+
+    private var cardSurface: Color {
+        Color(nsColor: cardSurfaceNSColor)
     }
 
     /// Evaluated dynamically at Escape keypress time so non-@Published composer popover
     /// and completion/drawer state is never stale.
     private func canDismissOnEscape(in window: NSWindow?) -> Bool {
-        guard workspace.showingConductor, !workspace.isConductorPoppedOut else { return false }
-        if let window {
-            if window.attachedSheet != nil { return false }
-            if window.childWindows?.contains(where: { $0.isVisible }) == true { return false }
-        }
-        if workspace.showingDirectoryPicker || workspace.usagePopoverShown
-            || workspace.showingQuickAddTask || workspace.editingTask != nil
-        {
-            return false
-        }
-        if let composer = workspace.conductorPane?.composer, composer.hasActivePopoverOrMenu {
-            return false
-        }
-        return true
+        workspace.canDismissConductorOnEscape(in: window, isOverlay: isOverlay)
     }
 
     var body: some View {
         let visible = workspace.showingConductor && !workspace.isConductorPoppedOut
-        ZStack {
-            if visible, let pane = workspace.conductorPane {
-                Color.black.opacity(theme.isDark ? 0.32 : 0.18)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        ZStack(alignment: .trailing) {
+            if visible && isOverlay {
+                Color.black.opacity(isDark ? 0.24 : 0.10)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { workspace.dismissConductor() }
                     .transition(.opacity)
+            }
 
-                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+            if visible, let pane = workspace.conductorPane {
                 PCodeConductorCardBody(
                     workspace: workspace,
                     pane: pane,
                     isPoppedOut: false,
-                    isDark: theme.isDark,
-                    cardBackground: cardBackground
+                    isDark: isDark,
+                    cardBackground: cardSurface,
+                    surfaceBackground: cardSurfaceNSColor
                 )
-                .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
+                .frame(width: cardWidth)
+                .frame(maxHeight: .infinity)
+                .background(cardSurface)
                 .clipShape(shape)
                 .overlay(
-                    PCodeConductorCardBorder(pane: pane, isDark: theme.isDark)
+                    PCodeConductorCardBorder(pane: pane, isDark: isDark)
                         .allowsHitTesting(false)
                 )
                 .background(
                     shape
-                        .fill(cardBackground)
-                        .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                        .fill(cardSurface)
+                        .shadow(
+                            color: Color.black.opacity(isOverlay ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
+                            radius: isOverlay ? 22 : 12,
+                            x: -2,
+                            y: isOverlay ? 8 : 3
+                        )
                 )
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
+                .overlay(alignment: .leading) {
+                    resizeStrip
+                }
+                .padding(.top, PCodeConductorLayout.verticalTopInset)
+                .padding(.bottom, PCodeConductorLayout.verticalBottomInset)
+                .padding(.trailing, PCodeConductorLayout.trailingInset)
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        .clipped()
         .allowsHitTesting(visible)
-        .animation(PCodeMotion.overlay(isOpen: visible, reduceMotion: reduceMotion), value: visible)
+        .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: visible)
         .background(
             PCodeConductorEscapeMonitor(
                 shouldDismiss: { window in canDismissOnEscape(in: window) },
@@ -1449,6 +1710,36 @@ struct PCodeConductorOverlay: View {
             )
         )
         .environment(\.colorScheme, colorScheme)
+    }
+
+    private var resizeStrip: some View {
+        Color.clear
+            .frame(width: 10)
+            .contentShape(Rectangle())
+            .backport.pointerStyle(.resizeLeftRight)
+            .onHover { inside in
+                if #available(macOS 15, *) { return }
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .gesture(
+                DragGesture(coordinateSpace: .global)
+                    .onChanged { gesture in
+                        guard totalWidth > 0 else { return }
+                        let start = dragStart ?? (cardWidth / totalWidth)
+                        dragStart = start
+                        let next = start - gesture.translation.width / totalWidth
+                        let minFrac = min(1, PCodeConductorLayout.minCardWidth / totalWidth)
+                        let maxFrac = isOverlay
+                            ? PCodeConductorLayout.maxOverlayFraction
+                            : PCodeConductorLayout.maxSplitFraction
+                        workspace.conductorWidthFraction = min(max(minFrac, maxFrac), max(minFrac, next))
+                    }
+                    .onEnded { _ in
+                        dragStart = nil
+                        PCodeConductorLayout.saveFraction(workspace.conductorWidthFraction)
+                    }
+            )
+            .offset(x: -5)
     }
 }
 
@@ -1521,10 +1812,10 @@ private struct PCodeConductorCardBorder: View {
 
     var body: some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .stroke(
+            .strokeBorder(
                 isLive
                     ? Color.accentColor.opacity(0.75)
-                    : (isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.12)),
+                    : (isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.12)),
                 lineWidth: 1
             )
     }
@@ -1537,6 +1828,11 @@ private struct PCodeConductorCardBody: View {
     let isPoppedOut: Bool
     let isDark: Bool
     let cardBackground: Color
+    var surfaceBackground: NSColor? = nil
+
+    private var dividerColor: Color {
+        isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1548,14 +1844,24 @@ private struct PCodeConductorCardBody: View {
                 cardBackground: cardBackground
             )
             Rectangle()
-                .fill(ghostty.config.splitDividerColor.opacity(0.7))
+                .fill(isPoppedOut ? ghostty.config.splitDividerColor.opacity(0.7) : dividerColor)
                 .frame(height: 1)
                 .allowsHitTesting(false)
+
+            if !isPoppedOut {
+                PCodeConductorFleetSubBar(
+                    workspace: workspace,
+                    pane: pane,
+                    isDark: isDark,
+                    dividerColor: dividerColor
+                )
+            }
 
             PCodeSessionPaneView(
                 pane: pane,
                 showInspector: false,
-                interactive: true
+                interactive: true,
+                surfaceBackground: surfaceBackground
             )
             .environment(\.pcodeWorkspace, workspace)
             .id(pane.id)

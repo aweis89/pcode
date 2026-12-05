@@ -1554,6 +1554,18 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
         return view === text || view.isDescendant(of: text)
     }
 
+    /// True when `responder` belongs to this pane's input, terminal surface, or live transcript.
+    func ownsFocus(_ responder: NSResponder?) -> Bool {
+        guard let view = responder as? NSView else { return false }
+        if ownsInput(view) { return true }
+        if let scroll = transcriptScrollView,
+           view === scroll || view.isDescendant(of: scroll)
+        {
+            return true
+        }
+        return false
+    }
+
     /// Worktree directory name when this pane runs in a worktree under `projectPath`.
     var worktreeName: String? {
         let dir = PCodeWorkspace.normalizePath(directory)
@@ -1890,10 +1902,12 @@ final class PCodeWorkspace: ObservableObject {
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
     /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
     @Published private(set) var conductorPane: PCodeSessionPane?
-    /// When true (and not popped out), shows the Conductor floating overlay over `detailPane`.
+    /// When true (and not popped out), shows the Conductor side card in `detailPane`.
     @Published var showingConductor = false
     /// When true, Conductor is hosted in its own detached macOS window.
     @Published var isConductorPoppedOut = false
+    /// Width fraction of the docked Conductor side card (persisted across drags/launches).
+    @Published var conductorWidthFraction: CGFloat = PCodeConductorLayout.loadFraction()
     /// Active scope for Conductor queries (`All projects` vs `Current project`).
     @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
     /// Account profile ID used by Conductor (defaults to Default profile).
@@ -2274,7 +2288,7 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         notificationWatcher.isViewingSession = { [weak self] sessionID in
-            guard let self, !self.showingBoard, !self.showingConductor,
+            guard let self, !self.showingBoard, !self.isConductorSplitOverlay,
                   !self.isGlobalBrowserFullWidth,
                   let pane = self.selectedPane, pane.sessionID == sessionID else { return false }
             return self.isViewed(pane)
@@ -2873,6 +2887,18 @@ final class PCodeWorkspace: ObservableObject {
                 self?.dismissConductor()
             }
         }
+        session.onEscape = { [weak self] in
+            guard let self else { return false }
+            return MainActor.assumeIsolated {
+                guard self.canDismissConductorOnEscape(
+                    in: self.window,
+                    isOverlay: self.isConductorSplitOverlay,
+                    requireConductorFocus: false
+                ) else { return false }
+                self.dismissConductor()
+                return true
+            }
+        }
         session.conductorContextProvider = { [weak self] in
             guard let self else { return [:] }
             return MainActor.assumeIsolated {
@@ -2944,15 +2970,84 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// True while Conductor is visible as a floating overlay covering the main pane (narrow window).
+    var isConductorSplitOverlay: Bool {
+        showingConductor && !isConductorPoppedOut
+            && detailSize.width > 0
+            && PCodeConductorLayout.shouldUseOverlay(totalWidth: detailSize.width)
+    }
+
+    /// True while keyboard focus is inside the docked Conductor card.
+    var isConductorFocused: Bool {
+        guard showingConductor, !isConductorPoppedOut,
+              let pane = conductorPane,
+              let responder = window?.firstResponder
+        else { return false }
+        return pane.ownsFocus(responder)
+    }
+
+    /// True when pressing Escape in `window` should dismiss docked Conductor.
+    ///
+    /// In side-by-side split mode, Escape only dismisses Conductor when focus is inside
+    /// Conductor (so pressing Escape in the active session on the left never closes it).
+    /// In narrow overlay mode, Escape closes Conductor regardless of focus.
+    @MainActor
+    func canDismissConductorOnEscape(
+        in window: NSWindow?,
+        isOverlay: Bool,
+        requireConductorFocus: Bool = true
+    ) -> Bool {
+        guard showingConductor, !isConductorPoppedOut else { return false }
+        if let inputClient = window?.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
+            return false
+        }
+        if let window {
+            if window.attachedSheet != nil { return false }
+            if window.childWindows?.contains(where: { $0.isVisible }) == true { return false }
+        }
+        if showingDirectoryPicker || usagePopoverShown
+            || showingQuickAddTask || editingTask != nil
+        {
+            return false
+        }
+        if let composer = conductorPane?.composer, composer.hasActivePopoverOrMenu {
+            return false
+        }
+        if let scroll = conductorPane?.transcriptScrollView {
+            if scroll.isFindBarVisible { return false }
+            let doc = scroll.transcriptDocumentView
+            if window?.firstResponder === doc, doc.selection != nil {
+                return false
+            }
+        }
+        if requireConductorFocus && !isOverlay && !isConductorFocused {
+            return false
+        }
+        return true
+    }
+
     @MainActor
     func dismissConductor() {
         guard showingConductor else { return }
+        let wasConductorFocused = isConductorFocused
         showingConductor = false
         let previous = conductorPreviousResponder
         conductorPreviousResponder = nil
+        // If focus is already live outside Conductor (e.g. user pressed ⌥⌘K while working
+        // in the active session beside Conductor), keep their current responder intact.
+        if !wasConductorFocused,
+           let responder = window?.firstResponder as? NSView,
+           !responder.isHiddenOrHasHiddenAncestor,
+           conductorPane?.ownsFocus(responder) != true
+        {
+            return
+        }
         if let previous,
            let window,
-           (previous as? NSView)?.window === window,
+           let prevView = previous as? NSView,
+           prevView.window === window,
+           !prevView.isHiddenOrHasHiddenAncestor,
+           selectedPane == nil || selectedPane?.ownsFocus(prevView) == true,
            previous !== window.firstResponder,
            window.makeFirstResponder(previous)
         {
@@ -3105,7 +3200,7 @@ final class PCodeWorkspace: ObservableObject {
         allowWorkspaceFallback: Bool = true
     ) -> PCodeSessionPane? {
         if showingBoard { closeBoard() }
-        if showingConductor && !isConductorPoppedOut { dismissConductor() }
+        if isConductorSplitOverlay { dismissConductor() }
         if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
         guard !sessionID.isEmpty else { return allowWorkspaceFallback ? selectedPane : nil }
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
@@ -4894,11 +4989,11 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
-    /// Route ⌘L to the currently peeked session when Peek is showing (waking a closed session
-    /// if needed), else to the active pane's composer.
+    /// Route ⌘L to Conductor when it is focused (or in narrow overlay mode), to the
+    /// currently peeked session when Peek is showing, else to the active pane's composer.
     func openModelPickerForActiveOrPeek() {
         guard !showingDirectoryPicker else { return }
-        if showingConductor && !isConductorPoppedOut, let composer = conductorPane?.composer {
+        if (isConductorSplitOverlay || isConductorFocused), let composer = conductorPane?.composer {
             composer.openModelPicker()
             return
         }
@@ -4917,10 +5012,11 @@ final class PCodeWorkspace: ObservableObject {
         selectedPane?.composer?.openModelPicker()
     }
 
-    /// Route ⌘⌥N / ⌘⌥P to the currently peeked session when Peek is showing, else the active pane.
+    /// Route ⌘⌥N / ⌘⌥P to Conductor when it is focused (or in narrow overlay mode), to the
+    /// currently peeked session when Peek is showing, else to the active pane.
     func adjustEffortForActiveOrPeek(_ direction: Int) {
         guard !showingDirectoryPicker else { return }
-        if showingConductor && !isConductorPoppedOut, let composer = conductorPane?.composer {
+        if (isConductorSplitOverlay || isConductorFocused), let composer = conductorPane?.composer {
             composer.adjustEffort(direction)
             return
         }
@@ -6779,7 +6875,7 @@ final class PCodeWorkspace: ObservableObject {
         schedulePresize()
         // After SwiftUI has put the pane's views in the window.
         DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, let pane, !(self.showingConductor && !self.isConductorPoppedOut) else {
+            guard let self, let pane, !self.isConductorSplitOverlay else {
                 return
             }
             pane.focusInput()
@@ -7026,6 +7122,15 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            if showingConductor && !isConductorPoppedOut {
+                dismissConductor()
+                // If Inspector was already open (just suppressed by docked Conductor),
+                // dismissing Conductor reveals it without toggling it back off.
+                if !pane.inspectorState.isOpen {
+                    pane.inspectorState.toggle()
+                }
+                return
+            }
             pane.inspectorState.toggle()
         }
     }
@@ -7043,6 +7148,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            if showingConductor && !isConductorPoppedOut { dismissConductor() }
             pane.inspectorState.selectTab(tab)
         }
     }
@@ -7063,6 +7169,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            if showingConductor && !isConductorPoppedOut { dismissConductor() }
             pane.inspectorState.toggleExpanded()
         }
     }
@@ -7070,6 +7177,7 @@ final class PCodeWorkspace: ObservableObject {
     func openInspectorChanges(in pane: PCodeSessionPane) {
         select(pane)
         MainActor.assumeIsolated {
+            if showingConductor && !isConductorPoppedOut { dismissConductor() }
             pane.inspectorState.openChanges(scope: .session)
         }
     }
@@ -7077,6 +7185,7 @@ final class PCodeWorkspace: ObservableObject {
     func openQuickFilePicker() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
+            if showingConductor && !isConductorPoppedOut { dismissConductor() }
             pane.filesStore.ensureTreeAndIndexLoaded()
             pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true
@@ -7845,88 +7954,116 @@ struct PCodeWorkspaceView: View {
     }
 
     private var detailPane: some View {
-        ZStack {
-            if workspace.showingBoard {
-                PCodeBoardView(workspace: workspace)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
-                PCodeGlobalBrowserView(
-                    workspace: workspace,
-                    store: workspace.globalBrowserStore
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let pane = workspace.selectedPane {
-                // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
-                // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
-                // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
-                // to the main session pane so it never sweeps across the right inspector/activity panel.
-                PCodeInspectorSplit(pane: pane) {
-                    ZStack {
-                        PCodeSessionPaneView(pane: pane, showInspector: false)
-                            .environment(\.pcodeWorkspace, workspace)
-                            .id(pane.id)
+        GeometryReader { proxy in
+            let totalWidth = proxy.size.width
+            let conductorVisible = workspace.showingConductor && !workspace.isConductorPoppedOut
+            let conductorUseOverlay = PCodeConductorLayout.shouldUseOverlay(totalWidth: totalWidth)
+            let conductorIsSplit = conductorVisible && !conductorUseOverlay
+            let conductorIsOverlay = conductorVisible && conductorUseOverlay
+            let conductorCardWidth = PCodeConductorLayout.cardWidth(
+                in: totalWidth,
+                fraction: workspace.conductorWidthFraction,
+                isOverlay: conductorIsOverlay
+            )
 
-                        if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
-                            let bgNSColor = NSColor(ghostty.config.backgroundColor)
-                            let isDark = !bgNSColor.isLightColor
-                            let borderNSColor: NSColor = activePromotion.wasLiveCard
-                                ? NSColor.controlAccentColor.withAlphaComponent(0.75)
-                                : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
-                            PCodePeekRevealOverlay(
-                                token: activePromotion.token,
-                                detailWidth: workspace.detailSize.width,
-                                wasTerminalPane: activePromotion.wasTerminalPane,
-                                borderColor: borderNSColor,
-                                surfaceBackground: bgNSColor,
-                                showsOuterVeil: !activePromotion.wasTerminalPane,
-                                startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
-                                reduceMotion: reduceMotion,
-                                onComplete: {
-                                    workspace.clearPeekPromotion(token: activePromotion.token)
-                                }
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 0) {
+                    ZStack {
+                        if workspace.showingBoard {
+                            PCodeBoardView(workspace: workspace)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut {
+                            PCodeGlobalBrowserView(
+                                workspace: workspace,
+                                store: workspace.globalBrowserStore
                             )
-                            .allowsHitTesting(false)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if let pane = workspace.selectedPane {
+                            // Keep `PCodeInspectorSplit` outside `.id(pane.id)` and completely unwrapped at
+                            // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
+                            // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
+                            // to the main session pane so it never sweeps across the right inspector/activity panel.
+                            PCodeInspectorSplit(pane: pane, suppressInspector: conductorIsSplit) {
+                                ZStack {
+                                    PCodeSessionPaneView(pane: pane, showInspector: false)
+                                        .environment(\.pcodeWorkspace, workspace)
+                                        .id(pane.id)
+
+                                    if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
+                                        let bgNSColor = NSColor(ghostty.config.backgroundColor)
+                                        let isDark = !bgNSColor.isLightColor
+                                        let borderNSColor: NSColor = activePromotion.wasLiveCard
+                                            ? NSColor.controlAccentColor.withAlphaComponent(0.75)
+                                            : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
+                                        PCodePeekRevealOverlay(
+                                            token: activePromotion.token,
+                                            detailWidth: workspace.detailSize.width,
+                                            wasTerminalPane: activePromotion.wasTerminalPane,
+                                            borderColor: borderNSColor,
+                                            surfaceBackground: bgNSColor,
+                                            showsOuterVeil: !activePromotion.wasTerminalPane,
+                                            startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
+                                            reduceMotion: reduceMotion,
+                                            onComplete: {
+                                                workspace.clearPeekPromotion(token: activePromotion.token)
+                                            }
+                                        )
+                                        .allowsHitTesting(false)
+                                    }
+                                }
+                            }
+                            .environment(\.pcodeWorkspace, workspace)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            PCodeProjectLauncher(workspace: workspace, mode: .inline)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+
+                        PCodePeekOverlay(
+                            workspace: workspace,
+                            peek: workspace.peek,
+                            resolveLivePane: { paneID in
+                                guard paneID != workspace.selected else { return nil }
+                                return workspace.panes.first { $0.id == paneID }
+                            },
+                            onForkFromTurn: { target, turnID, turnNumber, excerpt in
+                                MainActor.assumeIsolated {
+                                    workspace.presentForkSheet(
+                                        forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                                }
+                            },
+                            onWakeAndInteract: { target, action in
+                                workspace.wakePeekTarget(target, action: action)
+                            }
+                        ) { target in
+                            workspace.openPeekTarget(target)
                         }
                     }
-                }
-                .environment(\.pcodeWorkspace, workspace)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                PCodeProjectLauncher(workspace: workspace, mode: .inline)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
 
-            PCodePeekOverlay(
-                workspace: workspace,
-                peek: workspace.peek,
-                resolveLivePane: { paneID in
-                    guard paneID != workspace.selected else { return nil }
-                    return workspace.panes.first { $0.id == paneID }
-                },
-                onForkFromTurn: { target, turnID, turnNumber, excerpt in
-                    MainActor.assumeIsolated {
-                        workspace.presentForkSheet(
-                            forPeek: target, turnID: turnID, turnNumber: turnNumber, promptExcerpt: excerpt)
+                    if conductorIsSplit {
+                        Color.clear
+                            .frame(width: PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
+                            .frame(maxHeight: .infinity)
+                            .allowsHitTesting(false)
                     }
-                },
-                onWakeAndInteract: { target, action in
-                    workspace.wakePeekTarget(target, action: action)
                 }
-            ) { target in
-                workspace.openPeekTarget(target)
+
+                PCodeConductorSidePanel(
+                    workspace: workspace,
+                    totalWidth: totalWidth,
+                    cardWidth: conductorCardWidth,
+                    isOverlay: conductorIsOverlay
+                )
+
+                PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
             }
-
-            PCodeConductorOverlay(workspace: workspace)
-
-            PCodeInAppNotificationOverlay(watcher: workspace.notificationWatcher)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear { workspace.detailSize = proxy.size }
+            .onChange(of: proxy.size) { workspace.detailSize = $0 }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
-        .background(GeometryReader { proxy in
-            Color.clear
-                .onAppear { workspace.detailSize = proxy.size }
-                .onChange(of: proxy.size) { workspace.detailSize = $0 }
-        })
     }
 
     private var sidebarBackground: Color {
@@ -10978,6 +11115,8 @@ struct PCodeSessionPaneView: View {
     var interactive = true
     /// Fired on composer/popover interaction when mounted in Peek.
     var onInteract: (() -> Void)? = nil
+    /// Optional background override (e.g. Conductor's lifted side-card surface).
+    var surfaceBackground: NSColor? = nil
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWorkspace) private var workspace
     /// The shell's height, set by dragging its top edge; shared by every session.
@@ -11015,7 +11154,8 @@ struct PCodeSessionPaneView: View {
                             session: composer,
                             interactive: interactive,
                             canOpenPlan: showInspector,
-                            onInteract: onInteract)
+                            onInteract: onInteract,
+                            surfaceBackground: surfaceBackground)
                     }
                 }
                 if pane.shellVisible, let shell = pane.shell {

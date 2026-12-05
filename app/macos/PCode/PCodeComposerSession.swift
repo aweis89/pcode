@@ -238,6 +238,9 @@ final class PCodeComposerSession: ObservableObject {
     var onSessionReported: ((String?, String?) -> Void)?
     /// `/quit`, or the host ended the session (`session_ended`): close the pane.
     var onCloseRequested: (() -> Void)?
+    /// Plain Escape when no completion menu, popover, or `/btw` drawer is open
+    /// (used by docked Conductor to dismiss itself from composer focus).
+    var onEscape: (() -> Bool)?
 
     /// The pane transcript's controller, owned here so prompts sent before attach show in it.
     let transcript = PCodeLiveTranscriptController()
@@ -1773,9 +1776,14 @@ final class PCodeComposerSession: ObservableObject {
             if !state.plan.isEmpty { onShowPlan?() }
             return true
         case .escape:
-            guard btwDrawer.isOpen else { return false }
-            closeBtw()
-            return true
+            if btwDrawer.isOpen {
+                closeBtw()
+                return true
+            }
+            if !hasActivePopoverOrMenu, let onEscape {
+                return onEscape()
+            }
+            return false
         case .nextThread:
             return nextBtwThread()
         case .toggleBtw:
