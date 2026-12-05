@@ -783,10 +783,6 @@ enum PCodeConductorWorkspaceRPC {
             "ready": task.ready,
             "done": task.done,
             "session_id": task.sessionID,
-            "verdict": task.verdict,
-            "verdict_verified": task.verdictVerified,
-            "verdict_reason": task.verdictReason,
-            "verdict_needs": task.verdictNeeds,
         ]
     }
 }

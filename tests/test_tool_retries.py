@@ -34,18 +34,18 @@ def ceiling(cause: Exception, tool: str = "edit_file", limit: int = 1) -> Except
 
 
 def test_budget_follows_the_saved_default():
-    assert tool_retries() == {"tools": 3, "output": 2}
+    assert tool_retries() == {"tools": 3}
     save_preferences(tool_retries="0")
-    assert tool_retries() == {"tools": 0, "output": 2}
+    assert tool_retries() == {"tools": 0}
 
 
-def test_agents_use_the_budget_with_one_spare_output_retry(tmp_path, monkeypatch):
+def test_agents_use_the_budget_and_keep_output_retries_strict(tmp_path, monkeypatch):
     monkeypatch.delenv("EXA_API_KEY", raising=False)
     agent = create_agent("test", tmp_path)
     # Private attributes: Pydantic AI exposes no public reader for the resolved
     # budgets, and the distinction between them is the point of the setting.
     assert agent._max_tool_retries == 3
-    assert agent._max_output_retries == 2  # One for the done nudge.
+    assert agent._max_output_retries == 1
 
 
 def test_a_second_malformed_call_is_corrected_rather_than_fatal(tmp_path, monkeypatch):

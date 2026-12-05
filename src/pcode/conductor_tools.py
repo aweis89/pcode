@@ -51,7 +51,7 @@ question with `ask_host`).
 Workflow:
 - Start with `list_workspace_sessions` (which reflects Pcode.app's real sidebar \
 state: unread badges, running/waiting/failed status, starred state, project \
-grouping, and linked board tasks/verdicts) or `get_workspace_context`.
+grouping, and linked board tasks) or `get_workspace_context`.
 - When summarizing or triaging multiple sessions (for example, all unread \
 agents or all sessions in a project), delegate parallel read-only workers via \
 `delegate_task` so each worker reads transcripts (`read_session`) and inspects \
@@ -213,8 +213,6 @@ def _fallback_tasks(project: str | None = None, include_done: bool = False) -> d
                 "ready": t.ready,
                 "done": t.done,
                 "session_id": t.session_id,
-                "verdict": next((v for k, v in t.extra if k == "verdict"), ""),
-                "verdict_reason": next((v for k, v in t.extra if k == "verdict_reason"), ""),
             }
             for t in tasks
         ],

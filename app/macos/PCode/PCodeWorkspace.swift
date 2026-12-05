@@ -5018,15 +5018,7 @@ final class PCodeWorkspace: ObservableObject {
         guard let task = all.first(where: { $0.id == id }) else { return }
         switch column {
         case .backlog:
-            if !task.sessionID.isEmpty {
-                // An Unfinished card dropped to Backlog: unbind it and keep it as an idea.
-                guard var latest = PCodeTaskStore.get(id: id, projectPath: normalized),
-                      !latest.unfinishedVerdict.isEmpty else { return }
-                latest.unbindToBacklog()
-                _ = try? PCodeTaskStore.save(latest, projectPath: normalized)
-                taskWatcher.reload(projectPath: normalized)
-                return
-            }
+            guard task.sessionID.isEmpty else { return }
             setTaskReady(false, id: id, projectPath: normalized)
         case .ready:
             guard task.sessionID.isEmpty else { return }
@@ -5040,7 +5032,7 @@ final class PCodeWorkspace: ObservableObject {
                 return
             }
             startTask(task, projectPath: normalized, switchToSession: false)
-        case .unfinished, .needsYou:
+        case .needsYou:
             break
         case .done:
             setTaskDone(true, id: id, projectPath: normalized)

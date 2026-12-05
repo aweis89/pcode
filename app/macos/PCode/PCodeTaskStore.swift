@@ -78,40 +78,6 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         set { setExtraValue("effort", Self.efforts.contains(newValue) ? newValue : "") }
     }
 
-    /// The session's last done verdict (`done`, `blocked`, `waiting`, `stuck`), written by
-    /// `report_status` in `src/pcode/extensions/done.py`; empty when none stands.
-    var verdict: String { extraValue("verdict") }
-    /// Done and every check of the definition of done passed, rather than only claimed.
-    var verdictVerified: Bool { extraValue("verdict_verified") == "true" }
-    /// The verdict's one-line reason, and for `blocked` what the model needs from you.
-    var verdictReason: String { extraValue("verdict_reason") }
-    var verdictNeeds: String { extraValue("verdict_needs") }
-    /// Hidden with its archived session (`archived: true`); restoring the session restores it.
-    var archived: Bool { extraValue("archived") == "true" }
-    /// Filed by the done extension for a session's unfinished turn, not written by you.
-    var isAuto: Bool { extraValue("auto") == "true" }
-
-    /// Why the bound session's last working turn isn't done (`Task.unfinished` in
-    /// `src/pcode/tasks.py`): blocked, stuck, waiting, unreported, failed, interrupted.
-    var unfinishedVerdict: String {
-        let value = verdict
-        guard !done, !sessionID.isEmpty, !value.isEmpty, value != "done" else { return "" }
-        return value
-    }
-
-    /// Dropped to Backlog by hand: unbound from its session, which then files no new
-    /// card for it (`unbound_from`, read by `src/pcode/extensions/done.py`).
-    mutating func unbindToBacklog() {
-        let from = sessionID
-        for key in ["verdict", "verdict_verified", "verdict_reason", "verdict_needs", "verdict_at", "auto"] {
-            setExtraValue(key, "")
-        }
-        if !from.isEmpty { setExtraValue("unbound_from", from) }
-        sessionID = ""
-        ready = false
-        done = false
-    }
-
     private func extraValue(_ key: String) -> String {
         extra.first { $0.key == key }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
@@ -138,13 +104,11 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-/// The six board columns: two manual (Backlog, Ready) and four derived from session state.
+/// The five board columns: two manual (Backlog, Ready) and three derived from live session state.
 enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
     case backlog
     case ready
     case running
-    /// Work you asked for whose last working turn ended without a done.
-    case unfinished
     case needsYou
     case done
 
@@ -155,7 +119,6 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
         case .backlog: return "Backlog"
         case .ready: return "Ready"
         case .running: return "Running"
-        case .unfinished: return "Unfinished"
         case .needsYou: return "Inbox"
         case .done: return "Done"
         }
@@ -166,21 +129,12 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// Why a card is sitting in the Inbox or Unfinished column.
+/// Why a card is sitting in the "Inbox" column.
 enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     case waiting
     case failed(String?)
     case unread
     case review
-    /// Unfinished: the model's verdict (needs you, cannot progress, waits on CI or a
-    /// deploy), or the harness's when a turn changed things and filed none or broke off.
-    case blocked
-    case stuck
-    case pending
-    /// Pending, but its session is closed, so nothing is re-checking it.
-    case stale
-    case unreported
-    case interrupted
 
     var label: String {
         switch self {
@@ -188,12 +142,6 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
         case .failed: return "Failed"
         case .unread: return "Unread"
         case .review: return "Review"
-        case .blocked: return "Blocked"
-        case .stuck: return "Stuck"
-        case .pending: return "Pending"
-        case .stale: return "Pending · stale"
-        case .unreported: return "Unreported"
-        case .interrupted: return "Interrupted"
         }
     }
 
@@ -201,15 +149,9 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     var sortPriority: Int {
         switch self {
         case .waiting: return 0
-        case .blocked: return 1
-        case .failed: return 2
-        case .stuck: return 3
-        case .interrupted: return 4
-        case .unreported: return 5
-        case .unread: return 6
-        case .review: return 7
-        case .stale: return 8
-        case .pending: return 9
+        case .failed: return 1
+        case .unread: return 2
+        case .review: return 3
         }
     }
 }
@@ -1016,7 +958,7 @@ struct PCodeBoardCard: Identifiable, Equatable, Sendable {
         return nil
     }
     var canMerge: Bool {
-        (column == .needsYou || column == .unfinished) && worktreeName != nil && sessionID != nil
+        column == .needsYou && worktreeName != nil && sessionID != nil
     }
 }
 
@@ -1041,26 +983,6 @@ enum PCodeTaskBoard {
         }
     }
 
-    /// Why a task sits in Unfinished, from its verdict; nil when it doesn't belong there.
-    static func unfinishedReason(
-        for task: PCodeTask,
-        session: PCodeBoardSessionSnapshot?
-    ) -> PCodeNeedsYouReason? {
-        switch task.unfinishedVerdict {
-        case "": return nil
-        case "blocked": return .blocked
-        case "stuck": return .stuck
-        case "unreported": return .unreported
-        case "interrupted": return .interrupted
-        case "failed": return .failed(task.verdictReason.isEmpty ? nil : task.verdictReason)
-        case "waiting":
-            // Re-checks run in the session's process: with it closed, nothing settles this.
-            let live = session.map { $0.isOpenPane || $0.isHosted } ?? false
-            return live ? .pending : .stale
-        default: return .unreported
-        }
-    }
-
     static func buildColumns(
         tasks: [PCodeTask],
         sessions: [PCodeBoardSessionSnapshot],
@@ -1074,11 +996,6 @@ enum PCodeTaskBoard {
         var claimedSessions = Set<String>()
 
         for task in tasks {
-            if task.archived {
-                // Hidden with its session; still claim the session so it gets no ad-hoc card.
-                if !task.sessionID.isEmpty { claimedSessions.insert(task.sessionID) }
-                continue
-            }
             let blockers = activeBlockers(for: task, in: tasksByID)
             let linkedSession = task.sessionID.isEmpty ? nil : sessionsByID[task.sessionID]
             if !task.sessionID.isEmpty {
@@ -1094,15 +1011,6 @@ enum PCodeTaskBoard {
                 if linkedSession?.activity == .running {
                     column = .running
                     reason = nil
-                } else if linkedSession?.activity != .waiting,
-                          linkedSession?.activity != .failed
-                            || ["failed", "interrupted"].contains(task.unfinishedVerdict),
-                          let unfinished = unfinishedReason(for: task, session: linkedSession) {
-                    // A session waiting on your input stays in Inbox: that is the next step.
-                    // So does one whose latest turn failed over an older verdict, which no
-                    // longer describes it; a failure pcode filed itself belongs here.
-                    column = .unfinished
-                    reason = unfinished
                 } else {
                     column = .needsYou
                     reason = needsYouReason(for: linkedSession)
@@ -1186,14 +1094,11 @@ enum PCodeTaskBoard {
         }
         columns[.backlog]?.sort { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
         columns[.running]?.sort { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
-        // Most urgent first; in Unfinished, cards still moving on their own (Pending) go last.
-        for column in [PCodeTaskColumn.needsYou, .unfinished] {
-            columns[column]?.sort { lhs, rhs in
-                let lp = lhs.needsYouReason?.sortPriority ?? 99
-                let rp = rhs.needsYouReason?.sortPriority ?? 99
-                if lp != rp { return lp < rp }
-                return (lhs.updatedDate ?? .distantPast) > (rhs.updatedDate ?? .distantPast)
-            }
+        columns[.needsYou]?.sort { lhs, rhs in
+            let lp = lhs.needsYouReason?.sortPriority ?? 99
+            let rp = rhs.needsYouReason?.sortPriority ?? 99
+            if lp != rp { return lp < rp }
+            return (lhs.updatedDate ?? .distantPast) > (rhs.updatedDate ?? .distantPast)
         }
         columns[.done]?.sort { ($0.updatedDate ?? .distantPast) > ($1.updatedDate ?? .distantPast) }
 
