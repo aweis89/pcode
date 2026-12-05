@@ -3900,11 +3900,14 @@ final class PCodeWorkspace: ObservableObject {
 
     func setFolderHeight(_ height: CGFloat, maxHeight: CGFloat? = nil, for path: String) {
         let normalized = Self.normalizePath(path)
-        folderHeights[normalized] = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
+        let clamped = PCodeSidebarLayout.clampedFolderHeight(height, maxHeight: maxHeight)
+        guard folderHeights[normalized] != clamped else { return }
+        folderHeights[normalized] = clamped
     }
 
     func resetFolderHeight(for path: String) {
         let normalized = Self.normalizePath(path)
+        guard folderHeights[normalized] != nil else { return }
         folderHeights.removeValue(forKey: normalized)
     }
 
@@ -7382,9 +7385,8 @@ enum PCodeSidebarLayout {
     static let hideGraceMargin: CGFloat = 12
     /// Bounds for user-dragged folder section heights in the sidebar.
     static let minFolderHeight: CGFloat = 44
-    /// Fallback ceiling when a folder's natural content height is not yet measured
-    /// (for example when loading persisted values from UserDefaults on startup).
-    static let maxFolderHeight: CGFloat = 1600
+    /// Sanity ceiling for persisted/unmeasured folder heights (consistent across storage and reload).
+    static let maxFolderHeight: CGFloat = 4000
     /// Dragging within this many points of a folder's full content height snaps back to auto-fit.
     static let folderAutoFitSnapTolerance: CGFloat = 4
     /// A session row's horizontal padding, status-dot slot, and gap before the title.
@@ -7428,8 +7430,11 @@ enum PCodeSidebarLayout {
         if contentHeight > 0 && contentHeight <= viewportHeight + 1 {
             return EdgeFades(top: false, bottom: false)
         }
-        if contentFrame == .zero && contentHeight > viewportHeight + 1 {
-            return EdgeFades(top: false, bottom: true)
+        if contentHeight > viewportHeight + 1 {
+            let effectiveMaxY = contentFrame == .zero
+                ? contentHeight
+                : max(contentFrame.maxY, contentFrame.minY + contentHeight)
+            return EdgeFades(top: contentFrame.minY < -1, bottom: effectiveMaxY > viewportHeight + 1)
         }
         return EdgeFades(top: contentFrame.minY < -1, bottom: contentFrame.maxY > viewportHeight + 1)
     }
@@ -7437,7 +7442,7 @@ enum PCodeSidebarLayout {
     static func clampedFolderHeight(_ proposed: CGFloat, maxHeight: CGFloat? = nil) -> CGFloat {
         let upper: CGFloat
         if let maxHeight, maxHeight.isFinite, maxHeight > 0 {
-            upper = maxHeight
+            upper = min(maxFolderHeight, maxHeight)
         } else {
             upper = maxFolderHeight
         }
@@ -8675,6 +8680,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
     @State private var sectionHeight: CGFloat = 0
     @State private var dragStartHeight: CGFloat?
     @State private var dragLastProposedHeight: CGFloat?
+    @State private var dragDidResize = false
     @State private var handleHovered = false
     /// Which edges of a custom-height section have rows scrolled past them.
     @State private var scrollFades = PCodeSidebarLayout.EdgeFades()
@@ -8749,6 +8755,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                         scrollContent.frame = frame
                         updateScrollFades(viewportHeight: effectiveHeight)
                     }
+                    .onAppear { updateScrollFades(viewportHeight: effectiveHeight) }
                     .onChange(of: effectiveHeight) { updateScrollFades(viewportHeight: $0) }
                     .onChange(of: measuredHeight) { _ in updateScrollFades(viewportHeight: effectiveHeight) }
                     .frame(height: effectiveHeight)
@@ -8783,11 +8790,13 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 measuredHeight = 0
                 scrollFades = .init()
                 scrollContent.frame = .zero
+                endFolderDragState()
                 handleHovered = false
             }
         }
         .onChange(of: canResize) { resizable in
             if !resizable {
+                endFolderDragState()
                 handleHovered = false
             }
         }
@@ -8866,6 +8875,14 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
         if fades != scrollFades { scrollFades = fades }
     }
 
+    private func endFolderDragState() {
+        guard dragStartHeight != nil || dragLastProposedHeight != nil || dragDidResize else { return }
+        dragStartHeight = nil
+        dragLastProposedHeight = nil
+        dragDidResize = false
+        workspace.isResizingSidebar = false
+    }
+
     private func folderResizeDivider(
         visibleHeight: CGFloat,
         contentHeight: CGFloat,
@@ -8893,6 +8910,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                     onDragStart: {
                         dragStartHeight = visibleHeight
                         dragLastProposedHeight = nil
+                        dragDidResize = isCapped
                         workspace.isResizingSidebar = true
                     },
                     onDragChanged: { delta in
@@ -8905,37 +8923,41 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                             contentHeight: currentContent
                         ) {
                         case .custom(let clamped):
+                            dragDidResize = true
                             workspace.setFolderHeight(clamped, maxHeight: currentContent, for: group.path)
                         case .autoFit:
                             // Keep the ScrollView mounted at full content height until release so dragging
                             // back up never remounts mid-drag, while still showing zero empty space.
-                            if workspace.folderHeights[group.path] != nil {
+                            // Ignore downward nudges when already at full height so a remembered cap isn't lost.
+                            if dragDidResize, workspace.folderHeights[group.path] != nil {
                                 workspace.setFolderHeight(currentContent, maxHeight: currentContent, for: group.path)
                             }
                         }
                     },
                     onDragEnded: {
-                        if let proposed = dragLastProposedHeight,
+                        if dragDidResize,
+                           let proposed = dragLastProposedHeight,
                            PCodeSidebarLayout.resolvedFolderResize(
                                proposedHeight: proposed,
                                contentHeight: measuredHeight
                            ) == .autoFit {
                             workspace.resetFolderHeight(for: group.path)
                         }
-                        dragStartHeight = nil
-                        dragLastProposedHeight = nil
-                        workspace.isResizingSidebar = false
+                        endFolderDragState()
                     }
                 )
+                .transition(.identity)
             }
         }
         .frame(height: 9)
         .help(
             !canResize
                 ? ""
-                : (isCapped || hasStoredHeight
+                : (isCapped
                     ? "Drag to resize section · Double-click to auto-fit"
-                    : "Drag up to limit section height")
+                    : (hasStoredHeight
+                        ? "Drag up to shrink · Double-click to clear height limit"
+                        : "Drag up to limit section height"))
         )
     }
 }
@@ -9337,7 +9359,7 @@ struct PCodeResizeHandle: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: HandleView, coordinator: ()) {
-        view.reset()
+        view.reset(deferCallbacks: true)
     }
 
     final class HandleView: NSView {
@@ -9350,8 +9372,18 @@ struct PCodeResizeHandle: NSViewRepresentable {
             didSet {
                 guard verticalConstraint != oldValue else { return }
                 window?.invalidateCursorRects(for: self)
-                if isHovered || dragOrigin != nil {
+                if dragOrigin != nil {
                     cursor.set()
+                } else if isHovered {
+                    if let window, window.isKeyWindow,
+                       bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
+                        cursor.set()
+                    } else {
+                        isHovered = false
+                        NSCursor.arrow.set()
+                        let endHover = onHover
+                        DispatchQueue.main.async { endHover?(false) }
+                    }
                 }
             }
         }
@@ -9372,22 +9404,34 @@ struct PCodeResizeHandle: NSViewRepresentable {
 
         /// Ends any in-flight hover or drag. Called when the view leaves its window, is dismantled,
         /// or the window resigns key mid-drag (so `mouseUp` never arrives), so callers' drag guards
-        /// and highlight state never get stuck.
-        func reset() {
-            if dragOrigin != nil {
-                dragOrigin = nil
-                onDragEnded?()
-            }
-            if isHovered {
-                isHovered = false
-                onHover?(false)
+        /// and highlight state never get stuck. Pass `deferCallbacks: true` from SwiftUI teardown hooks
+        /// (`dismantleNSView` / `viewWillMove(toWindow:)`) to avoid mutating `@State` mid-update.
+        func reset(deferCallbacks: Bool = false) {
+            let hadDrag = dragOrigin != nil
+            let hadHover = isHovered
+            dragOrigin = nil
+            isHovered = false
+            if hadHover {
                 NSCursor.arrow.set()
+            }
+            let endDrag = hadDrag ? onDragEnded : nil
+            let endHover = hadHover ? onHover : nil
+            if deferCallbacks {
+                if endDrag != nil || endHover != nil {
+                    DispatchQueue.main.async {
+                        endDrag?()
+                        endHover?(false)
+                    }
+                }
+            } else {
+                endDrag?()
+                endHover?(false)
             }
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if newWindow !== window {
-                reset()
+                reset(deferCallbacks: true)
                 if let resignObserver {
                     NotificationCenter.default.removeObserver(resignObserver)
                     self.resignObserver = nil
