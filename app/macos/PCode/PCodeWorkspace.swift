@@ -8108,8 +8108,27 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             if case .header(.inactive, _, _, true) = $0.item { return true }
             return false
         }
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(renderItems) { renderItem in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
+                let prevEndsFamily: Bool = {
+                    guard index > 0 else { return false }
+                    switch renderItems[index - 1].item {
+                    case .row(let prevEntry, _): return prevEntry.endsFamily
+                    case .quietForksToggle(let prevToggle, _): return prevToggle.endsFamily
+                    case .header: return false
+                    }
+                }()
+                let topSpacing: CGFloat = {
+                    guard index > 0 else { return 0 }
+                    switch renderItem.item {
+                    case .row(let entry, _) where entry.isNested:
+                        return 0
+                    case .quietForksToggle:
+                        return 0
+                    case .header, .row:
+                        return prevEndsFamily ? PCodeSidebarForkTree.familyBottomSpacing : 2
+                    }
+                }()
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
                     PCodeSidebarStatusSectionHeader(
@@ -8121,6 +8140,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             workspace.toggleStatusSectionCollapsed(section, projectPath: group.path)
                         }
                     )
+                    .padding(.top, topSpacing)
                     .transition(PCodeSidebarMotion.headerTransition(reduceMotion: reduceMotion))
                     .zIndex(-1)
                 case .row(let entry, let section):
@@ -8144,6 +8164,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
+                    .padding(.top, topSpacing)
                     .matchedGeometryEffect(
                         id: PCodeSidebarBacklogSection.launchGeometryID(
                             // A duplicated row (`#dup`) must not share the id with its twin.
@@ -8187,6 +8208,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, renderItems.isEmpty ? 0 : 2)
             }
 
             if group.openRows.isEmpty && group.hostedSessions.isEmpty && group.recentSessions.isEmpty {
@@ -9010,30 +9032,41 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
+        let isNested = forkEntry?.isNested == true
         let singleLine = PCodeSidebarRowLayout.isSingleLine(
-            section: section, activity: activity, hasChangeStats: hasChangeStats)
+            section: section, activity: activity, hasChangeStats: hasChangeStats, isNested: isNested)
         // A row with no subtitle (a draft without a worktree, a session with no
         // date) keeps its controls on the title line rather than gaining a blank
         // one; a starred row or parent with a fork toggle keeps the line so its badge stays visible.
         let hasForkToggle = (forkEntry?.collapseControl ?? .none) != .none && onToggleForkCollapse != nil
         let hasSecondLine = !singleLine
             && (!subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle || hasChangeStats)
-        let isNested = forkEntry?.isNested == true
+        let inlineAge = PCodeSidebarRowLayout.inlineAge(
+            subtitle: subtitleText, singleLine: singleLine, isNested: isNested, hasChangeStats: hasChangeStats)
         let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
-        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || (activity != nil && activity != .idle))
+        let isActive = activity != nil && activity != .idle
+        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
+        let titleColor: Color = {
+            if isDraft { return Color.secondary }
+            if unread || isSelected { return Color.primary }
+            if isNested {
+                return Color.primary.opacity(isActive ? 0.84 : 0.65)
+            }
+            return Color.primary.opacity(0.72)
+        }()
         HStack(spacing: isNested ? 0 : PCodeSidebarLayout.rowStatusGap) {
             if !isNested {
-                statusMark(showsUnreadDot: showsUnreadDot)
+                statusMark(showsUnreadDot: showsUnreadDot, compact: false)
             }
             // A two-line row gives the title the whole first line; the change chip,
             // star and … menu sit at the trailing end of the subtitle line, so the
             // title isn't cut short to make room for them. A single-line row puts
             // them, and its age, at the end of the title line.
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
+                HStack(spacing: isNested ? 3.5 : 4) {
                     if hasNestedStatus {
-                        statusMark(showsUnreadDot: showsUnreadDot)
+                        statusMark(showsUnreadDot: showsUnreadDot, compact: true)
                     } else if !isNested && forkEntry?.isFork == true {
                         // Orphan fork whose parent is not in this folder keeps the branch badge.
                         Image(systemName: "arrow.triangle.branch")
@@ -9042,18 +9075,19 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .help(forkHelpText)
                     }
                     Text(title)
-                        .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                        .font(isNested ? .system(size: 11.5) : nil)
+                        .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
                     if !hasSecondLine {
-                        trailingControls(inlineAge: singleLine ? subtitleText : "", hoverStar: !singleLine)
+                        trailingControls(inlineAge: inlineAge, hoverStar: !singleLine, compact: isNested)
                     }
                 }
                 // Same height for every single-line row, whichever controls it shows.
-                .frame(minHeight: 16)
+                .frame(minHeight: isNested ? 14 : 16)
                 if hasSecondLine {
                     HStack(spacing: 4) {
                         Text(subtitleText)
@@ -9063,7 +9097,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityHidden(true)
-                        trailingControls(inlineAge: "", hoverStar: true)
+                        trailingControls(inlineAge: "", hoverStar: true, compact: false)
                     }
                     // Sized to the chip (the tallest control) so it never spills
                     // toward the title.
@@ -9073,9 +9107,9 @@ private struct PCodeSessionRow<Actions: View>: View {
         }
         .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
         .padding(.trailing, PCodeSidebarLayout.rowPadding)
-        .padding(.vertical, 4)
+        .padding(.vertical, isNested ? 2 : 4)
         .background(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
                 .fill(
                     isSelected
                         ? Color.accentColor.opacity(0.22)
@@ -9091,13 +9125,17 @@ private struct PCodeSessionRow<Actions: View>: View {
             onHoverChange?(inside)
         }
         .padding(.leading, pillLeadingX)
+        .padding(.top, isNested ? PCodeSidebarForkTree.nestedRowTopGap : 0)
         .overlay(alignment: .leading) {
             if let entry = forkEntry, entry.isNested {
                 PCodeSidebarForkRail(
                     depth: entry.depth,
                     isFirstSibling: entry.isFirstSibling,
                     isLastSibling: entry.isLastSibling,
-                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings
+                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
+                    topInset: PCodeSidebarForkTree.nestedRowTopGap,
+                    isSelected: isSelected,
+                    isHovered: hovering
                 )
             }
         }
@@ -9106,27 +9144,28 @@ private struct PCodeSessionRow<Actions: View>: View {
     }
 
     /// The row's one status mark (see the type comment), in the fixed leading slot.
-    @ViewBuilder private func statusMark(showsUnreadDot: Bool) -> some View {
+    @ViewBuilder private func statusMark(showsUnreadDot: Bool, compact: Bool) -> some View {
+        let slot: CGFloat = compact ? 10 : PCodeSidebarLayout.rowStatusSlot
         Group {
             if isDraft {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: compact ? 9 : 10, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if showsUnreadDot {
-                PCodeUnreadDot()
+                PCodeUnreadDot(size: compact ? 5.5 : 7)
                     .help("Unread response")
             } else {
-                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
+                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp, compact: compact)
             }
         }
-        .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+        .frame(width: slot, height: slot)
     }
 
     /// Fork pill, browser, change chip, star, then the … menu. `inlineAge` is a
     /// single-line row's age: it holds the menu's slot at rest and gives way to it on hover.
     /// Without `hoverStar` the star shows only once starred (Star is in the … and context
     /// menus), so hovering a single-line row doesn't squeeze its title.
-    @ViewBuilder private func trailingControls(inlineAge: String, hoverStar: Bool) -> some View {
+    @ViewBuilder private func trailingControls(inlineAge: String, hoverStar: Bool, compact: Bool) -> some View {
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .none:
@@ -9135,6 +9174,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 forkCollapsePill(
                     count: count,
                     isCollapsed: isCollapsed,
+                    compact: compact,
                     helpText: isCollapsed
                         ? "Show \(count) forked session\(count == 1 ? "" : "s")"
                         : "Collapse forked sessions",
@@ -9144,6 +9184,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 forkCollapsePill(
                     count: count,
                     isCollapsed: !isExpanded,
+                    compact: compact,
                     helpText: isExpanded
                         ? "Hide idle forks"
                         : "Show \(count) idle fork\(count == 1 ? "" : "s")",
@@ -9154,18 +9195,19 @@ private struct PCodeSessionRow<Actions: View>: View {
         if let browserPane, let onOpenBrowser {
             PCodeSidebarBrowserIndicator(
                 pane: browserPane,
+                compact: compact,
                 action: onOpenBrowser
             )
         }
         if let changesStore {
-            PCodeSidebarSessionChangeStats(changesStore: changesStore, action: onShowChanges)
+            PCodeSidebarSessionChangeStats(changesStore: changesStore, compact: compact, action: onShowChanges)
         }
         if let onToggleStar, isStarred || (hovering && hoverStar) {
             Button(action: onToggleStar) {
                 Image(systemName: isStarred ? "star.fill" : "star")
-                    .font(.system(size: 10))
+                    .font(.system(size: compact ? 9 : 10))
                     .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
-                    .frame(width: 16, height: 15)
+                    .frame(width: compact ? 14 : 16, height: compact ? 13 : 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -9179,8 +9221,8 @@ private struct PCodeSessionRow<Actions: View>: View {
         ZStack(alignment: .trailing) {
             if !inlineAge.isEmpty {
                 Text(inlineAge)
-                    .font(.caption)
-                    .foregroundStyle(Color.secondary.opacity(0.8))
+                    .font(compact ? .system(size: 10) : .caption)
+                    .foregroundStyle(Color.secondary.opacity(compact ? 0.68 : 0.8))
                     .lineLimit(1)
                     .fixedSize()
                     .opacity(hovering ? 0 : 1)
@@ -9190,6 +9232,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 actions()
             } label: {
                 Image(systemName: "ellipsis.circle")
+                    .font(compact ? .system(size: 11) : nil)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -9201,28 +9244,29 @@ private struct PCodeSessionRow<Actions: View>: View {
         // Hidden and click-through at rest, so an unclipped zero-width frame is fine;
         // the negative padding cancels the HStack spacing it would otherwise leave.
         .frame(width: showSlot ? nil : 0)
-        .padding(.leading, showSlot ? 0 : -4)
+        .padding(.leading, showSlot ? 0 : (compact ? -3.5 : -4))
     }
 
     private func forkCollapsePill(
         count: Int,
         isCollapsed: Bool,
+        compact: Bool,
         helpText: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 2) {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 7.5, weight: .semibold))
+                    .font(.system(size: compact ? 7 : 7.5, weight: .semibold))
                 Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 8, weight: .medium))
+                    .font(.system(size: compact ? 7.5 : 8, weight: .medium))
                 Text("\(count)")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .font(.system(size: compact ? 9 : 9.5, weight: .medium, design: .rounded))
                     .monospacedDigit()
             }
             .foregroundStyle(isCollapsed ? Color.primary.opacity(0.85) : Color.secondary)
-            .padding(.horizontal, 4)
-            .frame(height: 15)
+            .padding(.horizontal, compact ? 3.5 : 4)
+            .frame(height: compact ? 13 : 15)
             .background(
                 Capsule().fill(
                     Color.primary.opacity(isCollapsed ? 0.1 : (hovering ? 0.08 : 0.04))
@@ -9250,20 +9294,21 @@ private struct PCodeSidebarQuietForksRow: View {
     var body: some View {
         let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: toggle.depth)
         Button(action: onExpand) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 7.5, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(Color.secondary.opacity(hovering ? 1.0 : 0.78))
+            .frame(minHeight: 14)
+            .foregroundStyle(Color.secondary.opacity(hovering ? 1.0 : 0.72))
             .padding(.leading, PCodeSidebarForkTree.nestedPillLeadingPadding)
             .padding(.trailing, PCodeSidebarLayout.rowPadding)
-            .padding(.vertical, 3)
+            .padding(.vertical, 1.5)
             .background(
-                RoundedRectangle(cornerRadius: 5)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
             )
             .contentShape(Rectangle())
@@ -9271,12 +9316,15 @@ private struct PCodeSidebarQuietForksRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .padding(.leading, pillLeadingX)
+        .padding(.top, PCodeSidebarForkTree.nestedRowTopGap)
         .overlay(alignment: .leading) {
             PCodeSidebarForkRail(
                 depth: toggle.depth,
                 isFirstSibling: toggle.isFirstSibling,
                 isLastSibling: toggle.isLastSibling,
-                ancestorHasMoreSiblings: toggle.ancestorHasMoreSiblings
+                ancestorHasMoreSiblings: toggle.ancestorHasMoreSiblings,
+                topInset: PCodeSidebarForkTree.nestedRowTopGap,
+                isHovered: hovering
             )
         }
         .help("Show \(label)")
@@ -9853,18 +9901,20 @@ private struct PCodeProjectLauncher: View {
 private struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
     var failureHelp: String? = nil
+    var compact: Bool = false
 
     var body: some View {
+        let dotSize: CGFloat = compact ? 5.5 : 6
         switch activity {
         case .running?:
             PCodeRunningDot()
                 .accessibilityLabel("Running")
         case .waiting?:
-            Circle().fill(Color.orange).frame(width: 6, height: 6)
+            Circle().fill(Color.orange).frame(width: dotSize, height: dotSize)
                 .help("Waiting for your input")
                 .accessibilityLabel("Waiting for input")
         case .failed?:
-            Circle().fill(Color.red).frame(width: 6, height: 6)
+            Circle().fill(Color.red).frame(width: dotSize, height: dotSize)
                 .help(failureHelp ?? "Failed or incomplete turn")
                 .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
         case .idle?, nil:

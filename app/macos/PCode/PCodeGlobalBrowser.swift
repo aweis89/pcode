@@ -32,15 +32,18 @@ struct PCodeSidebarBrowserIndicator: View {
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
+    var compact: Bool = false
     var action: () -> Void
 
     init(
         pane: PCodeSessionPane,
+        compact: Bool = false,
         action: @escaping () -> Void
     ) {
         self.pane = pane
         self.inspectorState = pane.inspectorState
         self.browserStore = pane.browserStore
+        self.compact = compact
         self.action = action
     }
 
@@ -50,6 +53,7 @@ struct PCodeSidebarBrowserIndicator: View {
                 inspectorState: inspectorState,
                 browserStore: browserStore,
                 composer: composer,
+                compact: compact,
                 action: action
             )
         } else {
@@ -57,6 +61,7 @@ struct PCodeSidebarBrowserIndicator: View {
                 inspectorState: inspectorState,
                 browserStore: browserStore,
                 agentEnabled: false,
+                compact: compact,
                 action: action
             )
         }
@@ -67,6 +72,7 @@ private struct PCodeSidebarBrowserIndicatorWithComposer: View {
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     @ObservedObject var composer: PCodeComposerSession
+    var compact: Bool
     var action: () -> Void
 
     var body: some View {
@@ -74,6 +80,7 @@ private struct PCodeSidebarBrowserIndicatorWithComposer: View {
             inspectorState: inspectorState,
             browserStore: browserStore,
             agentEnabled: composer.state.browserPaneEnabled,
+            compact: compact,
             action: action
         )
     }
@@ -83,6 +90,7 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var browserStore: PCodeInspectorBrowserStore
     var agentEnabled: Bool
+    var compact: Bool
     var action: () -> Void
 
     var body: some View {
@@ -95,13 +103,13 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
         {
             Button(action: action) {
                 Image(systemName: "globe")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: compact ? 9 : 10, weight: .medium))
                     .foregroundStyle(
                         waitingOrPaused
                             ? Color.orange
                             : ((driving || agentEnabled) ? Color.accentColor : Color.secondary)
                     )
-                    .frame(width: 16, height: 15)
+                    .frame(width: compact ? 14 : 16, height: compact ? 13 : 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

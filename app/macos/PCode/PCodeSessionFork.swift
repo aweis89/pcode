@@ -197,12 +197,16 @@ enum PCodeForkWorkspaceProbe {
 enum PCodeSidebarForkTree {
     static let maxVisualDepth = 2
     /// Horizontal indentation per nesting level (measured from parent title start to child title start).
-    static let indentPerLevel: CGFloat = 16
+    static let indentPerLevel: CGFloat = 13
     /// Leading inner padding of a nested row's highlight pill so its text aligns with `titleX(depth)`.
-    static let nestedPillLeadingPadding: CGFloat = 5
+    static let nestedPillLeadingPadding: CGFloat = 4
     /// Horizontal offset from a parent row's title start to its vertical trunk line.
     /// Non-negative so connector lines sit underneath the parent and never enter the status gutter.
-    static let trunkOffsetFromParentTitle: CGFloat = 3
+    static let trunkOffsetFromParentTitle: CGFloat = 2
+    /// Tight top gap separating a nested row's pill from its parent or preceding sibling.
+    static let nestedRowTopGap: CGFloat = 1
+    /// Extra breathing room below the final row of a fork family before the next unrelated session.
+    static let familyBottomSpacing: CGFloat = 3
 
     /// X coordinate where a row's title starts at `depth` (`0` = root).
     static func titleX(forDepth depth: Int) -> CGFloat {
@@ -240,6 +244,10 @@ enum PCodeSidebarForkTree {
         let isFirstSibling: Bool
         let isLastSibling: Bool
         let ancestorHasMoreSiblings: [Bool]
+
+        var endsFamily: Bool {
+            isLastSibling && !ancestorHasMoreSiblings.contains(true)
+        }
     }
 
     /// Collapse/expand pill state rendered on a parent row's trailing controls.
@@ -266,6 +274,10 @@ enum PCodeSidebarForkTree {
         let parentTitle: String?
 
         var isNested: Bool { depth > 0 }
+        var hasVisibleChildren: Bool { directChildCount > 0 && !isCollapsed }
+        var endsFamily: Bool {
+            isNested && isLastSibling && !hasVisibleChildren && !ancestorHasMoreSiblings.contains(true)
+        }
     }
 
     enum Node<ID: Hashable>: Equatable {
@@ -323,6 +335,10 @@ enum PCodeSidebarForkTree {
 
         var id: String { row.id }
         var isNested: Bool { depth > 0 }
+        var hasVisibleChildren: Bool { directChildCount > 0 && !isCollapsed }
+        var endsFamily: Bool {
+            isNested && isLastSibling && !hasVisibleChildren && !ancestorHasMoreSiblings.contains(true)
+        }
     }
 
     /// Pure generic layout returning both laid-out rows and any inline quiet-forks toggles.
@@ -621,26 +637,29 @@ struct PCodeSidebarForkRail: View {
     let isFirstSibling: Bool
     let isLastSibling: Bool
     let ancestorHasMoreSiblings: [Bool]
-    /// Vertical offset from the row's top edge to the horizontal branch arm (clamped to row center).
-    var elbowOffsetY: CGFloat = 12.5
+    /// Top outer gap above the row's pill inside this view's height; the elbow centers on the pill below it.
+    var topInset: CGFloat = PCodeSidebarForkTree.nestedRowTopGap
+    var isSelected: Bool = false
+    var isHovered: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    /// Half of the 2pt VStack row spacing so adjacent rows' canvases meet edge-to-edge
-    /// at the gap midpoint with zero overlap (avoiding double-composited semi-transparent seams).
-    static let verticalBridge: CGFloat = 1
 
     var body: some View {
         let totalWidth = PCodeSidebarForkTree.pillLeadingX(forDepth: depth)
         Canvas { context, size in
-            let stroke = Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.17)
-            let verticalStyle = StrokeStyle(lineWidth: 1.0, lineCap: .butt, lineJoin: .round)
-            let branchStyle = StrokeStyle(lineWidth: 1.0, lineCap: .round, lineJoin: .round)
-            let pad = Self.verticalBridge
-            let rowHeight = max(0, size.height - pad * 2)
-            let elbowY = pad + min(rowHeight * 0.5, elbowOffsetY)
-            let radius: CGFloat = 4.5
+            let baseStroke = Color.primary.opacity(colorScheme == .dark ? 0.20 : 0.16)
+            let branchStroke: Color
+            if isSelected {
+                branchStroke = Color.accentColor.opacity(colorScheme == .dark ? 0.62 : 0.55)
+            } else if isHovered {
+                branchStroke = Color.primary.opacity(colorScheme == .dark ? 0.36 : 0.30)
+            } else {
+                branchStroke = baseStroke
+            }
+            let strokeStyle = StrokeStyle(lineWidth: 1.0, lineCap: .butt, lineJoin: .round)
+            let pillHeight = max(0, size.height - topInset)
+            let elbowY = topInset + pillHeight * 0.5
+            let radius: CGFloat = 4.0
 
             // Continuous vertical lines for ancestor levels that still have siblings below.
             for (level, hasMore) in ancestorHasMoreSiblings.enumerated() where hasMore {
@@ -648,45 +667,59 @@ struct PCodeSidebarForkRail: View {
                 var line = Path()
                 line.move(to: CGPoint(x: x, y: 0))
                 line.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(line, with: .color(stroke), style: verticalStyle)
+                context.stroke(line, with: .color(baseStroke), style: strokeStyle)
             }
 
             // Current level trunk + smooth rounded elbow pointing into this row's pill.
             let x = PCodeSidebarForkTree.railX(forParentDepth: depth - 1)
-            let endX = totalWidth - 2.0
-            // With verticalBridge = 1 (half the 2pt VStack gap), topY = 0 starts 1pt below the
-            // parent row on first children and meets the previous sibling cleanly on subsequent rows.
-            let topY: CGFloat = 0.0
-            let curveRadius = min(radius, max(0, endX - x), max(0, elbowY - topY))
+            let endX = totalWidth - 1.5
+            let curveRadius = min(radius, max(0, endX - x), max(0, elbowY))
+            let curveStartY = max(0, elbowY - curveRadius)
 
             if isLastSibling {
-                var path = Path()
-                path.move(to: CGPoint(x: x, y: topY))
-                path.addLine(to: CGPoint(x: x, y: elbowY - curveRadius))
-                path.addQuadCurve(
-                    to: CGPoint(x: x + curveRadius, y: elbowY),
-                    control: CGPoint(x: x, y: elbowY)
-                )
-                path.addLine(to: CGPoint(x: endX, y: elbowY))
-                context.stroke(path, with: .color(stroke), style: isFirstSibling ? branchStyle : verticalStyle)
+                if isSelected || isHovered {
+                    if curveStartY > 0 {
+                        var trunk = Path()
+                        trunk.move(to: CGPoint(x: x, y: 0))
+                        trunk.addLine(to: CGPoint(x: x, y: curveStartY))
+                        context.stroke(trunk, with: .color(baseStroke), style: strokeStyle)
+                    }
+                    var elbow = Path()
+                    elbow.move(to: CGPoint(x: x, y: curveStartY))
+                    elbow.addQuadCurve(
+                        to: CGPoint(x: x + curveRadius, y: elbowY),
+                        control: CGPoint(x: x, y: elbowY)
+                    )
+                    elbow.addLine(to: CGPoint(x: endX, y: elbowY))
+                    context.stroke(elbow, with: .color(branchStroke), style: strokeStyle)
+                } else {
+                    var path = Path()
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: curveStartY))
+                    path.addQuadCurve(
+                        to: CGPoint(x: x + curveRadius, y: elbowY),
+                        control: CGPoint(x: x, y: elbowY)
+                    )
+                    path.addLine(to: CGPoint(x: endX, y: elbowY))
+                    context.stroke(path, with: .color(baseStroke), style: strokeStyle)
+                }
             } else {
                 var vertical = Path()
-                vertical.move(to: CGPoint(x: x, y: topY))
+                vertical.move(to: CGPoint(x: x, y: 0))
                 vertical.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(vertical, with: .color(stroke), style: verticalStyle)
+                context.stroke(vertical, with: .color(baseStroke), style: strokeStyle)
 
                 var branch = Path()
-                branch.move(to: CGPoint(x: x, y: max(topY, elbowY - curveRadius)))
+                branch.move(to: CGPoint(x: x, y: curveStartY))
                 branch.addQuadCurve(
                     to: CGPoint(x: x + curveRadius, y: elbowY),
                     control: CGPoint(x: x, y: elbowY)
                 )
                 branch.addLine(to: CGPoint(x: endX, y: elbowY))
-                context.stroke(branch, with: .color(stroke), style: branchStyle)
+                context.stroke(branch, with: .color(branchStroke), style: strokeStyle)
             }
         }
         .frame(width: totalWidth)
-        .padding(.vertical, -Self.verticalBridge)
         .allowsHitTesting(false)
     }
 }

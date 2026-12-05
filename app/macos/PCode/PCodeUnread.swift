@@ -278,10 +278,12 @@ enum PCodeNewDivider {
 
 /// A small filled accent dot: the unread mark on a session row.
 struct PCodeUnreadDot: View {
+    var size: CGFloat = 7
+
     var body: some View {
         Circle()
             .fill(Color.accentColor)
-            .frame(width: 7, height: 7)
+            .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
 }
