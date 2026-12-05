@@ -31,6 +31,9 @@ struct PCodeTranscriptLayoutEngine {
 
     private(set) var entries: [Entry] = []
     private(set) var totalHeight: CGFloat = 0
+    /// Set whenever an entry may have become unmeasured; the background measurer clears it
+    /// once a full scan finds nothing left, so idle passes don't rescan a settled transcript.
+    var mayHaveUnmeasured = false
     var topPadding: CGFloat
     var bottomPadding: CGFloat
     var backingScale: CGFloat
@@ -65,6 +68,7 @@ struct PCodeTranscriptLayoutEngine {
             y += h + spacing
         }
         totalHeight = roundToPixel(y + bottomPadding)
+        mayHaveUnmeasured = !entries.isEmpty
     }
 
     @discardableResult
@@ -84,6 +88,7 @@ struct PCodeTranscriptLayoutEngine {
             spacingAfter: spacing,
             isMeasured: measured,
             minHeight: 0))
+        if !measured { mayHaveUnmeasured = true }
         totalHeight = roundToPixel(y + h + spacing + bottomPadding)
         return entries.count - 1
     }
@@ -97,6 +102,7 @@ struct PCodeTranscriptLayoutEngine {
         } else {
             if entries[index].minHeight > 0 {
                 entries[index].isMeasured = false
+                mayHaveUnmeasured = true
             }
             entries[index].minHeight = 0
         }
@@ -131,6 +137,7 @@ struct PCodeTranscriptLayoutEngine {
             spacingAfter: newSpacing,
             isMeasured: false,
             minHeight: old.minHeight)
+        mayHaveUnmeasured = true
         if abs(spacingDelta) > 0.0001 {
             if index + 1 < entries.count {
                 for i in (index + 1)..<entries.count {
@@ -167,6 +174,7 @@ struct PCodeTranscriptLayoutEngine {
                 isMeasured: measured,
                 minHeight: 0),
             at: clampedIndex)
+        if !measured { mayHaveUnmeasured = true }
         for i in (clampedIndex + 1)..<entries.count {
             entries[i].yOffset += delta
         }
@@ -255,6 +263,7 @@ struct PCodeTranscriptLayoutEngine {
             entries[i].isMeasured = false
             entries[i].minHeight = 0
         }
+        mayHaveUnmeasured = !entries.isEmpty
     }
 
     /// `O(log N)` binary search returning the contiguous range of items intersecting `rect`.

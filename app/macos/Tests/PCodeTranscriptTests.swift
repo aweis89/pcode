@@ -4098,6 +4098,61 @@ struct PCodeTranscriptTests {
         #expect(doc.stickyBottom.mode == .userScrolledUp)
     }
 
+    @Test @MainActor func backgroundMeasuringSettlesEveryRowWithoutMovingTheViewport() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 60))
+        let clip = scrollView.contentView
+
+        func expectAtTrueBottom(_ when: Comment) {
+            let bottomY = PCodeStickyBottomState.bottomOriginY(
+                documentHeight: doc.frame.height,
+                clipHeight: clip.bounds.height,
+                topInset: scrollView.contentInsets.top,
+                bottomInset: scrollView.contentInsets.bottom)
+            #expect(abs(clip.bounds.origin.y - bottomY) <= 0.5, when)
+            let viewport = clip.bounds.height - scrollView.contentInsets.top - scrollView.contentInsets.bottom
+            #expect(abs(doc.frame.height - max(doc.layoutEngine.totalHeight, viewport)) <= 0.5, when)
+        }
+
+        // Pinned: measuring everything above keeps the last row at the bottom with no slack.
+        #expect(doc.layoutEngine.entries.contains { !$0.isMeasured })
+        doc.measureOffscreenRows(budget: 0.0001)  // a tiny budget still makes progress
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.entries.contains { !$0.isMeasured })
+        #expect(!doc.layoutEngine.mayHaveUnmeasured)
+        expectAtTrueBottom("after measuring while pinned")
+
+        // Scrolled up mid-transcript after a rewrap: the rows on screen stay put while every
+        // other row is measured, and a jump to the top then lands on settled heights.
+        doc.unpinFromBottom()
+        clip.scroll(to: CGPoint(x: 0, y: doc.layoutEngine.totalHeight / 2))
+        scrollView.reflectScrolledClipView(clip)
+        scrollView.frame.size.width = 600
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.layoutEngine.mayHaveUnmeasured)
+        let range = doc.layoutEngine.visibleRange(in: doc.visibleRect)
+        let trackedID = doc.items[range.lowerBound + 1].id
+        func screenY() -> CGFloat {
+            let idx = doc.items.firstIndex { $0.id == trackedID }!
+            return doc.layoutEngine.entries[idx].yOffset - clip.bounds.origin.y
+        }
+        let before = screenY()
+        doc.measureOffscreenRows(budget: 10)
+        #expect(!doc.layoutEngine.entries.contains { !$0.isMeasured })
+        #expect(abs(screenY() - before) <= 0.5)
+        let heightBeforeJump = doc.layoutEngine.totalHeight
+        clip.scroll(to: .zero)
+        scrollView.reflectScrolledClipView(clip)
+        #expect(doc.layoutEngine.totalHeight == heightBeforeJump)
+    }
+
     @Test @MainActor func togglingShowThinkingOffAndOnWhilePinnedNeverLeavesBlankViewport() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
