@@ -542,6 +542,99 @@ def _parse_claude_text_windows(report: str, now: float | None = None) -> list[di
     return windows
 
 
+def _format_api_equivalent(usd: float, *, partial: bool = False) -> str:
+    if usd < 0.01:
+        amount = "<$0.01+" if partial else "<$0.01"
+        return f"{amount} API value"
+    suffix = "+" if partial else ""
+    return f"~{_format_money(usd, 'USD')}{suffix} API value"
+
+
+def attach_api_equivalents(
+    summary: dict,
+    *,
+    now: float | None = None,
+    ledger_path=None,
+    profile_id: str | None = None,
+    backfill: bool = True,
+) -> dict:
+    """Attach `api_equivalent_usd` (from pcode's local ledger) to 5h & weekly windows."""
+    provider = summary.get("provider")
+    if provider not in USAGE_PROVIDERS:
+        return summary
+
+    from pcode.usage_ledger import WINDOW_LENGTHS, query_window_cost
+
+    now_ts = time.time() if now is None else now
+
+    def enrich(windows: list[dict], *, group_name: str | None = None) -> None:
+        for window in windows:
+            if not isinstance(window, dict):
+                continue
+            key = window.get("key")
+            if key not in WINDOW_LENGTHS or "used_amount" in window:
+                continue
+            if "api_equivalent_usd" in window:
+                continue
+            cost = query_window_cost(
+                provider=provider,
+                window_key=key,
+                reset_at=window.get("reset_at"),
+                now=now_ts,
+                profile_id=profile_id,
+                group_name=group_name,
+                path=ledger_path,
+                backfill=backfill,
+            )
+            if cost is not None and cost.has_cost:
+                window["api_equivalent_usd"] = round(cost.usd, 4)
+                if cost.partial:
+                    window["api_equivalent_partial"] = True
+
+    groups = summary.get("groups")
+    if provider == "antigravity" and isinstance(groups, list) and groups:
+        for group in groups:
+            if isinstance(group, dict) and isinstance(group.get("windows"), list):
+                enrich(group["windows"], group_name=str(group.get("name") or ""))
+        if isinstance(groups[0], dict) and isinstance(groups[0].get("windows"), list):
+            summary["windows"] = groups[0]["windows"]
+    elif isinstance(summary.get("windows"), list):
+        enrich(summary["windows"])
+
+    return summary
+
+
+def _annotate_claude_lines(lines: list[str], summary: dict) -> list[str]:
+    by_key = {
+        w.get("key"): w
+        for w in summary.get("windows") or ()
+        if isinstance(w, dict) and w.get("api_equivalent_usd") is not None
+    }
+    if not by_key:
+        return lines
+    annotated: list[str] = []
+    seen: set[str] = set()
+    for line in lines:
+        key: str | None = None
+        if "5h" in by_key and "5h" not in seen and _CLAUDE_SESSION_RE.match(line):
+            key = "5h"
+        elif "weekly" in by_key and "weekly" not in seen and _CLAUDE_WEEKLY_ALL_RE.match(line):
+            key = "weekly"
+        elif "weekly" in by_key and "weekly" not in seen and _CLAUDE_WEEKLY_ANY_RE.match(line):
+            key = "weekly"
+        if key is not None:
+            seen.add(key)
+            win = by_key[key]
+            note = _format_api_equivalent(
+                float(win["api_equivalent_usd"]),
+                partial=bool(win.get("api_equivalent_partial")),
+            )
+            annotated.append(f"{line} ({note})")
+        else:
+            annotated.append(line)
+    return annotated
+
+
 def claude_usage() -> list[str]:
     """The plan limits Claude Code's own `/usage` reports, run headless.
 
@@ -549,7 +642,12 @@ def claude_usage() -> list[str]:
     turn, so pcode never reads Claude Code's token.
     """
     report, usage_report = _fetch_claude_report()
-    return claude_lines(report, usage_report=usage_report)
+    now_ts = time.time()
+    lines = claude_lines(report, usage_report=usage_report, now=now_ts)
+    summary = attach_api_equivalents(
+        claude_summary(report, now=now_ts, usage_report=usage_report), now=now_ts
+    )
+    return _annotate_claude_lines(lines, summary)
 
 
 def claude_summary(
@@ -616,7 +714,9 @@ def claude_usage_summary() -> dict:
                     ) from None
             raise
         email = _read_claude_email(auth_proc) if auth_proc is not None else None
-        return claude_summary(report, email=email, usage_report=usage_report)
+        return attach_api_equivalents(
+            claude_summary(report, email=email, usage_report=usage_report)
+        )
     finally:
         _reap_process(auth_proc)
 
@@ -664,7 +764,10 @@ def claude_lines(
 
 
 def codex_usage() -> list[str]:
-    return codex_lines(_fetch_codex_sync())
+    data = _fetch_codex_sync()
+    now_ts = time.time()
+    summary = attach_api_equivalents(codex_summary(data), now=now_ts)
+    return codex_lines(data, now=now_ts, api_equivalents=summary)
 
 
 def _fetch_codex_sync() -> dict:
@@ -728,7 +831,7 @@ def codex_summary(data: dict) -> dict:
 
 
 def codex_usage_summary() -> dict:
-    return codex_summary(_fetch_codex_sync())
+    return attach_api_equivalents(codex_summary(_fetch_codex_sync()))
 
 
 async def _fetch_codex() -> dict:
@@ -762,12 +865,19 @@ async def _fetch_codex() -> dict:
     return response.json()
 
 
-def codex_lines(data: dict, now: float | None = None) -> list[str]:
+def codex_lines(
+    data: dict, now: float | None = None, *, api_equivalents: dict | None = None
+) -> list[str]:
     now = time.time() if now is None else now
     lines = []
     if data.get("plan_type"):
         lines.append(f"Plan: {data['plan_type']}")
-    lines.extend(codex_window_lines(data.get("rate_limit"), "", now))
+    by_key = {
+        w.get("key"): w
+        for w in (api_equivalents or {}).get("windows") or ()
+        if isinstance(w, dict) and w.get("api_equivalent_usd") is not None
+    }
+    lines.extend(codex_window_lines(data.get("rate_limit"), "", now, api_by_key=by_key))
     for extra in data.get("additional_rate_limits") or ():
         name = extra.get("limit_name") or extra.get("metered_feature") or "Other"
         lines.extend(codex_window_lines(extra.get("rate_limit"), f"{name} ", now))
@@ -784,7 +894,13 @@ def codex_lines(data: dict, now: float | None = None) -> list[str]:
     return lines or ["No limits reported for this login."]
 
 
-def codex_window_lines(details: dict | None, prefix: str, now: float) -> list[str]:
+def codex_window_lines(
+    details: dict | None,
+    prefix: str,
+    now: float,
+    *,
+    api_by_key: dict[str, dict] | None = None,
+) -> list[str]:
     lines = []
     for key in ("primary_window", "secondary_window"):
         window = (details or {}).get(key)
@@ -792,9 +908,24 @@ def codex_window_lines(details: dict | None, prefix: str, now: float) -> list[st
             continue
         seconds = window.get("limit_window_seconds") or 0
         label = CODEX_WINDOW_LABELS.get(seconds) or f"{duration(seconds)} window"
-        lines.append(
-            percent_line(prefix + label, window.get("used_percent"), window.get("reset_at"), now)
-        )
+        line = percent_line(prefix + label, window.get("used_percent"), window.get("reset_at"), now)
+        if api_by_key:
+            win_key = (
+                "5h"
+                if seconds == 5 * 3600
+                else "weekly"
+                if seconds == 7 * 86400
+                else ("5h" if key == "primary_window" else "weekly")
+                if not seconds
+                else None
+            )
+            if win_key and (win := api_by_key.get(win_key)):
+                note = _format_api_equivalent(
+                    float(win["api_equivalent_usd"]),
+                    partial=bool(win.get("api_equivalent_partial")),
+                )
+                line += f" ({note})"
+        lines.append(line)
     return lines
 
 
@@ -896,7 +1027,10 @@ def _fetch_antigravity_data() -> dict:
 
 def antigravity_usage() -> list[str]:
     """The quota limits `agy -p /usage --output-format json` reports."""
-    return antigravity_lines(_fetch_antigravity_data())
+    data = _fetch_antigravity_data()
+    now_ts = time.time()
+    summary = attach_api_equivalents(antigravity_summary(data), now=now_ts)
+    return antigravity_lines(data, now=now_ts, api_equivalents=summary)
 
 
 _WINDOW_ORDER = {"5h": 0, "weekly": 1}
@@ -957,7 +1091,7 @@ def antigravity_summary(data: dict) -> dict:
 
 
 def antigravity_usage_summary() -> dict:
-    return antigravity_summary(_fetch_antigravity_data())
+    return attach_api_equivalents(antigravity_summary(_fetch_antigravity_data()))
 
 
 def _iso_timestamp(value: object) -> float | None:
@@ -969,7 +1103,9 @@ def _iso_timestamp(value: object) -> float | None:
         return None
 
 
-def antigravity_lines(data: dict, now: float | None = None) -> list[str]:
+def antigravity_lines(
+    data: dict, now: float | None = None, *, api_equivalents: dict | None = None
+) -> list[str]:
     """Format the quota groups from `agy -p /usage --output-format json`."""
     now = time.time() if now is None else now
     command = data.get("command")
@@ -978,6 +1114,14 @@ def antigravity_lines(data: dict, now: float | None = None) -> list[str]:
         if isinstance(command, dict) and isinstance(command.get("data"), dict)
         else None
     )
+    api_by_group: dict[tuple[str, str], dict] = {}
+    for g in (api_equivalents or {}).get("groups") or ():
+        if not isinstance(g, dict):
+            continue
+        g_name = str(g.get("name") or "Models")
+        for w in g.get("windows") or ():
+            if isinstance(w, dict) and w.get("api_equivalent_usd") is not None:
+                api_by_group[(g_name, str(w.get("key") or ""))] = w
     lines: list[str] = []
     if isinstance(groups, list):
         for group in groups:
@@ -1004,7 +1148,14 @@ def antigravity_lines(data: dict, now: float | None = None) -> list[str]:
                     else None
                 )
                 resets = _iso_timestamp(bucket.get("reset_time"))
-                lines.append(percent_line(f"{group_name} ({window_label})", used, resets, now))
+                line = percent_line(f"{group_name} ({window_label})", used, resets, now)
+                if window_str and (win := api_by_group.get((str(group_name), window_str))):
+                    note = _format_api_equivalent(
+                        float(win["api_equivalent_usd"]),
+                        partial=bool(win.get("api_equivalent_partial")),
+                    )
+                    line += f" ({note})"
+                lines.append(line)
     if lines:
         return lines
     response = data.get("response")

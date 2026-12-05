@@ -310,9 +310,52 @@ async def summarize(messages, *, model, focus=None, usage=None, window=None, par
             *(tightened(tool_chars, part_chars) for tool_chars, part_chars in TIGHTENED_ATTEMPTS),
         ]
     )
-    candidate = await compact_now(
-        strategy, deepcopy(messages), model=model, focus=focus, usage=usage
+    before_usage = (
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+            getattr(usage, "cache_write_1h_tokens", 0),
+        )
+        if usage is not None
+        else None
     )
+    try:
+        candidate = await compact_now(
+            strategy, deepcopy(messages), model=model, focus=focus, usage=usage
+        )
+    finally:
+        if usage is not None and before_usage is not None:
+            delta_in = usage.input_tokens - before_usage[0]
+            delta_out = usage.output_tokens - before_usage[1]
+            if delta_in > 0 or delta_out > 0:
+                from pydantic_ai.usage import RequestUsage
+
+                from pcode.fallback_chains import unwrap_failover
+                from pcode.usage_ledger import record_usage
+
+                resolved = unwrap_failover(model)
+                model_id = (
+                    resolved if isinstance(resolved, str) else getattr(resolved, "model_id", "")
+                )
+                provider, _, model_name = str(model_id or "").partition(":")
+                if not model_name and not isinstance(resolved, str):
+                    provider = getattr(resolved, "system", "") or ""
+                    model_name = getattr(resolved, "model_name", "") or ""
+                record_usage(
+                    provider=provider,
+                    model=model_name,
+                    usage=RequestUsage(
+                        input_tokens=max(0, delta_in),
+                        output_tokens=max(0, delta_out),
+                        cache_read_tokens=max(0, usage.cache_read_tokens - before_usage[2]),
+                        cache_write_tokens=max(0, usage.cache_write_tokens - before_usage[3]),
+                        cache_write_1h_tokens=max(
+                            0, getattr(usage, "cache_write_1h_tokens", 0) - before_usage[4]
+                        ),
+                    ),
+                )
     if candidate == messages:
         return CompactionResult(messages, before, before, False)
     # Harness pairs only client tool calls across the cut, so a kept response

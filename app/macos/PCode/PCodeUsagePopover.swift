@@ -497,8 +497,8 @@ struct PCodeUsagePopoverView: View {
             }
             .frame(height: 4)
 
-            if let spend = window.spendDescription {
-                Text(spend)
+            if let subtitle = window.spendDescription ?? window.apiEquivalentDescription(now: clock) {
+                Text(subtitle)
                     .font(.system(size: 10, weight: .regular).monospacedDigit())
                     .foregroundStyle(.secondary.opacity(0.85))
                     .padding(.top, 2)
@@ -506,8 +506,8 @@ struct PCodeUsagePopoverView: View {
         }
         // On the whole row: the 4pt bar alone is too thin a hover target.
         .contentShape(Rectangle())
-        .help(window.paceDescription(now: clock) ?? "")
+        .help(window.rowTooltip(now: clock))
         .accessibilityElement(children: .combine)
-        .accessibilityHint(window.paceDescription(now: clock) ?? "")
+        .accessibilityHint(window.rowTooltip(now: clock))
     }
 }

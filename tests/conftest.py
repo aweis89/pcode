@@ -189,6 +189,7 @@ def isolated_preferences(monkeypatch, tmp_path, request):
     monkeypatch.delenv("PCODE_CODEX_CREDENTIALS_FILE", raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("PCODE_USAGE_LEDGER", raising=False)
     monkeypatch.delenv("PCODE_MCP_CONFIG", raising=False)
     # A suite started from inside a profiled pcode session inherits its profile.
     for name in (
