@@ -608,6 +608,12 @@ final class PCodePeekController: ObservableObject {
     private var closeWork: DispatchWorkItem?
     private var flagsMonitor: Any?
     private var keyMonitor: Any?
+    private var scrollMonitor: Any?
+    private var scrollSettleWork: DispatchWorkItem?
+    /// True from a scroll's first event until it has been quiet for `scrollSettleDelay`.
+    /// Rows sliding under a still pointer then report hovers the user never made, so they
+    /// only note the row; Peek waits for a full dwell once scrolling stops.
+    private(set) var isScrolling = false
     private var loadToken = UUID()
 
     /// Plain hover waits long enough that sweeping across the sidebar to click a row
@@ -615,6 +621,8 @@ final class PCodePeekController: ObservableObject {
     private static let hoverDwellDelay: TimeInterval = 0.45
     private static let hoverOpenDelay: TimeInterval = 0.14
     private static let hoverCloseGrace: TimeInterval = 0.22
+    /// Quiet time after the last scroll event (momentum included) before hovers count again.
+    static let scrollSettleDelay: TimeInterval = 0.2
 
     var isShowing: Bool { target != nil }
 
@@ -652,6 +660,46 @@ final class PCodePeekController: ObservableObject {
             }
             return event
         }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self else { return event }
+            if let window = self.windowProvider?(), event.window !== window { return event }
+            // A finger resting on the trackpad sends empty events; only movement counts.
+            if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
+                self.noteScroll()
+            }
+            return event
+        }
+    }
+
+    /// Called for each scroll event in the window. Scrolling the sidebar closes a hover Peek
+    /// rather than swapping it for every row that passes under the pointer.
+    func noteScroll() {
+        // Scrolling the Peek card's own transcript is reading it, not leaving it.
+        guard !hoveringOverlay else { return }
+        if !isScrolling {
+            isScrolling = true
+            openWork?.cancel()
+            openWork = nil
+            pendingOpenRow = nil
+            if target != nil && !pinned {
+                let row = hoveredRow
+                dismiss(restoreFocus: false)
+                hoveredRow = row
+            }
+        }
+        scrollSettleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.scrollDidSettle() }
+        scrollSettleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.scrollSettleDelay, execute: work)
+    }
+
+    func scrollDidSettle() {
+        scrollSettleWork?.cancel()
+        scrollSettleWork = nil
+        guard isScrolling else { return }
+        isScrolling = false
+        // Whatever row the pointer came to rest on starts an ordinary dwell.
+        if let hoveredRow { rowHoverChanged(hoveredRow, hovering: true) }
     }
 
     func stopMonitoring() {
@@ -659,6 +707,13 @@ final class PCodePeekController: ObservableObject {
         openWork = nil
         closeWork?.cancel()
         closeWork = nil
+        scrollSettleWork?.cancel()
+        scrollSettleWork = nil
+        isScrolling = false
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
+            self.scrollMonitor = nil
+        }
         if let flagsMonitor {
             NSEvent.removeMonitor(flagsMonitor)
             self.flagsMonitor = nil
@@ -681,7 +736,7 @@ final class PCodePeekController: ObservableObject {
         guard nowOption != optionPressed else { return }
         optionPressed = nowOption
         // Pressing ⌥ over a row hurries a pending dwell; releasing it leaves Peek alone.
-        if nowOption, let hoveredRow, target != hoveredRow {
+        if nowOption, !isScrolling, let hoveredRow, target != hoveredRow {
             scheduleOpen(for: hoveredRow, delay: target == nil ? Self.hoverOpenDelay : 0)
         }
     }
@@ -692,6 +747,8 @@ final class PCodePeekController: ObservableObject {
             closeWork?.cancel()
             closeWork = nil
             optionPressed = Self.isOptionOnly(NSEvent.modifierFlags)
+            // The row slid under the pointer mid-scroll; `scrollDidSettle` picks it up.
+            if isScrolling { return }
 
             if target != nil && !pinned {
                 // Already peeking in hover mode: switch immediately as pointer scans rows.
