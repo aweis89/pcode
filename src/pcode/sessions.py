@@ -243,6 +243,16 @@ def _set_archived(identity: str, root: Path | None, stamp: str | None) -> Sessio
     return info
 
 
+def is_archived(identity: str | None, root: Path | None = None) -> bool:
+    """Whether `identity`'s manifest marks it archived (False if absent or unreadable)."""
+    if not identity:
+        return False
+    try:
+        return bool(read_info((root or session_root()) / identity).archived_at)
+    except SessionError, OSError:
+        return False
+
+
 def _forget_stopped(identity: str) -> None:
     """Drop any remembered `/attach` stopped-host entry for `identity`."""
     from pcode.host_protocol import forget_stopped

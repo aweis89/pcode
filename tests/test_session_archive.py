@@ -81,6 +81,9 @@ def test_archive_marks_and_restore_unmarks_bound_tasks(tmp_path):
     assert not tasks[other.id].archived and ("archived", "true") not in tasks[other.id].extra
     # Direct lookup by ID/prefix still works for archived tasks.
     assert store.get(open_task.id[:4]).archived
+    # An unfinished archived task still counts as an active blocker for dependent tasks.
+    dependent = store.create("Depends on archived", blocked_by=(open_task.id,))
+    assert [b.id for b in store.active_blockers(dependent)] == [open_task.id]
     # Archiving never changes whether a task is done.
     assert tasks[bound.id].done and not tasks[open_task.id].done
 
@@ -132,7 +135,9 @@ def test_archive_and_delete_forget_stopped_host_entries(tmp_path, monkeypatch):
     assert [entry.session_id for entry in list_stopped(host_dir)] == [kept_id]
 
     # Even if a stale stopped-host file remains for an already-archived session,
-    # list_hosts and Conductor's hosts fallback filter it out.
+    # list_stopped, /attach, list_hosts, and Conductor's hosts fallback filter it out.
+    from pcode.app import _stopped_session
+
     archive_session(stale_archived_id, root)
     remember_stopped(
         HostEntry(
@@ -147,6 +152,8 @@ def test_archive_and_delete_forget_stopped_host_entries(tmp_path, monkeypatch):
         ),
         directory=host_dir,
     )
+    assert [entry.session_id for entry in list_stopped(host_dir, session_dir=root)] == [kept_id]
+    assert _stopped_session("h-stale", root) is None
     fallback = _fallback_sessions()
     assert [s["session_id"] for s in fallback["sessions"]] == [kept_id]
 

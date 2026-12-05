@@ -144,27 +144,10 @@ def _find_running(selector: str, directory: Path | None = None) -> HostEntry | N
     return matches[0] if matches else None
 
 
-def _is_archived(session_dir: Path | None, session_id: str | None) -> bool:
-    """True when `session_id`'s manifest marks it archived; False if absent/unreadable."""
-    if not session_id:
-        return False
-    from pcode.sessions import SessionError, read_info, session_root
-
-    root = session_dir or session_root()
-    try:
-        return bool(read_info(root / session_id).archived_at)
-    except SessionError, OSError:
-        return False
-
-
 def _find_stopped(
     selector: str, directory: Path | None = None, *, session_dir: Path | None = None
 ) -> HostEntry | None:
-    entries = [
-        e
-        for e in list_stopped(directory)
-        if not e.conductor and not _is_archived(session_dir, e.session_id)
-    ]
+    entries = [e for e in list_stopped(directory, session_dir=session_dir) if not e.conductor]
     matches = _match_entries(entries, selector)
     if len(matches) > 1:
         ids = ", ".join(e.session_id or e.id for e in matches[:6])
@@ -208,7 +191,7 @@ async def _resume_session_host(
     from pcode.preferences import load_preferences
     from pcode.sessions import SessionError, is_open, read_info, resolve_session
 
-    stopped = _find_stopped(selector, directory)
+    stopped = _find_stopped(selector, directory, session_dir=session_dir)
     session_selector = stopped.session_id if stopped and stopped.session_id else selector
 
     try:
@@ -373,9 +356,7 @@ def setup(pcode) -> None:
         directory = host_dir()
         entries = list(discover_hosts(directory))
         if include_stopped and state in ("all", "stopped"):
-            entries.extend(
-                e for e in list_stopped(directory) if not _is_archived(session_dir, e.session_id)
-            )
+            entries.extend(list_stopped(directory, session_dir=session_dir))
         needle = workspace.strip().lower()
         items = []
         for entry in entries:

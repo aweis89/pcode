@@ -315,16 +315,24 @@ def forget_stopped(session_id: str, directory: Path | None = None) -> None:
     _stopped_path(session_id, directory).unlink(missing_ok=True)
 
 
-def list_stopped(directory: Path | None = None) -> list[HostEntry]:
+def list_stopped(
+    directory: Path | None = None, *, session_dir: Path | None = None
+) -> list[HostEntry]:
     """Sessions whose host stopped before anyone saw their last turn, newest first.
 
-    One whose session runs in a host again is left out; that host forgets it.
+    One whose session runs in a host again or has been archived is left out.
     """
+    from pcode.sessions import is_archived
+
     directory = directory or host_dir()
     running = {entry.session_id for entry in list_hosts(directory)}
     entries = []
     for path in (directory / "stopped").glob("*.json"):
-        if (entry := _read(path)) is not None and entry.session_id not in running:
+        if (
+            (entry := _read(path)) is not None
+            and entry.session_id not in running
+            and not is_archived(entry.session_id, session_dir)
+        ):
             entries.append(entry)
     return sorted(entries, key=lambda entry: entry.updated, reverse=True)
 

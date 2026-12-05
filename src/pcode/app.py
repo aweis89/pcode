@@ -2418,7 +2418,9 @@ class PreviewApp:
             await self.attach_host(entry)
             return
         # Opened even with none listed: its new-session key starts an empty one.
-        entries = await asyncio.to_thread(lambda: list_hosts() + list_stopped())
+        entries = await asyncio.to_thread(
+            lambda: list_hosts() + list_stopped(session_dir=self.session_dir)
+        )
         from pcode import host_ui
         from pcode.host_protocol import code_fingerprint
 
@@ -3307,8 +3309,8 @@ class PreviewApp:
 
         self.todo_requested = False
         store = TaskStore(self.workspace)
-        all_tasks = store.list(include_done=True)
-        pending = [t for t in all_tasks if not t.done and not t.session_id]
+        all_tasks = store.list(include_done=True, include_archived=True)
+        pending = [t for t in all_tasks if not t.archived and not t.done and not t.session_id]
         if not pending:
             self.transcript.note("No backlog or ready tasks. Add one with `/todo <title>`.")
             return
@@ -4902,7 +4904,11 @@ def _stopped_session(selector: str, root: Path | None = None) -> str | None:
         for entry in list_hosts()
     ):
         return None  # One host, or an ambiguous prefix find_host reports.
-    stopped = {entry.session_id for entry in list_stopped() if entry.id.startswith(selector)}
+    stopped = {
+        entry.session_id
+        for entry in list_stopped(session_dir=root)
+        if entry.id.startswith(selector)
+    }
     if len(stopped) == 1:
         return stopped.pop()
     if selector == "latest":
