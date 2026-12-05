@@ -620,7 +620,15 @@ class TaskStore:
         if not session_id:
             return []
         updated: list[Task] = []
-        for task in self.list(include_done=True):
+        for listed in self.list(include_done=True):
+            if listed.session_id != session_id:
+                continue
+            # Re-read right before writing: the app may have just unbound it (dropped to
+            # Backlog), and writing back the stale copy would rebind it.
+            try:
+                task = self.get(listed.id)
+            except TaskError:
+                continue
             if task.session_id != session_id:
                 continue
             extra = [(k, v) for k, v in task.extra if k not in fields]

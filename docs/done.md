@@ -111,9 +111,10 @@ questions and discussion.
 
 A turn counts as changing something when it edits files, runs `git commit`,
 `git push`, `git merge`, `gh pr create` or `gh pr merge`, or runs a shell
-command or worker after which `git status` or HEAD differ. A turn with none
-of those is chat, even if another session sharing the checkout changed it
-meanwhile.
+command or worker whose call changed `git status` or HEAD. pcode compares the
+checkout around each such call, so another session writing to the same
+checkout between calls doesn't make a read-only turn count. A worker started
+in the background, whose edits land after its call returns, isn't seen.
 
 If such a turn tries to end without a verdict, pcode sends the agent back
 once to file one. That reminder isn't sent if the turn has already used its
@@ -123,11 +124,13 @@ it and reopens a card that the verdict had moved to Done.
 ## Unfinished work becomes a task
 
 A session you started without a card still lands on the board when its work
-isn't done. When a turn that changed something ends **blocked**, **stuck** or
-**waiting**, or breaks off (**failed**, **interrupted**), pcode files a task
-bound to the session, titled after it, with the reason as its body. The same
-goes for a turn that never reported a verdict (**unreported**), where a
-definition of done is in effect. A done verdict or a chat turn files nothing.
+isn't done. Where a definition of done is in effect, a turn that changed
+something and ends **blocked**, **stuck** or **waiting**, never reports a
+verdict (**unreported**), or breaks off (**failed**, **interrupted**) gets a
+task bound to the session, titled after it, with the reason as its body. A
+done verdict or a chat turn files nothing. A broken-off turn is filed after
+half a minute, so a retry or a resend that picks the turn back up isn't
+mistaken for a failure.
 
 Each session gets at most one such task: later turns update it, a done
 verdict closes it, and more unfinished work reopens it. These cards carry an

@@ -307,7 +307,19 @@ def git_snapshot(workspace: Path) -> tuple[str, str] | None:
     head = _git(workspace, "rev-parse", "HEAD")
     if not head:
         return None
-    return head, _git(workspace, "status", "--porcelain")
+    # No optional locks: a plain `git status` takes `index.lock` to refresh the index,
+    # failing another session's `git commit` on the same checkout.
+    try:
+        status = subprocess.run(
+            ["git", "--no-optional-locks", "status", "--porcelain"],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    return (head, status.stdout.strip()) if status.returncode == 0 else None
 
 
 def check_env(workspace: Path, session_id: str) -> dict[str, str]:

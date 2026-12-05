@@ -514,7 +514,8 @@ def test_unreported_without_a_definition_files_nothing(api):
     assert bound(api) == []
 
 
-def test_blocked_verdict_files_a_task_even_without_a_definition(api):
+def test_blocked_verdict_files_a_task(api):
+    define(api)
     run(api, [EDIT, report("blocked", "needs a token"), response(TextPart("ok"))])
     [task] = bound(api)
     assert dict(task.extra)["verdict"] == "blocked"
@@ -528,21 +529,15 @@ def test_done_and_chat_turns_file_nothing(api):
 
 
 def test_a_later_done_closes_the_auto_task(api):
+    define(api)
     run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
     run(api, [EDIT, report("done", "fixed"), response(TextPart("ok"))])
     [task] = bound(api)
     assert task.done and dict(task.extra)["verdict"] == "done"
 
 
-def test_failed_turn_with_changes_files_a_task(api):
-    with pytest.raises(RuntimeError):
-        run(api, [EDIT, RuntimeError("provider exploded")])
-    [task] = bound(api)
-    assert dict(task.extra)["verdict"] == "failed"
-    assert "provider exploded" in dict(task.extra)["verdict_reason"]
-
-
 def test_shell_changes_are_seen_through_git(api):
+    define(api)
     run(
         api,
         [
@@ -556,7 +551,9 @@ def test_shell_changes_are_seen_through_git(api):
 
 
 def test_untrack_removes_the_auto_task_and_sticks_until_track(api):
+    define(api)
     run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
+    assert len(bound(api)) == 1
     api.real.commands[0].handler("untrack")
     assert bound(api) == []
     run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
@@ -567,16 +564,93 @@ def test_untrack_removes_the_auto_task_and_sticks_until_track(api):
 
 
 def test_a_card_dropped_to_backlog_stops_new_ones(api):
+    define(api)
     store = TaskStore(api.workspace)
     store.set_session_fields("none", {})
     task = store.create("Mine")
     store.save(replace(task, extra=(("unbound_from", "sess"),)))
     run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
     assert bound(api) == []
+    api.real.commands[0].handler("track")  # Rebinds the dropped card, not a new one.
+    [again] = bound(api)
+    assert again.id == task.id and "unbound_from" not in dict(again.extra)
 
 
-def test_interrupted_turn_with_changes_files_a_task(api):
-    with pytest.raises(asyncio.CancelledError):
-        run(api, [EDIT, asyncio.CancelledError()])
+def define(api, text="Merged."):
+    (api.workspace / ".pcode").mkdir(exist_ok=True)
+    (api.workspace / ".pcode" / "done.md").write_text(text)
+
+
+def turns(api, *scripts, monkeypatch, wait=0.0):
+    """Run each script as a turn of one session in one event loop; errors are kept."""
+    monkeypatch.setattr(ext, "FOLLOW_UP_SECONDS", 0.05)
+    errors = []
+
+    async def scenario():
+        agent, seen = real_agent(api, [step for script in scripts for step in script])
+        for _ in scripts:
+            try:
+                await agent.run("Fix the export button", conversation_id="sess")
+            except BaseException as error:  # noqa: BLE001
+                errors.append(type(error))
+        await asyncio.sleep(wait)
+
+    asyncio.run(scenario())
+    return errors
+
+
+def test_failed_turn_with_changes_files_a_task_once_nothing_retries(api, monkeypatch):
+    define(api)
+    errors = turns(
+        api, [EDIT, RuntimeError("provider exploded")], monkeypatch=monkeypatch, wait=0.3
+    )
+    assert errors == [RuntimeError]
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "failed"
+    assert "provider exploded" in dict(task.extra)["verdict_reason"]
+
+
+def test_interrupted_turn_with_changes_files_a_task(api, monkeypatch):
+    define(api)
+    errors = turns(api, [EDIT, asyncio.CancelledError()], monkeypatch=monkeypatch, wait=0.3)
+    assert errors == [asyncio.CancelledError]
     [task] = bound(api)
     assert dict(task.extra)["verdict"] == "interrupted"
+
+
+def test_a_retried_run_carries_the_changes_and_files_no_failure(api, monkeypatch):
+    define(api)
+    turns(
+        api,
+        [EDIT, RuntimeError("overloaded")],
+        # pcode's retry re-runs the turn: it only writes the summary, and reports.
+        [report("blocked", "needs review"), response(TextPart("ok"))],
+        monkeypatch=monkeypatch,
+        wait=0.3,
+    )
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "blocked"
+
+
+def test_a_failure_after_done_keeps_the_card_closed(api, monkeypatch):
+    define(api)
+    errors = turns(
+        api, [EDIT, report("done"), RuntimeError("late")], monkeypatch=monkeypatch, wait=0.3
+    )
+    assert errors == [RuntimeError] and bound(api) == []
+
+
+def test_failures_file_nothing_where_verdicts_are_not_asked_for(api, monkeypatch):
+    turns(api, [EDIT, RuntimeError("x")], monkeypatch=monkeypatch, wait=0.3)
+    assert bound(api) == []
+
+
+def test_another_writer_during_a_read_only_turn_is_not_a_change(api, monkeypatch):
+    define(api)
+    (api.workspace / "theirs.txt").write_text("another session")
+    turns(
+        api,
+        [response(ToolCallPart("shell", {"command": "ls"})), response(TextPart("ok"))],
+        monkeypatch=monkeypatch,
+    )
+    assert bound(api) == []

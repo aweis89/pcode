@@ -1095,8 +1095,12 @@ enum PCodeTaskBoard {
                     column = .running
                     reason = nil
                 } else if linkedSession?.activity != .waiting,
+                          linkedSession?.activity != .failed
+                            || ["failed", "interrupted"].contains(task.unfinishedVerdict),
                           let unfinished = unfinishedReason(for: task, session: linkedSession) {
                     // A session waiting on your input stays in Inbox: that is the next step.
+                    // So does one whose latest turn failed over an older verdict, which no
+                    // longer describes it; a failure pcode filed itself belongs here.
                     column = .unfinished
                     reason = unfinished
                 } else {
