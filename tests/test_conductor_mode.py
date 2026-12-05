@@ -87,6 +87,7 @@ def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_pa
         "search_files",
         "mcp_search",
         "mcp_call",
+        "task_worktree",
     ):
         assert forbidden not in names
 
@@ -381,3 +382,89 @@ def test_app_spawn_conductor_applies_selected_profile(
     out = app_spawn.spawn_for_app(args)
     assert out["id"] == "beef1234"
     assert applied_profiles == ["work-profile-id"]
+
+
+def test_host_client_set_conductor_context_and_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from pcode.extensions.conductor import _find_running
+    from pcode.host import SessionHost, _Client
+    from pcode.host_protocol import list_hosts as proto_list_hosts
+
+    monkeypatch.setenv("PCODE_HOST_DIR", str(tmp_path))
+    cond_entry = HostEntry(
+        id="cccc3333",
+        pid=os.getpid(),
+        model="test",
+        workspace=str(tmp_path / "conductor"),
+        session_id="sess-cond-3",
+        state="idle",
+        conductor=True,
+    )
+    write_entry(cond_entry, tmp_path)
+
+    # Hidden from default list_hosts and _find_running, visible with include_conductor=True.
+    assert [e.id for e in proto_list_hosts(tmp_path)] == []
+    assert [e.id for e in proto_list_hosts(tmp_path, include_conductor=True)] == ["cccc3333"]
+    assert _find_running("cccc3333", tmp_path) is None
+
+    host = SessionHost(cond_entry, directory=tmp_path)
+    client = _Client(host, 1)
+    # Ignored when conductor_mode is False.
+    client.set_conductor_context({"scope": "project", "project_name": "pcode"})
+    assert host.controller.conductor_context is None
+
+    # Forwarded when conductor_mode is True.
+    host.controller.conductor_mode = True
+    client.set_conductor_context({"scope": "project", "project_name": "pcode"})
+    assert host.controller.conductor_context == {"scope": "project", "project_name": "pcode"}
+
+    # start_mcp_defaults is a no-op in conductor_mode.
+    host.controller.mcp_defaults_requested = True
+    host.controller.start_mcp_defaults()
+    assert host.controller.mcp_defaults_requested is False
+
+
+def test_app_spawn_conductor_recovers_from_deleted_saved_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from pcode import app_spawn
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="pcode-h-") as short_hosts:
+        monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        save_preferences(model="antigravity:gemini-4-neon")
+
+        captured: dict = {}
+
+        def fake_spawn_host(**kwargs):
+            captured.update(kwargs)
+            return ("cafe1234", SimpleNamespace(pid=4244), tmp_path / "cafe1234.log")
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+
+        args = argparse.Namespace(
+            spawn_only="ask",
+            workspace=None,
+            resume="deleted-session-id-does-not-exist",
+            fork=False,
+            fork_turn=None,
+            session_dir=tmp_path / "sessions",
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            model=None,
+            task=None,
+            conductor=True,
+        )
+        out = app_spawn.spawn_for_app(args)
+        assert out["id"] == "cafe1234"
+        assert captured["resume"] is None
+        assert captured["conductor"] is True

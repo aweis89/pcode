@@ -1860,6 +1860,7 @@ final class PCodeWorkspace: ObservableObject {
     @Published var conductorProfileID: UUID = PCodeConductor.loadProfileID()
     private var conductorWindowController: PCodeConductorWindowController?
     private var conductorCancellable: AnyCancellable?
+    private var conductorProfileSwitchGeneration: UInt64 = 0
     private weak var conductorPreviousResponder: NSResponder?
     /// What the sidebar shows of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
@@ -2691,18 +2692,26 @@ final class PCodeWorkspace: ObservableObject {
         PCodeConductor.saveProfileID(resolved)
         guard let existing = conductorPane else { return }
         let oldHostID = existing.hostID ?? existing.launchHostID
+        let oldSessionID = existing.sessionID
         existing.composer?.stop()
         conductorCancellable = nil
         conductorPane = nil
-        if let oldHostID, !oldHostID.isEmpty {
-            // Stop the old host before spawning the new one so the resumed session
-            // never re-attaches to the old profile's host process.
-            PCodeComposerSession.stopHost(id: oldHostID, pid: nil, wait: 3)
-        }
-        let fresh = ensureConductorPane(attachExistingHost: false)
-        if showingConductor || isConductorPoppedOut {
-            DispatchQueue.main.async { [weak fresh] in
-                fresh?.composer?.focus()
+        conductorProfileSwitchGeneration &+= 1
+        let generation = conductorProfileSwitchGeneration
+        // Stop the old host off the main thread so switching profiles never stalls the UI
+        // and the new host never re-attaches to the old profile's process.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if oldHostID != nil || oldSessionID != nil {
+                _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.conductorProfileSwitchGeneration == generation else { return }
+                let fresh = self.ensureConductorPane(attachExistingHost: false)
+                if self.showingConductor || self.isConductorPoppedOut {
+                    DispatchQueue.main.async { [weak fresh] in
+                        fresh?.composer?.focus()
+                    }
+                }
             }
         }
     }
@@ -2713,7 +2722,15 @@ final class PCodeWorkspace: ObservableObject {
     func ensureConductorPane(attachExistingHost: Bool = true) -> PCodeSessionPane {
         if let existing = conductorPane { return existing }
         let directory = PCodeConductor.ensureDirectoryExists()
-        let savedSessionID = PCodeConductor.loadSessionID()
+        var savedSessionID = PCodeConductor.loadSessionID()
+        if let sid = savedSessionID,
+           !FileManager.default.fileExists(
+               atPath: PCodeSessionInfo.root.appendingPathComponent(sid).path
+           )
+        {
+            savedSessionID = nil
+            PCodeConductor.saveSessionID(nil)
+        }
         let existingHostID = attachExistingHost
             ? savedSessionID.flatMap { sid in
                 PCodeSessionInfo.liveHostTarget(forSessionID: sid)?.hostID
@@ -2748,6 +2765,10 @@ final class PCodeWorkspace: ObservableObject {
                 pane?.sessionID = sessionID
                 PCodeConductor.saveSessionID(sessionID)
             }
+        }
+        session.onConversationReset = { [weak pane] in
+            pane?.sessionID = nil
+            PCodeConductor.saveSessionID(nil)
         }
         session.onCloseRequested = { [weak self] in
             Task { @MainActor [weak self] in
@@ -2815,8 +2836,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         PCodeProfileStore.shared.reload()
         if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
-            conductorProfileID = PCodeProfile.defaultID
-            PCodeConductor.saveProfileID(PCodeProfile.defaultID)
+            setConductorProfile(PCodeProfile.defaultID)
         }
         peek.dismiss(restoreFocus: false)
         let pane = ensureConductorPane()
@@ -2830,21 +2850,24 @@ final class PCodeWorkspace: ObservableObject {
     func dismissConductor() {
         guard showingConductor else { return }
         showingConductor = false
-        if let previous = conductorPreviousResponder,
-           let window,
-           previous !== window.firstResponder
-        {
-            window.makeFirstResponder(previous)
-        } else if let selectedPane {
-            selectedPane.focusInput()
-        }
+        let previous = conductorPreviousResponder
         conductorPreviousResponder = nil
+        if let previous,
+           let window,
+           (previous as? NSView)?.window === window,
+           previous !== window.firstResponder,
+           window.makeFirstResponder(previous)
+        {
+            return
+        }
+        selectedPane?.focusInput()
     }
 
     @MainActor
     func popOutConductor() {
         let pane = ensureConductorPane()
         showingConductor = false
+        conductorPreviousResponder = nil
         isConductorPoppedOut = true
         if let existing = conductorWindowController {
             existing.present()
@@ -2880,13 +2903,31 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func newConductorConversation() {
-        if let existing = conductorPane {
-            if let composer = existing.composer {
-                composer.sendSessionCommand("/new")
-                PCodeConductor.saveSessionID(nil)
-                existing.sessionID = nil
-                composer.focus()
+        if let existing = conductorPane, let composer = existing.composer {
+            if composer.isBusy {
+                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+                return
             }
+            if case .failed = composer.connection {
+                let oldHostID = existing.hostID ?? existing.launchHostID
+                let oldSessionID = existing.sessionID
+                composer.stop()
+                conductorCancellable = nil
+                conductorPane = nil
+                PCodeConductor.saveSessionID(nil)
+                if oldHostID != nil || oldSessionID != nil {
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+                    }
+                }
+                let fresh = ensureConductorPane(attachExistingHost: false)
+                DispatchQueue.main.async { [weak fresh] in
+                    fresh?.composer?.focus()
+                }
+                return
+            }
+            composer.sendSessionCommand("/new")
+            composer.focus()
             return
         }
         PCodeConductor.saveSessionID(nil)
@@ -6413,6 +6454,7 @@ final class PCodeWorkspace: ObservableObject {
             revealFork(sessionID: parent)
         }
         selected = pane.id
+        conductorPreviousResponder = nil
         revealStatusSection(
             containingRowKey: PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id))
         saveSelected()
@@ -6432,7 +6474,12 @@ final class PCodeWorkspace: ObservableObject {
         // The pane just hidden keeps its size; the others follow the shown one.
         schedulePresize()
         // After SwiftUI has put the pane's views in the window.
-        DispatchQueue.main.async { pane.focusInput() }
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, let pane, !(self.showingConductor && !self.isConductorPoppedOut) else {
+                return
+            }
+            pane.focusInput()
+        }
     }
 
     /// Maximum automatic host relaunches before showing the fallback error card with Reopen.
@@ -6616,7 +6663,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Remove `pane` and end its terminals (and its session host, unless quitting to restart).
     /// Not from inside one of their callbacks.
-    func close(_ pane: PCodeSessionPane) {
+    func close(_ pane: PCodeSessionPane, stopHost: Bool = true) {
         peek.clearHover(paneID: pane.id)
         pendingTakenTasks.removeValue(forKey: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
@@ -6628,7 +6675,7 @@ final class PCodeWorkspace: ObservableObject {
             cancelDwell()
         }
         panes.remove(at: index)
-        let shouldStopHost = !restarting
+        let shouldStopHost = stopHost && !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
         let sessionID = pane.sessionID
         if let shell = pane.shell { PCode.retire(shell) }

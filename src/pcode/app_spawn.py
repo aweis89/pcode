@@ -59,11 +59,18 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
 
     mode = args.spawn_only or "ask"
     conductor = bool(getattr(args, "conductor", False))
+    desired_profile_id = ""
     if conductor:
         from pcode.conductor_tools import conductor_state_dir
+        from pcode.profiles import DEFAULT_PROFILE_ID
 
         workspace = (args.workspace or conductor_state_dir()).resolve()
         workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
+        resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
+        desired_profile_id = getattr(getattr(resolved_profile, "profile", None), "id", "") or (
+            chosen_profile or DEFAULT_PROFILE_ID
+        )
     else:
         workspace = (args.workspace or Path.cwd()).resolve()
     resume, saved_model = None, None
@@ -71,27 +78,48 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
         raise ValueError("--task cannot be combined with --continue or --fork.")
     if args.resume:
         if not args.fork:
-            running = _running_host(args.resume, args.session_dir, workspace)
+            running = _running_host(
+                args.resume, args.session_dir, workspace, include_conductor=conductor
+            )
             if running is not None:
-                return {
-                    "id": running.id,
-                    "socket": str(socket_path(running.id)),
-                    "log": running.log or "",
-                    "pid": running.pid,
-                    "existing": True,
-                }
-        path = resolve_session(args.resume, args.session_dir, workspace)
-        info = read_info(path)
-        workspace = _resumed_workspace(info, args.workspace).resolve()
-        resume, saved_model = path.name, info.model
+                # For Conductor, never reuse a running host from a different account profile.
+                profile_mismatch = (
+                    conductor
+                    and desired_profile_id
+                    and (running.profile_id or "").upper() != desired_profile_id.upper()
+                )
+                if profile_mismatch:
+                    import asyncio
+
+                    from pcode.remote import HostError, stop_entry
+                    from pcode.rpc import RemoteError
+
+                    try:
+                        asyncio.run(stop_entry(running, keep_worktree=True))
+                    except HostError, RemoteError, OSError:
+                        pass
+                else:
+                    return {
+                        "id": running.id,
+                        "socket": str(socket_path(running.id)),
+                        "log": running.log or "",
+                        "pid": running.pid,
+                        "existing": True,
+                    }
+        try:
+            path = resolve_session(args.resume, args.session_dir, workspace)
+        except SessionError:
+            if not conductor:
+                raise
+            # A deleted Conductor session should start fresh rather than wedging the overlay.
+            path = None
+        if path is not None:
+            info = read_info(path)
+            workspace = _resumed_workspace(info, args.workspace).resolve()
+            resume, saved_model = path.name, info.model
     if not workspace.is_dir():
         raise SessionError(f"Workspace {workspace} is not an existing directory.")
-    if conductor:
-        from pcode.profiles import DEFAULT_PROFILE_ID
-
-        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
-        apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
-    else:
+    if not conductor:
         set_project_root(workspace)
         apply_profile_env(workspace)
         if rejected := rejected_project_keys():

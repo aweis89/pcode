@@ -474,6 +474,11 @@ class _Client:
     def bind_task(self, task_id: str) -> None:
         self.host.controller.bind_task(task_id)
 
+    def set_conductor_context(self, context: dict | None = None) -> None:
+        if not self.host.controller.conductor_mode:
+            return
+        self.host.controller.set_conductor_context(context)
+
     # Host calls
 
     def attach(self) -> dict:
@@ -827,6 +832,9 @@ class HostView:
 
     async def workspace_action(self, action: str, params: dict | None = None) -> dict | None:
         from pcode.rpc import RemoteError
+
+        if not self._host.controller.conductor_mode:
+            return {"ok": False, "error": "Workspace control is only available to Conductor."}
 
         candidates: list[_Client] = []
         for client in (
@@ -2049,11 +2057,16 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         elif args.no_sandbox:
             sandbox.set_session_enabled(False)
     conductor_mode = bool(getattr(args, "conductor", False))
+    active_profile_id = ""
     if conductor_mode:
         from pcode.conductor_tools import conductor_state_dir
+        from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
 
         workspace = args.workspace.resolve() if args.workspace else conductor_state_dir()
         workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
+        resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
+        active_profile_id = resolved_profile.profile.id
     else:
         workspace = args.workspace.resolve()
     task_project = workspace
@@ -2067,14 +2080,10 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         code=code_fingerprint(),
         python=sys.executable,
         conductor=conductor_mode,
+        profile_id=active_profile_id,
     )
     write_entry(entry)
-    if conductor_mode:
-        from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
-
-        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
-        apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
-    else:
+    if not conductor_mode:
         set_project_root(workspace)
         from pcode.profiles import apply_profile_env
 

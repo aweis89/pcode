@@ -1025,7 +1025,6 @@ PROFILE_SCOPED_SETTINGS = frozenset(
         "advisor_model",
         "subagent_models",
         "manager_worker_model",
-        "conductor_model",
     }
 )
 

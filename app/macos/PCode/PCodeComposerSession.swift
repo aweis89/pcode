@@ -316,6 +316,8 @@ final class PCodeComposerSession: ObservableObject {
     /// closed it doesn't open it again straight away.
     private var modelPopoverDismissedAt = Date.distantPast
     private var filePopoverDismissedAt = Date.distantPast
+    /// Fired when the host sends `conversation_reset` (e.g. `/new`).
+    var onConversationReset: (() -> Void)?
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `workspace_action` requests from the global Conductor host.
@@ -967,10 +969,12 @@ final class PCodeComposerSession: ObservableObject {
             refreshAsideCounts()
             asideChanged(aside, answered: method == "aside_answered")
         case "conversation_reset":
+            resumeSessionID = nil
             var next = state
             next.sessionID = ""
             next.plan = []
             setState(next)
+            onConversationReset?()
             onSessionReported?(nil, hostID)
         case "host_closed":
             successor = (args.first as? String).flatMap { $0.isEmpty ? nil : $0 }

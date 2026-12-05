@@ -493,7 +493,8 @@ enum PCodeConductorWorkspaceRPC {
                 markedRead.append(sid.isEmpty ? match.row.key : sid)
             }
             if closePane, case .pane(let pane) = match.row {
-                workspace.close(pane)
+                let isIdle = workspace.statusResolution(for: .pane(pane)).activity == .idle
+                workspace.close(pane, stopHost: isIdle)
                 closedPanes.append(sid.isEmpty ? pane.id.uuidString : sid)
             }
         }
@@ -556,15 +557,9 @@ enum PCodeConductorWorkspaceRPC {
                 continue
             }
             let sid = pane.sessionID ?? pane.id.uuidString
-            let hostID = pane.hostID
             let isIdle = workspace.statusResolution(for: .pane(pane)).activity == .idle
-            workspace.close(pane)
+            workspace.close(pane, stopHost: stopIdleHost && isIdle)
             closed.append(sid)
-            if stopIdleHost, isIdle, let hostID, !hostID.isEmpty {
-                DispatchQueue.global(qos: .utility).async {
-                    PCodeComposerSession.stopHost(id: hostID, pid: nil, wait: 3)
-                }
-            }
         }
 
         return [
@@ -620,6 +615,9 @@ enum PCodeConductorWorkspaceRPC {
         }
         guard let projectPath = resolveProjectPath(query: projectQuery, in: workspace) else {
             return ["ok": false, "error": "No known project matching '\(projectQuery)'."]
+        }
+        guard workspace.tasks(for: projectPath).contains(where: { $0.id == taskID }) else {
+            return ["ok": false, "error": "No task '\(taskID)' found in project '\(projectPath)'."]
         }
         if let done = params["done"] as? Bool {
             workspace.setTaskDone(done, id: taskID, projectPath: projectPath)
@@ -1329,8 +1327,14 @@ struct PCodeConductorOverlay: View {
         ghostty.config.backgroundColor
     }
 
-    private var escapeEnabled: Bool {
+    /// Evaluated dynamically at Escape keypress time so non-@Published composer popover
+    /// and completion/drawer state is never stale.
+    private func canDismissOnEscape(in window: NSWindow?) -> Bool {
         guard workspace.showingConductor, !workspace.isConductorPoppedOut else { return false }
+        if let window {
+            if window.attachedSheet != nil { return false }
+            if window.childWindows?.contains(where: { $0.isVisible }) == true { return false }
+        }
         if workspace.showingDirectoryPicker || workspace.usagePopoverShown
             || workspace.showingQuickAddTask || workspace.editingTask != nil
         {
@@ -1373,15 +1377,61 @@ struct PCodeConductorOverlay: View {
         }
         .animation(PCodeMotion.peek(isOpen: visible, reduceMotion: reduceMotion), value: visible)
         .background(
-            PCodeInspectorEscapeMonitor(
-                enabled: escapeEnabled,
-                allowInTextView: true,
-                allowInWebView: false
-            ) {
-                workspace.dismissConductor()
-            }
+            PCodeConductorEscapeMonitor(
+                shouldDismiss: { window in canDismissOnEscape(in: window) },
+                onEscape: { workspace.dismissConductor() }
+            )
         )
         .environment(\.colorScheme, colorScheme)
+    }
+}
+
+/// Local Escape key monitor that evaluates `shouldDismiss` dynamically at event time so
+/// opening composer popovers, completion menus, or `/btw` drawers takes Esc first.
+private struct PCodeConductorEscapeMonitor: NSViewRepresentable {
+    let shouldDismiss: (NSWindow?) -> Bool
+    let onEscape: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.shouldDismiss = shouldDismiss
+        view.onEscape = onEscape
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.shouldDismiss = shouldDismiss
+        view.onEscape = onEscape
+    }
+
+    final class MonitorView: NSView {
+        var shouldDismiss: ((NSWindow?) -> Bool)?
+        var onEscape: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard let self,
+                          event.keyCode == 53,
+                          event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                          let window = self.window,
+                          event.window === window,
+                          self.shouldDismiss?(window) == true
+                    else { return event }
+                    self.onEscape?()
+                    return nil
+                }
+            } else if window == nil, let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 }
 

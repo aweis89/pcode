@@ -2735,7 +2735,7 @@ class SessionController:
         from pcode.mcp import default_servers
 
         self.mcp_defaults_requested = False
-        if getattr(self.runtime, "mcp", None) is None:
+        if self.conductor_mode or getattr(self.runtime, "mcp", None) is None:
             return
         try:
             names = default_servers()
@@ -3999,7 +3999,9 @@ class SessionController:
             self.request_extension_reload,
             browser_action=getattr(self.view, "browser_action", None),
             confirm=getattr(self.view, "confirm", None),
-            workspace_action=getattr(self.view, "workspace_action", None),
+            workspace_action=(
+                getattr(self.view, "workspace_action", None) if self.conductor_mode else None
+            ),
         )
         if self.conductor_mode:
             from pcode.conductor_tools import load_conductor_extensions
@@ -5358,6 +5360,16 @@ class SessionController:
             return
         saved = SavedSession.open(identity, self.session_dir, fork_if_open=True)
         try:
+            if self.conductor_mode:
+                from pcode.conductor_tools import conductor_state_dir
+
+                cond_dir = conductor_state_dir().resolve()
+                saved_ws = Path(saved.info.workspace).resolve()
+                if saved_ws != cond_dir and cond_dir not in saved_ws.parents:
+                    raise ValueError(
+                        "Conductor can only resume Conductor conversations; open project "
+                        "sessions from the sidebar or use ask_host/send_to_host."
+                    )
             await self._restore_resumed_workspace(saved.info)
             target = self._resume_workspace(saved.info)
             # A session from another worktree gets that worktree's extensions
@@ -5368,9 +5380,10 @@ class SessionController:
             capabilities = extensions.capabilities if extensions else ()
             subagents = extensions.subagents if extensions else ()
             retired = None
+            agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
             try:
                 agent = create_agent(
-                    saved.info.model, target, capabilities, subagents, self.advisor
+                    saved.info.model, target, capabilities, subagents, self.advisor, **agent_kwargs
                 )
             except UserError as error:
                 # A provider pcode has since dropped (meridian:) leaves the
@@ -5378,9 +5391,11 @@ class SessionController:
                 if not is_unknown_model(error) or not self.model:
                     raise
                 retired = saved.info.model
-                agent = create_agent(self.model, target, capabilities, subagents, self.advisor)
+                agent = create_agent(
+                    self.model, target, capabilities, subagents, self.advisor, **agent_kwargs
+                )
                 saved.info.model = self.model
-            apply_effort(agent, saved.info.model, effort_for(saved.info.model))
+            apply_effort(agent, saved.info.model, self.effort_for(saved.info.model))
             apply_thinking(agent, saved.info.model, self.activity.thinking_mode)
             runtime = AgentRuntime(agent, saved)
             await runtime.restore()

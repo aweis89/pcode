@@ -178,6 +178,8 @@ class HostEntry:
     show_thinking: str = ""
     # True for Pcode.app's global Conductor host (hidden from project folders & list_hosts).
     conductor: bool = False
+    # Account profile ID active on a Conductor host (so profile switches never reuse the old host).
+    profile_id: str = ""
 
     @property
     def socket(self) -> Path:
@@ -257,20 +259,26 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def list_hosts(directory: Path | None = None) -> list[HostEntry]:
+def list_hosts(
+    directory: Path | None = None, *, include_conductor: bool = False
+) -> list[HostEntry]:
     """Running hosts, most recently active first; a dead host's files are removed."""
     directory = directory or host_dir()
     entries = []
     if not directory.is_dir():
         return entries
+    live_ids: set[str] = set()
     for path in directory.glob("*.json"):
         if (entry := _read(path)) is None:
             continue
         if not _alive(entry.pid):
             remove_entry(entry.id, directory)
             continue
+        live_ids.add(entry.id)
+        if entry.conductor and not include_conductor:
+            continue
         entries.append(entry)
-    _sweep_carries(directory, {entry.id for entry in entries})
+    _sweep_carries(directory, live_ids)
     return sorted(entries, key=lambda entry: entry.updated, reverse=True)
 
 

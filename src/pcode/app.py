@@ -4866,7 +4866,13 @@ def _pick_host(selector: str, workspace: Path):
     return (here or entries)[0]
 
 
-def _running_host(selector: str, session_dir: Path | None, workspace: Path):
+def _running_host(
+    selector: str,
+    session_dir: Path | None,
+    workspace: Path,
+    *,
+    include_conductor: bool = False,
+):
     """The host already running this session, if any.
 
     Continuing a session that is open elsewhere makes a copy of it, which is
@@ -4875,7 +4881,7 @@ def _running_host(selector: str, session_dir: Path | None, workspace: Path):
     """
     from pcode.host_protocol import list_hosts
 
-    hosts = list_hosts()
+    hosts = list_hosts(include_conductor=include_conductor)
     # A full ID, as an app pane passes, names its host outright (in the default
     # store; another `--session-dir` resolves it there first).
     running = next((entry for entry in hosts if entry.session_id == selector), None)
