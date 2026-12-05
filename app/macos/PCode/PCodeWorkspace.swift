@@ -1003,7 +1003,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// The project folder this pane is grouped under (main checkout for worktrees).
     let projectPath: String
     /// Whether this pane was opened to resume an existing saved session.
-    let resuming: Bool
+    private(set) var resuming: Bool
     /// A new native session nothing has been sent from yet (`PCodeBlankPane`): it shows
     /// the empty-pane block and is listed as a draft. Once false, it stays false.
     /// Always false in a terminal pane.
@@ -1406,6 +1406,16 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 // Sticky: nothing can make it blank again, so stop watching.
                 DispatchQueue.main.async { [weak self] in self?.blankSubscription = nil }
             }
+    }
+
+    /// Restore blank empty-state tracking after an in-place `/new` conversation reset
+    /// (used by Conductor so its empty-state quick actions return on fresh conversations).
+    func resetToBlank() {
+        guard let composer else { return }
+        blankSubscription = nil
+        resuming = false
+        sessionID = nil
+        observeBlank(composer)
     }
 
     /// Whether the composer holds unsent text (a pasted image is named in it).
@@ -1892,11 +1902,15 @@ final class PCodeWorkspace: ObservableObject {
     @Published var isConductorPoppedOut = false
     /// Active scope for Conductor queries (`All projects` vs `Current project`).
     @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
+    /// Explicitly chosen project path in Conductor's project dropdown (scoped to `conductorProfileID`).
+    @Published var conductorSelectedProjectPath: String?
     /// Account profile ID used by Conductor (defaults to Default profile).
     @Published var conductorProfileID: UUID = PCodeConductor.loadProfileID()
     private var conductorWindowController: PCodeConductorWindowController?
     private var conductorCancellable: AnyCancellable?
     private var conductorProfileSwitchGeneration: UInt64 = 0
+    private var conductorStoppingSessionIDs: Set<String> = []
+    private var conductorStopWaiters: [String: [() -> Void]] = [:]
     private weak var conductorPreviousResponder: NSResponder?
     /// What the sidebar shows of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
@@ -2248,6 +2262,16 @@ final class PCodeWorkspace: ObservableObject {
             guard let self, let view = note.object as? Ghostty.SurfaceView,
                   let pane = self.panes.first(where: { $0.surface === view }) else { return }
             self.sessionReported(pane, sessionID: view.pcodeSession, hostID: view.pcodeHost)
+        })
+        observers.append(center.addObserver(
+            forName: PCodeProfileStore.profileWillBeDeletedNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let self, let deletedID = note.userInfo?["profileID"] as? UUID else { return }
+            MainActor.assumeIsolated {
+                if self.conductorProfileID == deletedID {
+                    self.setConductorProfile(PCodeProfile.defaultID)
+                }
+            }
         })
         hostWatcherSubscription = PCodeHostWatcher.shared.$statuses
             .receive(on: DispatchQueue.main)
@@ -2738,27 +2762,63 @@ final class PCodeWorkspace: ObservableObject {
 
     // MARK: Global Conductor
 
-    /// Normalized path of the currently focused project in the main window, if any.
-    var conductorFocusedProjectPath: String? {
-        if let pane = selectedPane {
-            let path = projectPath(for: pane)
-            if !path.isEmpty { return path }
-        }
-        if showingBoard, !effectiveBoardProjectPath.isEmpty {
-            return effectiveBoardProjectPath
-        }
-        return projectGroups.first?.path
+    /// Active profile ID for Conductor, falling back to Default if the saved profile no longer exists.
+    @MainActor
+    func effectiveConductorProfileID(profileStore: PCodeProfileStore = .shared) -> UUID {
+        profileStore.profile(id: conductorProfileID)?.id ?? PCodeProfile.defaultID
     }
 
-    /// Display name of the currently focused project, if any.
-    var conductorFocusedProjectName: String? {
-        guard let path = conductorFocusedProjectPath, !path.isEmpty else { return nil }
-        if let group = projectGroups.first(where: { $0.path == path }) {
+    /// Sidebar project groups belonging to Conductor's active profile.
+    @MainActor
+    func conductorProjectGroups(profileStore: PCodeProfileStore = .shared) -> [PCodeProjectGroup] {
+        PCodeConductor.filterProjects(
+            projectGroups,
+            forProfile: conductorProfileID,
+            config: profileStore.config
+        )
+    }
+
+    /// Sidebar project groups belonging to Conductor's active profile (using the shared profile store).
+    @MainActor
+    var conductorProjectGroups: [PCodeProjectGroup] {
+        conductorProjectGroups(profileStore: .shared)
+    }
+
+    /// Normalized path of the active project for Conductor within its selected profile, if any.
+    @MainActor
+    func conductorFocusedProjectPath(profileStore: PCodeProfileStore = .shared) -> String? {
+        PCodeConductor.resolveFocusedProject(
+            eligible: conductorProjectGroups(profileStore: profileStore),
+            explicitPath: conductorSelectedProjectPath,
+            selectedPanePath: selectedPane.map { projectPath(for: $0) },
+            boardPath: showingBoard ? effectiveBoardProjectPath : nil
+        )
+    }
+
+    /// Normalized path of the currently focused project in Conductor's active profile, if any.
+    @MainActor
+    var conductorFocusedProjectPath: String? {
+        conductorFocusedProjectPath(profileStore: .shared)
+    }
+
+    /// Display name of the currently focused project in Conductor's active profile, if any.
+    @MainActor
+    func conductorFocusedProjectName(profileStore: PCodeProfileStore = .shared) -> String? {
+        guard let path = conductorFocusedProjectPath(profileStore: profileStore), !path.isEmpty else {
+            return nil
+        }
+        if let group = conductorProjectGroups(profileStore: profileStore).first(where: { $0.path == path }) {
             return group.name
         }
         if path == Self.normalizePath(NSHomeDirectory()) { return "~" }
         let name = (path as NSString).lastPathComponent
         return name.isEmpty ? path : name
+    }
+
+    /// Display name of the currently focused project in Conductor's active profile, if any.
+    @MainActor
+    var conductorFocusedProjectName: String? {
+        conductorFocusedProjectName(profileStore: .shared)
     }
 
     var isConductorRunning: Bool {
@@ -2770,8 +2830,40 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     func setConductorScope(_ scope: PCodeConductorScope) {
+        if scope == .all {
+            conductorSelectedProjectPath = nil
+        }
         conductorScope = scope
         PCodeConductor.saveScope(scope)
+    }
+
+    /// Scope Conductor to a specific project path, or `nil` for all projects in the active profile.
+    @MainActor
+    func selectConductorProject(_ path: String?) {
+        if let raw = path, !raw.isEmpty {
+            conductorSelectedProjectPath = Self.normalizePath(raw)
+            setConductorScope(.currentProject)
+        } else {
+            conductorSelectedProjectPath = nil
+            setConductorScope(.all)
+        }
+    }
+
+    /// Open Conductor pre-scoped to `projectPath` and its resolved account profile.
+    @MainActor
+    func openConductor(forProject projectPath: String) {
+        let normalized = Self.normalizePath(projectPath)
+        guard !normalized.isEmpty else {
+            showConductor()
+            return
+        }
+        PCodeProfileStore.shared.reload()
+        let targetProfileID = PCodeProfileStore.shared.profile(forProject: normalized).id
+        if targetProfileID != conductorProfileID {
+            setConductorProfile(targetProfileID)
+        }
+        selectConductorProject(normalized)
+        showConductor()
     }
 
     @MainActor
@@ -2780,6 +2872,26 @@ final class PCodeWorkspace: ObservableObject {
         guard resolved != conductorProfileID else { return }
         conductorProfileID = resolved
         PCodeConductor.saveProfileID(resolved)
+        conductorSelectedProjectPath = nil
+        if conductorScope == .currentProject {
+            // Keep `.currentProject` only if the main window's active pane/board belongs to the new profile.
+            let windowProject: String? = {
+                if let pane = selectedPane {
+                    let path = projectPath(for: pane)
+                    if !path.isEmpty { return path }
+                }
+                if showingBoard, !effectiveBoardProjectPath.isEmpty {
+                    return effectiveBoardProjectPath
+                }
+                return nil
+            }()
+            let matchesNewProfile = windowProject.map {
+                PCodeProfileStore.shared.profile(forProject: $0).id == resolved
+            } ?? false
+            if !matchesNewProfile {
+                setConductorScope(.all)
+            }
+        }
         guard let existing = conductorPane else { return }
         let oldHostID = existing.hostID ?? existing.launchHostID
         let oldSessionID = existing.sessionID
@@ -2788,21 +2900,40 @@ final class PCodeWorkspace: ObservableObject {
         conductorPane = nil
         conductorProfileSwitchGeneration &+= 1
         let generation = conductorProfileSwitchGeneration
-        // Stop the old host off the main thread so switching profiles never stalls the UI
-        // and the new host never re-attaches to the old profile's process.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            if oldHostID != nil || oldSessionID != nil {
+
+        if let oldSessionID, !oldSessionID.isEmpty {
+            conductorStoppingSessionIDs.insert(oldSessionID)
+        }
+        if oldHostID != nil || oldSessionID != nil {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.conductorProfileSwitchGeneration == generation else { return }
-                let fresh = self.ensureConductorPane(attachExistingHost: false)
-                if self.showingConductor || self.isConductorPoppedOut {
-                    DispatchQueue.main.async { [weak fresh] in
-                        fresh?.composer?.focus()
-                    }
+                guard let oldSessionID, !oldSessionID.isEmpty else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.conductorStoppingSessionIDs.remove(oldSessionID)
+                    let waiters = self.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
+                    for waiter in waiters { waiter() }
                 }
             }
+        }
+
+        let activateFreshPane: () -> Void = { [weak self] in
+            guard let self, self.conductorProfileSwitchGeneration == generation else { return }
+            let fresh = self.ensureConductorPane(attachExistingHost: false)
+            if self.showingConductor || self.isConductorPoppedOut {
+                DispatchQueue.main.async { [weak fresh] in
+                    fresh?.composer?.focus()
+                }
+            }
+        }
+
+        // Only wait for a background stop if we're switching right back to a session currently stopping.
+        if let nextSaved = PCodeConductor.loadSessionID(forProfile: resolved),
+           conductorStoppingSessionIDs.contains(nextSaved)
+        {
+            conductorStopWaiters[nextSaved, default: []].append(activateFreshPane)
+        } else {
+            activateFreshPane()
         }
     }
 
@@ -2811,15 +2942,23 @@ final class PCodeWorkspace: ObservableObject {
     @discardableResult
     func ensureConductorPane(attachExistingHost: Bool = true) -> PCodeSessionPane {
         if let existing = conductorPane { return existing }
-        let directory = PCodeConductor.ensureDirectoryExists()
-        var savedSessionID = PCodeConductor.loadSessionID()
-        if let sid = savedSessionID,
-           !FileManager.default.fileExists(
-               atPath: PCodeSessionInfo.root.appendingPathComponent(sid).path
-           )
-        {
-            savedSessionID = nil
-            PCodeConductor.saveSessionID(nil)
+        let profileID = effectiveConductorProfileID()
+        let directory = PCodeConductor.ensureDirectoryExists(profileID: profileID)
+        var savedSessionID = PCodeConductor.loadSessionID(forProfile: profileID)
+        if let sid = savedSessionID {
+            let sessionDir = PCodeSessionInfo.root.appendingPathComponent(sid, isDirectory: true)
+            let infoURL = sessionDir.appendingPathComponent("session.json", isDirectory: false)
+            var validForProfile = FileManager.default.fileExists(atPath: sessionDir.path)
+            if validForProfile,
+               let data = try? Data(contentsOf: infoURL),
+               let info = try? JSONDecoder().decode(PCodeSessionInfo.self, from: data)
+            {
+                validForProfile = Self.normalizePath(info.workspace) == directory
+            }
+            if !validForProfile {
+                savedSessionID = nil
+                PCodeConductor.saveSessionID(nil, forProfile: profileID)
+            }
         }
         let existingHostID = attachExistingHost
             ? savedSessionID.flatMap { sid in
@@ -2827,7 +2966,7 @@ final class PCodeWorkspace: ObservableObject {
             }
             : nil
         let launchHostID = existingHostID ?? Self.newHostID()
-        let seed = PCodeConductor.makeSeed()
+        let seed = PCodeConductor.makeSeed(profileID: profileID)
         let session = PCodeComposerSession(
             directory: directory,
             resumeSessionID: savedSessionID,
@@ -2836,7 +2975,7 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: nil,
             seed: seed,
             isConductor: true,
-            conductorProfileID: conductorProfileID
+            conductorProfileID: profileID
         )
         let pane = PCodeSessionPane(
             composer: session,
@@ -2853,12 +2992,16 @@ final class PCodeWorkspace: ObservableObject {
             }
             if let sessionID, !sessionID.isEmpty {
                 pane?.sessionID = sessionID
-                PCodeConductor.saveSessionID(sessionID)
+                PCodeConductor.saveSessionID(sessionID, forProfile: profileID)
             }
         }
-        session.onConversationReset = { [weak pane] in
-            pane?.sessionID = nil
-            PCodeConductor.saveSessionID(nil)
+        session.onConversationReset = { [weak pane, weak session] in
+            PCodeConductor.saveSessionID(nil, forProfile: profileID)
+            if let pane, let session, !session.hasSentInput {
+                pane.resetToBlank()
+            } else {
+                pane?.sessionID = nil
+            }
         }
         session.onCloseRequested = { [weak self] in
             Task { @MainActor [weak self] in
@@ -2995,6 +3138,7 @@ final class PCodeWorkspace: ObservableObject {
     func newConductorConversation(prompt: String? = nil) {
         let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
+        let profileID = effectiveConductorProfileID()
         if let existing = conductorPane, let composer = existing.composer {
             // Check `.failed` before `isBusy` so a failed host with a queued outbox can still recover.
             if case .failed = composer.connection {
@@ -3003,7 +3147,7 @@ final class PCodeWorkspace: ObservableObject {
                 composer.stop()
                 conductorCancellable = nil
                 conductorPane = nil
-                PCodeConductor.saveSessionID(nil)
+                PCodeConductor.saveSessionID(nil, forProfile: profileID)
                 if oldHostID != nil || oldSessionID != nil {
                     DispatchQueue.global(qos: .utility).async {
                         _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
@@ -3034,7 +3178,7 @@ final class PCodeWorkspace: ObservableObject {
             composer.focus()
             return
         }
-        PCodeConductor.saveSessionID(nil)
+        PCodeConductor.saveSessionID(nil, forProfile: profileID)
         let fresh = ensureConductorPane()
         if let nextPrompt {
             _ = fresh.composer?.submitPrompt(nextPrompt)
@@ -3154,10 +3298,14 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func markAllSessionsReadFromConductor() {
+    func markAllSessionsReadFromConductor(projectPath: String? = nil) {
+        var params: [String: Any] = ["all": true, "unread": false]
+        if let projectPath, !projectPath.isEmpty {
+            params["project"] = projectPath
+        }
         let result = PCodeConductorWorkspaceRPC.handle(
             action: "mark_read",
-            params: ["all": true, "unread": false],
+            params: params,
             workspace: self
         )
         let count = (result["updated_count"] as? Int) ?? 0
@@ -3186,6 +3334,7 @@ final class PCodeWorkspace: ObservableObject {
             controller.closeProgrammatically()
         }
         conductorCancellable = nil
+        conductorStopWaiters.removeAll()
         showingConductor = false
         isConductorPoppedOut = false
         conductorPane?.composer?.stop()
@@ -8324,6 +8473,7 @@ struct PCodeWorkspaceView: View {
 
     @ViewBuilder private func folderMenu(_ group: PCodeProjectGroup) -> some View {
         Button("New Session") { workspace.newSession(directory: group.path) }
+        Button("Open in Conductor") { workspace.openConductor(forProject: group.path) }
         if experimental.enabled {
             Button("Add Task to Backlog…") { workspace.openQuickAddTask(for: group.path) }
             Button("Open Task Board") { workspace.openBoard(for: group.path) }
@@ -8710,6 +8860,7 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 compact: inactiveStyle,
                 unreadCount: group.unreadCount(workspace.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
+                onOpenConductor: { workspace.openConductor(forProject: group.path) },
                 onNewSession: { workspace.newSession(directory: group.path) }
             )
             .padding(.horizontal, 4)
@@ -9620,7 +9771,7 @@ private struct PCodeInactiveFoldersLine: View {
 }
 
 /// A project folder header in the sidebar: disclosure chevron, name, live status dots,
-/// unread count, and hover + button.
+/// unread count, and hover Conductor / + buttons.
 private struct PCodeFolderHeader: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
@@ -9629,8 +9780,11 @@ private struct PCodeFolderHeader: View {
     var compact = false
     let unreadCount: Int
     let onToggle: () -> Void
+    let onOpenConductor: () -> Void
     let onNewSession: () -> Void
     @State private var hovering = false
+    @State private var conductorHovered = false
+    @State private var newSessionHovered = false
 
     private var nonDefaultProfileName: String? {
         guard !compact else { return nil }
@@ -9702,6 +9856,24 @@ private struct PCodeFolderHeader: View {
                 }
             }
 
+            if hovering {
+                Button(action: onOpenConductor) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(conductorHovered ? Color.primary.opacity(0.95) : Color.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(conductorHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { conductorHovered = $0 }
+                .help("Open Conductor for \(group.name)")
+                .accessibilityLabel("Open Conductor for \(group.name)")
+            }
+
             // The + takes the pill's place on hover, so the header never grows.
             ZStack(alignment: .trailing) {
                 PCodeUnreadCountPill(count: unreadCount)
@@ -9710,13 +9882,20 @@ private struct PCodeFolderHeader: View {
                 Button(action: onNewSession) {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(newSessionHovered ? Color.primary.opacity(0.95) : Color.secondary)
                         .frame(width: 18, height: 18)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(newSessionHovered ? 0.12 : 0))
+                        )
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { newSessionHovered = $0 }
                 .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
                 .help("New session in \(group.name)")
+                .accessibilityLabel("New session in \(group.name)")
             }
             .frame(minWidth: 18)
         }

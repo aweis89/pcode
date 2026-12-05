@@ -413,7 +413,9 @@ struct PCodeSettingsView: View {
             profileStore.reload()
             let loadedProfile = PCodeConductor.loadProfileID()
             conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID
-            conductorModelChoices = PCodeCatalogStore().catalog(workspace: PCodeConductor.directoryPath()).snapshot.models
+            conductorModelChoices = PCodeCatalogStore().catalog(
+                workspace: PCodeConductor.directoryPath(profileID: conductorProfileID)
+            ).snapshot.models
             experimental.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()

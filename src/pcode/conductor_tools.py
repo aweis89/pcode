@@ -107,6 +107,9 @@ def _format_conductor_context(context: dict[str, Any] | None) -> str:
     if not isinstance(context, dict) or not context:
         return ""
     lines: list[str] = []
+    profile_name = str(context.get("profile_name") or "").strip()
+    if profile_name:
+        lines.append(f"Profile: {profile_name}")
     scope = str(context.get("scope") or "all").strip()
     project_name = str(context.get("project_name") or "").strip()
     project_path = str(context.get("project_path") or "").strip()
@@ -601,12 +604,29 @@ class WorkspaceControlCapability(Capability):
         return request_context
 
 
-def conductor_state_dir() -> Path:
-    """Dedicated workspace directory for Conductor's host (never a project repo or ~)."""
+def conductor_state_dir(profile_id: str | None = None) -> Path:
+    """Dedicated workspace directory for Conductor's host (never a project repo or ~).
+
+    The Default profile uses `<state>/pcode/conductor`; non-default profiles get
+    isolated subdirectories under `<state>/pcode/conductor/profiles/<uuid>` so
+    Conductor session history and `/resume` stay separated per profile.
+    """
     import os
+    import re
+
+    from pcode.profiles import DEFAULT_PROFILE_ID
 
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state").expanduser()
-    directory = state / "pcode" / "conductor"
+    base = state / "pcode" / "conductor"
+    cleaned = (profile_id or "").strip()
+    if (
+        cleaned
+        and cleaned.upper() != DEFAULT_PROFILE_ID.upper()
+        and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cleaned)
+    ):
+        directory = base / "profiles" / cleaned.lower()
+    else:
+        directory = base
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     return directory
 

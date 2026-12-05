@@ -2071,11 +2071,13 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         from pcode.conductor_tools import conductor_state_dir
         from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
 
-        workspace = args.workspace.resolve() if args.workspace else conductor_state_dir()
-        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
         chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
         resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
         active_profile_id = resolved_profile.profile.id
+        workspace = (
+            args.workspace.resolve() if args.workspace else conductor_state_dir(active_profile_id)
+        )
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
     else:
         workspace = args.workspace.resolve()
     task_project = workspace

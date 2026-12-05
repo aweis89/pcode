@@ -4827,13 +4827,14 @@ class SessionController:
         # On the host too, not just this terminal's copy, so one attaching later agrees.
         self.activity.turn_outcome = ""
         self.view.conversation_reset("New conversation")
-        self.view.note(
-            "Context reset; MCP servers are off unless marked enabled. Screen cleared; "
-            "input history is unchanged."
-        )
-        if self.model and self.runtime.session:
-            self.view.note(f"Saving session: {self.runtime.session.info.id}")
-        self.mcp_defaults_requested = True
+        if not self.conductor_mode:
+            self.view.note(
+                "Context reset; MCP servers are off unless marked enabled. Screen cleared; "
+                "input history is unchanged."
+            )
+            if self.model and self.runtime.session:
+                self.view.note(f"Saving session: {self.runtime.session.info.id}")
+            self.mcp_defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
 
@@ -5458,14 +5459,11 @@ class SessionController:
         saved = SavedSession.open(identity, self.session_dir, fork_if_open=True)
         try:
             if self.conductor_mode:
-                from pcode.conductor_tools import conductor_state_dir
-
-                cond_dir = conductor_state_dir().resolve()
                 saved_ws = Path(saved.info.workspace).resolve()
-                if saved_ws != cond_dir and cond_dir not in saved_ws.parents:
+                if saved_ws != self.workspace.resolve():
                     raise ValueError(
-                        "Conductor can only resume Conductor conversations; open project "
-                        "sessions from the sidebar or use ask_host/send_to_host."
+                        "Conductor can only resume Conductor conversations for this profile; "
+                        "open project sessions from the sidebar or use ask_host/send_to_host."
                     )
             await self._restore_resumed_workspace(saved.info)
             target = self._resume_workspace(saved.info)

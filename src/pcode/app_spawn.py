@@ -64,13 +64,13 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
         from pcode.conductor_tools import conductor_state_dir
         from pcode.profiles import DEFAULT_PROFILE_ID
 
-        workspace = (args.workspace or conductor_state_dir()).resolve()
-        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
         chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
         resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
         desired_profile_id = getattr(getattr(resolved_profile, "profile", None), "id", "") or (
             chosen_profile or DEFAULT_PROFILE_ID
         )
+        workspace = (args.workspace or conductor_state_dir(desired_profile_id)).resolve()
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
     else:
         workspace = (args.workspace or Path.cwd()).resolve()
     resume, saved_model = None, None
@@ -115,8 +115,12 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             path = None
         if path is not None:
             info = read_info(path)
-            workspace = _resumed_workspace(info, args.workspace).resolve()
-            resume, saved_model = path.name, info.model
+            if conductor and Path(info.workspace).resolve() != workspace:
+                # Never resume a Conductor session belonging to another profile.
+                path = None
+            else:
+                workspace = _resumed_workspace(info, args.workspace).resolve()
+                resume, saved_model = path.name, info.model
     if not workspace.is_dir():
         raise SessionError(f"Workspace {workspace} is not an existing directory.")
     if not conductor:

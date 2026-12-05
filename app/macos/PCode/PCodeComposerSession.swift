@@ -393,7 +393,14 @@ final class PCodeComposerSession: ObservableObject {
         self.existingHostID = existingHostID
         self.launchHostID = launchHostID
         self.catalogStore = catalogStore
-        self.history = history ?? PCodePromptHistory(drafts: PCodeDraftStore())
+        let defaultDraftStore: PCodeDraftStore = isConductor
+            ? PCodeDraftStore(
+                directory: PCodeConductor.draftsDirectoryURL(
+                    profileID: conductorProfileID ?? PCodeProfile.defaultID
+                )
+            )
+            : PCodeDraftStore()
+        self.history = history ?? PCodePromptHistory(drafts: defaultDraftStore)
         completion = PCodeComposerCompletion(
             catalog: catalogStore.catalog(workspace: directory),
             files: PCodeFileIndex.shared(for: directory))
@@ -1023,9 +1030,14 @@ final class PCodeComposerSession: ObservableObject {
             var next = state
             next.sessionID = ""
             next.plan = []
+            next.context = ""
             setState(next)
             let queuedAfterReset = pendingPromptAfterReset
             pendingPromptAfterReset = nil
+            if queuedAfterReset == nil {
+                hasSentInput = false
+                transcript.clearForConversationReset()
+            }
             onConversationReset?()
             onSessionReported?(nil, hostID)
             if let queuedAfterReset, !queuedAfterReset.isEmpty {

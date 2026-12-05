@@ -321,6 +321,20 @@ final class PCodeLiveTranscriptController: ObservableObject {
         resetSessionState(sessionID: "")
     }
 
+    /// Synchronously clear transcript rows when the composer receives `conversation_reset`
+    /// so blank-state tracking can re-arm immediately without waiting on the observer socket.
+    func clearForConversationReset() {
+        localPrompts.removeAll()
+        shownHistory = nil
+        reducer?.apply(.conversationReset, reveal: false)
+        if reducer == nil {
+            documentView?.setItems([], pinToBottom: true)
+        }
+        if hasItems { hasItems = false }
+        attachedSessionID = nil
+        resetSessionState(sessionID: "")
+    }
+
     /// Manually reopen/relaunch the session host from the error card's Reopen button.
     func reopenHost() {
         let outcome = triggerRelaunch(isManual: true)

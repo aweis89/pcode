@@ -393,6 +393,7 @@ final class PCodeProfileStore: ObservableObject {
         self.onDelete = onDelete ?? { id in
             PCodeProfileStore.removeProfileCredentials(id, configDirURL: configDirURL)
             PCodeBrowserSettingsStore.removeProfileData(id)
+            PCodeConductor.removeProfileData(id)
         }
         self.config = fileURL.flatMap(Self.loadIfReadable(from:)) ?? PCodeProfilesConfig()
     }

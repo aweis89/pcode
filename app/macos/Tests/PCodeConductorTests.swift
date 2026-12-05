@@ -227,4 +227,147 @@ struct PCodeConductorTests {
         #expect(session.pendingPromptAfterReset == nil)
         #expect(session.toast?.contains("Fix the startup error") == true)
     }
+
+    @Test
+    func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-conductor-per-profile-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let env = ["XDG_STATE_HOME": dir.path]
+        let workID = UUID()
+        let defaultDir = PCodeConductor.directoryPath(profileID: PCodeProfile.defaultID, environment: env)
+        let workDir = PCodeConductor.directoryPath(profileID: workID, environment: env)
+
+        #expect(defaultDir != workDir)
+        #expect(workDir.hasPrefix(defaultDir + "/profiles/"))
+        #expect(PCodeConductor.isConductorWorkspace(defaultDir, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(workDir, environment: env))
+        #expect(PCodeConductor.draftsDirectoryURL(profileID: PCodeProfile.defaultID, environment: env)
+            != PCodeConductor.draftsDirectoryURL(profileID: workID, environment: env))
+
+        let suiteName = "com.pcode.tests.conductor.profiles.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Could not create scratch UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Legacy single-session key maps only to Default and migrates cleanly without leaking to Work.
+        defaults.set("legacy-default-sess", forKey: PCodeConductor.sessionIDDefaultsKey)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == nil)
+
+        PCodeConductor.saveSessionID("work-sess-1", forProfile: workID, defaults: defaults)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == "work-sess-1")
+
+        // Clearing Work's session never affects Default.
+        PCodeConductor.saveSessionID(nil, forProfile: workID, defaults: defaults)
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == nil)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+
+        // Removing a deleted profile cleans up both its defaults slot and its Conductor directory.
+        _ = PCodeConductor.ensureDirectoryExists(profileID: workID, environment: env)
+        PCodeConductor.saveSessionID("work-sess-2", forProfile: workID, defaults: defaults)
+        #expect(FileManager.default.fileExists(atPath: workDir))
+        PCodeConductor.removeProfileData(workID, defaults: defaults, environment: env)
+        #expect(!FileManager.default.fileExists(atPath: workDir))
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == nil)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+    }
+
+    @Test
+    func conductorProjectFilteringAndFocusedResolutionRespectProfile() {
+        let workID = UUID()
+        let workProfile = PCodeProfile(id: workID, name: "Work", directories: ["/tmp/work"])
+        let config = PCodeProfilesConfig(
+            profiles: [.defaultProfile, workProfile],
+            projectOverrides: ["/tmp/override-work": workID]
+        )
+        let groups = [
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/personal/pcode"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/api"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/web"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/override-work"), openPanes: [], recentSessions: []),
+        ]
+
+        let defaultGroups = PCodeConductor.filterProjects(groups, forProfile: PCodeProfile.defaultID, config: config)
+        #expect(defaultGroups.map(\.name) == ["pcode"])
+
+        let workGroups = PCodeConductor.filterProjects(groups, forProfile: workID, config: config)
+        #expect(workGroups.map(\.name) == ["api", "web", "override-work"])
+
+        // A selected pane belonging to Default is ignored when resolving the focused project for Work.
+        let workFocused = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: nil,
+            selectedPanePath: "/tmp/personal/pcode",
+            boardPath: nil
+        )
+        #expect(workFocused == PCodeWorkspace.normalizePath("/tmp/work/api"))
+
+        // Explicit project choice within the active profile wins over selected pane.
+        let workExplicit = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: "/tmp/work/web",
+            selectedPanePath: "/tmp/work/api",
+            boardPath: nil
+        )
+        #expect(workExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+
+        // Explicit choice from a different profile is rejected cleanly.
+        let staleExplicit = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: "/tmp/personal/pcode",
+            selectedPanePath: "/tmp/work/web",
+            boardPath: nil
+        )
+        #expect(staleExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+    }
+
+    @Test @MainActor
+    func conductorConversationResetClearsBlankTrackingAndContext() {
+        let workID = UUID()
+        let session = PCodeComposerSession(
+            directory: PCodeConductor.directoryPath(profileID: workID),
+            resumeSessionID: nil,
+            launchHostID: "conductor-reset-1",
+            isConductor: true,
+            conductorProfileID: workID
+        )
+        defer { session.stop() }
+
+        #expect(session.history.drafts?.directory == PCodeConductor.draftsDirectoryURL(profileID: workID))
+
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: session.directory,
+            projectPath: nil,
+            sessionID: nil
+        )
+        #expect(pane.isBlank)
+
+        session.onConversationReset = { [weak pane, weak session] in
+            if let pane, let session, !session.hasSentInput {
+                pane.resetToBlank()
+            } else {
+                pane?.sessionID = nil
+            }
+        }
+
+        // Simulate an active turn on a connected host (no un-flushed offline outbox items).
+        session.receive("session_state", [["session_id": "sess-work-1", "context": "14%"]], [:])
+        pane.sessionID = "sess-work-1"
+        #expect(!pane.isBlank)
+        #expect(session.state.context == "14%")
+
+        // Host confirms `/new` with `conversation_reset`: pane returns to blank and clears context.
+        session.receive("conversation_reset", ["New conversation"], [:])
+        #expect(pane.sessionID == nil)
+        #expect(pane.isBlank)
+        #expect(!session.hasSentInput)
+        #expect(session.state.context.isEmpty)
+    }
 }

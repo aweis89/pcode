@@ -587,3 +587,140 @@ async def test_conductor_context_post_cancel_and_provider_continuation() -> None
     await cap.before_model_request(ctx3, SimpleNamespace(messages=[cont_msg]))
     assert len(cont_msg.parts) == 1
     assert cont_msg.parts[0].content == PROVIDER_CONTINUATION_PROMPT
+
+
+def test_conductor_state_dir_isolates_non_default_profiles(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pcode.conductor_tools import conductor_state_dir
+    from pcode.profiles import DEFAULT_PROFILE_ID
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    base = tmp_path / "pcode" / "conductor"
+
+    assert conductor_state_dir() == base
+    assert conductor_state_dir(DEFAULT_PROFILE_ID) == base
+    assert conductor_state_dir(DEFAULT_PROFILE_ID.lower()) == base
+
+    work_id = "11111111-2222-3333-4444-555555555555"
+    work_dir = conductor_state_dir(work_id)
+    assert work_dir == base / "profiles" / work_id
+    assert work_dir.is_dir()
+
+    # Path traversal strings fall back safely to the base conductor dir.
+    assert conductor_state_dir("../escape") == base
+
+
+def test_app_spawn_conductor_uses_profile_dir_and_blocks_cross_profile_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from pcode import app_spawn
+    from pcode.conductor_tools import conductor_state_dir
+    from pcode.sessions import SavedSession
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="pcode-h-") as short_hosts:
+        monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        work_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        save_preferences(conductor_profile=work_id, model="antigravity:gemini-4-neon")
+
+        # Create a saved session belonging to the Default profile's Conductor directory.
+        sessions_root = tmp_path / "sessions"
+        default_ws = conductor_state_dir().resolve()
+        saved = SavedSession.create("antigravity:gemini-4-neon", default_ws, root=sessions_root)
+        default_sess_id = saved.info.id
+        saved.close()
+
+        monkeypatch.setattr(
+            "pcode.profiles.apply_profile_env",
+            lambda workspace=None, *, profile_id=None, **kwargs: SimpleNamespace(
+                profile=SimpleNamespace(id=profile_id)
+            ),
+        )
+        captured: dict = {}
+
+        def fake_spawn_host(**kwargs):
+            captured.update(kwargs)
+            return ("dead1234", SimpleNamespace(pid=4245), tmp_path / "dead1234.log")
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+
+        args = argparse.Namespace(
+            spawn_only="ask",
+            workspace=None,
+            resume=default_sess_id,
+            fork=False,
+            fork_turn=None,
+            session_dir=sessions_root,
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            model=None,
+            task=None,
+            conductor=True,
+        )
+        out = app_spawn.spawn_for_app(args)
+        assert out["id"] == "dead1234"
+        assert captured["workspace"] == conductor_state_dir(work_id).resolve()
+        # Must NOT resume the Default profile's Conductor session when spawning for Work.
+        assert captured["resume"] is None
+
+
+def test_format_conductor_context_includes_profile_name() -> None:
+    rendered = _format_conductor_context(
+        {
+            "profile_name": "Work",
+            "scope": "project",
+            "project_name": "api",
+            "project_path": "/tmp/work/api",
+        }
+    )
+    assert "Profile: Work" in rendered
+    assert "Active scope: project api (/tmp/work/api)" in rendered
+
+
+@pytest.mark.anyio
+async def test_conductor_resume_rejects_other_profile_conductor_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pcode.conductor_tools import conductor_state_dir
+    from pcode.sessions import SavedSession
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    default_ws = conductor_state_dir().resolve()
+    work_ws = conductor_state_dir("11111111-2222-3333-4444-555555555555").resolve()
+
+    sessions_root = tmp_path / "sessions"
+    saved = SavedSession.create("test", default_ws, root=sessions_root)
+    sess_id = saved.info.id
+    saved.close()
+
+    controller = SessionController(_DummyView(), Activity())
+    controller.workspace = work_ws
+    controller.session_dir = sessions_root
+    controller.conductor_mode = True
+    with pytest.raises(ValueError, match="for this profile"):
+        await controller.resume_session(sess_id)
+
+
+def test_conductor_reset_skips_mcp_note_so_empty_state_returns() -> None:
+    resets: list[str] = []
+
+    class _ResetView(_DummyView):
+        def conversation_reset(self, title: str) -> None:
+            resets.append(title)
+
+    view = _ResetView()
+    controller = SessionController(view, Activity())
+    controller.conductor_mode = True
+    controller.runtime = SimpleNamespace(reset=lambda: None, session=None, agent=None)
+
+    controller.new("")
+    assert resets == ["New conversation"]
+    assert view.notes == []
+    assert controller.mcp_defaults_requested is False
