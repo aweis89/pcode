@@ -49,6 +49,42 @@ struct PCodeBrowserTabTests {
     }
 
     @Test @MainActor
+    func pageDialogShowsAsSheetAndDismissingAnswersIt() async throws {
+        let tab = PCodeBrowserTab(dataStore: .nonPersistent())
+        defer { tab.teardown() }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = tab.webView
+        window.orderFrontRegardless()
+        tab.webView.loadHTMLString("<p>hi</p>", baseURL: nil)
+        for _ in 0..<100 where tab.webView.isLoading || tab.webView.url == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let webView = tab.webView
+        let answer = Task { @MainActor in
+            try await webView.callAsyncJavaScript("return confirm('Delete?')", contentWorld: .page) as? Bool
+        }
+        for _ in 0..<100 where tab.openDialogCount == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(tab.openDialogCount == 1)
+        #expect(window.attachedSheet != nil)
+
+        // What an agent action does first: the blocked page gets its default answer.
+        tab.dismissPageDialogsForAgent()
+        #expect(try await answer.value == false)
+        #expect(tab.openDialogCount == 0)
+        #expect(window.attachedSheet == nil)
+    }
+
+    @Test @MainActor
     func teardownLeavesOneBlankTab() {
         let store = Self.makeStore()
         store.newTab()
