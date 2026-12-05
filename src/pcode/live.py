@@ -34,6 +34,8 @@ from pydantic_ai.messages import (
     ModelResponse,
     NativeToolCallPart,
     NativeToolReturnPart,
+    RetryPromptPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.usage import RunUsage, UsageLimits
@@ -1048,6 +1050,38 @@ class AgentRuntime:
         )
         return content
 
+    def continue_kind(self) -> str:
+        """What `/continue` will do from the current checkpoint, for UI labelling."""
+        from pcode.antigravity import PROVIDER_CONTINUATION_PROMPT
+
+        active = self.tree.nodes.get(self.tree.active)
+        if active is None:
+            return "checkpoint"
+        if self._interrupted_tools() is not None:
+            return "interrupted_tools"
+        if not self.history:
+            return "retry"
+        last = self.history[-1]
+        if isinstance(last, ModelResponse):
+            if active.status != "completed" and not active.continuation:
+                return "retry"
+            return "regenerate"
+        if (
+            isinstance(last, ModelRequest)
+            and not active.tools
+            and not any(
+                isinstance(part, (ToolReturnPart, NativeToolReturnPart, RetryPromptPart))
+                for part in last.parts
+            )
+            and not (
+                len(last.parts) == 1
+                and isinstance(last.parts[0], UserPromptPart)
+                and last.parts[0].content == PROVIDER_CONTINUATION_PROMPT
+            )
+        ):
+            return "retry"
+        return "checkpoint"
+
     def resend_prompt(self) -> str:
         """The request /continue asks for again, which labels the resent turn.
 
@@ -1127,17 +1161,20 @@ class AgentRuntime:
             raise SessionError(self.recovery_blocked)
         send = prompt
         request = ""
+        continue_kind = ""
         if provider_continuation:
             from pcode.antigravity import PROVIDER_CONTINUATION_PROMPT
 
             if not self.has_provider_wake():
                 return
             send = PROVIDER_CONTINUATION_PROMPT
+            continue_kind = "background"
         elif send is None:
             from pcode.antigravity import CONTINUE, PROVIDER_CONTINUATION_PROMPT
 
             original = self.resend_prompt()
             node = self.tree.nodes[self.tree.active]
+            continue_kind = self.continue_kind()
             if (tools := self._interrupted_tools()) is not None:
                 # The settled history may predate tools that already ran, and
                 # resuming it would have the model call them again. Tell it
@@ -1241,6 +1278,7 @@ class AgentRuntime:
                             chosen,
                             request,
                             provider_continuation=provider_continuation,
+                            continue_kind=continue_kind,
                         )
                     ) as turn:
                         async for event in turn:
@@ -1263,6 +1301,7 @@ class AgentRuntime:
                         undeferred = True
                         if self.context.checkpoint.messages is not None:
                             send = None
+                        continue_kind = "checkpoint" if send is None else "retry"
                         listed = ", ".join(servers)
                         self.retry_notice(
                             "This model rejected hidden MCP tool schemas, so "
@@ -1281,6 +1320,7 @@ class AgentRuntime:
                     rehosted = True
                     if self.context.checkpoint.messages is not None:
                         send = None
+                    continue_kind = "checkpoint" if send is None else "retry"
                     self.retry_notice(
                         f"This OpenAI project only accepts requests at {host}, so pcode "
                         "now sends them there. Retrying…"
@@ -1295,6 +1335,7 @@ class AgentRuntime:
                         if dropped:
                             repaired = True
                             send = None
+                            continue_kind = "checkpoint"
                             self.retry_notice(
                                 f"Dropped {dropped} unreadable web search "
                                 f"{'result' if dropped == 1 else 'results'} from an earlier "
@@ -1313,6 +1354,7 @@ class AgentRuntime:
                         orphans_checked = True
                         if dropped := drop_orphaned_native_parts(self.context.history):
                             send = None
+                            continue_kind = "checkpoint"
                             self.retry_notice(
                                 f"Dropped {dropped} server tool "
                                 f"{'block' if dropped == 1 else 'blocks'} whose originating "
@@ -1334,6 +1376,7 @@ class AgentRuntime:
                     next_spec = failover.candidates[next_idx].spec
                     if self.context.checkpoint.messages is not None:
                         send = None
+                    continue_kind = "checkpoint" if send is None else "retry"
                     candidate_index = next_idx
                     attempt = 0
                     self.retry_notice(failover_notice(failed_spec, next_spec, error, kind=kind))
@@ -1346,6 +1389,7 @@ class AgentRuntime:
                 # compaction. Never infer progress from the length of history.
                 attempt += 1
                 send = None
+                continue_kind = "checkpoint"
                 self.retry_notice(
                     f"{error_message(error)} Retrying provider request "
                     f"{attempt}/{self.retry_attempts}…"
@@ -1422,6 +1466,7 @@ class AgentRuntime:
         request: str = "",
         *,
         provider_continuation: bool = False,
+        continue_kind: str = "",
     ) -> AsyncIterator[Event]:
         """Run one attempt. A `None` prompt continues from history without adding to it.
 
@@ -1443,6 +1488,7 @@ class AgentRuntime:
         context.checkpoint = RequestCheckpoint()
         saved = self._open_session()
         run_id = str(uuid4())
+        extra = {"continue_kind": continue_kind} if continue_kind else {}
         if saved:
             saved.append(
                 "turn_started",
@@ -1452,6 +1498,7 @@ class AgentRuntime:
                 continuation=is_continuation,
                 request=request,
                 sync=True,
+                **extra,
             )
             saved.info.status = "running"
             self.record_settings(saved.info)
@@ -1465,6 +1512,7 @@ class AgentRuntime:
                     "request": request,
                     "run_id": run_id,
                     "parent_id": self.tree.active,
+                    **extra,
                 }
             )
         self.inspections.run_id = run_id

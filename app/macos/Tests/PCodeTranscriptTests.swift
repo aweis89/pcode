@@ -6119,6 +6119,172 @@ struct PCodeTranscriptTests {
         #expect(catalogEntry != nil)
         #expect(catalogEntry?.arguments == ["band", "left-wash", "right-pill", "bar"])
     }
+
+    @Test func continuationEventsDecodeFromJournalAndRPC() {
+        // Explicit `continue_kind` from newer hosts (both journal & live RPC).
+        let retryJournal = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "Fix the bug",
+            "continuation": false,
+            "continue_kind": "retry",
+            "run_id": "r2",
+        ])
+        #expect(retryJournal == .turnStarted(prompt: "Fix the bug", isSide: false, runID: "r2", continuation: .retry))
+
+        let checkpointRPC = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_started",
+            args: ["Fix the bug"],
+            kwargs: ["echo": true, "continuation": true, "continue_kind": "checkpoint"])
+        #expect(checkpointRPC == .turnStarted(prompt: "Fix the bug", isSide: false, runID: "", continuation: .checkpoint))
+
+        // Legacy journal without `continue_kind`: `continuation: true` -> `.checkpoint`.
+        let legacyCont = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "",
+            "continuation": true,
+            "run_id": "r3",
+        ])
+        #expect(legacyCont == .turnStarted(prompt: "", isSide: false, runID: "r3", continuation: .checkpoint))
+
+        // Legacy interrupted-tools briefing journal (`request` non-empty) -> `.interruptedTools`.
+        let legacyBriefing = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "Your previous turn was interrupted...",
+            "continuation": false,
+            "request": "Fix the bug",
+            "run_id": "r4",
+        ])
+        #expect(legacyBriefing == .turnStarted(
+            prompt: "Your previous turn was interrupted...",
+            isSide: false,
+            runID: "r4",
+            continuation: .interruptedTools))
+
+        // Legacy RPC provider wake (`echo: false`, empty prompt) -> `.background`.
+        let legacyWake = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_started",
+            args: [""],
+            kwargs: ["echo": false])
+        #expect(legacyWake == .turnStarted(prompt: "", isSide: false, runID: "", continuation: .background))
+
+        // Unknown non-empty `continue_kind` falls back to `.checkpoint` instead of a prompt bubble.
+        let unknownKind = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "Fix the bug",
+            "continuation": false,
+            "continue_kind": "future_kind",
+            "run_id": "r5",
+        ])
+        #expect(unknownKind == .turnStarted(prompt: "Fix the bug", isSide: false, runID: "r5", continuation: .checkpoint))
+
+        // Side turns never decode as continuations.
+        let side = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "Quick side?",
+            "side": true,
+            "continuation": true,
+            "run_id": "s1",
+        ])
+        #expect(side == .turnStarted(prompt: "Quick side?", isSide: true, runID: "s1", continuation: nil))
+    }
+
+    @Test @MainActor func continuationRendersDividerWithoutDuplicatingPromptAndReconcilesTurnIDs() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // Live flow: Turn 1 fails, user hits Continue -> RPC sends previous prompt with continuation kind.
+        reducer.apply(.turnStarted(prompt: "Fix the bug", isSide: false, runID: ""), reveal: false)
+        reducer.apply(.error("HTTP 429: rate limited"), reveal: false)
+        reducer.apply(.turnEnded(status: .failed, error: nil), reveal: false)
+        reducer.apply(
+            .turnStarted(prompt: "Fix the bug", isSide: false, runID: "", continuation: .checkpoint),
+            reveal: false)
+        reducer.apply(.message(markdown: "All fixed now."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+
+        // Only ONE prompt bubble exists (no duplicate user request!).
+        let prompts = doc.items.filter { $0.kind == .prompt }
+        #expect(prompts.count == 1)
+        #expect(prompts.first?.plainText == "Fix the bug")
+
+        // A continuation divider row clearly explains what happened.
+        let continuations = doc.items.filter { $0.kind == .continuation }
+        #expect(continuations.count == 1)
+        #expect(continuations.first?.plainText == "Continued from checkpoint")
+        #expect(continuations.first?.isMainTurnPrompt == false)
+
+        // Untagged live continuation never inherits the earlier prompt's turnID.
+        let proseBeforeReconcile = doc.items.firstIndex { $0.kind == .prose }!
+        #expect(doc.owningTurn(forItemAt: proseBeforeReconcile) == nil)
+
+        // Reconciling with tree snapshot maps prompt -> r1 and continuation -> r2,
+        // even when an earlier auto-retry (r_auto) exists on disk for the same prompt.
+        doc.applyTreeSnapshot(PCodeTranscriptTreeSnapshot(
+            activePromptTurnIDs: ["r1"],
+            continuationsByPromptTurnID: ["r1": ["r_auto", "r2"]],
+            activeHeadTurnID: "r2",
+            siblingInfoByTurnID: [:],
+            turnNumberByID: ["r1": 1, "r_auto": 2, "r2": 3],
+            isBusy: false))
+
+        let promptIndex = doc.items.firstIndex { $0.kind == .prompt }!
+        let contIndex = doc.items.firstIndex { $0.kind == .continuation }!
+        let proseIndex = doc.items.firstIndex { $0.kind == .prose }!
+        #expect(doc.owningTurn(forItemAt: promptIndex)?.turnID == "r1")
+        #expect(doc.owningTurn(forItemAt: promptIndex)?.isPromptRow == true)
+        #expect(doc.owningTurn(forItemAt: contIndex)?.turnID == "r2")
+        #expect(doc.owningTurn(forItemAt: proseIndex)?.turnID == "r2")
+        #expect(doc.owningTurn(forItemAt: proseIndex)?.promptText == "Fix the bug")
+        #expect(doc.owningTurn(forItemAt: proseIndex)?.isPromptRow == false)
+
+        // Intervening `/btw` side prompt between main prompt and continuation never drops turn actions.
+        reducer.apply(.turnStarted(prompt: "Second task", isSide: false, runID: "r3"), reveal: false)
+        reducer.apply(.turnStarted(prompt: "Quick side?", isSide: true, runID: "s1"), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        reducer.apply(.turnStarted(prompt: "", isSide: false, runID: "r4", continuation: .checkpoint), reveal: false)
+        reducer.apply(.message(markdown: "Second done."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        let secondProse = doc.items.lastIndex { $0.kind == .prose }!
+        #expect(doc.owningTurn(forItemAt: secondProse)?.turnID == "r4")
+        #expect(doc.owningTurn(forItemAt: secondProse)?.promptText == "Second task")
+
+        // Continuation row view configures with positive height and expected selectable text.
+        let rowView = PCodeContinuationRowView()
+        let attr = PCodeContinuationRowView.attributedText(
+            for: .retry,
+            typography: PCodeTypography.shared.snapshot,
+            theme: theme)
+        let height = rowView.configure(
+            attributedText: attr,
+            width: 500,
+            typography: PCodeTypography.shared.snapshot,
+            theme: theme,
+            selectedRange: nil)
+        #expect(height >= PCodeContinuationRowView.estimatedHeight)
+        #expect(rowView.selectableTextLength == ("Retried previous request" as NSString).length)
+    }
+
+    @Test func peekCollapsesRetryAndInterruptedToolsContinuations() {
+        let jsonl = """
+        {"kind": "turn_started", "prompt": "Deploy fix", "run_id": "r1"}
+        {"kind": "turn_failed", "run_id": "r1", "error": "timeout"}
+        {"kind": "turn_started", "prompt": "Deploy fix", "continuation": false, "continue_kind": "retry", "run_id": "r2"}
+        {"kind": "turn_cancelled", "run_id": "r2"}
+        {"kind": "turn_started", "prompt": "Your previous turn was interrupted...", "continuation": false, "continue_kind": "interrupted_tools", "request": "Deploy fix", "run_id": "r3"}
+        {"kind": "Message", "run_id": "r3", "markdown": "Deployed."}
+        {"kind": "turn_completed", "run_id": "r3"}
+        """
+        let turns = PCodeTranscriptLoader.parseTranscript(Data(jsonl.utf8))
+        #expect(turns.count == 1)
+        #expect(turns.first?.prompt == "Deploy fix")
+        #expect(turns.first?.turnID == "r3")
+        #expect(turns.first?.status == .complete)
+        #expect(turns.first?.error == nil)
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers

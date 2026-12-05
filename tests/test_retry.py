@@ -517,3 +517,126 @@ def test_failed_resend_setup_does_not_duplicate_original_prompt(tmp_path, monkey
         assert prompts == [["original request"], ["original request"]]
     finally:
         runtime.close()
+
+
+def test_continue_kind_recorded_for_retry_checkpoint_regenerate_and_interrupted_tools(tmp_path):
+    from pydantic_ai.models.function import DeltaToolCall
+
+    from pcode.sessions import SavedSession
+
+    save_preferences(retry_attempts="0")
+    calls = 0
+
+    async def model(messages, info):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise dropped_connection()
+        if calls == 2:
+            yield {0: DeltaToolCall(name="settled_tool", json_args="{}")}
+            return
+        if calls == 3:
+            raise dropped_connection()
+        yield f"answer-{calls}"
+
+    agent = Agent(FunctionModel(stream_function=model))
+
+    @agent.tool_plain
+    def settled_tool() -> str:
+        return "ok"
+
+    session = SavedSession.create("test:local", tmp_path, tmp_path / "sessions")
+    runtime = AgentRuntime(agent, session)
+    try:
+        # 1. Fail before anything settles -> /continue retries unanswered request.
+        with pytest.raises(ModelAPIError):
+            run(runtime, "fix the parser")
+        assert runtime.continue_kind() == "retry"
+
+        # 2. Retry settles tool, then fails on next model call -> /continue resumes checkpoint.
+        with pytest.raises(ModelAPIError):
+            run(runtime, None)
+        assert runtime.continue_kind() == "checkpoint"
+
+        # 3. Checkpoint resume completes -> /continue regenerates the final response.
+        run(runtime, None)
+        assert runtime.continue_kind() == "regenerate"
+        run(runtime, None)
+
+        starts = [r for r in session.transcript_records() if r["kind"] == "turn_started"]
+        assert [(r.get("continue_kind"), r.get("continuation")) for r in starts] == [
+            (None, False),
+            ("retry", True),
+            ("checkpoint", True),
+            ("regenerate", True),
+        ]
+    finally:
+        runtime.close()
+
+
+def test_controller_continue_emits_continuation_metadata_on_turn_started():
+    from pcode.controller import SessionController
+    from pcode.ui import Activity
+
+    seen: list[tuple[str, dict]] = []
+
+    class View:
+        def turn_started(
+            self,
+            text: str,
+            *,
+            echo: bool,
+            continuation: bool = False,
+            continue_kind: str = "",
+        ) -> None:
+            seen.append(
+                (
+                    text,
+                    {
+                        "echo": echo,
+                        "continuation": continuation,
+                        "continue_kind": continue_kind,
+                    },
+                )
+            )
+
+        def turn_event(self, event) -> None:
+            pass
+
+        def turn_ended(self) -> None:
+            pass
+
+        def redraw(self) -> None:
+            pass
+
+        def session_changed(self) -> None:
+            pass
+
+    class Runtime:
+        session = None
+        recovery_blocked = None
+
+        def continue_kind(self) -> str:
+            return "checkpoint"
+
+        async def stream(self, text):
+            assert text is None
+            if False:
+                yield
+
+    controller = SessionController(View(), Activity(), Runtime())
+    asyncio.run(controller.run_turn("fix the parser", continuing=True))
+    assert seen == [
+        (
+            "fix the parser",
+            {"echo": True, "continuation": True, "continue_kind": "checkpoint"},
+        )
+    ]
+
+
+def test_host_client_kwargs_strip_continuation_metadata_for_older_terminals():
+    from pcode.host import _client_kwargs
+
+    raw = {"echo": True, "continuation": True, "continue_kind": "checkpoint"}
+    assert _client_kwargs("turn_started", raw) == {"echo": True}
+    assert _client_kwargs("note", raw) is raw

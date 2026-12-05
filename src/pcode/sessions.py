@@ -285,9 +285,13 @@ def session_turns(info: SessionInfo, root: Path | None = None) -> list[Turn] | N
                     continue
                 # A /continue retry or provider continuation belongs to the same turn.
                 if (
-                    record.get("continuation")
-                    and current is not None
-                    and (not prompt or current.prompt == prompt)
+                    current is not None
+                    and not side_record(record)
+                    and (
+                        record.get("continue_kind")
+                        or record.get("request")
+                        or (record.get("continuation") and (not prompt or current.prompt == prompt))
+                    )
                 ):
                     current.status = "running"
                     if isinstance(run_id, str):

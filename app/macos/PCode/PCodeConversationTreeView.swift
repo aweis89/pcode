@@ -107,7 +107,7 @@ enum PCodeConversationTreePrimaryAction: Equatable, Sendable {
         if !row.isOnActivePath {
             return .continueFromHere(nodeID: row.id)
         }
-        if row.node.kind == .turn && !row.node.prompt.isEmpty {
+        if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
             return .editAndFork(nodeID: row.id)
         }
         if !row.isActiveHead {
@@ -739,7 +739,7 @@ struct PCodeConversationTreeView: View {
                             ) {
                                 triggerNavigate(nodeID: row.id, edit: false)
                             }
-                            if row.node.kind == .turn && !row.node.prompt.isEmpty {
+                            if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
                                 rowActionButton(
                                     "Edit prompt",
                                     icon: "square.and.pencil",
@@ -750,7 +750,7 @@ struct PCodeConversationTreeView: View {
                                 }
                             }
                         } else {
-                            if row.node.kind == .turn && !row.node.prompt.isEmpty {
+                            if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
                                 rowActionButton(
                                     "Edit prompt",
                                     icon: "square.and.pencil",
@@ -787,7 +787,7 @@ struct PCodeConversationTreeView: View {
                                 icon: "rectangle.on.rectangle",
                                 helpText: "Fork into a new parallel session from this turn…"
                             ) {
-                                forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
+                                forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, rowTitle(row.node))
                             }
                         }
                     }
@@ -837,7 +837,7 @@ struct PCodeConversationTreeView: View {
                     actions.scrollToTurn(row.id)
                 }
             }
-            if row.node.kind == .turn && !row.node.prompt.isEmpty {
+            if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
                 Button("Edit prompt") {
                     triggerNavigate(nodeID: row.id, edit: true)
                 }
@@ -851,11 +851,11 @@ struct PCodeConversationTreeView: View {
             }
             if let forkFromTurn = actions.forkFromTurn, !row.node.isSyntheticLive {
                 Button("Fork into new session from here…") {
-                    forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, row.node.promptExcerpt)
+                    forkFromTurn(row.id, row.node.kind == .turn ? row.turnNumber : nil, rowTitle(row.node))
                 }
             }
             Divider()
-            if !row.node.prompt.isEmpty {
+            if !row.node.continuation && !row.node.prompt.isEmpty {
                 Button("Copy prompt") {
                     actions.copyToClipboard(row.node.prompt)
                 }
@@ -894,7 +894,14 @@ struct PCodeConversationTreeView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
-                    if !node.prompt.isEmpty {
+                    if node.continuation {
+                        Label(
+                            node.continuationKind?.label ?? "Continued from checkpoint",
+                            systemImage: "arrow.clockwise"
+                        )
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    } else if !node.prompt.isEmpty {
                         Text(node.prompt)
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(.primary)
@@ -936,7 +943,7 @@ struct PCodeConversationTreeView: View {
                 }
                 .help(store.isBusy ? Self.busyNavigationTooltip : "Switch to this branch and continue after this turn")
 
-                if node.kind == .turn && !node.prompt.isEmpty {
+                if node.kind == .turn && !node.continuation && !node.prompt.isEmpty {
                     Group {
                         Button {
                             triggerNavigate(nodeID: node.id, edit: true)
@@ -956,7 +963,7 @@ struct PCodeConversationTreeView: View {
                         ? rows.first(where: { $0.id == node.id })?.turnNumber
                         : nil
                     Button {
-                        forkFromTurn(node.id, previewTurnNumber, node.promptExcerpt)
+                        forkFromTurn(node.id, previewTurnNumber, rowTitle(node))
                     } label: {
                         Label("Fork session…", systemImage: "rectangle.on.rectangle")
                             .font(.system(size: 11, weight: .medium))
@@ -1366,6 +1373,9 @@ struct PCodeConversationTreeView: View {
     private func rowTitle(_ node: PCodeConversationTurnNode) -> String {
         if node.kind == .compaction {
             return node.prompt.isEmpty ? "Context compaction" : node.promptExcerpt
+        }
+        if let continuation = node.continuationKind {
+            return continuation.label
         }
         let excerpt = node.promptExcerpt
         return excerpt.isEmpty ? "(continuation)" : excerpt

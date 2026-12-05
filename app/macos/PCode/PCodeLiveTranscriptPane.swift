@@ -391,7 +391,8 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// The echoed text of a host event that draws a user row, if any.
     static func echoedPrompt(_ event: PCodeHostEvent) -> String? {
         switch event {
-        case .turnStarted(let prompt, let isSide, _) where !isSide: return prompt
+        case .turnStarted(let prompt, let isSide, _, let continuation) where !isSide && continuation == nil:
+            return prompt
         case .user(let text): return text
         default: return nil
         }

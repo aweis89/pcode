@@ -32,6 +32,7 @@ struct PCodeConversationTurnNode: Identifiable, Equatable, Sendable {
     var earlierResponses: [String]
     var status: Status
     var continuation: Bool
+    var continuationKind: PCodeContinuationKind? = nil
     var isSide: Bool
     var toolCount: Int
     var failedToolCount: Int
@@ -153,6 +154,10 @@ struct PCodeTurnSiblingInfo: Equatable, Sendable {
 /// branch switchers, turn hover actions, and busy-state disabling.
 struct PCodeTranscriptTreeSnapshot: Equatable, Sendable {
     var activePromptTurnIDs: [String] = []
+    /// Non-synthetic continuation turn IDs on `activePath()`, grouped by their enclosing
+    /// main prompt turn ID (in execution order). Scoping by owning prompt prevents unseen
+    /// auto-retries from shifting later live `/continue` dividers off by one.
+    var continuationsByPromptTurnID: [String: [String]] = [:]
     var activeHeadTurnID: String? = nil
     var siblingInfoByTurnID: [String: PCodeTurnSiblingInfo] = [:]
     var turnNumberByID: [String: Int] = [:]
@@ -329,7 +334,10 @@ struct PCodeConversationTree: Equatable, Sendable {
             if let parent, nodesByID[parent] == nil { return }
             let prompt = (record["prompt"] as? String) ?? ""
             let isAside = (record["aside"] as? Bool) == true
-            let continuation = (record["continuation"] as? Bool) == true
+            let continuationKind = isMain
+                ? PCodeHostEventDecoder.decodeContinuationKind(from: record, prompt: prompt)
+                : nil
+            let continuation = continuationKind != nil
             let node = PCodeConversationTurnNode(
                 id: id,
                 parentID: parent,
@@ -339,6 +347,7 @@ struct PCodeConversationTree: Equatable, Sendable {
                 earlierResponses: [],
                 status: .interrupted,
                 continuation: continuation,
+                continuationKind: continuationKind,
                 isSide: !isMain,
                 toolCount: 0,
                 failedToolCount: 0,
@@ -450,11 +459,15 @@ struct PCodeConversationTree: Equatable, Sendable {
         id: String,
         parentID: String?,
         prompt: String,
-        isSide: Bool
+        isSide: Bool,
+        continuation: PCodeContinuationKind? = nil
     ) {
+        let continuationKind = isSide ? nil : continuation
         if var existing = nodesByID[id] {
             existing.prompt = prompt
             existing.status = .running
+            existing.continuation = continuationKind != nil
+            existing.continuationKind = continuationKind
             nodesByID[id] = existing
             if !isSide { activeID = id }
             return
@@ -467,7 +480,8 @@ struct PCodeConversationTree: Equatable, Sendable {
             response: "",
             earlierResponses: [],
             status: .running,
-            continuation: false,
+            continuation: continuationKind != nil,
+            continuationKind: continuationKind,
             isSide: isSide,
             toolCount: 0,
             failedToolCount: 0,
@@ -938,9 +952,24 @@ final class PCodeConversationTreeStore: ObservableObject {
 
     func currentTranscriptSnapshot() -> PCodeTranscriptTreeSnapshot {
         let path = tree.activePath()
-        let activePromptIDs = path.filter { id in
-            guard let node = tree.nodesByID[id] else { return false }
-            return node.kind != .compaction && !node.isSyntheticLive
+        var activePromptIDs: [String] = []
+        var continuationsByPrompt: [String: [String]] = [:]
+        var currentPromptID: String?
+        for id in path {
+            guard let node = tree.nodesByID[id] else { continue }
+            if node.kind == .compaction {
+                currentPromptID = nil
+                continue
+            }
+            guard !node.isSyntheticLive else { continue }
+            if node.continuation {
+                if let owner = currentPromptID {
+                    continuationsByPrompt[owner, default: []].append(id)
+                }
+            } else {
+                activePromptIDs.append(id)
+                currentPromptID = id
+            }
         }
         let headTurnID: String?
         if let activeID = tree.activeID,
@@ -949,10 +978,14 @@ final class PCodeConversationTreeStore: ObservableObject {
         {
             headTurnID = activeID
         } else {
-            headTurnID = activePromptIDs.last
+            headTurnID = path.last { id in
+                guard let node = tree.nodesByID[id] else { return false }
+                return node.kind != .compaction && !node.isSyntheticLive
+            }
         }
         return PCodeTranscriptTreeSnapshot(
             activePromptTurnIDs: activePromptIDs,
+            continuationsByPromptTurnID: continuationsByPrompt,
             activeHeadTurnID: headTurnID,
             siblingInfoByTurnID: tree.activeTurnSiblingInfoByID(),
             turnNumberByID: tree.activeTurnNumberByID(),
@@ -987,7 +1020,11 @@ final class PCodeConversationTreeStore: ObservableObject {
                     if let diskActiveID = next.activeID,
                        let diskNode = next.nodesByID[diskActiveID],
                        !liveNode.isSide,
-                       (diskNode.prompt == liveNode.prompt || (self.isBusy && diskNode.status == .interrupted))
+                       diskActiveID != liveNode.parentID,
+                       self.tree.nodesByID[diskActiveID] == nil,
+                       (diskNode.prompt == liveNode.prompt
+                           || (liveNode.continuation && diskNode.continuation)
+                           || (self.isBusy && diskNode.status == .interrupted))
                     {
                         self.activeLiveTurnID = diskActiveID
                         next.updateLiveTurn(
@@ -1000,7 +1037,8 @@ final class PCodeConversationTreeStore: ObservableObject {
                             id: liveID,
                             parentID: next.activeID,
                             prompt: liveNode.prompt,
-                            isSide: liveNode.isSide
+                            isSide: liveNode.isSide,
+                            continuation: liveNode.continuationKind
                         )
                         next.updateLiveTurn(
                             id: liveID,
@@ -1055,10 +1093,15 @@ final class PCodeConversationTreeStore: ObservableObject {
                 var seq = 0
                 for item in events {
                     switch item {
-                    case .turnStarted(let prompt, let isSide, let runID):
+                    case .turnStarted(let prompt, let isSide, let runID, let continuation):
                         seq += 1
                         let id = runID.isEmpty ? "history-turn-\(seq)" : runID
-                        fallback.upsertLiveTurn(id: id, parentID: fallback.activeID, prompt: prompt, isSide: isSide)
+                        fallback.upsertLiveTurn(
+                            id: id,
+                            parentID: fallback.activeID,
+                            prompt: prompt,
+                            isSide: isSide,
+                            continuation: continuation)
                         currentID = id
                     case .message(let markdown):
                         if let currentID {
@@ -1095,7 +1138,7 @@ final class PCodeConversationTreeStore: ObservableObject {
                 notifyTreeStateChanged()
             }
 
-        case .turnStarted(let prompt, let isSide, let runID):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation):
             let id: String
             if !runID.isEmpty {
                 id = runID
@@ -1105,7 +1148,12 @@ final class PCodeConversationTreeStore: ObservableObject {
             }
             activeLiveTurnID = id
             var next = tree
-            next.upsertLiveTurn(id: id, parentID: next.activeID, prompt: prompt, isSide: isSide)
+            next.upsertLiveTurn(
+                id: id,
+                parentID: next.activeID,
+                prompt: prompt,
+                isSide: isSide,
+                continuation: continuation)
             tree = next
             notifyTreeStateChanged()
 

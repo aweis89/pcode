@@ -536,6 +536,18 @@ def test_session_turns_pairs_prompts_with_final_responses(tmp_path):
         saved.append("turn_completed", run_id="c")
         saved.append("turn_started", prompt="Third", run_id="d")
         saved.append("turn_cancelled", run_id="d")
+        # A retry before settling (continuation=False, continue_kind="retry") also collapses.
+        saved.append("turn_started", prompt="Fourth", run_id="e")
+        saved.append("turn_failed", run_id="e", error="429")
+        saved.append(
+            "turn_started",
+            prompt="Fourth",
+            run_id="f",
+            continuation=False,
+            continue_kind="retry",
+        )
+        saved.event(Message("Fourth answer"))
+        saved.append("turn_completed", run_id="f")
         with (saved.directory / "transcript.jsonl").open("a") as file:
             file.write('{"kind": "turn_started", "prompt": "torn')  # Torn final record.
         # `response` is the final text block; `blocks` keeps every one, in order.
@@ -545,6 +557,7 @@ def test_session_turns_pairs_prompts_with_final_responses(tmp_path):
             ),
             Turn("Second", "Retry worked", "complete", ["Retry worked"]),
             Turn("Third", "", "cancelled", []),
+            Turn("Fourth", "Fourth answer", "complete", ["Fourth answer"]),
         ]
         assert first_prompt(saved.info, root) == "First question"
     finally:

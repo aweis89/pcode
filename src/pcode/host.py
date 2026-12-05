@@ -147,6 +147,15 @@ OBSERVER_KEPT_ARGUMENT_TOOLS = OBSERVER_EDIT_ARGUMENT_TOOLS | {
     "delegate",
     "invoke_subagent",
 }
+
+
+def _client_kwargs(method: str, kwargs: dict) -> dict:
+    """Strip observer-only kwargs from `turn_started` so older PROTOCOL=2 terminals keep working."""
+    if method == "turn_started" and ("continuation" in kwargs or "continue_kind" in kwargs):
+        return {k: v for k, v in kwargs.items() if k not in ("continuation", "continue_kind")}
+    return kwargs
+
+
 # Where a journal line names its kind: right after its version and time.
 _JOURNAL_KIND = re.compile(rb'"kind": "([^"]+)"')
 
@@ -562,9 +571,21 @@ class HostView:
 
     # Turns: the buffer restarts where a turn begins.
 
-    def turn_started(self, text: str, *, echo: bool) -> None:
-        self._host.turn_began(text)
-        self._host.emit("turn_started", (text,), {"echo": echo})
+    def turn_started(
+        self,
+        text: str,
+        *,
+        echo: bool,
+        continuation: bool = False,
+        continue_kind: str = "",
+    ) -> None:
+        self._host.turn_began("" if continuation else text)
+        kwargs: dict = {"echo": echo}
+        if continuation:
+            kwargs["continuation"] = True
+        if continue_kind:
+            kwargs["continue_kind"] = continue_kind
+        self._host.emit("turn_started", (text,), kwargs)
 
     async def after_turn(self) -> None:
         self._host.turn_finished()
@@ -1194,7 +1215,8 @@ class SessionHost:
             "plan": self.plan,
             # Already encoded: a buffered call's arguments are whatever the view got.
             "calls": [
-                [name, encode(list(args)), encode(kwargs)] for name, args, kwargs in self.buffer
+                [name, encode(list(args)), encode(_client_kwargs(name, kwargs))]
+                for name, args, kwargs in self.buffer
             ],
         }
 
@@ -1356,8 +1378,9 @@ class SessionHost:
             self._observer_metadata = {}
             self.update(session_id="", forked_from="", title="", last_prompt="", outcome="")
             self.own_jobs()
+        client_kwargs = _client_kwargs(method, kwargs)
         for client in list(self.clients.values()):
-            client.peer.notify(method, *args, **kwargs)
+            client.peer.notify(method, *args, **client_kwargs)
         if method in REPLAYS:
             # After `reset_buffer`, so this is everything shown until now.
             self._replay_to_observers(method)

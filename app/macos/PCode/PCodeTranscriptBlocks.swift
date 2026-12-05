@@ -4041,6 +4041,118 @@ final class PCodeNoteRowView: NSView, PCodeTranscriptRowHosting {
     }
 }
 
+// MARK: - Turn Continuation Divider Row
+
+/// Lightweight inline marker separating a failed/interrupted attempt from a `/continue`
+/// or background resumption without repeating the user's prompt bubble.
+final class PCodeContinuationRowView: NSView, PCodeTranscriptRowHosting {
+    static let fontScale: CGFloat = 0.82
+    static let estimatedHeight: CGFloat = 22
+
+    let itemKind: PCodeTranscriptItem.Kind = .continuation
+    let textView = PCodeTextKit2BlockView()
+    private let iconView = NSImageView()
+    private let ruleLayer = CALayer()
+    private var lastIconPointSize: CGFloat = 0
+
+    var primaryTextView: PCodeTextKit2BlockView? { textView }
+    var selectableTextLength: Int { textView.textContentStorage.attributedString?.length ?? 0 }
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.addSublayer(ruleLayer)
+        iconView.imageScaling = .scaleProportionallyDown
+        addSubview(iconView)
+        addSubview(textView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func setSelectedRange(_ range: NSRange?) {
+        textView.selectedRange = range
+    }
+
+    static func attributedText(
+        for kind: PCodeContinuationKind,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme
+    ) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        let lineHeight = typography.lineHeight(scale: Self.fontScale)
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        paragraph.lineBreakMode = .byWordWrapping
+        return NSAttributedString(
+            string: kind.label,
+            attributes: [
+                .font: typography.proseNSFont(scale: Self.fontScale, weight: .medium),
+                .foregroundColor: theme.secondaryForeground.withAlphaComponent(0.88),
+                .paragraphStyle: paragraph,
+            ])
+    }
+
+    func configure(
+        attributedText: NSAttributedString,
+        width: CGFloat,
+        typography: PCodeTypographySnapshot,
+        theme: PCodeTranscriptTheme,
+        selectedRange: NSRange?
+    ) -> CGFloat {
+        let insetX: CGFloat = 4
+        let insetY: CGFloat = 3
+        let iconGap: CGFloat = 5
+        let ruleGap: CGFloat = 10
+        let symbolSize = max(9.5, (CGFloat(typography.size) * 0.78).rounded(.toNearestOrAwayFromZero))
+        if abs(symbolSize - lastIconPointSize) > 0.05 || iconView.image == nil {
+            lastIconPointSize = symbolSize
+            let config = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: .medium)
+            iconView.image = NSImage(
+                systemSymbolName: "arrow.clockwise",
+                accessibilityDescription: nil)?
+                .withSymbolConfiguration(config)
+        }
+        iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.75)
+
+        let iconBox = ceil(symbolSize + 2)
+        let textX = insetX + iconBox + iconGap
+        let maxTextW = max(1, width - textX - insetX)
+        let naturalTextW = ceil(attributedText.size().width) + 2
+        let textW = min(maxTextW, naturalTextW)
+        let textH = textView.configure(attributedText: attributedText, width: textW)
+        textView.selectedRange = selectedRange
+
+        let rowH = max(Self.estimatedHeight, ceil(textH) + insetY * 2)
+        let textY = ((rowH - textH) * 0.5).rounded(.down)
+        textView.frame = CGRect(x: textX, y: textY, width: textW, height: textH)
+
+        let iconY = ((rowH - iconBox) * 0.5).rounded(.down)
+        iconView.frame = CGRect(x: insetX, y: iconY, width: iconBox, height: iconBox)
+
+        let ruleStartX = textView.frame.maxX + ruleGap
+        let ruleEndX = width - insetX
+        let ruleW = ruleEndX - ruleStartX
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if ruleW >= 16 {
+            ruleLayer.isHidden = false
+            let ruleY = (rowH * 0.5).rounded(.down)
+            ruleLayer.frame = CGRect(x: ruleStartX, y: ruleY, width: ruleW, height: 1)
+            ruleLayer.backgroundColor = theme.secondaryForeground
+                .withAlphaComponent(theme.isDark ? 0.16 : 0.14).cgColor
+        } else {
+            ruleLayer.isHidden = true
+        }
+        CATransaction.commit()
+
+        return rowH
+    }
+}
+
 // MARK: - Status Badge Row
 
 final class PCodeStatusRowView: NSView, PCodeTranscriptRowHosting {

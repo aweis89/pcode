@@ -67,10 +67,39 @@ struct PCodeDiffPayload: Equatable {
     }
 }
 
+/// Why a turn is continuing an earlier turn rather than starting a new user request.
+enum PCodeContinuationKind: String, Equatable, Sendable {
+    /// Resuming from a settled checkpoint (tool calls or initial prompt already in history).
+    case checkpoint
+    /// Retrying a previous turn that failed or was cancelled before anything settled.
+    case retry
+    /// Resuming after a turn was interrupted mid-tool with an internal state briefing.
+    case interruptedTools = "interrupted_tools"
+    /// Regenerating the assistant's final response on a completed turn.
+    case regenerate
+    /// Continuing unsolicited provider background work (`agy acp`).
+    case background
+
+    /// Concise, user-facing label shown in the transcript continuation divider.
+    var label: String {
+        switch self {
+        case .checkpoint: return "Continued from checkpoint"
+        case .retry: return "Retried previous request"
+        case .interruptedTools: return "Continued after interrupted tools"
+        case .regenerate: return "Regenerated response"
+        case .background: return "Continued from background work"
+        }
+    }
+}
+
 /// Unified domain event decoded from both saved `transcript.jsonl` (flat fields)
 /// and live `pcode.host` Unix socket RPC notifications (nested `fields` under `$event`).
 enum PCodeHostEvent: Equatable {
-    case turnStarted(prompt: String, isSide: Bool, runID: String)
+    case turnStarted(
+        prompt: String,
+        isSide: Bool,
+        runID: String,
+        continuation: PCodeContinuationKind? = nil)
     case textDelta(String)
     case message(markdown: String)
     case thinkingDelta(String)
@@ -307,6 +336,28 @@ struct PCodeHostSessionState: Equatable {
 
 /// Dual-format event decoder for `transcript.jsonl` and live `pcode.host` RPC notifications.
 enum PCodeHostEventDecoder {
+    /// Classify a `turn_started` record or RPC kwargs as a continuation when it resumes
+    /// an earlier turn rather than starting a new user request.
+    static func decodeContinuationKind(
+        from fields: [String: Any],
+        prompt: String = ""
+    ) -> PCodeContinuationKind? {
+        if let raw = fields["continue_kind"] as? String, !raw.isEmpty {
+            return PCodeContinuationKind(rawValue: raw) ?? .checkpoint
+        }
+        if (fields["continuation"] as? Bool) == true {
+            return .checkpoint
+        }
+        if let request = fields["request"] as? String, !request.isEmpty {
+            return .interruptedTools
+        }
+        // Older hosts emit `turn_started("", echo: false)` for provider background wakes.
+        if prompt.isEmpty, (fields["echo"] as? Bool) == false {
+            return .background
+        }
+        return nil
+    }
+
     /// Decode one line from `transcript.jsonl` (fields spread beside `"kind"`).
     static func decodeJournalRecord(_ record: [String: Any]) -> PCodeHostEvent? {
         guard let kind = record["kind"] as? String else { return nil }
@@ -321,7 +372,13 @@ enum PCodeHostEventDecoder {
                 hasSidePayload = (record["side"] != nil)
             }
             let runID = (record["run_id"] as? String) ?? ""
-            return .turnStarted(prompt: prompt, isSide: isAside || hasSidePayload, runID: runID)
+            let isSide = isAside || hasSidePayload
+            let continuation = isSide ? nil : decodeContinuationKind(from: record, prompt: prompt)
+            return .turnStarted(
+                prompt: prompt,
+                isSide: isSide,
+                runID: runID,
+                continuation: continuation)
         case "steering":
             // A message the user sent mid-turn, journaled when it was delivered.
             guard let prompt = record["prompt"] as? String, !prompt.isEmpty else { return nil }
@@ -380,7 +437,12 @@ enum PCodeHostEventDecoder {
         case "turn_started":
             let prompt = (args.first as? String) ?? (kwargs["prompt"] as? String) ?? ""
             let isSide = (kwargs["side"] as? Bool) == true || (kwargs["aside"] as? Bool) == true
-            return .turnStarted(prompt: prompt, isSide: isSide, runID: "")
+            let continuation = isSide ? nil : decodeContinuationKind(from: kwargs, prompt: prompt)
+            return .turnStarted(
+                prompt: prompt,
+                isSide: isSide,
+                runID: "",
+                continuation: continuation)
         case "cancelled":
             return .turnEnded(status: .cancelled)
         case "after_turn":
@@ -654,19 +716,27 @@ final class PCodeTranscriptEventReducer {
         case .history(let events):
             loadHistory(events)
 
-        case .turnStarted(let prompt, let isSide, let runID):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation):
             settleRunningItems(failed: false, in: doc)
             settleActiveThinking(in: doc, reveal: reveal)
             activeShellModeCallID = nil
             streamedTextInCurrentMessage = false
             turnAlreadyTerminated = false
             emittedErrorNoteInCurrentTurn = false
-            doc.beginStreamingTurn(
-                prompt: prompt,
-                isSide: isSide,
-                turnID: runID.isEmpty ? nil : runID,
-                forcePin: false,
-                reveal: reveal)
+            if let continuation, !isSide {
+                doc.beginContinuationTurn(
+                    kind: continuation,
+                    turnID: runID.isEmpty ? nil : runID,
+                    forcePin: false,
+                    reveal: reveal)
+            } else {
+                doc.beginStreamingTurn(
+                    prompt: prompt,
+                    isSide: isSide,
+                    turnID: runID.isEmpty ? nil : runID,
+                    forcePin: false,
+                    reveal: reveal)
+            }
 
         case .textDelta(let delta):
             settleActiveThinking(in: doc, reveal: reveal)

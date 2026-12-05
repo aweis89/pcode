@@ -160,6 +160,7 @@ struct PCodeTranscriptItem: Identifiable {
         case thinking
         case note
         case status
+        case continuation
         case answerActions
     }
 
@@ -186,6 +187,7 @@ struct PCodeTranscriptItem: Identifiable {
         case thinking(PCodeThinkingPayload)
         case note(text: String, tone: PCodeNoteTone)
         case status(PCodePeekTurn.Status)
+        case continuation(PCodeContinuationKind)
         case answerActions(copyMarkdown: String)
     }
 
@@ -214,6 +216,7 @@ struct PCodeTranscriptItem: Identifiable {
         case .thinking: return .thinking
         case .note: return .note
         case .status: return .status
+        case .continuation: return .continuation
         case .answerActions: return .answerActions
         }
     }
@@ -242,7 +245,7 @@ struct PCodeTranscriptItem: Identifiable {
     var usesWideMeasure: Bool {
         switch kind {
         case .codeBlock, .table, .diff: return true
-        case .prompt, .prose, .thinking, .note, .status, .answerActions, .tool, .toolGroup: return false
+        case .prompt, .prose, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup: return false
         }
     }
 
@@ -278,6 +281,8 @@ struct PCodeTranscriptItem: Identifiable {
             return text
         case .status(let status):
             return PCodeStatusRowView.displayLabel(for: status)
+        case .continuation(let kind):
+            return kind.label
         case .answerActions:
             return ""
         }
@@ -375,6 +380,9 @@ struct PCodeTranscriptItem: Identifiable {
         case .status:
             let status: PCodePeekTurn.Status = isFailed ? .failed : (PCodePeekTurn.Status(rawValue: plainText.lowercased()) ?? .running)
             self.payload = .status(status)
+        case .continuation:
+            let kind = PCodeContinuationKind(rawValue: plainText.lowercased()) ?? .checkpoint
+            self.payload = .continuation(kind)
         case .answerActions:
             self.payload = .answerActions(copyMarkdown: plainText)
         }
@@ -1266,17 +1274,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    @discardableResult
-    private func reconcilePromptTurnIDsCore(_ activePromptTurnIDs: [String]) -> Bool {
-        guard !activePromptTurnIDs.isEmpty else { return false }
-        var promptOrder = 0
+    private static func reconcileTurnIDs(
+        in list: inout [PCodeTranscriptItem],
+        activePromptTurnIDs: [String],
+        continuationsByPromptTurnID: [String: [String]]
+    ) -> Bool {
         var changed = false
-        for i in rawItems.indices {
-            guard rawItems[i].isMainTurnPrompt else { continue }
+        var promptOrder = 0
+        for i in list.indices {
+            guard list[i].isMainTurnPrompt else { continue }
             defer { promptOrder += 1 }
-            if rawItems[i].turnID == nil, promptOrder < activePromptTurnIDs.count {
-                let it = rawItems[i]
-                rawItems[i] = PCodeTranscriptItem(
+            if list[i].turnID == nil, promptOrder < activePromptTurnIDs.count {
+                let it = list[i]
+                list[i] = PCodeTranscriptItem(
                     id: it.id,
                     payload: it.payload,
                     spacingAfter: it.spacingAfter,
@@ -1287,23 +1297,59 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 changed = true
             }
         }
-        var displayPromptOrder = 0
-        for i in items.indices {
-            guard items[i].isMainTurnPrompt else { continue }
-            defer { displayPromptOrder += 1 }
-            if items[i].turnID == nil, displayPromptOrder < activePromptTurnIDs.count {
-                let it = items[i]
-                items[i] = PCodeTranscriptItem(
+        guard !continuationsByPromptTurnID.isEmpty else { return changed }
+
+        // Group `.continuation` rows by their enclosing main prompt turn ID, then tail-align
+        // untagged live dividers to the remaining disk continuation IDs for that prompt so
+        // unseen auto-retries never shift later `/continue` rows or bleed across turns.
+        var currentPromptID: String?
+        var groups: [String: [Int]] = [:]
+        for i in list.indices {
+            if list[i].isMainTurnPrompt {
+                currentPromptID = list[i].turnID
+            } else if case .continuation = list[i].payload, let owner = currentPromptID {
+                groups[owner, default: []].append(i)
+            }
+        }
+        for (owner, rowIndices) in groups {
+            guard let diskIDs = continuationsByPromptTurnID[owner], !diskIDs.isEmpty else { continue }
+            let taggedIDs = Set(rowIndices.compactMap { list[$0].turnID })
+            let untagged = rowIndices.filter { list[$0].turnID == nil }
+            guard !untagged.isEmpty else { continue }
+            let remaining = diskIDs.filter { !taggedIDs.contains($0) }
+            guard remaining.count >= untagged.count else { continue }
+            let assigned = Array(remaining.suffix(untagged.count))
+            for (idx, turnID) in zip(untagged, assigned) {
+                let it = list[idx]
+                list[idx] = PCodeTranscriptItem(
                     id: it.id,
                     payload: it.payload,
                     spacingAfter: it.spacingAfter,
                     revision: it.revision,
                     depth: it.depth,
-                    turnID: activePromptTurnIDs[displayPromptOrder],
-                    isMainTurnPrompt: true)
+                    turnID: turnID,
+                    isMainTurnPrompt: false)
                 changed = true
             }
         }
+        return changed
+    }
+
+    @discardableResult
+    private func reconcilePromptTurnIDsCore(
+        _ activePromptTurnIDs: [String],
+        continuationsByPromptTurnID: [String: [String]] = [:]
+    ) -> Bool {
+        guard !activePromptTurnIDs.isEmpty || !continuationsByPromptTurnID.isEmpty else { return false }
+        let rawChanged = Self.reconcileTurnIDs(
+            in: &rawItems,
+            activePromptTurnIDs: activePromptTurnIDs,
+            continuationsByPromptTurnID: continuationsByPromptTurnID)
+        let displayChanged = Self.reconcileTurnIDs(
+            in: &items,
+            activePromptTurnIDs: activePromptTurnIDs,
+            continuationsByPromptTurnID: continuationsByPromptTurnID)
+        let changed = rawChanged || displayChanged
         if changed {
             rebuildItemIndexMap()
             updateVisibleTurnIfNeeded()
@@ -1316,7 +1362,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     func applyTreeSnapshot(_ snapshot: PCodeTranscriptTreeSnapshot) {
         let snapshotChanged = treeSnapshot != snapshot
         treeSnapshot = snapshot
-        let reconciled = reconcilePromptTurnIDsCore(snapshot.activePromptTurnIDs)
+        let reconciled = reconcilePromptTurnIDsCore(
+            snapshot.activePromptTurnIDs,
+            continuationsByPromptTurnID: snapshot.continuationsByPromptTurnID)
         if snapshotChanged || reconciled {
             invalidateTurnActionRowStates()
         }
@@ -1361,27 +1409,51 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             }
             return (tid, text, true)
         }
+        var continuationTurnID: String?
+        if case .continuation = items[index].payload {
+            guard let tid = items[index].turnID, !tid.isEmpty else { return nil }
+            continuationTurnID = tid
+        }
         var cursor = index - 1
         while cursor >= 0 {
             let item = items[cursor]
+            if case .continuation = item.payload {
+                if continuationTurnID == nil {
+                    guard let tid = item.turnID, !tid.isEmpty else { return nil }
+                    continuationTurnID = tid
+                }
+                cursor -= 1
+                continue
+            }
             if case .prompt(_, let text, let isSide) = item.payload {
                 if isSide {
+                    if continuationTurnID != nil {
+                        cursor -= 1
+                        continue
+                    }
                     return nil
                 }
                 if !item.isMainTurnPrompt {
                     // `!command` runs outside a turn; mid-turn steering continues the enclosing turn.
                     if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") {
+                        if continuationTurnID != nil {
+                            cursor -= 1
+                            continue
+                        }
                         return nil
                     }
                     cursor -= 1
                     continue
                 }
-                guard let tid = item.turnID, !tid.isEmpty else {
+                guard let tid = continuationTurnID ?? item.turnID, !tid.isEmpty else {
                     return nil
                 }
                 return (tid, text, false)
             }
             cursor -= 1
+        }
+        if let tid = continuationTurnID {
+            return (tid, "", false)
         }
         return nil
     }
@@ -2449,6 +2521,31 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             spacingAfter: 12,
             turnID: turnID,
             isMainTurnPrompt: isMainTurn && !isSide)
+        if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
+            cancelResumingDwellTimer()
+            stickyBottom.pinToBottom(isPaneActive: isPaneActive)
+            setHasUnreadStreamingContent(false)
+        }
+        upsertItem(item, reveal: reveal)
+    }
+
+    /// Continue the previous turn in place without duplicating the user's prompt bubble:
+    /// appends a lightweight continuation divider carrying the continuation's `turnID`.
+    func beginContinuationTurn(
+        kind: PCodeContinuationKind,
+        turnID: String? = nil,
+        forcePin: Bool = true,
+        reveal: Bool = true
+    ) {
+        finishStreamingMessage(reveal: reveal)
+        lastTurnAnswer = nil
+        streamingTurnCounter += 1
+        let item = PCodeTranscriptItem(
+            id: "stream-turn-\(streamingTurnCounter)-continuation",
+            payload: .continuation(kind),
+            spacingAfter: 10,
+            turnID: turnID,
+            isMainTurnPrompt: false)
         if forcePin || (isPaneActive && stickyBottom.mode == .resumingDwell) {
             cancelResumingDwellTimer()
             stickyBottom.pinToBottom(isPaneActive: isPaneActive)
@@ -4236,6 +4333,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 width: width,
                 selectedRange: localSel)
 
+        case (let view as PCodeContinuationRowView, .continuation(let kind)):
+            let attr = cachedContinuationAttributedString(for: item.id, kind: kind)
+            let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
+            return view.configure(
+                attributedText: attr,
+                width: width,
+                typography: typography,
+                theme: theme,
+                selectedRange: localSel)
+
         default:
             return 0
         }
@@ -4394,6 +4501,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         case .thinking: return PCodeThinkingCardView()
         case .note: return PCodeNoteRowView()
         case .status: return PCodeStatusRowView()
+        case .continuation: return PCodeContinuationRowView()
         case .answerActions: return PCodeAnswerActionsRowView()
         }
     }
@@ -5352,6 +5460,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             return text
         case .status(let status):
             return cachedStatusAttributedString(for: item.id, status: status).string
+        case .continuation(let kind):
+            return kind.label
         case .answerActions:
             return ""
         }
@@ -5448,6 +5558,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             let lines = max(1, min(40, max(newlineLines, wrappedLines)))
             return 2 + CGFloat(lines) * typography.lineHeight(scale: PCodeNoteRowView.fontScale)
         case .status: return 24
+        case .continuation: return PCodeContinuationRowView.estimatedHeight
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
         case .prompt(let label, let text, let isSide):
             let lines = max(1, min(12, text.count / 68 + 1))
@@ -5604,6 +5715,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
         let built = PCodeStatusRowView.attributedText(
             for: status,
+            typography: typography,
+            theme: theme)
+        storeAttributedCache(built, for: id)
+        return built
+    }
+
+    private func cachedContinuationAttributedString(
+        for id: String,
+        kind: PCodeContinuationKind
+    ) -> NSAttributedString {
+        if let cached = attributedCache[id] {
+            return cached
+        }
+        let built = PCodeContinuationRowView.attributedText(
+            for: kind,
             typography: typography,
             theme: theme)
         storeAttributedCache(built, for: id)
