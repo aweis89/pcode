@@ -215,7 +215,7 @@ struct PCodeSidebarTests {
         // the archive lists every one of them, newest first.
         #expect(split.listed.map(\.id) == ["listed"])
         #expect(split.archived.map(\.id) == ["archived-new", "archived-hosted"])
-        #expect(split.archived.allSatisfy(\.isArchived))
+        #expect(split.archived.allSatisfy { $0.isArchived })
         #expect(!split.listed[0].isArchived)
         #expect(PCodeSessionInfo.load(root: root.url, hosted: [], cache: cache).map(\.id) == ["listed"])
 
