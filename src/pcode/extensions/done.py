@@ -9,10 +9,11 @@ without the model. The verdict lands in the session's `done.json` and on any
 board task bound to the session, so the board can say "done, verified" rather
 than "go read the summary".
 
-A turn that edited files or committed but tries to end without a verdict is
-nudged once, when a definition of done applies or the session belongs to a
-board task. `/done` shows the definition and the last verdict, and adds to
-(`/done + ...`) or replaces (`/done = ...`) the definition for this session.
+Verdicts are only asked for where something reads them: when a definition of
+done applies (`.pcode/done.md`, the user's, `/done`) or the session works a
+board task. Then a turn that edited files or committed but tries to end
+without one is nudged once. `/done` shows the definition and the last verdict,
+and adds to (`/done + ...`) or replaces (`/done = ...`) it for this session.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Literal
 
 from pydantic_ai import ModelRetry, Tool
 from pydantic_ai.capabilities import Capability
+from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 
 from pcode import done as d
@@ -35,22 +37,26 @@ from pcode.steering import run_request
 MAX_FAILED_REPORTS = 3
 RECHECK_SECONDS = 60.0
 RECHECK_LIMIT_SECONDS = 6 * 3600.0
+# Runs tracked at once; a failed or interrupted run never reaches `after_run`.
+MAX_RUNS = 16
 MUTATING_TOOLS = frozenset({"write_file", "edit_file"})
 MUTATING_SHELL = re.compile(r"\bgit\s+(commit|push|merge)\b|\bgh\s+pr\s+(create|merge)\b")
-_UNSET = object()
 
 GUIDANCE = """\
 When a turn changes files, commits, or otherwise acts on the user's task, end it \
-by calling `report_status` with your verdict. Skip it for pure questions and \
-discussion.
-- `done`: the definition of done below is met. If it lists checks, the harness \
-runs them; a failure comes back to you to fix (or report another status).
-- `blocked`: you need the user (a decision, credential, approval); say what in `needs`.
-- `waiting`: on something external such as CI, a deploy, or a reviewer.
-- `stuck`: you cannot make progress; say why.
-Keep `reason` to one line. Put identifiers the checks need, and anything worth \
-linking (PR number, commit, URL), in `facts`. Check scripts live in \
+by calling `report_status` with your verdict; skip it for pure questions and \
+discussion. If the definition lists checks, the harness runs them when you report \
+done and hands failures back to you. Put identifiers the checks need, and anything \
+worth linking (PR number, commit, URL), in `facts`. Check scripts live in \
 `.pcode/checks/` or `~/.config/pcode/checks/`; run one yourself first if unsure."""
+
+# With no default definition the instructions stay static (the prompt cache) and
+# a one-off `<done-definition>` note tells the model when verdicts start to matter.
+DORMANT = (
+    "`report_status` records whether your work is done. Call it only once a "
+    "<done-definition> note has told you what done means for this session; "
+    "until then, don't."
+)
 
 NUDGE = (
     "Before ending this turn, call `report_status` with your verdict (done, blocked, "
@@ -83,16 +89,23 @@ def setup(pcode) -> None:
     session_dir = pcode.session_dir
     default = d.default_definition(workspace)
     runs: dict[str, RunState] = {}
-    current = {"session": "", "override": _UNSET, "note": False}
+    # Session overrides by id; "" holds one set with /done before the first request.
+    overrides: dict[str, d.Override | None] = {}
+    current = {"session": ""}
+    # Sessions whose next user turn carries a `<done-definition>` note, and those told.
+    announce: set[str] = set()
+    announced: set[str] = set()
     recheck: dict[str, asyncio.Task] = {}
 
     def known(name: str) -> bool:
         return d.resolve_check(name, workspace) is not None
 
     def override(session_id: str) -> d.Override | None:
-        if current["override"] is _UNSET:
-            current["override"] = d.load_override(session_dir, session_id) if session_id else None
-        return current["override"]
+        if session_id not in overrides:
+            if not session_id:
+                return None
+            overrides[session_id] = d.load_override(session_dir, session_id)
+        return overrides[session_id]
 
     def tasks(session_id: str) -> list:
         from pcode.tasks import TaskError, TaskStore
@@ -102,9 +115,9 @@ def setup(pcode) -> None:
         except OSError, TaskError:
             return []
 
-    def definition(session_id: str) -> d.Definition:
+    def definition(session_id: str, bound: list | None = None) -> d.Definition:
         result = d.default_definition(workspace)
-        for task in tasks(session_id):
+        for task in tasks(session_id) if bound is None else bound:
             when = next((v for k, v in task.extra if k == "done_when"), "")
             if task_override := d.Override.parse(when):
                 result = task_override.apply(result, known)
@@ -113,14 +126,21 @@ def setup(pcode) -> None:
         return result
 
     def run_state(ctx) -> RunState:
-        return runs.setdefault(ctx.run_id or "", RunState())
+        key = ctx.run_id or ""
+        if key not in runs:
+            while len(runs) >= MAX_RUNS:
+                runs.pop(next(iter(runs)))
+            runs[key] = RunState()
+        return runs[key]
 
     def remember_session(ctx) -> str:
         session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
         if session_id and session_id != current["session"]:
-            if current["session"] and current["override"] is not _UNSET:
-                current["override"] = _UNSET  # A different conversation: reload its own.
             current["session"] = session_id
+            if "" in overrides:  # /done before the session had an id.
+                overrides[session_id] = overrides.pop("")
+                d.update_state(session_dir, session_id, override=overrides[session_id])
+                announce.add(session_id)
         return session_id
 
     def record(session_id: str, verdict: d.Verdict | None, *, checked: bool = False) -> None:
@@ -139,44 +159,55 @@ def setup(pcode) -> None:
         except OSError, TaskError:
             pass
 
+    async def save(session_id: str, verdict: d.Verdict | None, *, checked: bool = False) -> None:
+        await asyncio.to_thread(record, session_id, verdict, checked=checked)
+
     def stop_recheck(session_id: str) -> None:
         if (task := recheck.pop(session_id, None)) is not None:
             task.cancel()
 
-    def start_recheck(session_id: str, definition: d.Definition, verdict: d.Verdict) -> None:
+    def start_recheck(session_id: str, verdict: d.Verdict) -> None:
         stop_recheck(session_id)
+
+        async def settle() -> d.Verdict | None:
+            # Re-read the definition each time, so a /done change while waiting counts.
+            current_definition = await asyncio.to_thread(definition, session_id)
+            results = await d.run_checks(current_definition, verdict.facts, workspace, session_id)
+            statuses = {r.status for r in results}
+            checks = [asdict(r) for r in results]
+            if "failed" in statuses:
+                failed = next(r for r in results if r.status == "failed")
+                reason = f"{failed.check}: {failed.message}"
+                return d.Verdict("stuck", reason, facts=verdict.facts, checks=checks)
+            if "pending" in statuses:
+                return None
+            return d.Verdict(
+                "done",
+                verdict.reason,
+                facts=verdict.facts,
+                evidence=verdict.evidence,
+                checks=checks,
+                verified=bool(results),
+            )
 
         async def loop() -> None:
             elapsed = 0.0
-            while elapsed < RECHECK_LIMIT_SECONDS:
-                await asyncio.sleep(RECHECK_SECONDS)
-                elapsed += RECHECK_SECONDS
-                results = await d.run_checks(definition, verdict.facts, workspace, session_id)
-                statuses = {r.status for r in results}
-                if "pending" in statuses and "failed" not in statuses:
-                    continue
-                if "failed" in statuses:
-                    failed = next(r for r in results if r.status == "failed")
-                    settled = d.Verdict(
-                        "stuck",
-                        f"{failed.check}: {failed.message}",
-                        facts=verdict.facts,
-                        evidence=verdict.evidence,
-                        checks=[asdict(r) for r in results],
-                    )
-                else:
-                    settled = d.Verdict(
-                        "done",
-                        verdict.reason,
-                        facts=verdict.facts,
-                        evidence=verdict.evidence,
-                        checks=[asdict(r) for r in results],
-                        verified=True,
-                    )
-                record(session_id, settled, checked=True)
-                pcode.ui.notify(f"Status: {settled.label()}: {settled.reason}")
-                return
-            pcode.ui.notify("Stopped re-checking: still pending after 6 hours.", "warning")
+            try:
+                while elapsed < RECHECK_LIMIT_SECONDS:
+                    await asyncio.sleep(RECHECK_SECONDS)
+                    elapsed += RECHECK_SECONDS
+                    if (settled := await settle()) is not None:
+                        await save(session_id, settled, checked=True)
+                        pcode.ui.notify(f"Status: {settled.label()}: {settled.reason}")
+                        return
+                pcode.ui.notify("Stopped re-checking: still pending after 6 hours.", "warning")
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:  # noqa: BLE001 - report, don't die silently
+                pcode.ui.notify(f"Stopped re-checking done: {error}", "warning")
+            finally:
+                if recheck.get(session_id) is asyncio.current_task():
+                    del recheck[session_id]
 
         recheck[session_id] = asyncio.get_running_loop().create_task(loop())
 
@@ -192,7 +223,9 @@ def setup(pcode) -> None:
         """Report whether this turn's work is done, as the last act of a turn that changed things.
 
         Args:
-            status: done, blocked (needs the user), waiting (on CI, a deploy, a review), or stuck.
+            status: `done` (the definition of done is met), `blocked` (you need the user: a
+                decision, credential, approval), `waiting` (on CI, a deploy, a reviewer), or
+                `stuck` (you cannot make progress).
             reason: One line saying why, shown on the user's task board.
             needs: For blocked: what you need from the user.
             unmet: Criteria of the definition of done that are not met yet.
@@ -200,17 +233,15 @@ def setup(pcode) -> None:
             evidence: Links or references backing the verdict (commit, PR URL, CI run).
         """
         if is_side(ctx):
-            raise ModelRetry("Only the main conversation reports status.")
+            raise ToolFailed("Only the main conversation reports status.")
         reason = " ".join(reason.split())
         if not reason:
             raise ModelRetry("Give a one-line reason.")
         session_id = remember_session(ctx)
         state = run_state(ctx)
-        state.reported = True
         facts = {str(k): str(v) for k, v in (facts or {}).items()}
-        current_definition = definition(session_id)
+        current_definition = await asyncio.to_thread(definition, session_id)
         common = dict(needs=needs.strip(), unmet=unmet or [], facts=facts, evidence=evidence or [])
-        stop_recheck(session_id)
         if status == "done" and current_definition.checks:
             missing = [n for n in current_definition.facts if not facts.get(n, "").strip()]
             if missing:
@@ -219,6 +250,7 @@ def setup(pcode) -> None:
                     + ", ".join(f"`{n}`" for n in missing)
                     + ". Report again with them."
                 )
+            stop_recheck(session_id)
             results = await d.run_checks(current_definition, facts, workspace, session_id)
             summary = d.summarize(results)
             checks = [asdict(r) for r in results]
@@ -244,8 +276,9 @@ def setup(pcode) -> None:
                 )
             elif any(r.status == "pending" for r in results):
                 verdict = d.Verdict("waiting", reason, checks=checks, **common)
-                record(session_id, verdict, checked=True)
-                start_recheck(session_id, current_definition, verdict)
+                await save(session_id, verdict, checked=True)
+                state.reported = True
+                start_recheck(session_id, verdict)
                 pcode.ui.notify(f"Status: waiting: {reason}")
                 return (
                     f"Recorded as waiting:\n{summary}\nThe harness re-checks every "
@@ -253,37 +286,53 @@ def setup(pcode) -> None:
                 )
             else:
                 verdict = d.Verdict("done", reason, checks=checks, verified=True, **common)
-            record(session_id, verdict, checked=True)
+            await save(session_id, verdict, checked=True)
+            state.reported = True
             pcode.ui.notify(f"Status: {verdict.label()}: {verdict.reason}")
             return f"Recorded as {verdict.label()}:\n{summary}"
+        stop_recheck(session_id)
         verdict = d.Verdict(status, reason, **common)
-        record(session_id, verdict)
+        await save(session_id, verdict)
+        state.reported = True
         pcode.ui.notify(f"Status: {verdict.label()}: {reason}")
         return f"Recorded as {verdict.label()}."
 
-    text = [GUIDANCE]
     if default.empty:
-        text.append(
-            "No definition of done is configured, so done means the user's request is "
-            "fully complete. The user may set one for this session with /done."
-        )
+        instructions = DORMANT
     else:
         source = default.sources[0] if default.sources else "config"
-        text.append(f"Definition of done (from {source}):\n{default.render()}")
+        instructions = f"{GUIDANCE}\n\nDefinition of done (from {source}):\n{default.render()}"
     pcode.add_capability(
         Capability(
             id=pcode.id,
             tools=[Tool(report_status, takes_ctx=True)],
-            instructions="\n\n".join(text),
+            instructions=instructions,
         )
     )
 
+    def note_text(session_id: str, bound: list, changed: bool) -> str:
+        rendered = definition(session_id, bound).render()
+        lead = (
+            "The user changed what done means for this session."
+            if changed
+            else "This session works a task on the user's board."
+        )
+        body = rendered or "The user's request itself; nothing more is defined."
+        return (
+            f"<done-definition>\n{lead} Done now means:\n{body}\n\n"
+            + (GUIDANCE if default.empty else "End such turns with `report_status` as before.")
+            + "\n</done-definition>"
+        )
+
     @pcode.hooks.on.before_model_request
-    async def note_override(ctx, request_context):
+    async def note_definition(ctx, request_context):
         if is_side(ctx):
             return request_context
         session_id = remember_session(ctx)
-        if not current["note"]:
+        if not session_id:
+            return request_context
+        changed = session_id in announce
+        if not changed and session_id in announced:
             return request_context
         request = run_request(ctx, request_context)
         parts = request.parts if isinstance(request, ModelRequest) else ()
@@ -291,17 +340,14 @@ def setup(pcode) -> None:
             isinstance(p, ToolReturnPart) for p in parts
         ):
             return request_context
-        current["note"] = False
-        session_override = override(session_id)
-        if session_id:
-            d.update_state(session_dir, session_id, override=session_override)
-        rendered = definition(session_id).render() or "(none: the request is the definition)"
-        parts.append(
-            UserPromptPart(
-                "<done-definition>\nThe user changed what done means for this session. "
-                f"It is now:\n{rendered}\n</done-definition>"
-            )
-        )
+        bound = await asyncio.to_thread(tasks, session_id)
+        announced.add(session_id)
+        announce.discard(session_id)
+        has_when = any(k == "done_when" for t in bound for k, _ in t.extra)
+        # A board task matters when nothing else told the model about verdicts.
+        if changed or (bound and (default.empty or has_when)):
+            note = await asyncio.to_thread(note_text, session_id, bound, changed)
+            parts.append(UserPromptPart(note))
         return request_context
 
     @pcode.hooks.on.after_tool_execute
@@ -318,7 +364,7 @@ def setup(pcode) -> None:
             session_id = remember_session(ctx)
             if session_id and d.load_verdict(session_dir, session_id) is not None:
                 stop_recheck(session_id)
-                await asyncio.to_thread(record, session_id, None)
+                await save(session_id, None)
         return result
 
     @pcode.hooks.on.after_model_request
@@ -330,8 +376,13 @@ def setup(pcode) -> None:
             return response
         if response.tool_calls or response.finish_reason not in (None, "stop"):
             return response
+        # A nudge spends an output retry, and running out ends the turn with its work
+        # done: only nudge with the whole budget still there, leaving one spare.
+        if ctx.retry > 0 or ctx.max_retries < 2:
+            return response
         session_id = remember_session(ctx)
-        if definition(session_id).empty and not tasks(session_id):
+        bound = await asyncio.to_thread(tasks, session_id)
+        if not bound and (await asyncio.to_thread(definition, session_id, bound)).empty:
             return response
         state.nudged = True
         raise ModelRetry(NUDGE)
@@ -343,9 +394,10 @@ def setup(pcode) -> None:
 
     def describe(session_id: str) -> str:
         lines = []
-        rendered = definition(session_id).render()
-        lines.append("Definition of done:\n" + (rendered or "(none configured)"))
-        if (session_override := override(session_id)) is not None:
+        session_override = override(session_id)
+        result = definition(session_id)
+        lines.append("Definition of done:\n" + (result.render() or "(none configured)"))
+        if session_override is not None:
             lines.append(f"Session override: /done {session_override.mode} {session_override.text}")
         verdict = d.load_verdict(session_dir, session_id) if session_id else None
         if verdict is not None:
@@ -367,16 +419,16 @@ def setup(pcode) -> None:
             pcode.ui.notify("Checks: " + ", ".join(d.available_checks(workspace)))
             return
         if argument == "reset":
-            current["override"] = None
+            parsed = None
         else:
             parsed = d.Override.parse(argument)
             if parsed is None:
                 pcode.ui.notify("Usage: /done [+|=] TEXT or CHECK ARGS (; separated)", "warning")
                 return
-            current["override"] = parsed
-        current["note"] = True
+        overrides[session_id] = parsed
         if session_id:
-            d.update_state(session_dir, session_id, override=current["override"])
+            d.update_state(session_dir, session_id, override=parsed)
+            announce.add(session_id)
         pcode.ui.notify(describe(session_id))
 
     pcode.register_command(
@@ -394,9 +446,10 @@ def setup(pcode) -> None:
 
     @pcode.on_close
     async def stop_rechecks() -> None:
-        for task in recheck.values():
+        tasks_ = list(recheck.values())
+        for task in tasks_:
             task.cancel()
-        for task in list(recheck.values()):
+        for task in tasks_:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
         recheck.clear()

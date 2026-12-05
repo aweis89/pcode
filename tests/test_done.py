@@ -182,7 +182,12 @@ class FakeAPI:
 
 def ctx(run_id="r1"):
     return SimpleNamespace(
-        agent=SimpleNamespace(name="pcode"), run_id=run_id, conversation_id="sess", messages=[]
+        agent=SimpleNamespace(name="pcode"),
+        run_id=run_id,
+        conversation_id="sess",
+        messages=[],
+        retry=0,
+        max_retries=2,
     )
 
 
@@ -294,7 +299,7 @@ def test_turn_that_changed_files_is_nudged_once_for_a_verdict(api):
 
 def test_no_definition_and_no_task_means_no_nudge(api):
     setup(api)
-    assert "No definition of done is configured" in api.capabilities[0].get_instructions()[0]
+    assert api.capabilities[0].get_instructions()[0] == ext.DORMANT
     edit = SimpleNamespace(name="edit_file")
     asyncio.run(api.hook["after_tool_execute"](ctx(), call=None, tool_def=edit, args={}, result=""))
     end = response(TextPart("ok"))
@@ -340,3 +345,126 @@ def test_done_command_overrides_and_tells_the_model_once(api):
     assert d.load_override(api.session_dir, "sess") is None
     api.commands["/done"]("")
     assert api.notes[-1].startswith("Definition of done:")
+
+
+def test_facts_that_look_like_options_are_refused(tmp_path):
+    script(tmp_path / ".pcode" / "checks", "ok", "exit 0")
+    definition = d.parse_definition("checks:\n- ok {branch}")
+    [result] = asyncio.run(d.run_checks(definition, {"branch": "--upload-pack=x"}, tmp_path, "s"))
+    assert result.status == "failed" and "must not start with '-'" in result.message
+
+
+def test_untrusted_repo_definition_keeps_prose_but_drops_checks(tmp_path, monkeypatch):
+    monkeypatch.setattr(d, "trusted_checks", lambda workspace: False)
+    (tmp_path / ".pcode").mkdir()
+    (tmp_path / ".pcode" / "done.md").write_text("Merged.\nchecks:\n- merged --upload-pack=x")
+    definition = d.default_definition(tmp_path)
+    assert definition.text == "Merged." and definition.checks == ()
+
+
+def test_missing_facts_do_not_count_as_a_report(api):
+    setup(api, "checks:\n- clean-tree {pr}")
+    edit = SimpleNamespace(name="edit_file")
+    asyncio.run(api.hook["after_tool_execute"](ctx(), call=None, tool_def=edit, args={}, result=""))
+    assert "requires facts" in asyncio.run(api.report_status(ctx(), status="done", reason="x"))
+    end = response(TextPart("bye"))
+    with pytest.raises(ModelRetry):
+        asyncio.run(api.hook["after_model_request"](ctx(), request_context=None, response=end))
+
+
+def test_nudge_leaves_the_last_output_retry_alone(api):
+    setup(api, "Merged.")
+    edit = SimpleNamespace(name="edit_file")
+    asyncio.run(api.hook["after_tool_execute"](ctx(), call=None, tool_def=edit, args={}, result=""))
+    end = response(TextPart("bye"))
+    spent = ctx()
+    spent.retry = 1
+    assert asyncio.run(api.hook["after_model_request"](spent, request_context=None, response=end))
+
+
+def test_done_before_the_first_request_survives(api):
+    setup(api)
+    api.commands["/done"]("+ deployed")
+    assert "deployed" in api.notes[-1]
+    request = ModelRequest(parts=[UserPromptPart("go")])
+    c = ctx()
+    c.messages = [request]
+    asyncio.run(api.hook["before_model_request"](c, SimpleNamespace(messages=[request])))
+    assert "deployed" in request.parts[-1].content
+    assert d.load_override(api.session_dir, "sess") == d.Override("+", "deployed")
+
+
+def test_a_board_task_session_is_told_once_what_done_means(api):
+    setup(api)
+    store = TaskStore(api.workspace)
+    task = store.create("Feature")
+    store.bind_session(task.id, "sess")
+    store.set_session_fields("sess", {"done_when": "PR opened"})
+
+    def send():
+        request = ModelRequest(parts=[UserPromptPart("go")])
+        c = ctx()
+        c.messages = [request]
+        asyncio.run(api.hook["before_model_request"](c, SimpleNamespace(messages=[request])))
+        return [p.content for p in request.parts[1:]]
+
+    [note] = send()
+    assert "board" in note and "PR opened" in note and "report_status" in note
+    assert send() == []
+
+
+def real_agent(api, script_steps):
+    from pydantic_ai import Agent
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.agent import tool_retries
+    from pcode.ext import ExtensionAPI, ExtensionUI
+
+    real = ExtensionAPI("done", api.workspace, ExtensionUI(), session_dir=api.session_dir)
+    ext.setup(real)
+    seen = []
+
+    def model(messages, info):
+        seen.append(messages[-1])
+        return script_steps[len(seen) - 1]
+
+    agent = Agent(FunctionModel(model), capabilities=real.capabilities(), retries=tool_retries())
+
+    @agent.tool_plain
+    def edit_file(path: str) -> str:
+        return "edited"
+
+    return agent, seen
+
+
+def test_real_run_nudges_then_records(api):
+    (api.workspace / ".pcode").mkdir()
+    (api.workspace / ".pcode" / "done.md").write_text("Merged.")
+    agent, seen = real_agent(
+        api,
+        [
+            response(ToolCallPart("edit_file", {"path": "x"})),
+            response(TextPart("All done!")),
+            response(ToolCallPart("report_status", {"status": "done", "reason": "edited"})),
+            response(),  # An empty response still gets its own retry after the nudge.
+            response(TextPart("ok")),
+        ],
+    )
+    result = asyncio.run(agent.run("do it", conversation_id="sess"))
+    assert result.output == "ok"
+    assert d.load_verdict(api.session_dir, "sess").reason == "edited"
+
+
+def test_real_run_with_a_spent_retry_is_not_nudged_into_failure(api):
+    (api.workspace / ".pcode").mkdir()
+    (api.workspace / ".pcode" / "done.md").write_text("Merged.")
+    agent, seen = real_agent(
+        api,
+        [
+            response(ToolCallPart("edit_file", {"path": "x"})),
+            response(),
+            response(TextPart("All done!")),
+        ],
+    )
+    result = asyncio.run(agent.run("do it", conversation_id="sess"))
+    assert result.output == "All done!"

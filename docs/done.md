@@ -101,13 +101,19 @@ that task's session.
 
 ## When the agent is asked
 
-The agent is told to report whenever a turn changes something, and to skip it
-for questions and discussion. Suppose a turn edited files or ran
-`git commit`, `git push`, `git merge`, `gh pr create` or `gh pr merge`, but
-tries to end without a verdict. pcode then sends the agent back once to file
-one, provided a definition is in effect or the session belongs to a board
-task. Your next change clears the last verdict, and reopens a card that the
-verdict had moved to Done.
+Verdicts are only asked for where something reads them: when a definition is
+in effect (a `done.md` or `/done`), or when the session works a board task.
+Elsewhere the agent doesn't spend a step on them. When they apply, the agent
+reports at the end of any turn that changes something, and skips it for
+questions and discussion.
+
+Suppose a turn edited files or ran `git commit`, `git push`, `git merge`,
+`gh pr create` or `gh pr merge`, but tries to end without a verdict. pcode
+sends the agent back once to file one. That reminder isn't sent if the turn
+has already used its retry, so it never costs you the turn. Changes made only
+through delegated workers, or by commands such as `git rebase`, don't
+trigger the reminder. The next change after a verdict clears it and reopens
+a card that the verdict had moved to Done.
 
 ## On the task board
 

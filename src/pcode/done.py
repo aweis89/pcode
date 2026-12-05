@@ -29,10 +29,12 @@ out), anything else failed. The first line of output is the reason shown.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -48,6 +50,7 @@ OUTPUT_LIMIT = 2000
 STATUSES = ("done", "blocked", "waiting", "stuck")
 PLACEHOLDER_RE = re.compile(r"\{([a-z_][a-z0-9_]*)\}")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+UNSAFE_FACT = re.compile(r"[\x00\n\r]")
 
 # Built-in checks, run as `sh -c SCRIPT NAME ARGS...`, so they take arguments
 # exactly as a script in `.pcode/checks/` does. A script of the same name wins.
@@ -65,7 +68,7 @@ BUILTIN_CHECKS = {
         'echo "HEAD is not on $up"; exit 1'
     ),
     "merged": (
-        'b=$1; [ -n "$b" ] || { echo "usage: merged <branch>"; exit 2; }\n'
+        'b=$1; case "$b" in ""|-*) echo "usage: merged <branch>"; exit 2;; esac\n'
         "ref=$b\n"
         "if git remote get-url origin >/dev/null 2>&1; then\n"
         '  git fetch -q origin "$b" 2>/dev/null; ref=origin/$b\n'
@@ -199,7 +202,11 @@ def user_dir() -> Path:
 
 
 def default_definition(workspace: Path) -> Definition:
-    """The repository's `.pcode/done.md`, else the user's; empty when neither exists."""
+    """The repository's `.pcode/done.md`, else the user's; empty when neither exists.
+
+    An untrusted repository's checks are dropped (its prose is kept): their
+    arguments would reach your own checks and the built-ins.
+    """
     for path, source in (
         (project_definition_path(workspace), ".pcode/done.md"),
         (user_dir() / DEFINITION_FILE, "~/.config/pcode/done.md"),
@@ -208,7 +215,10 @@ def default_definition(workspace: Path) -> Definition:
             text = path.read_text(encoding="utf-8")
         except OSError:
             continue
-        return parse_definition(text, source)
+        definition = parse_definition(text, source)
+        if source.startswith(".pcode") and definition.checks and not trusted_checks(workspace):
+            definition = replace(definition, checks=())
+        return definition
     return Definition()
 
 
@@ -313,6 +323,10 @@ async def run_check(
     missing = [name for name in check.facts if not str(facts.get(name, "")).strip()]
     if missing:
         return CheckResult(label, "failed", f"Missing fact {', '.join(missing)}")
+    # Facts come from the model: one must not turn into an option (`--upload-pack=...`).
+    bad = [n for n in check.facts if str(facts[n]).startswith("-") or UNSAFE_FACT.search(facts[n])]
+    if bad:
+        return CheckResult(label, "failed", f"Fact {', '.join(bad)} must not start with '-'")
     try:
         process = await asyncio.create_subprocess_exec(
             *prefix,
@@ -329,11 +343,13 @@ async def run_check(
     try:
         raw, _ = await asyncio.wait_for(process.communicate(), CHECK_TIMEOUT)
     except TimeoutError:
-        process.kill()
+        _kill_group(process)
         await process.wait()
         return CheckResult(label, "failed", f"Timed out after {CHECK_TIMEOUT:.0f}s")
     except asyncio.CancelledError:
-        process.kill()
+        _kill_group(process)
+        with contextlib.suppress(BaseException):
+            await asyncio.shield(process.wait())
         raise
     output = raw.decode(errors="replace").strip()[:OUTPUT_LIMIT]
     first = next((line.strip() for line in output.splitlines() if line.strip()), "")
@@ -354,6 +370,12 @@ async def run_checks(
             *(run_check(check, facts, workspace, env) for check in definition.checks)
         )
     )
+
+
+def _kill_group(process) -> None:
+    """Kill the check and what it started (`gh`, `git fetch`): it leads its own group."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
 
 
 def summarize(results: list[CheckResult]) -> str:
