@@ -116,6 +116,7 @@ struct PCodeCanvasMorphSpinner: View {
     let primary: Color
     let secondary: Color
     let isLight: Bool
+    var phaseStabilized: Bool = false
 
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -148,7 +149,8 @@ struct PCodeCanvasMorphSpinner: View {
                     attention: attention,
                     at: now,
                     reduceMotion: reduceMotion,
-                    paused: paused
+                    paused: paused,
+                    dwellSeconds: phaseStabilized ? 0 : PCodeActivityMorphEngine.dwellSeconds
                 )
                 // Capped, so after a pause off screen the integrated phases
                 // carry on from where they stopped instead of leaping ahead.

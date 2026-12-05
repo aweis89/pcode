@@ -44,6 +44,23 @@ struct PCodeComposerStatus: Equatable, Decodable {
         return try? JSONDecoder().decode(PCodeComposerStatus.self, from: data)
     }
 
+    func withPhase(_ phase: String) -> PCodeComposerStatus {
+        PCodeComposerStatus(
+            busy: busy,
+            phase: phase,
+            sendMode: sendMode,
+            sendModeOnce: sendModeOnce,
+            starting: starting,
+            steeringPending: steeringPending,
+            queued: queued,
+            jobs: jobs,
+            btwRunning: btwRunning,
+            btwReady: btwReady,
+            cacheNote: cacheNote,
+            draft: draft
+        )
+    }
+
     static func formatElapsed(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds))
         if total < 60 { return "\(total)s" }
@@ -83,6 +100,10 @@ final class PCodeDock: NSObject, ObservableObject {
     @Published private(set) var composerStatus: PCodeComposerStatus?
     /// When the current busy phase started, for the native elapsed timer.
     @Published private(set) var phaseStartedAt: Date?
+    private var phaseStabilizer = PCodeStatusPhaseStabilizer()
+    private var phaseStabilizerWork: DispatchWorkItem?
+    private var phaseStabilizerDeadline: Date?
+    private var latestRawComposerStatus: PCodeComposerStatus?
 
     var showsStatusStrip: Bool { ready && composerStatus != nil }
 
@@ -273,6 +294,10 @@ final class PCodeDock: NSObject, ObservableObject {
         self.surfaceView = surfaceView
     }
 
+    deinit {
+        phaseStabilizerWork?.cancel()
+    }
+
     /// From pcode in the editor terminal this card belongs to.
     func handle(_ payload: String) {
         let parts = payload.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
@@ -293,22 +318,49 @@ final class PCodeDock: NSObject, ObservableObject {
             Self.lastReportedRows = clamped
         case "composer" where parts.count == 2:
             guard let decoded = PCodeComposerStatus.decode(base64: parts[1]) else { return }
-            let wasActive = (composerStatus?.busy ?? false) || (composerStatus?.starting ?? false)
+            latestRawComposerStatus = decoded
             let isActive = decoded.busy || decoded.starting
-            let oldPhase = composerStatus?.phase ?? ""
-            if isActive {
-                if !wasActive || oldPhase != decoded.phase {
-                    phaseStartedAt = Date()
-                }
-            } else {
-                phaseStartedAt = nil
-            }
-            if composerStatus != decoded {
-                composerStatus = decoded
-            }
+            let delay = phaseStabilizer.update(active: isActive, phase: decoded.phase, at: Date())
+            applyStabilizedComposerStatus(nextDelay: delay)
         default:
             break
         }
+    }
+
+    private func applyStabilizedComposerStatus(nextDelay: TimeInterval?) {
+        guard let raw = latestRawComposerStatus else { return }
+        let isActive = raw.busy || raw.starting
+        let stabilized = isActive && phaseStabilizer.isActive
+            ? raw.withPhase(phaseStabilizer.displayedPhase)
+            : raw
+        if phaseStartedAt != phaseStabilizer.phaseStartedAt {
+            phaseStartedAt = phaseStabilizer.phaseStartedAt
+        }
+        if composerStatus != stabilized {
+            composerStatus = stabilized
+        }
+        guard let delay = nextDelay, let deadline = phaseStabilizer.nextCommitDeadline else {
+            phaseStabilizerWork?.cancel()
+            phaseStabilizerWork = nil
+            phaseStabilizerDeadline = nil
+            return
+        }
+        if phaseStabilizerWork != nil,
+           let scheduled = phaseStabilizerDeadline,
+           abs(scheduled.timeIntervalSince(deadline)) < 1e-6 {
+            return
+        }
+        phaseStabilizerWork?.cancel()
+        phaseStabilizerDeadline = deadline
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.phaseStabilizerWork = nil
+            self.phaseStabilizerDeadline = nil
+            let next = self.phaseStabilizer.tick(at: Date())
+            self.applyStabilizedComposerStatus(nextDelay: next)
+        }
+        phaseStabilizerWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
     }
 }
 
@@ -614,7 +666,8 @@ struct PCodeComposerStatusStrip: View {
                         phase: status.phase,
                         primary: colors.primary,
                         secondary: colors.secondary,
-                        isLight: stripColorScheme == .light
+                        isLight: stripColorScheme == .light,
+                        phaseStabilized: true
                     )
                     if let startedAt {
                         if onScreen {

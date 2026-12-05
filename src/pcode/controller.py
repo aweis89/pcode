@@ -104,6 +104,25 @@ TERMINAL_COMMANDS = frozenset(
 )
 
 
+# Foreground shell calls shorter than this already appear on the turn's status
+# line and settle before a human can use `/jobs`; skip counting them in the
+# footer `N jobs` badge so a quick command straddling the 1s poll never flashes.
+FOREGROUND_JOB_COUNT_DELAY_SECONDS = 1.0
+
+
+def _counts_as_active_job(registry, job) -> bool:
+    if not job.running:
+        return False
+    if (
+        job.waiting
+        and not job.adopted
+        and not registry.announceable(job)
+        and job.elapsed < FOREGROUND_JOB_COUNT_DELAY_SECONDS
+    ):
+        return False
+    return True
+
+
 def background_prompt(text: str) -> str | None:
     """The PROMPT of `/new PROMPT`, which starts a session in a host beside this one.
 
@@ -2876,14 +2895,16 @@ class SessionController:
     def refresh_jobs(self) -> bool:
         """Recompute the job count and watched tail. Returns whether they changed.
 
-        Count every running job, even while a tool waits on it. Completion
-        notices stay pending until the turn ends or the idle watcher reports them.
+        Count background, detached, adopted, and long-running waited jobs,
+        skipping brand-new foreground waits so quick commands don't flash the
+        badge. Completion notices stay pending until the turn ends or the idle
+        watcher reports them.
         """
         registry = getattr(self.runtime, "jobs", None)
         if registry is None:
             return False
         registry.refresh()
-        count = sum(job.running for job in registry.jobs.values())
+        count = sum(_counts_as_active_job(registry, job) for job in registry.jobs.values())
         changed = count != self.activity.job_count
         self.activity.job_count = count
         return self._refresh_watched(registry) or changed
