@@ -23,6 +23,8 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
     let usedAmount: Double?
     let limitAmount: Double?
     let currency: String?
+    let apiEquivalentUSD: Double?
+    let apiEquivalentPartial: Bool?
 
     var id: String { key }
 
@@ -33,7 +35,9 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         resetAt: Double? = nil,
         usedAmount: Double? = nil,
         limitAmount: Double? = nil,
-        currency: String? = nil
+        currency: String? = nil,
+        apiEquivalentUSD: Double? = nil,
+        apiEquivalentPartial: Bool? = nil
     ) {
         self.key = key
         self.label = label
@@ -42,6 +46,8 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         self.usedAmount = usedAmount
         self.limitAmount = limitAmount
         self.currency = currency
+        self.apiEquivalentUSD = apiEquivalentUSD
+        self.apiEquivalentPartial = apiEquivalentPartial
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -52,6 +58,8 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         case usedAmount = "used_amount"
         case limitAmount = "limit_amount"
         case currency
+        case apiEquivalentUSD = "api_equivalent_usd"
+        case apiEquivalentPartial = "api_equivalent_partial"
     }
 
     /// True when this window represents a currency-denominated spend limit (e.g. Enterprise monthly cap).
@@ -103,6 +111,34 @@ struct PCodeUsageWindow: Equatable, Codable, Identifiable {
         let usedText = Self.formatMoney(usedAmount, currency: currency)
         let limitText = Self.formatMoney(limitAmount, currency: currency)
         return "\(usedText) of \(limitText)"
+    }
+
+    /// Estimated standard API credit cost for pcode usage inside this subscription window
+    /// (e.g. `~$142.30 API value`), shown below the bar in the usage card.
+    func apiEquivalentDescription(now: Date = Date()) -> String? {
+        guard !isSpendLimit, !hasReset(now: now) else { return nil }
+        guard let amount = apiEquivalentUSD, amount.isFinite, amount > 0 else { return nil }
+        let suffix = (apiEquivalentPartial == true) ? "+" : ""
+        if amount < 0.01 {
+            return "<$0.01\(suffix) API value"
+        }
+        return "~\(Self.formatMoney(amount, currency: "USD"))\(suffix) API value"
+    }
+
+    /// Combined hover tooltip for a window row (pace plus API-value provenance when shown).
+    func rowTooltip(now: Date = Date()) -> String {
+        var parts: [String] = []
+        if let pace = paceDescription(now: now) {
+            parts.append(pace)
+        }
+        if apiEquivalentDescription(now: now) != nil {
+            if apiEquivalentPartial == true {
+                parts.append("Estimated standard API cost for pcode usage in this window (some models unpriced)")
+            } else {
+                parts.append("Estimated standard API cost for pcode usage in this window")
+            }
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// The weekly window's compact time until reset (e.g. `6d5h`); nil for other windows

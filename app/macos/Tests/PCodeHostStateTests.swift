@@ -866,6 +866,61 @@ struct PCodeHostStateTests {
         #expect(legacy.windows.count == 1)
         #expect(legacy.windows[0].usedAmount == nil)
         #expect(!legacy.windows[0].isSpendLimit)
+        #expect(legacy.windows[0].apiEquivalentUSD == nil)
+        #expect(legacy.windows[0].apiEquivalentDescription(now: dec1UTC) == nil)
+    }
+
+    @Test func decodesAndFormatsApiEquivalentValueOnSubscriptionWindows() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let reset5h = now.timeIntervalSince1970 + 2.5 * 3_600
+        let resetWeekly = now.timeIntervalSince1970 + 3.5 * 86_400
+
+        let payload = """
+        {"provider":"claude","windows":[
+          {"key":"5h","label":"5h","used_percent":20,"reset_at":\(reset5h),"api_equivalent_usd":8.4},
+          {"key":"weekly","label":"wk","used_percent":40,"reset_at":\(resetWeekly),"api_equivalent_usd":142.3,"api_equivalent_partial":true}
+        ]}
+        """
+        let decoded = try JSONDecoder().decode(PCodeProviderUsage.self, from: Data(payload.utf8))
+        #expect(decoded.windows.count == 2)
+
+        let w5h = decoded.windows[0]
+        #expect(w5h.apiEquivalentDescription(now: now) == "~$8.40 API value")
+        #expect(w5h.titleBarValue(verbose: true) == "20%")
+        #expect(w5h.rowTooltip(now: now).contains("Estimated standard API cost for pcode usage in this window"))
+        #expect(!w5h.rowTooltip(now: now).contains("some models unpriced"))
+
+        let wWk = decoded.windows[1]
+        #expect(wWk.apiEquivalentDescription(now: now) == "~$142.30+ API value")
+        #expect(wWk.titleBarValue(verbose: true) == "40%")
+        #expect(wWk.rowTooltip(now: now).contains("10 points under even pace"))
+        #expect(wWk.rowTooltip(now: now).contains("some models unpriced"))
+
+        // Sub-cent non-zero usage renders as <$0.01 rather than ~$0.00.
+        let tiny = PCodeUsageWindow(
+            key: "5h", label: "5h", usedPercent: 1, resetAt: reset5h, apiEquivalentUSD: 0.003
+        )
+        #expect(tiny.apiEquivalentDescription(now: now) == "<$0.01 API value")
+
+        // Past reset hides stale previous-window API value.
+        let expired = PCodeUsageWindow(
+            key: "5h", label: "5h", usedPercent: 20, resetAt: now.timeIntervalSince1970 - 10, apiEquivalentUSD: 8.4
+        )
+        #expect(expired.apiEquivalentDescription(now: now) == nil)
+
+        // Spend-limit windows keep spendDescription and never show API equivalent.
+        let spendWin = PCodeUsageWindow(
+            key: "monthly", label: "mo", usedPercent: 10, resetAt: resetWeekly,
+            usedAmount: 50, limitAmount: 500, currency: "USD", apiEquivalentUSD: 50
+        )
+        #expect(spendWin.spendDescription == "$50.00 of $500.00")
+        #expect(spendWin.apiEquivalentDescription(now: now) == nil)
+
+        // Invalid or zero values are omitted.
+        for bad in [0.0, -5.0, .nan, .infinity] {
+            let w = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 5, resetAt: reset5h, apiEquivalentUSD: bad)
+            #expect(w.apiEquivalentDescription(now: now) == nil)
+        }
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {

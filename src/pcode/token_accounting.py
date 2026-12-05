@@ -11,6 +11,7 @@ one, so a single "input" figure hides the difference this session was built to
 watch.
 """
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -53,6 +54,7 @@ class TokenAccounting(AbstractCapability):
     """
 
     record: Callable[[RequestUsage], None] = field(default=lambda usage: None)
+    ledger: bool = True
 
     async def after_model_request(
         self,
@@ -62,6 +64,10 @@ class TokenAccounting(AbstractCapability):
         response: ModelResponse,
     ) -> ModelResponse:
         self.record(response.usage)
+        if self.ledger:
+            from pcode.usage_ledger import record_response
+
+            await asyncio.to_thread(record_response, response)
         # The hook is a filter, not a listener: returning None replaces the
         # model's response with nothing and the run fails on the next message.
         return response

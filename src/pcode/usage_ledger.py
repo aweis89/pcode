@@ -1,0 +1,700 @@
+"""Local SQLite ledger of subscription token usage and estimated retail API cost.
+
+Subscription providers (`claude`, `openai-codex`, `antigravity`) report quota
+percentages and reset times, not token counts or retail dollar equivalents.
+Recording each completed model response as it arrives lets `/usage` and the
+native Plan Usage card estimate how much standard API credit value pcode has
+used in the current 5-hour and weekly windows.
+
+Costs are calculated per response at write time via `genai-prices` so models
+with tiered long-context pricing are evaluated per request rather than on a
+week's summed tokens. Antigravity is the one exception: `agy acp` reports one
+aggregated usage blob per prompt across all internal tool steps, so tiered
+Antigravity models are evaluated at their base tier to avoid inflating multi-
+step prompts into long-context pricing.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import logging
+import math
+import os
+import re
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from filelock import FileLock, Timeout
+
+log = logging.getLogger(__name__)
+
+LEDGER_ENV = "PCODE_USAGE_LEDGER"
+SUBSCRIPTION_PROVIDERS = frozenset({"claude", "openai-codex", "antigravity"})
+WINDOW_LENGTHS: dict[str, float] = {
+    "5h": 5.0 * 3600.0,
+    "weekly": 7.0 * 86400.0,
+}
+_BACKFILL_META_KEY = "backfill_v1"
+_DEFAULT_BACKFILL_DAYS = 8
+_RETENTION_DAYS = 90
+_PRUNE_INTERVAL_SECONDS = 86400.0
+_SQLITE_TIMEOUT = 5.0
+_last_prune_by_path: dict[Path, float] = {}
+
+_MODEL_SUFFIX_RE = re.compile(r"(?:\[[^\]]*\]|\+[^\s]+)+$")
+_OPENAI_FAMILY_RE = re.compile(r"(?:^|[-_/])(?:gpt|o1|o3|o4|codex)(?:[-_.\d]|$)")
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS usage_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL NOT NULL,
+    profile_id TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+    api_cost_usd REAL,
+    source_hash TEXT UNIQUE
+);
+CREATE INDEX IF NOT EXISTS idx_usage_events_lookup
+    ON usage_events (profile_id, provider, ts);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class WindowCost:
+    """Estimated retail API cost for pcode requests inside one quota window."""
+
+    usd: float
+    priced_requests: int
+    unpriced_requests: int = 0
+
+    @property
+    def partial(self) -> bool:
+        return self.unpriced_requests > 0
+
+    @property
+    def has_cost(self) -> bool:
+        return self.priced_requests > 0 and self.usd > 0.0
+
+
+def ledger_path() -> Path:
+    """Path to the local usage ledger SQLite database."""
+    if override := os.environ.get(LEDGER_ENV, "").strip():
+        return Path(override).expanduser()
+    state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state"))
+    return state / "pcode" / "usage_ledger.sqlite3"
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_file = not path.exists()
+    conn = sqlite3.connect(path, timeout=_SQLITE_TIMEOUT)
+    try:
+        if new_file:
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT * 1000)}")
+        conn.executescript(_SCHEMA)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _connect_readonly(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=_SQLITE_TIMEOUT)
+    try:
+        conn.execute(f"PRAGMA busy_timeout={int(_SQLITE_TIMEOUT * 1000)}")
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def normalize_model_name(model: str) -> str:
+    """Strip any `provider:` prefix and trailing `[1m]` / `+effort` qualifiers."""
+    cleaned = model.strip()
+    if ":" in cleaned:
+        _, _, cleaned = cleaned.partition(":")
+    cleaned = _MODEL_SUFFIX_RE.sub("", cleaned).strip()
+    return cleaned
+
+
+def retail_provider_for(provider: str, model: str) -> str:
+    """Map a subscription provider name to its `genai-prices` retail API provider ID."""
+    if provider == "claude":
+        return "anthropic"
+    if provider == "openai-codex":
+        return "openai"
+    if provider == "antigravity":
+        lowered = normalize_model_name(model).lower()
+        if "claude" in lowered:
+            return "anthropic"
+        if _OPENAI_FAMILY_RE.search(lowered):
+            return "openai"
+        return "google"
+    return provider
+
+
+def model_matches_group(model: str, group_name: str | None) -> bool:
+    """Whether `model` belongs to an Antigravity quota group (e.g. Gemini vs. Claude/GPT)."""
+    if not group_name:
+        return True
+    group = group_name.lower()
+    lowered = normalize_model_name(model).lower()
+    wants_claude_gpt = "claude" in group or "gpt" in group
+    wants_gemini = "gemini" in group
+    if wants_claude_gpt and not wants_gemini:
+        return "claude" in lowered or bool(_OPENAI_FAMILY_RE.search(lowered))
+    if wants_gemini and not wants_claude_gpt:
+        return "gemini" in lowered
+    return True
+
+
+def _non_negative_int(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if not math.isfinite(value) or value <= 0:
+        return 0
+    return int(value)
+
+
+@functools.lru_cache(maxsize=256)
+def _resolve_model_price(retail_provider: str, norm_model: str, *, base_only: bool) -> Any | None:
+    """Resolve and cache a model's `genai-prices` `ModelPrice` (optionally base-tier only)."""
+    from genai_prices import Usage, calc_price
+    from genai_prices.types import ModelPrice, TieredPrices
+
+    try:
+        mp = calc_price(
+            Usage(input_tokens=1, output_tokens=1),
+            norm_model,
+            provider_id=retail_provider,
+        ).model_price
+    except LookupError, ValueError:
+        return None
+
+    if not base_only:
+        return mp
+
+    has_tiers = any(
+        isinstance(val, TieredPrices) for key, val in mp.__dict__.items() if not key.startswith("_")
+    )
+    if not has_tiers:
+        return mp
+    flat_kwargs = {
+        key: (val.base if isinstance(val, TieredPrices) else val)
+        for key, val in mp.__dict__.items()
+        if not key.startswith("_") and val is not None
+    }
+    return ModelPrice(**flat_kwargs)
+
+
+def estimate_api_cost_usd(
+    *,
+    provider: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_read_tokens: int = 0,
+    cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
+    timestamp: datetime | None = None,
+    aggregated: bool = False,
+) -> float | None:
+    """Estimate standard retail API credit cost (USD) for one request's token usage.
+
+    Returns `None` when the model is unknown to `genai-prices` or has no usage.
+    """
+    del timestamp  # Current standard API pricing is used; cached lookup avoids regex scans.
+    norm_model = normalize_model_name(model)
+    if not norm_model:
+        return None
+
+    in_tok = _non_negative_int(input_tokens)
+    out_tok = _non_negative_int(output_tokens)
+    read_tok = _non_negative_int(cache_read_tokens)
+    write_tok = _non_negative_int(cache_write_tokens)
+    write_1h_tok = min(_non_negative_int(cache_write_1h_tokens), write_tok)
+    # Pydantic AI defines `input_tokens` as including cached reads and writes;
+    # clamp up if a provider reports inconsistent counts so `genai-prices` stays valid.
+    in_tok = max(in_tok, read_tok + write_tok)
+    if in_tok == 0 and out_tok == 0:
+        return 0.0
+
+    retail_provider = retail_provider_for(provider, norm_model)
+    mp = _resolve_model_price(retail_provider, norm_model, base_only=aggregated)
+    if mp is None:
+        return None
+
+    from genai_prices import Usage
+
+    usage = Usage(
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cache_read_tokens=read_tok,
+        cache_write_tokens=write_tok,
+        cache_write_1h_tokens=write_1h_tok,
+    )
+    try:
+        return float(mp.calc_price(usage)["total_price"])
+    except ValueError:
+        return None
+
+
+def record_usage(
+    *,
+    provider: str | None,
+    model: str | None,
+    usage: Any,
+    timestamp: datetime | float | None = None,
+    profile_id: str | None = None,
+    path: Path | None = None,
+) -> bool:
+    """Append one completed subscription request to the local usage ledger.
+
+    Never raises: ledger failures are logged so they cannot interrupt a model turn.
+    Returns True if a row was written.
+    """
+    if not provider:
+        return False
+    provider = provider.partition("@")[0]
+    if provider not in SUBSCRIPTION_PROVIDERS:
+        return False
+    norm_model = normalize_model_name(model or "")
+    if not norm_model:
+        return False
+
+    in_tok = _non_negative_int(getattr(usage, "input_tokens", 0))
+    out_tok = _non_negative_int(getattr(usage, "output_tokens", 0))
+    read_tok = _non_negative_int(getattr(usage, "cache_read_tokens", 0))
+    write_tok = _non_negative_int(getattr(usage, "cache_write_tokens", 0))
+    write_1h_tok = min(_non_negative_int(getattr(usage, "cache_write_1h_tokens", 0)), write_tok)
+    in_tok = max(in_tok, read_tok + write_tok)
+    if in_tok == 0 and out_tok == 0:
+        return False
+
+    if isinstance(timestamp, datetime):
+        ts = timestamp.timestamp()
+        ts_dt = timestamp
+    elif isinstance(timestamp, (int, float)) and math.isfinite(timestamp):
+        ts = float(timestamp)
+        ts_dt = datetime.fromtimestamp(ts, tz=UTC)
+    else:
+        ts = time.time()
+        ts_dt = datetime.fromtimestamp(ts, tz=UTC)
+
+    if profile_id is None:
+        from pcode.profiles import active_profile_id
+
+        resolved_profile = active_profile_id()
+    else:
+        resolved_profile = profile_id.strip().upper()
+
+    cost_usd = estimate_api_cost_usd(
+        provider=provider,
+        model=norm_model,
+        input_tokens=in_tok,
+        output_tokens=out_tok,
+        cache_read_tokens=read_tok,
+        cache_write_tokens=write_tok,
+        cache_write_1h_tokens=write_1h_tok,
+        timestamp=ts_dt,
+        aggregated=(provider == "antigravity"),
+    )
+
+    db_path = path or ledger_path()
+    try:
+        conn = _connect(db_path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO usage_events (
+                    ts, profile_id, provider, model,
+                    input_tokens, output_tokens, cache_read_tokens,
+                    cache_write_tokens, cache_write_1h_tokens, api_cost_usd
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    resolved_profile,
+                    provider,
+                    norm_model,
+                    in_tok,
+                    out_tok,
+                    read_tok,
+                    write_tok,
+                    write_1h_tok,
+                    cost_usd,
+                ),
+            )
+            now_mono = time.monotonic()
+            last_prune = _last_prune_by_path.get(db_path)
+            if last_prune is None or now_mono - last_prune >= _PRUNE_INTERVAL_SECONDS:
+                prune_cutoff = time.time() - _RETENTION_DAYS * 86400.0
+                conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
+                _last_prune_by_path[db_path] = now_mono
+            conn.commit()
+        finally:
+            conn.close()
+    except OSError, sqlite3.Error:
+        log.warning("Could not write usage ledger at %s", db_path, exc_info=True)
+        return False
+    return True
+
+
+def record_response(
+    response: Any, *, profile_id: str | None = None, path: Path | None = None
+) -> bool:
+    """Record a `ModelResponse` from `TokenAccounting.after_model_request`."""
+    provider = getattr(response, "provider_name", None)
+    model = getattr(response, "model_name", None)
+    usage = getattr(response, "usage", None)
+    timestamp = getattr(response, "timestamp", None)
+    if usage is None:
+        return False
+    return record_usage(
+        provider=provider,
+        model=model,
+        usage=usage,
+        timestamp=timestamp,
+        profile_id=profile_id,
+        path=path,
+    )
+
+
+def _parse_iso_ts(raw: Any) -> float | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw).timestamp()
+    except ValueError:
+        return None
+
+
+def backfill_from_sessions(
+    *,
+    sessions_dir: Path | None = None,
+    path: Path | None = None,
+    max_age_days: int = _DEFAULT_BACKFILL_DAYS,
+    now: float | None = None,
+) -> int:
+    """One-time backfill of recent subscription responses from saved `steps.sqlite3` files.
+
+    Deduplicates on `snapshot_messages.sha256` (`source_hash`) so forked sessions
+    sharing history are never double-counted. Returns the number of inserted rows.
+    """
+    from pcode.profiles import DEFAULT_PROFILE_ID, load_profiles, resolve_profile
+    from pcode.sessions import read_info, session_root
+
+    root = sessions_dir or session_root()
+    now_ts = time.time() if now is None else now
+    cutoff = now_ts - max_age_days * 86400.0
+    db_path = path or ledger_path()
+
+    # Fast pre-scan upper bound: if live recording already wrote rows, skip newer
+    # responses during the scan. The authoritative check also runs inside
+    # BEGIN IMMEDIATE right before inserting so concurrent live turns cannot race.
+    upper_ts: float | None = None
+    if db_path.exists():
+        try:
+            probe = _connect_readonly(db_path)
+            try:
+                row = probe.execute(
+                    "SELECT MIN(ts) FROM usage_events WHERE source_hash IS NULL"
+                ).fetchone()
+                if row and row[0] is not None:
+                    upper_ts = float(row[0]) - 2.0
+            finally:
+                probe.close()
+        except OSError, sqlite3.Error:
+            pass
+
+    rows_to_insert: list[tuple[Any, ...]] = []
+    if root.is_dir():
+        try:
+            profiles_cfg = load_profiles()
+        except Exception:
+            profiles_cfg = None
+
+        for entry in root.iterdir():
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            steps_db = entry / "steps.sqlite3"
+            try:
+                latest_mtime = steps_db.stat().st_mtime
+            except OSError:
+                continue
+            # Resumed sessions in WAL mode update `steps.sqlite3-wal` before checkpointing.
+            wal_path = entry / "steps.sqlite3-wal"
+            try:
+                latest_mtime = max(latest_mtime, wal_path.stat().st_mtime)
+            except OSError:
+                pass
+            if latest_mtime < cutoff:
+                continue
+
+            profile_id = DEFAULT_PROFILE_ID
+            try:
+                info = read_info(entry)
+                if profiles_cfg is not None:
+                    scope = info.project or info.workspace
+                    if scope:
+                        profile_id = resolve_profile(scope, config=profiles_cfg).profile.id
+            except Exception:
+                pass
+
+            try:
+                sconn = sqlite3.connect(f"{steps_db.as_uri()}?mode=ro", uri=True, timeout=0.5)
+            except sqlite3.Error:
+                continue
+            try:
+                has_table = sconn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_messages'"
+                ).fetchone()
+                if not has_table:
+                    continue
+                for sha256, raw_msg in sconn.execute(
+                    "SELECT sha256, message FROM snapshot_messages"
+                ):
+                    if '"kind":"response"' not in raw_msg and '"kind": "response"' not in raw_msg:
+                        continue
+                    try:
+                        msg = json.loads(raw_msg)
+                    except ValueError:
+                        continue
+                    if not isinstance(msg, dict) or msg.get("kind") != "response":
+                        continue
+                    provider = msg.get("provider_name")
+                    if provider not in SUBSCRIPTION_PROVIDERS:
+                        continue
+                    ts = _parse_iso_ts(msg.get("timestamp"))
+                    if ts is None or ts < cutoff:
+                        continue
+                    if upper_ts is not None and ts >= upper_ts:
+                        continue
+                    norm_model = normalize_model_name(str(msg.get("model_name") or ""))
+                    if not norm_model:
+                        continue
+                    usage = msg.get("usage")
+                    if not isinstance(usage, dict):
+                        continue
+                    in_tok = _non_negative_int(usage.get("input_tokens"))
+                    out_tok = _non_negative_int(usage.get("output_tokens"))
+                    read_tok = _non_negative_int(usage.get("cache_read_tokens"))
+                    write_tok = _non_negative_int(usage.get("cache_write_tokens"))
+                    write_1h_tok = min(
+                        _non_negative_int(usage.get("cache_write_1h_tokens")), write_tok
+                    )
+                    in_tok = max(in_tok, read_tok + write_tok)
+                    if in_tok == 0 and out_tok == 0:
+                        continue
+                    cost_usd = estimate_api_cost_usd(
+                        provider=provider,
+                        model=norm_model,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        cache_read_tokens=read_tok,
+                        cache_write_tokens=write_tok,
+                        cache_write_1h_tokens=write_1h_tok,
+                        timestamp=datetime.fromtimestamp(ts, tz=UTC),
+                        aggregated=(provider == "antigravity"),
+                    )
+                    rows_to_insert.append(
+                        (
+                            ts,
+                            profile_id,
+                            provider,
+                            norm_model,
+                            in_tok,
+                            out_tok,
+                            read_tok,
+                            write_tok,
+                            write_1h_tok,
+                            cost_usd,
+                            str(sha256),
+                        )
+                    )
+            except sqlite3.Error:
+                continue
+            finally:
+                sconn.close()
+
+    inserted = 0
+    try:
+        conn = _connect(db_path)
+        try:
+            # Acquire the write lock before re-checking earliest live ts so a live
+            # request that landed during the scan cannot be inserted twice.
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT MIN(ts) FROM usage_events WHERE source_hash IS NULL"
+                ).fetchone()
+                if row and row[0] is not None:
+                    live_cutoff = float(row[0]) - 2.0
+                    rows_to_insert = [r for r in rows_to_insert if r[0] < live_cutoff]
+                if rows_to_insert:
+                    before = conn.total_changes
+                    conn.executemany(
+                        """
+                        INSERT OR IGNORE INTO usage_events (
+                            ts, profile_id, provider, model,
+                            input_tokens, output_tokens, cache_read_tokens,
+                            cache_write_tokens, cache_write_1h_tokens, api_cost_usd,
+                            source_hash
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        rows_to_insert,
+                    )
+                    inserted = conn.total_changes - before
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                    (_BACKFILL_META_KEY, str(int(now_ts))),
+                )
+                prune_cutoff = now_ts - _RETENTION_DAYS * 86400.0
+                conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
+    except OSError, sqlite3.Error:
+        log.warning("Could not backfill usage ledger at %s", db_path, exc_info=True)
+        return 0
+    return inserted
+
+
+def _is_backfilled(db_path: Path) -> bool:
+    if not db_path.exists():
+        return False
+    try:
+        conn = _connect_readonly(db_path)
+    except sqlite3.Error:
+        return False
+    try:
+        return (
+            conn.execute("SELECT 1 FROM meta WHERE key = ?", (_BACKFILL_META_KEY,)).fetchone()
+            is not None
+        )
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+
+
+def ensure_backfilled(*, path: Path | None = None, sessions_dir: Path | None = None) -> None:
+    """Run the one-time 8-day session backfill if this ledger hasn't run it yet."""
+    db_path = path or ledger_path()
+    try:
+        if _is_backfilled(db_path):
+            return
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        lock = FileLock(db_path.with_suffix(".lock"), mode=0o600)
+        with lock.acquire(timeout=15.0):
+            if _is_backfilled(db_path):
+                return
+            backfill_from_sessions(sessions_dir=sessions_dir, path=db_path)
+    except OSError, sqlite3.Error, Timeout:
+        return
+
+
+def window_bounds(
+    window_key: str, reset_at: float | None, now: float
+) -> tuple[float, float] | None:
+    """`(start_ts, end_ts)` for a `5h` or `weekly` window, or `None` if not computable."""
+    length = WINDOW_LENGTHS.get(window_key)
+    if length is None or reset_at is None or not math.isfinite(reset_at):
+        return None
+    remaining = reset_at - now
+    # Match PCodeUsageWindow.evenPacePercent: reject expired or wildly distant resets.
+    if remaining <= 0.0 or remaining > length * 1.02:
+        return None
+    start = reset_at - length
+    return start, max(now, reset_at)
+
+
+def query_window_cost(
+    *,
+    provider: str,
+    window_key: str,
+    reset_at: float | None,
+    now: float | None = None,
+    profile_id: str | None = None,
+    group_name: str | None = None,
+    path: Path | None = None,
+    backfill: bool = True,
+) -> WindowCost | None:
+    """Sum estimated API cost (USD) for pcode usage inside one `5h` or `weekly` window."""
+    if provider not in SUBSCRIPTION_PROVIDERS:
+        return None
+    now_ts = time.time() if now is None else now
+    bounds = window_bounds(window_key, reset_at, now_ts)
+    if bounds is None:
+        return None
+    start_ts, end_ts = bounds
+
+    db_path = path or ledger_path()
+    if backfill:
+        ensure_backfilled(path=db_path)
+    if not db_path.exists():
+        return None
+
+    if profile_id is None:
+        from pcode.profiles import active_profile_id
+
+        resolved_profile = active_profile_id()
+    else:
+        resolved_profile = profile_id.strip().upper()
+
+    try:
+        conn = _connect_readonly(db_path)
+        try:
+            rows = conn.execute(
+                """
+                SELECT model, api_cost_usd
+                FROM usage_events
+                WHERE profile_id = ? AND provider = ? AND ts >= ? AND ts <= ?
+                """,
+                (resolved_profile, provider, start_ts, end_ts),
+            ).fetchall()
+        finally:
+            conn.close()
+    except OSError, sqlite3.Error:
+        log.warning("Could not query usage ledger at %s", db_path, exc_info=True)
+        return None
+
+    total_usd = 0.0
+    priced = 0
+    unpriced = 0
+    for model, cost in rows:
+        if provider == "antigravity" and group_name and not model_matches_group(model, group_name):
+            continue
+        if cost is None or not math.isfinite(cost):
+            unpriced += 1
+        else:
+            total_usd += float(cost)
+            priced += 1
+
+    if priced == 0 and unpriced == 0:
+        return None
+    return WindowCost(usd=total_usd, priced_requests=priced, unpriced_requests=unpriced)
