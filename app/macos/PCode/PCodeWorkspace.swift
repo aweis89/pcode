@@ -8254,38 +8254,14 @@ struct PCodeWindowVisibilityReader<Content: View>: View {
 /// in both color and motion from the settled idle and failed (`Color.red`) dots. Fills its frame; the center dot is 40% of it (~4.8pt in
 /// a 12pt slot) so the orbiting arc reads cleanly.
 private struct PCodeRunningDot: View {
-    private static let period = 1.5
-    private static let lineWidth: CGFloat = 1.2
-    @Environment(\.pcodeWindowOnScreen) private var onScreen
-
     var body: some View {
         GeometryReader { geometry in
             let side = min(geometry.size.width, geometry.size.height)
             ZStack {
-                // 30 fps is plenty for a 12pt arc, and keeps the sidebar from
-                // redrawing at the terminal's 120.
-                // Paused while the window is hidden or covered: nobody sees it.
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !onScreen)) { context in
-                    let t = context.date.timeIntervalSinceReferenceDate
-                    let turns = t.truncatingRemainder(dividingBy: Self.period) / Self.period
-                    Circle()
-                        .trim(from: 0, to: 0.32)
-                        .stroke(
-                            AngularGradient(
-                                gradient: Gradient(stops: [
-                                    .init(color: Color.accentColor.opacity(0), location: 0),
-                                    .init(color: Color.accentColor, location: 0.32),
-                                    // Fade back out past the head, so the tail's
-                                    // round cap (just behind 0) isn't solid.
-                                    .init(color: Color.accentColor.opacity(0), location: 1),
-                                ]),
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: Self.lineWidth, lineCap: .round)
-                        )
-                        .padding(Self.lineWidth / 2)
-                        .rotationEffect(.radians(turns * 2 * .pi))
-                }
+                // A Core Animation spin: the render server turns it, so a sidebar full of
+                // running sessions costs the main thread nothing per frame (a SwiftUI
+                // TimelineView re-ran the row's body 30 times a second and fought scrolling).
+                PCodeRunningArc()
                 Circle()
                     .fill(Color.accentColor.opacity(0.85))
                     .frame(width: side * 0.4, height: side * 0.4)
@@ -8294,6 +8270,131 @@ private struct PCodeRunningDot: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .help("Running")
+    }
+}
+
+/// The running dot's orbiting arc: a conic-gradient ring masked to a third of a circle,
+/// spun by a repeating `CABasicAnimation` so no app code runs per frame.
+private struct PCodeRunningArc: NSViewRepresentable {
+    func makeNSView(context: Context) -> ArcView { ArcView() }
+    func updateNSView(_ nsView: ArcView, context: Context) {}
+
+    final class ArcView: NSView {
+        static let period: CFTimeInterval = 1.5
+        static let lineWidth: CGFloat = 1.2
+        static let sweep: CGFloat = 0.32
+        private static let spinKey = "pcode.running.spin"
+        private let spinner = CALayer()
+        private let gradient = CAGradientLayer()
+        private let arc = CAShapeLayer()
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.addSublayer(spinner)
+            gradient.type = .conic
+            gradient.startPoint = CGPoint(x: 0.5, y: 0.5)
+            gradient.endPoint = CGPoint(x: 1, y: 0.5)
+            gradient.mask = arc
+            spinner.addSublayer(gradient)
+            arc.fillColor = nil
+            arc.strokeColor = NSColor.black.cgColor
+            arc.lineWidth = Self.lineWidth
+            arc.lineCap = .round
+            // Clockwise from 3 o'clock with y pointing down, like SwiftUI's Circle().trim.
+            spinner.isGeometryFlipped = true
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let side = min(bounds.width, bounds.height)
+            let square = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+            spinner.bounds = CGRect(origin: .zero, size: square.size)
+            spinner.position = CGPoint(x: square.midX, y: square.midY)
+            gradient.frame = spinner.bounds
+            arc.frame = spinner.bounds
+            let radius = max(0, side / 2 - Self.lineWidth / 2)
+            let path = CGMutablePath()
+            path.addArc(
+                center: CGPoint(x: side / 2, y: side / 2), radius: radius,
+                startAngle: 0, endAngle: Self.sweep * 2 * .pi, clockwise: false)
+            arc.path = path
+            CATransaction.commit()
+            applyColors()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            applyColors()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(
+                self, name: NSColor.systemColorsDidChangeNotification, object: nil)
+            guard window != nil else { return }
+            // The system accent can change under us; keep the arc matching the center dot.
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(systemColorsChanged),
+                name: NSColor.systemColorsDidChangeNotification, object: nil)
+            applyBackingScale()
+            applyColors()
+            // Leaving a window drops layer animations; start again on return.
+            startSpinning()
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            applyBackingScale()
+        }
+
+        @objc private func systemColorsChanged() { applyColors() }
+
+        /// Layers added by hand stay at 1x unless told otherwise, which blurs a 1.2pt stroke.
+        private func applyBackingScale() {
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for layer in [spinner, gradient, arc] { layer.contentsScale = scale }
+            CATransaction.commit()
+        }
+
+        private func applyColors() {
+            var accent = NSColor.controlAccentColor.cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                accent = NSColor.controlAccentColor.cgColor
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            // Fade back out past the head, so the tail's round cap (just behind 0) isn't solid.
+            gradient.colors = [accent.copy(alpha: 0) ?? accent, accent, accent.copy(alpha: 0) ?? accent]
+            gradient.locations = [0, NSNumber(value: Double(Self.sweep)), 1]
+            CATransaction.commit()
+        }
+
+        private func startSpinning() {
+            guard spinner.animation(forKey: Self.spinKey) == nil else { return }
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = 2 * Double.pi
+            spin.duration = Self.period
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            // 30 fps is plenty for a 12pt arc and keeps ProMotion displays from idling at 120 Hz.
+            spin.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
+            // Every dot shares one phase, as the clock-driven version did.
+            spin.beginTime = 0
+            spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
+            spinner.add(spin, forKey: Self.spinKey)
+        }
     }
 }
 

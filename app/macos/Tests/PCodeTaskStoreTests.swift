@@ -349,6 +349,54 @@ struct PCodeTaskStoreTests {
         #expect(afterLast == 0)
     }
 
+    @Test @MainActor func scrollingClosesHoverPeekAndWaitsForADwellOnTheRestingRow() async throws {
+        let taskA = PCodeTask(id: "aaaa1111", title: "Task A", body: "Body A")
+        let taskB = PCodeTask(id: "bbbb2222", title: "Task B", body: "Body B")
+        let taskC = PCodeTask(id: "cccc3333", title: "Task C", body: "Body C")
+        let targetA = PCodePeekTarget.task(taskA, projectPath: "/tmp/proj")
+        let targetB = PCodePeekTarget.task(taskB, projectPath: "/tmp/proj")
+        let targetC = PCodePeekTarget.task(taskC, projectPath: "/tmp/proj")
+        let controller = PCodePeekController()
+
+        // A plain hover dwell opens an unpinned Peek.
+        controller.rowHoverChanged(targetA, hovering: true)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        #expect(controller.target == targetA)
+        #expect(!controller.pinned)
+
+        // Scrolling closes it, and rows sliding under the pointer don't open or swap anything.
+        controller.noteScroll()
+        #expect(controller.isScrolling)
+        #expect(controller.target == nil)
+        controller.rowHoverChanged(targetA, hovering: false)
+        controller.rowHoverChanged(targetB, hovering: true)
+        controller.rowHoverChanged(targetB, hovering: false)
+        controller.rowHoverChanged(targetC, hovering: true)
+        controller.noteScroll()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(controller.target == nil)
+
+        // Once scrolling settles, the resting row still needs a full dwell.
+        controller.scrollDidSettle()
+        #expect(!controller.isScrolling)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(controller.target == nil)
+        try await Task.sleep(nanoseconds: 500_000_000)
+        #expect(controller.target == targetC)
+
+        // A small nudge that leaves the pointer on the open row reopens it at once.
+        controller.noteScroll()
+        #expect(controller.target == nil)
+        controller.scrollDidSettle()
+        #expect(controller.target == targetC)
+
+        // A pinned (menu-opened) Peek survives scrolling.
+        controller.peekFromMenu(targetA)
+        controller.noteScroll()
+        #expect(controller.target == targetA)
+        controller.scrollDidSettle()
+    }
+
     @Test func taskPeekTargetEqualityAndControllerState() {
         let taskA = PCodeTask(id: "aaaa1111", title: "Task A", body: "Body A")
         let taskB = PCodeTask(id: "bbbb2222", title: "Task B", body: "Body B")
