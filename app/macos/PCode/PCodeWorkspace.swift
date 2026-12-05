@@ -2996,10 +2996,7 @@ final class PCodeWorkspace: ObservableObject {
         let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
         let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
         if let existing = conductorPane, let composer = existing.composer {
-            if composer.isBusy {
-                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
-                return
-            }
+            // Check `.failed` before `isBusy` so a failed host with a queued outbox can still recover.
             if case .failed = composer.connection {
                 let oldHostID = existing.hostID ?? existing.launchHostID
                 let oldSessionID = existing.sessionID
@@ -3019,6 +3016,14 @@ final class PCodeWorkspace: ObservableObject {
                 DispatchQueue.main.async { [weak fresh] in
                     fresh?.composer?.focus()
                 }
+                return
+            }
+            if composer.isBusy {
+                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+                return
+            }
+            if nextPrompt != nil, !composer.state.startupError.isEmpty {
+                composer.showToast("Fix the startup error before starting a new conversation.")
                 return
             }
             if let nextPrompt {
