@@ -647,6 +647,7 @@ final class PCodePeekController: ObservableObject {
     /// current Peek open across neighboring rows and gaps instead of swapping or closing early.
     static let aimTrailWindow: TimeInterval = 0.16
     static let aimRecentWindow: TimeInterval = 0.06
+    static let aimSampleMinInterval: TimeInterval = 0.004
     static let aimMinHorizontalTravel: CGFloat = 4
     static let aimSlopeRatio: CGFloat = 0.5
     static let aimSwitchMaxDelay: TimeInterval = 0.75
@@ -1144,8 +1145,12 @@ final class PCodePeekController: ObservableObject {
                 : self.pointerLocation()
             let moved = hypot(pos.x - next.lastPoint.x, pos.y - next.lastPoint.y)
             next.lastPoint = pos
-            next.stillSamples = moved <= Self.restDistance ? next.stillSamples + 1 : 0
             let stillAiming = next.aimProtected && self.isMovingTowardOverlay(at: current)
+            if stillAiming && moved > 0.5 {
+                next.stillSamples = 0
+            } else {
+                next.stillSamples = moved <= Self.restDistance ? next.stillSamples + 1 : 0
+            }
             // Slowing down over a closed session: start reading its transcript now, so
             // the card usually opens with no loading frame. Skip while still crossing toward
             // an open Peek card so diagonal crossings don't warm unrelated transcripts.
@@ -1186,15 +1191,23 @@ final class PCodePeekController: ObservableObject {
         if let last = pointerTrail.last, last.time == current, last.point == pos {
             return pos
         }
-        pointerTrail.append(PointerSample(point: pos, time: current))
+        let sample = PointerSample(point: pos, time: current)
+        // Coalesce high-polling-rate bursts (< 4 ms) without overwriting the resting anchor,
+        // so the capped trail always spans at least `aimTrailWindow`.
+        if pointerTrail.count >= 2,
+           current - pointerTrail[pointerTrail.count - 2].time < Self.aimSampleMinInterval {
+            pointerTrail[pointerTrail.count - 1] = sample
+        } else {
+            pointerTrail.append(sample)
+        }
         let cutoff = current - Self.aimTrailWindow
         // Keep the latest sample at or before `cutoff` as the pre-motion resting origin,
         // plus every sample inside the active window.
         if let lastBeforeCutoff = pointerTrail.lastIndex(where: { $0.time <= cutoff }), lastBeforeCutoff > 0 {
             pointerTrail.removeFirst(lastBeforeCutoff)
         }
-        while pointerTrail.count > 64 {
-            pointerTrail.remove(at: 1)
+        if pointerTrail.count > 64 {
+            pointerTrail.removeFirst(pointerTrail.count - 64)
         }
         return pos
     }
@@ -1223,7 +1236,9 @@ final class PCodePeekController: ObservableObject {
                 let recentDist = hypot(recentDx, recentDy)
                 if recentDist < Self.aimMinHorizontalTravel {
                     // Distinguish a slow steady rightward glide from coming to rest.
-                    if recentDx >= 1.5, Self.isRightwardVector(from: first.point, to: latest.point) {
+                    if recentDx >= 1.5,
+                       recentDx >= abs(recentDy) * Self.aimSlopeRatio,
+                       Self.isRightwardVector(from: first.point, to: latest.point) {
                         return true
                     }
                     return false
@@ -1293,11 +1308,12 @@ final class PCodePeekController: ObservableObject {
             if allowAimExtension {
                 let current = self.now()
                 _ = self.recordPointerSample(at: current)
-                if current - startedAt + 1e-6 < Self.aimCloseMaxGrace,
+                let remaining = Self.aimCloseMaxGrace - (current - startedAt)
+                if remaining > 1e-6,
                    self.isMovingTowardOverlay(at: current) {
                     self.scheduleCloseCheck(
                         startedAt: startedAt,
-                        delay: Self.aimClosePollInterval,
+                        delay: min(Self.aimClosePollInterval, remaining),
                         allowAimExtension: true
                     )
                     return
@@ -1313,7 +1329,11 @@ final class PCodePeekController: ObservableObject {
         self.pinned = pinned
         self.lastDismissStyle = .fadeOut
         if target == newTarget {
-            if pinned { pointerTrail.removeAll() }
+            if pinned {
+                pointerTrail.removeAll()
+            } else if pointerTrail.isEmpty {
+                resetPointerTrail()
+            }
             syncMouseMonitor()
             if newTarget.isOpen || newTarget.taskTarget != nil { return }
             if case .loaded = state { return }

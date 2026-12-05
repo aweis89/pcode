@@ -724,4 +724,90 @@ struct PCodeTaskStoreTests {
         clock.advance(by: 0.23)
         #expect(controller.target == nil)
     }
+
+    @Test @MainActor func aimProtectionHandlesHighPollingRatesBriefHesitationsCapsAndOutOfOrderHovers() {
+        let targets = (0..<4).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "edge\(i)aaa", title: "E\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let clock = PeekClock()
+        let controller = PCodePeekController()
+        clock.attach(to: controller)
+        var pointer = CGPoint(x: 80, y: 500)
+        controller.pointerLocation = { pointer }
+
+        // 1. High-polling-rate (1000 Hz) rightward burst (>64 samples in 0.16 s), then turning
+        // straight down: coalescing keeps the recent window fresh so vertical motion switches at once.
+        controller.rowHoverChanged(targets[0], hovering: true)
+        clock.advance(by: 0.12)
+        #expect(controller.target == targets[0])
+        for _ in 0..<120 {
+            clock.advance(by: 0.001)
+            pointer.x += 0.5
+            controller.notePointerMoved()
+        }
+        for _ in 0..<80 {
+            clock.advance(by: 0.001)
+            pointer.y -= 0.5
+            controller.notePointerMoved()
+        }
+        controller.rowHoverChanged(targets[0], hovering: false)
+        controller.rowHoverChanged(targets[1], hovering: true)
+        #expect(controller.target == targets[1])
+
+        // 2. Slow rightward glide across targets[2] with a 1-tick hesitation must NOT pre-fill
+        // stillSamples and fire immediately on a brief pause.
+        clock.advance(by: 0.03)
+        pointer.x += 12
+        pointer.y -= 4
+        controller.rowHoverChanged(targets[1], hovering: false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[1])
+        for _ in 0..<4 {
+            pointer.x += 2
+            pointer.y -= 0.5
+            clock.advance(by: 0.03)
+            #expect(controller.target == targets[1])
+        }
+        // One 30 ms hesitation (pointer still), then resume gliding rightward: still holds targets[1].
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[1])
+        pointer.x += 2
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[1])
+
+        // 3. Continuous rightward motion inside one row eventually hits aimSwitchMaxDelay (0.75 s).
+        for _ in 0..<25 {
+            pointer.x += 5
+            clock.advance(by: 0.03)
+        }
+        #expect(controller.target == targets[2])
+
+        // 4. Out-of-order hovers: row enter before previous row exit, and overlay enter before row exit.
+        clock.advance(by: 0.03)
+        pointer.x += 15
+        pointer.y -= 4
+        controller.rowHoverChanged(targets[3], hovering: true)
+        controller.rowHoverChanged(targets[2], hovering: false)
+        #expect(controller.target == targets[2])
+        controller.overlayHoverChanged(true)
+        controller.rowHoverChanged(targets[3], hovering: false)
+        clock.advance(by: 0.5)
+        #expect(controller.target == targets[2])
+
+        // 5. Continuous rightward motion in dead space dismisses at aimCloseMaxGrace (0.65 s) without overshoot.
+        controller.overlayHoverChanged(false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        clock.advance(by: 0.03)
+        pointer.x += 15
+        controller.rowHoverChanged(targets[2], hovering: false)
+        for _ in 0..<10 {
+            clock.advance(by: 0.06)
+            pointer.x += 15
+            controller.notePointerMoved()
+        }
+        #expect(controller.target == targets[2])
+        // At 0.60 s elapsed -> advance 0.05 s to exact 0.65 s ceiling.
+        clock.advance(by: 0.05)
+        #expect(controller.target == nil)
+    }
 }
