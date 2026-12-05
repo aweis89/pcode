@@ -3594,9 +3594,33 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 - scrollView.contentInsets.bottom)
     }
 
-    private func mountViews(in rect: NSRect, pass: Int = 0) {
+    /// Rows are mounted (and so measured) this far beyond the visible rect on each side.
+    static func mountingOverscan(forViewportHeight height: CGFloat) -> CGFloat {
+        max(400, height * 0.5)
+    }
+
+    /// The band rows are kept mounted in: `rect`, the visible rect plus an overscan margin, and
+    /// whatever AppKit has already prepared for responsive scrolling.
+    ///
+    /// Mounting only the visible rect would recycle the prepared band on every scroll tick and
+    /// measure each row as it crosses the top edge, where a wrong height estimate can no longer be
+    /// compensated by the scroll origin and shoves the visible content down mid-scroll.
+    private func mountingRect(including rect: NSRect) -> NSRect {
+        let visible = visibleRect
+        guard visible.height > 0 else { return rect }
+        let overscan = Self.mountingOverscan(forViewportHeight: visible.height)
+        var band = visible.insetBy(dx: 0, dy: -overscan).union(rect)
+        let prepared = preparedContentRect
+        if prepared.intersects(visible) {
+            band = band.union(prepared)
+        }
+        return band.intersection(bounds)
+    }
+
+    private func mountViews(in requestedRect: NSRect, pass: Int = 0) {
         // `reloadHistory` rebuilds the display from `rawItems` once, when it finishes.
         guard !isReloadingHistory else { return }
+        let rect = mountingRect(including: requestedRect)
         // Rows above the divider change height as they mount and stream.
         defer { if pass == 0 { positionNewDivider() } }
         guard !items.isEmpty else {
@@ -3754,8 +3778,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 pinIfNeeded: pinOnApply,
                 allowSmoothGlide: !isSettlingBottom,
                 pinnedShiftAbove: pinnedShiftAbove)
-            if pass < 4, layoutEngine.visibleRange(in: visibleRect) != range {
-                mountViews(in: visibleRect, pass: pass + 1)
+            if pass < 4, layoutEngine.visibleRange(in: mountingRect(including: requestedRect)) != range {
+                mountViews(in: requestedRect, pass: pass + 1)
             }
         }
         // Evaluate against the post-applyDocumentHeight visibleRect so a queued reveal that
@@ -4447,7 +4471,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     lastClipOriginY = clipView.bounds.origin.y
                     isApplyingDocumentHeight = false
                     // Only remount when the visible item range actually changed.
-                    let newVisible = layoutEngine.visibleRange(in: visibleRect)
+                    let newVisible = layoutEngine.visibleRange(in: mountingRect(including: visibleRect))
                     if newVisible != lastMountedRange {
                         mountViews(in: visibleRect)
                     }

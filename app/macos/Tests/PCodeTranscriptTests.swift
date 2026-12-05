@@ -276,9 +276,15 @@ struct PCodeTranscriptTests {
             #expect(scrollView.isJumpToBottomVisible)
             #expect(!doc.hasUnreadStreamingContent)
 
-            // Scrolling back to the bottom hides it.
+            // Scrolling back to the bottom hides it. Rows measured on the way changed the
+            // document height, so aim at today's bottom rather than the one seen at load.
             if isLive { doc.handleWillStartLiveScroll() }
-            clip.scroll(to: CGPoint(x: 0, y: bottomY))
+            let currentBottomY = PCodeStickyBottomState.bottomOriginY(
+                documentHeight: doc.frame.height,
+                clipHeight: clip.bounds.height,
+                topInset: scrollView.contentInsets.top,
+                bottomInset: scrollView.contentInsets.bottom)
+            clip.scroll(to: CGPoint(x: 0, y: currentBottomY))
             doc.handleBoundsDidChange()
             if isLive { doc.handleDidEndLiveScroll() }
             #expect(doc.stickyBottom.mode == .pinnedToBottom)
@@ -4048,6 +4054,48 @@ struct PCodeTranscriptTests {
         scrollView.frame.size.width = 520
         scrollView.layoutSubtreeIfNeeded()
         expectAtTrueBottom("after a resize")
+    }
+
+    @Test @MainActor func scrollingUpMeasuresRowsBeforeTheyEnterViewWithoutShiftingContent() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 760, height: 600)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.showThinking = true
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.loadHistory(Self.sampleHistory(turns: 40))
+        doc.unpinFromBottom()
+
+        let clip = scrollView.contentView
+        let step: CGFloat = 60
+        var checkedSteps = 0
+        while clip.bounds.origin.y > 1500 {
+            // Track a row that is on screen now, by its position relative to the viewport.
+            let visible = doc.visibleRect
+            let range = doc.layoutEngine.visibleRange(in: visible)
+            let trackedIdx = range.upperBound - 1
+            let trackedID = doc.items[trackedIdx].id
+            let screenYBefore = doc.layoutEngine.entries[trackedIdx].yOffset - clip.bounds.origin.y
+
+            // Scroll up the way a wheel tick does: move the clip, no prepareContent call.
+            clip.scroll(to: CGPoint(x: 0, y: clip.bounds.origin.y - step))
+            scrollView.reflectScrolledClipView(clip)
+
+            let idx = doc.items.firstIndex { $0.id == trackedID }!
+            let screenYAfter = doc.layoutEngine.entries[idx].yOffset - clip.bounds.origin.y
+            #expect(abs(screenYAfter - (screenYBefore + step)) <= 0.5, "content shifted at step \(checkedSteps)")
+
+            // Rows just above the viewport are already measured, so entering view changes nothing.
+            let above = CGRect(x: 0, y: doc.visibleRect.minY - 300, width: 760, height: 300)
+            for i in doc.layoutEngine.visibleRange(in: above) {
+                #expect(doc.layoutEngine.entries[i].isMeasured, "row \(i) above the viewport unmeasured")
+            }
+            checkedSteps += 1
+        }
+        #expect(checkedSteps > 10)
+        #expect(doc.stickyBottom.mode == .userScrolledUp)
     }
 
     @Test @MainActor func togglingShowThinkingOffAndOnWhilePinnedNeverLeavesBlankViewport() {
