@@ -385,6 +385,44 @@ struct PCodeSessionForkTests {
                 fork: PCodeForkSpawnOptions(sourceSessionID: "parent-1", turnID: nil, worktree: false)
             ) == ["--host", "--spawn-only", "-c", "parent-1", "--fork"]
         )
+        // A prompt goes with the fork, so a turn the source is running stays under it.
+        #expect(
+            PCodeComposerSession.spawnArguments(
+                resume: nil,
+                trust: nil,
+                fork: PCodeForkSpawnOptions(sourceSessionID: "parent-1", keepsRunningTurn: true)
+            ) == ["--host", "--spawn-only", "-c", "parent-1", "--fork", "--worktree", "--fork-keep-turn"]
+        )
+    }
+
+    // MARK: - Mid-turn Fork Draft
+
+    @Test func forkDraftGoesOnlyIntoAnIdleEmptyComposer() {
+        let offers = PCodeComposerSession.offersForkDraft
+        #expect(offers("ask again", "", false, false))
+        #expect(!offers("", "", false, false))
+        #expect(!offers("ask again", "typed already", false, false))
+        #expect(!offers("ask again", "", true, false))
+        #expect(!offers("ask again", "", false, true))
+    }
+
+    @Test func forkSheetSaysARunningTipComesBackAsADraft() {
+        let running = Self.makeTree(records: [
+            ["kind": "turn_started", "run_id": "t1", "prompt": "Initial setup"],
+            ["kind": "Message", "run_id": "t1", "markdown": "Set up project"],
+            ["kind": "turn_completed", "run_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2", "parent_id": "t1", "prompt": "Add sqlite cache"],
+            ["kind": "Message", "run_id": "t2", "markdown": "Looking at the store"],
+        ])
+        let options = PCodeForkTurnList.snapshot(from: running).options
+        #expect(options.map(\.id) == ["t2", "t1"])
+        #expect(options[0].subtitle == PCodeForkPointOption.unansweredHint)
+        #expect(options[1].subtitle == "Set up project")
+
+        // Once it has ended, the tip is an answer like any other.
+        var ended = running
+        ended.consume(record: ["kind": "turn_completed", "run_id": "t2"])
+        #expect(PCodeForkTurnList.snapshot(from: ended).options[0].subtitle == "Looking at the store")
     }
 
     // MARK: - Decoding `forked_from`

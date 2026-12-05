@@ -528,6 +528,7 @@ class AgentRuntime:
         # Publish the cursor only after all restoration/validation succeeds.
         if self.session:
             self.session.append("tree_selected", node_id=target, sync=True)
+            self.session.fork_draft = ""  # It belonged to where the fork was left.
         else:
             self.tree.active = target
         self.history = history
@@ -1500,6 +1501,7 @@ class AgentRuntime:
                 sync=True,
                 **extra,
             )
+            saved.fork_draft = ""
             saved.info.status = "running"
             self.record_settings(saved.info)
             saved.save_info()

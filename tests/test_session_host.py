@@ -76,7 +76,7 @@ from pcode.runtime import (
     ToolSummary,
     WorkerStatus,
 )
-from pcode.sessions import SavedSession, is_open
+from pcode.sessions import SavedSession, is_open, read_info
 from pcode.ui import Activity, create_prompt
 
 SAMPLES = [
@@ -584,6 +584,43 @@ def test_a_terminal_attaching_mid_turn_catches_up_exactly(tmp_path, host_dir):
             late.close()
         finally:
             await stop_host(host)
+
+    asyncio.run(run())
+
+
+def test_a_fork_made_mid_turn_hands_the_running_prompt_back_until_it_runs_a_turn(
+    tmp_path, host_dir
+):
+    async def run():
+        script = Script()
+        source = await start_host("aaaa1111", tmp_path, script)
+        fork = None
+        try:
+            first, first_view, _ = await attach(source)
+            first.submit("settled turn", "queue")
+            await until(lambda: first_view.count("after_turn") == 1)
+            first.submit("hang here", "queue")
+            await until(lambda: "hang here" in script.gates)
+            identity = source.controller.runtime.session.info.id
+            copy = SavedSession.open(identity, tmp_path / "sessions", tmp_path, fork=True)
+            fork = await start_host("bbbb2222", tmp_path, script, saved=copy)
+            terminal, view, welcome = await attach(fork)
+            # Idle, with the prompt the original is still answering to edit and send.
+            assert welcome["draft"] == "hang here"
+            assert not terminal.activity.busy
+            assert read_info(copy.directory).status == "complete"
+            terminal.submit("something else", "queue")
+            await until(lambda: view.count("after_turn"))
+            # Asked from before that turn: its prompt is not in what the model saw.
+            assert user_texts(script.requests[-1]) == ["settled turn", "something else"]
+            _, _, later = await attach(fork)
+            assert later["draft"] == ""
+            script.release("hang here")
+            await until(lambda: first_view.count("after_turn") == 2)
+        finally:
+            if fork is not None:
+                await stop_host(fork)
+            await stop_host(source)
 
     asyncio.run(run())
 
@@ -1413,12 +1450,17 @@ def spawning(tmp_path: Path, loop, hosts: list) -> callable:
         session_dir,
         sandbox=None,
         fork=False,
+        fork_keep_turn=False,
         worktree=False,
         carry=None,
     ):
         identity = "dddd4444" if fork else next(others)
         # Opens the session as the real host does: refused if the terminal still held it.
-        saved = SavedSession.open(resume, session_dir, fork=fork) if resume else None
+        saved = (
+            SavedSession.open(resume, session_dir, fork=fork, fork_keep_turn=fork_keep_turn)
+            if resume
+            else None
+        )
         script = Script()
         host = asyncio.run_coroutine_threadsafe(
             start_host(identity, workspace, script, saved, carry), loop

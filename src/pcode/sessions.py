@@ -19,7 +19,7 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 from pydantic import BaseModel
 
-from pcode.conversation_tree import ConversationTree, side_record
+from pcode.conversation_tree import ConversationTree, TurnNode, side_record
 from pcode.diagnostics import error_report, redact, versions
 from pcode.session_ids import is_session_selector
 
@@ -676,6 +676,11 @@ class SessionJournal:
         self.forked_from: str | None = None
         # True when the copy was asked for (`--fork`) rather than forced by a lock.
         self.fork_requested = False
+        # The prompt of the turn the original was still running when a fork made
+        # without a prompt was copied from it. The copy rests before that turn, so
+        # whoever shows it offers this back to edit and send. Cleared once the
+        # copy starts a turn or moves in its tree.
+        self.fork_draft = ""
         self.tree = ConversationTree()
         # End of the last complete journal line fed to `tree`, and which file it
         # was in, so a replaced journal is rebuilt rather than read mid-record.
@@ -923,15 +928,18 @@ class SavedSession(SessionJournal):
         fork_if_open: bool = False,
         fork: bool = False,
         fork_turn: str | None = None,
+        fork_keep_turn: bool = False,
     ):
         """Open a session; `fork_if_open` continues a copy of one open elsewhere.
 
         `fork` always continues a copy, leaving the original as it was.
         With `fork_turn`, the copy selects that turn ID as its active branch tip.
+        Otherwise a turn the original is still running is handed back as a draft
+        (`SavedSession.fork`), unless `fork_keep_turn` says a prompt follows.
         """
         path = resolve_session(selector, root, workspace)
         if fork:
-            session = cls.fork(path, turn_id=fork_turn)
+            session = cls.fork(path, turn_id=fork_turn, edit_running=not fork_keep_turn)
             session.fork_requested = True
             return session
         try:
@@ -942,7 +950,7 @@ class SavedSession(SessionJournal):
         return cls.fork(path)
 
     @classmethod
-    def fork(cls, source: Path, *, turn_id: str | None = None):
+    def fork(cls, source: Path, *, turn_id: str | None = None, edit_running: bool = False):
         """Copy a session, which another process may be writing, to continue it separately.
 
         Nothing here takes the source's lock or writes to its directory. The
@@ -954,6 +962,13 @@ class SavedSession(SessionJournal):
         A turn still running in the source is copied the way a crash leaves
         one: recovery continues from its last settled step, or from the turn
         before it when it has settled none, and `/continue` carries it on.
+
+        With `edit_running` the copy rests before that turn instead, as `/tree`
+        does for a prompt picked to edit, and `fork_draft` holds its prompt. The
+        turn's steps so far stay in the copy's tree, off the active branch.
+
+        Either way the copy is not running anything, so it never keeps the
+        source's `running` status.
         """
         for name in ("session.json", "transcript.jsonl", "steps.sqlite3"):
             if (source / name).is_symlink() or not (source / name).is_file():
@@ -1007,12 +1022,38 @@ class SavedSession(SessionJournal):
                         f"Unknown turn {turn_id!r} in session {source.name}."
                     ) from error
                 session.append("tree_selected", node_id=turn_id, sync=True)
+            elif edit_running and (running := session._unanswered_prompt()) is not None:
+                session.append("tree_selected", node_id=running.parent, sync=True)
+                session.fork_draft = running.prompt
+                session.info.context = None  # The source's label counted that turn.
+            if session.info.status == "running":
+                session.info.status = session._resting_status()
             # Written last: until the manifest exists, listings skip the copy.
             session.save_info()
         except BaseException:
             session.abandon()
             raise
         return session
+
+    def _unanswered_prompt(self) -> TurnNode | None:
+        """The active turn, when it is a prompt of the user's with no ending recorded.
+
+        Not a `/continue`: that turn's parent is the turn it carries on, which
+        sending its request again would leave unanswered above the new one.
+        """
+        node = self.tree.nodes.get(self.tree.active) if self.tree.active else None
+        if node is None or node.kind != "turn" or node.status != "interrupted":
+            return None
+        if node.continuation or node.request or not node.prompt:
+            return None
+        return node
+
+    def _resting_status(self) -> str:
+        """The manifest status of a session that is running nothing: its active turn's."""
+        node = self.tree.nodes.get(self.tree.active) if self.tree.active else None
+        if node is None:
+            return "new"
+        return "complete" if node.status == "completed" else node.status
 
     def abandon(self) -> None:
         """Close after a resume that did not go ahead; a copy made for it is removed."""

@@ -46,11 +46,18 @@ struct PCodeForkSpawnOptions: Equatable {
     let sourceSessionID: String
     let turnID: String?
     let worktree: Bool
+    /// A prompt is sent with the fork, so a turn the source is still running stays under it
+    /// (`--fork-keep-turn`). Without one the host hands that turn's prompt back as a draft.
+    let keepsRunningTurn: Bool
 
-    init(sourceSessionID: String, turnID: String? = nil, worktree: Bool = true) {
+    init(
+        sourceSessionID: String, turnID: String? = nil, worktree: Bool = true,
+        keepsRunningTurn: Bool = false
+    ) {
         self.sourceSessionID = sourceSessionID
         self.turnID = turnID
         self.worktree = worktree
+        self.keepsRunningTurn = keepsRunningTurn
     }
 }
 
@@ -685,6 +692,17 @@ struct PCodeSidebarForkRail: View {
 /// One selectable fork point in the Fork Session sheet.
 struct PCodeForkPointOption: Identifiable, Equatable {
     static let latestPlaceholderID = "__latest__"
+    /// Said under the active tip while the source is still answering it: the fork does not
+    /// carry that turn on, it hands the prompt back (`SavedSession.fork(edit_running=True)`).
+    static let unansweredHint = "Still running: its prompt opens in the composer to edit"
+
+    /// What the row says under its title. A tip the source is still answering (a prompt of
+    /// the user's with no ending yet, not a `/continue`) is forked as a draft, so say that.
+    static func subtitle(for node: PCodeConversationTurnNode, isLatest: Bool) -> String {
+        let unanswered = isLatest && node.kind == .turn && !node.continuation
+            && (node.status == .interrupted || node.status == .running)
+        return unanswered ? unansweredHint : node.responseExcerpt
+    }
 
     /// Stable row identity (`node.id` for real nodes, or `latestPlaceholderID` before/without turns).
     let id: String
@@ -810,7 +828,7 @@ enum PCodeForkTurnList {
                 turnID: isLatest ? nil : node.id,
                 turnNumber: node.kind == .turn ? row.turnNumber : nil,
                 title: title,
-                subtitle: node.responseExcerpt,
+                subtitle: PCodeForkPointOption.subtitle(for: node, isLatest: isLatest),
                 isLatest: isLatest,
                 isActiveBranch: row.isOnActivePath,
                 kind: node.kind,

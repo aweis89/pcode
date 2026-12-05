@@ -4441,12 +4441,13 @@ final class PCodeWorkspace: ObservableObject {
             collapsedForkParents.remove(target.sourceSessionID)
             revealFork(sessionID: target.sourceSessionID)
 
+            let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let spawnOptions = PCodeForkSpawnOptions(
                 sourceSessionID: target.sourceSessionID,
                 turnID: target.turnID,
-                worktree: true
+                worktree: true,
+                keepsRunningTurn: !prompt.isEmpty
             )
-            let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !request.switchToFork && prompt.isEmpty && sidebarSortMode == .byStatus {
                 revealActiveFork(sessionID: target.sourceSessionID)
             }

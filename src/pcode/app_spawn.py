@@ -119,6 +119,7 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
             "fork": args.fork,
             "fork_turn": args.fork_turn,
+            "fork_keep_turn": args.fork_keep_turn,
         }
         if claimed_task is not None:
             spawn_kwargs["task_id"] = claimed_task.id

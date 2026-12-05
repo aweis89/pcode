@@ -1911,6 +1911,15 @@ class PreviewApp:
             self.check_leaving("/fork")
         self.fork_requested = prompt
 
+    def offer_fork_draft(self, draft: str) -> bool:
+        """Put the prompt a fork left unanswered in the editor, if nothing is typed there."""
+        session = self.prompt_session
+        if not draft or session is None or session.default_buffer.text:
+            return False
+        session.default_buffer.text = draft
+        session.default_buffer.cursor_position = len(draft)
+        return True
+
     def check_leaving(self, command: str) -> None:
         """Refuse to show another session while leaving would stop this one's turn."""
         if self.hosted:
@@ -2638,6 +2647,9 @@ class PreviewApp:
                 "session_dir": self.session_dir,
                 "sandbox": self._sandbox_enabled() if fork else None,
                 "fork": fork,
+                # The prompt goes on top of a turn still running here; without
+                # one, that turn's prompt comes back to edit (`SavedSession.fork`).
+                "fork_keep_turn": fork and bool(prompt),
                 "worktree": use_worktree,
             }
             if task_id is not None:
@@ -2779,6 +2791,8 @@ class PreviewApp:
             note += f" · continuing a copy of {forked}"
             if not welcome.get("fork_requested"):
                 note += ", which was open elsewhere"
+        if self.offer_fork_draft(welcome.get("draft", "")):
+            note += f" · {FORK_DRAFT_NOTE}"
         self._attach_note = note
         self.activity.reset()
         if self._progress is not None:
@@ -3731,6 +3745,7 @@ class PreviewApp:
             if replayed:
                 self.replay(self._saved_session)
                 controller.conversation_shown = True
+                self.offer_fork_draft(self._saved_session.fork_draft)
             try:
                 await self._initialize_runtime()
                 controller.show_startup_context()
@@ -4417,6 +4432,14 @@ def main() -> None:
         help="With --fork: start the fork from this turn ID instead of the active tip",
     )
     parser.add_argument(
+        "--fork-keep-turn",
+        action="store_true",
+        help=(
+            "With --fork: keep a turn the original is still running as the copy's tip, "
+            "rather than putting its prompt back in the editor (implied by a PROMPT)"
+        ),
+    )
+    parser.add_argument(
         "--session-dir", type=Path, help="Override the private session storage directory"
     )
     parser.add_argument(
@@ -4695,12 +4718,21 @@ async def _stopping_provider_processes(main):
                 await antigravity.shutdown()
 
 
+# Said where a fork made mid-turn hands that turn's prompt back.
+FORK_DRAFT_NOTE = (
+    "the prompt it was still answering is in the editor: edit it, pick another model, "
+    "or send it as is (/tree keeps that turn's steps so far)"
+)
+
+
 def forked_note(saved) -> str:
     """Say where a copied session came from, and that the two share a workspace."""
     note = f"Continuing a copy of session {saved.forked_from}"
     note += "." if saved.fork_requested else ", which is open in another process."
     active = saved.tree.nodes.get(saved.tree.active) if saved.tree.active else None
-    if active is not None and active.status == "interrupted":
+    if getattr(saved, "fork_draft", ""):
+        note += f" {FORK_DRAFT_NOTE[0].upper()}{FORK_DRAFT_NOTE[1:]}."
+    elif active is not None and active.status == "interrupted":
         note += " Its running turn was copied up to its last safe step; /continue carries it on."
     return note + f" Both sessions work in {saved.info.workspace}."
 
@@ -4972,6 +5004,7 @@ def _run_hosted(args: argparse.Namespace) -> None:
                 "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
                 "fork": args.fork,
                 "fork_turn": args.fork_turn,
+                "fork_keep_turn": args.fork_keep_turn or bool(args.prompt),
             }
             if claimed_task is not None:
                 spawn_kwargs["task_id"] = claimed_task.id
@@ -5153,6 +5186,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         parser.error("--fork needs --continue")
     if args.fork_turn and not args.fork:
         parser.error("--fork-turn needs --fork")
+    if args.fork_keep_turn and not args.fork:
+        parser.error("--fork-keep-turn needs --fork")
     if args.fork and args.attach is not None:
         parser.error("--fork cannot be combined with --attach")
     if args.task and (
@@ -5297,6 +5332,7 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
                 fork_if_open=True,
                 fork=args.fork,
                 fork_turn=args.fork_turn,
+                fork_keep_turn=args.fork_keep_turn or bool(args.prompt),
             )
             try:
                 if args.model and args.model != saved.info.model:

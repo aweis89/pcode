@@ -185,7 +185,9 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   (`/attach -` brings it back). `/resume` is for conversations that aren't running.
 - `/fork [PROMPT]`: start a copy of this conversation in a background session, in a git
   repository in a worktree of its own. With PROMPT the copy works on it and this
-  terminal stays here; bare, it switches to the copy. Once this session runs in a host
+  terminal stays here; bare, it switches to the copy, and mid-turn the copy opens with
+  that turn's prompt in the editor to edit, send to another model, or send as it is
+  ([forking mid-turn](sessions.md#forking-a-session-on-purpose)). Once this session runs in a host
   (`/detach`, or by itself once idle after `/fork PROMPT`), both run at once and Ctrl+^
   flips between them ([parallel sessions](sessions.md#parallel-sessions)).
 - `/restart`: restart this background session's host on the pcode installed now, keeping

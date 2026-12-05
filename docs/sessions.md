@@ -385,13 +385,21 @@ session instead, use [`/tree`](conversation-tree.md).
 `/fork` does this from inside the session, for
 [parallel work](#parallel-sessions) that should not share files. The copy runs in a background host and, in a git repository, in
 a new `pcode-<id>` worktree started from the commit this session's checkout is
-on. Uncommitted changes stay behind, and pcode says so. Run mid-turn, the copy
-starts from the turn's last settled step, as any copy of a running session does.
+on. Uncommitted changes stay behind, and pcode says so.
 With a prompt, `/fork PROMPT` sets the copy working on it and this terminal
 stays where it is, even if this session runs in the terminal and is mid-turn;
 `/attach -` (Ctrl+^) then goes to the copy. Bare, the terminal switches to the
 copy, and `/attach -` comes back. Outside git, or before the first commit, the
 copy shares this session's directory instead.
+
+Forking while a turn is running does not start a second agent on the same
+question. A bare `/fork` (or `--fork` with no prompt) leaves the copy idle just
+before that turn, with the turn's prompt in the editor: send it as it is, edit
+it first, or pick another model with `/model` to see how that one answers. The
+steps the turn had taken so far are kept on their own branch in the copy's
+[`/tree`](conversation-tree.md). `/fork PROMPT` keeps the turn instead, from
+its last settled step, so the new prompt can refer to what was underway;
+`--fork-keep-turn` asks for the same from the command line.
 
 The fork's worktree merges into the mainline like any session's. Its branch
 starts with every commit this session had made when you forked, so merging the
