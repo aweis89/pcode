@@ -78,6 +78,15 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         set { setExtraValue("effort", Self.efforts.contains(newValue) ? newValue : "") }
     }
 
+    /// The session's last done verdict (`done`, `blocked`, `waiting`, `stuck`), written by
+    /// `report_status` in `src/pcode/extensions/done.py`; empty when none stands.
+    var verdict: String { extraValue("verdict") }
+    /// Done and every check of the definition of done passed, rather than only claimed.
+    var verdictVerified: Bool { extraValue("verdict_verified") == "true" }
+    /// The verdict's one-line reason, and for `blocked` what the model needs from you.
+    var verdictReason: String { extraValue("verdict_reason") }
+    var verdictNeeds: String { extraValue("verdict_needs") }
+
     private func extraValue(_ key: String) -> String {
         extra.first { $0.key == key }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
@@ -135,6 +144,10 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     case failed(String?)
     case unread
     case review
+    /// The model's verdict: it needs you, cannot progress, or waits on CI or a deploy.
+    case blocked
+    case stuck
+    case pending
 
     var label: String {
         switch self {
@@ -142,6 +155,9 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
         case .failed: return "Failed"
         case .unread: return "Unread"
         case .review: return "Review"
+        case .blocked: return "Blocked"
+        case .stuck: return "Stuck"
+        case .pending: return "Pending"
         }
     }
 
@@ -149,9 +165,12 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     var sortPriority: Int {
         switch self {
         case .waiting: return 0
-        case .failed: return 1
-        case .unread: return 2
-        case .review: return 3
+        case .blocked: return 1
+        case .failed: return 2
+        case .stuck: return 3
+        case .unread: return 4
+        case .review: return 5
+        case .pending: return 6
         }
     }
 }
@@ -971,16 +990,27 @@ enum PCodeTaskBoard {
         }
     }
 
-    static func needsYouReason(for session: PCodeBoardSessionSnapshot?) -> PCodeNeedsYouReason {
-        guard let session else { return .review }
-        switch session.activity {
+    static func needsYouReason(
+        for session: PCodeBoardSessionSnapshot?,
+        verdict: String = ""
+    ) -> PCodeNeedsYouReason {
+        switch session?.activity {
         case .waiting:
             return .waiting
         case .failed:
-            return .failed(session.failureReason)
-        case .idle, .running:
-            return session.isUnread ? .unread : .review
+            return .failed(session?.failureReason)
+        default:
+            break
         }
+        // A verdict says why without reading the reply; it outranks unread and review.
+        switch verdict {
+        case "blocked": return .blocked
+        case "stuck": return .stuck
+        case "waiting": return .pending
+        default: break
+        }
+        guard let session else { return .review }
+        return session.isUnread ? .unread : .review
     }
 
     static func buildColumns(
@@ -1013,7 +1043,7 @@ enum PCodeTaskBoard {
                     reason = nil
                 } else {
                     column = .needsYou
-                    reason = needsYouReason(for: linkedSession)
+                    reason = needsYouReason(for: linkedSession, verdict: task.verdict)
                 }
             } else if startingTaskIDs.contains(task.id) {
                 column = .running

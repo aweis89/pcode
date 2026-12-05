@@ -391,6 +391,11 @@ private struct PCodeBoardCardView: View {
                     .lineLimit(2)
             }
 
+            if let task = card.task, !task.verdictReason.isEmpty,
+               card.column == .needsYou || card.column == .done {
+                verdictLine(task)
+            }
+
             if let planLabel = card.planLabel {
                 HStack(spacing: 5) {
                     Image(systemName: "checklist")
@@ -464,11 +469,34 @@ private struct PCodeBoardCardView: View {
 
     private var needsYouColor: Color {
         switch card.needsYouReason {
-        case .waiting: return .orange
-        case .failed: return .red
+        case .waiting, .blocked: return .orange
+        case .failed, .stuck: return .red
         case .unread: return .accentColor
+        case .pending: return .secondary
         case .review, .none: return .green
         }
+    }
+
+    /// The model's one-line verdict, so the card says why without opening the session.
+    private func verdictLine(_ task: PCodeTask) -> some View {
+        let verified = task.verdict == "done" && task.verdictVerified
+        let icon = verified ? "checkmark.seal.fill" : (task.verdict == "done" ? "checkmark" : "text.bubble")
+        let needs = task.verdict == "blocked" && !task.verdictNeeds.isEmpty ? task.verdictNeeds : nil
+        return HStack(alignment: .firstTextBaseline, spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 9.5))
+                .foregroundStyle(verified ? Color.green : Color.secondary)
+            Text(needs.map { "Needs: \($0)" } ?? task.verdictReason)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .help(
+            (verified ? "Done, verified by checks" : task.verdict == "done" ? "Done, claimed (no checks)" : task.verdict.capitalized)
+                + ": " + task.verdictReason
+                + (needs.map { "\nNeeds: \($0)" } ?? "")
+        )
     }
 
     @ViewBuilder
