@@ -168,6 +168,7 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             ),
             "fork": args.fork,
             "fork_turn": args.fork_turn,
+            "fork_keep_turn": getattr(args, "fork_keep_turn", False),
             "conductor": conductor,
         }
         if claimed_task is not None:

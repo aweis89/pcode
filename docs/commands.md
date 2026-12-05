@@ -37,7 +37,8 @@ since the editor keeps the keyboard, and clicking a row accepts it.
 - `/done`: show what done means for this session and the agent's last verdict.
   `/done + TEXT` adds to the repository's definition, `/done = TEXT` replaces
   it, `/done reset` drops the override, and `/done checks` lists the named
-  checks. See [Defining done](done.md).
+  checks. `/done track` and `/done untrack` put this session on the board as a
+  task, or keep it off. See [Defining done](done.md).
 - `/unbind KEY`: disable a prompt action key, including a default binding.
   Changes apply immediately and are saved for your user, not the project.
 - `/login [claude|openai-codex|antigravity]`: sign in in a browser (bare `/login`
@@ -185,7 +186,9 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   (`/attach -` brings it back). `/resume` is for conversations that aren't running.
 - `/fork [PROMPT]`: start a copy of this conversation in a background session, in a git
   repository in a worktree of its own. With PROMPT the copy works on it and this
-  terminal stays here; bare, it switches to the copy. Once this session runs in a host
+  terminal stays here; bare, it switches to the copy, and mid-turn the copy opens with
+  that turn's prompt in the editor to edit, send to another model, or send as it is
+  ([forking mid-turn](sessions.md#forking-a-session-on-purpose)). Once this session runs in a host
   (`/detach`, or by itself once idle after `/fork PROMPT`), both run at once and Ctrl+^
   flips between them ([parallel sessions](sessions.md#parallel-sessions)).
 - `/restart`: restart this background session's host on the pcode installed now, keeping

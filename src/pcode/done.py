@@ -302,6 +302,26 @@ def _git(workspace: Path, *args: str) -> str:
     return done.stdout.strip() if done.returncode == 0 else ""
 
 
+def git_snapshot(workspace: Path) -> tuple[str, str] | None:
+    """HEAD and `git status`, to tell whether a turn changed the checkout; None outside git."""
+    head = _git(workspace, "rev-parse", "HEAD")
+    if not head:
+        return None
+    # No optional locks: a plain `git status` takes `index.lock` to refresh the index,
+    # failing another session's `git commit` on the same checkout.
+    try:
+        status = subprocess.run(
+            ["git", "--no-optional-locks", "status", "--porcelain"],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    return (head, status.stdout.strip()) if status.returncode == 0 else None
+
+
 def check_env(workspace: Path, session_id: str) -> dict[str, str]:
     env = dict(os.environ)
     env.update(
@@ -475,6 +495,25 @@ TASK_VERDICT_KEYS = (
     "verdict_needs",
     "verdict_at",
 )
+
+
+# What the harness writes in `verdict:` when a turn changed things but filed no
+# verdict, or never finished. The board files these under Unfinished too.
+OUTCOMES = {
+    "unreported": "The turn made changes but ended without a verdict",
+    "failed": "The turn failed",
+    "interrupted": "The turn was interrupted",
+}
+
+
+def outcome_fields(outcome: str, reason: str = "") -> dict[str, str]:
+    return {
+        "verdict": outcome,
+        "verdict_verified": "",
+        "verdict_reason": reason or OUTCOMES[outcome],
+        "verdict_needs": "",
+        "verdict_at": utc_now(),
+    }
 
 
 def task_fields(verdict: Verdict | None) -> dict[str, str]:

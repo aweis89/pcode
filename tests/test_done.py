@@ -1,5 +1,6 @@
 import asyncio
 import subprocess
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -155,7 +156,7 @@ class FakeAPI:
         self.hooks = SimpleNamespace(on=self)
 
     def __getattr__(self, name):
-        if name.startswith(("before_", "after_")):
+        if name.startswith(("before_", "after_")) or name == "run":
 
             def register(fn):
                 self.hook[name] = fn
@@ -422,17 +423,27 @@ def real_agent(api, script_steps):
 
     real = ExtensionAPI("done", api.workspace, ExtensionUI(), session_dir=api.session_dir)
     ext.setup(real)
+    api.real = real
     seen = []
 
     def model(messages, info):
         seen.append(messages[-1])
-        return script_steps[len(seen) - 1]
+        step = script_steps[len(seen) - 1]
+        if isinstance(step, BaseException):
+            raise step
+        return step
 
     agent = Agent(FunctionModel(model), capabilities=real.capabilities(), retries=tool_retries())
 
     @agent.tool_plain
     def edit_file(path: str) -> str:
         return "edited"
+
+    @agent.tool_plain
+    def shell(command: str) -> str:
+        if command.startswith("touch "):
+            (api.workspace / command.split()[1]).write_text("")
+        return ""
 
     return agent, seen
 
@@ -468,3 +479,178 @@ def test_real_run_with_a_spent_retry_is_not_nudged_into_failure(api):
     )
     result = asyncio.run(agent.run("do it", conversation_id="sess"))
     assert result.output == "All done!"
+
+
+def run(api, steps, prompt="Fix the export button"):
+    agent, _ = real_agent(api, steps)
+    return asyncio.run(agent.run(prompt, conversation_id="sess"))
+
+
+def bound(api):
+    return TaskStore(api.workspace).tasks_for_session("sess")
+
+
+EDIT = response(ToolCallPart("edit_file", {"path": "x"}))
+
+
+def report(status, reason="r"):
+    return response(ToolCallPart("report_status", {"status": status, "reason": reason}))
+
+
+def test_unreported_turn_files_one_auto_task_where_done_is_defined(api):
+    (api.workspace / ".pcode").mkdir()
+    (api.workspace / ".pcode" / "done.md").write_text("Merged.")
+    for _ in range(2):  # The model ignores the nudge both times.
+        run(api, [EDIT, response(TextPart("bye")), response(TextPart("bye"))])
+    [task] = bound(api)
+    extra = dict(task.extra)
+    assert task.title == "Fix the export button" and not task.done
+    assert extra["auto"] == "true" and extra["verdict"] == "unreported"
+    assert "without a verdict" in task.body
+
+
+def test_unreported_without_a_definition_files_nothing(api):
+    run(api, [EDIT, response(TextPart("bye"))])
+    assert bound(api) == []
+
+
+def test_blocked_verdict_files_a_task(api):
+    define(api)
+    run(api, [EDIT, report("blocked", "needs a token"), response(TextPart("ok"))])
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "blocked"
+    assert dict(task.extra)["verdict_reason"] == "needs a token"
+
+
+def test_done_and_chat_turns_file_nothing(api):
+    run(api, [EDIT, report("done"), response(TextPart("ok"))])
+    run(api, [report("blocked"), response(TextPart("ok"))])  # No changes: chat.
+    assert bound(api) == []
+
+
+def test_a_later_done_closes_the_auto_task(api):
+    define(api)
+    run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
+    run(api, [EDIT, report("done", "fixed"), response(TextPart("ok"))])
+    [task] = bound(api)
+    assert task.done and dict(task.extra)["verdict"] == "done"
+
+
+def test_shell_changes_are_seen_through_git(api):
+    define(api)
+    run(
+        api,
+        [
+            response(ToolCallPart("shell", {"command": "touch new.txt"})),
+            report("waiting"),
+            response(TextPart("ok")),
+        ],
+    )
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "waiting"
+
+
+def test_untrack_removes_the_auto_task_and_sticks_until_track(api):
+    define(api)
+    run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
+    assert len(bound(api)) == 1
+    api.real.commands[0].handler("untrack")
+    assert bound(api) == []
+    run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
+    assert bound(api) == []
+    api.real.commands[0].handler("track")
+    [task] = bound(api)
+    assert dict(task.extra)["auto"] == "true"
+
+
+def test_a_card_dropped_to_backlog_stops_new_ones(api):
+    define(api)
+    store = TaskStore(api.workspace)
+    store.set_session_fields("none", {})
+    task = store.create("Mine")
+    store.save(replace(task, extra=(("unbound_from", "sess"),)))
+    run(api, [EDIT, report("stuck"), response(TextPart("ok"))])
+    assert bound(api) == []
+    api.real.commands[0].handler("track")  # Rebinds the dropped card, not a new one.
+    [again] = bound(api)
+    assert again.id == task.id and "unbound_from" not in dict(again.extra)
+
+
+def define(api, text="Merged."):
+    (api.workspace / ".pcode").mkdir(exist_ok=True)
+    (api.workspace / ".pcode" / "done.md").write_text(text)
+
+
+def turns(api, *scripts, monkeypatch, wait=0.0):
+    """Run each script as a turn of one session in one event loop; errors are kept."""
+    monkeypatch.setattr(ext, "FOLLOW_UP_SECONDS", 0.05)
+    errors = []
+
+    async def scenario():
+        agent, seen = real_agent(api, [step for script in scripts for step in script])
+        for _ in scripts:
+            try:
+                await agent.run("Fix the export button", conversation_id="sess")
+            except BaseException as error:  # noqa: BLE001
+                errors.append(type(error))
+        await asyncio.sleep(wait)
+
+    asyncio.run(scenario())
+    return errors
+
+
+def test_failed_turn_with_changes_files_a_task_once_nothing_retries(api, monkeypatch):
+    define(api)
+    errors = turns(
+        api, [EDIT, RuntimeError("provider exploded")], monkeypatch=monkeypatch, wait=0.3
+    )
+    assert errors == [RuntimeError]
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "failed"
+    assert "provider exploded" in dict(task.extra)["verdict_reason"]
+
+
+def test_interrupted_turn_with_changes_files_a_task(api, monkeypatch):
+    define(api)
+    errors = turns(api, [EDIT, asyncio.CancelledError()], monkeypatch=monkeypatch, wait=0.3)
+    assert errors == [asyncio.CancelledError]
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "interrupted"
+
+
+def test_a_retried_run_carries_the_changes_and_files_no_failure(api, monkeypatch):
+    define(api)
+    turns(
+        api,
+        [EDIT, RuntimeError("overloaded")],
+        # pcode's retry re-runs the turn: it only writes the summary, and reports.
+        [report("blocked", "needs review"), response(TextPart("ok"))],
+        monkeypatch=monkeypatch,
+        wait=0.3,
+    )
+    [task] = bound(api)
+    assert dict(task.extra)["verdict"] == "blocked"
+
+
+def test_a_failure_after_done_keeps_the_card_closed(api, monkeypatch):
+    define(api)
+    errors = turns(
+        api, [EDIT, report("done"), RuntimeError("late")], monkeypatch=monkeypatch, wait=0.3
+    )
+    assert errors == [RuntimeError] and bound(api) == []
+
+
+def test_failures_file_nothing_where_verdicts_are_not_asked_for(api, monkeypatch):
+    turns(api, [EDIT, RuntimeError("x")], monkeypatch=monkeypatch, wait=0.3)
+    assert bound(api) == []
+
+
+def test_another_writer_during_a_read_only_turn_is_not_a_change(api, monkeypatch):
+    define(api)
+    (api.workspace / "theirs.txt").write_text("another session")
+    turns(
+        api,
+        [response(ToolCallPart("shell", {"command": "ls"})), response(TextPart("ok"))],
+        monkeypatch=monkeypatch,
+    )
+    assert bound(api) == []

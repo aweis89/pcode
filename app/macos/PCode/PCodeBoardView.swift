@@ -143,7 +143,9 @@ struct PCodeBoardView: View {
             }
 
             let runningCount = columns[.running]?.count ?? 0
-            let needsYouCount = columns[.needsYou]?.count ?? 0
+            // Blocked cards wait on you too, though they live under Unfinished.
+            let needsYouCount = (columns[.needsYou]?.count ?? 0)
+                + (columns[.unfinished]?.filter { $0.needsYouReason == .blocked }.count ?? 0)
             if runningCount > 0 || needsYouCount > 0 {
                 HStack(spacing: 6) {
                     if runningCount > 0 {
@@ -301,8 +303,9 @@ struct PCodeBoardView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider], onto column: PCodeTaskColumn) -> Bool {
-        // Only manual moves (Backlog <-> Ready), starting (to Running), and marking Done are valid drops.
-        guard column != .needsYou else { return false }
+        // Only manual moves (Backlog <-> Ready, Unfinished -> Backlog), starting (to Running),
+        // and marking Done are valid drops.
+        guard column != .needsYou, column != .unfinished else { return false }
         guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             return false
         }
@@ -321,6 +324,7 @@ struct PCodeBoardView: View {
         case .backlog: return .secondary
         case .ready: return .green
         case .running: return .blue
+        case .unfinished: return .red
         case .needsYou: return .orange
         case .done: return .purple
         }
@@ -331,6 +335,7 @@ struct PCodeBoardView: View {
         case .backlog: return "Drop ideas here with ⌘⇧T or /todo."
         case .ready: return "Approve Backlog items when ready."
         case .running: return "Drag a Ready card here to start."
+        case .unfinished: return "Nothing left half done."
         case .needsYou: return "Nothing waiting on you."
         case .done: return "Merged work lands here."
         }
@@ -392,7 +397,7 @@ private struct PCodeBoardCardView: View {
             }
 
             if let task = card.task, !task.verdictReason.isEmpty,
-               card.column == .needsYou || card.column == .done {
+               card.column == .unfinished || card.column == .needsYou || card.column == .done {
                 verdictLine(task)
             }
 
@@ -431,7 +436,8 @@ private struct PCodeBoardCardView: View {
         .onTapGesture { primaryClick() }
         .contextMenu { cardMenu }
 
-        if let task = card.task, task.sessionID.isEmpty, card.column != .running {
+        if let task = card.task,
+           (task.sessionID.isEmpty && card.column != .running) || card.column == .unfinished {
             content.onDrag {
                 NSItemProvider(object: "task:\(task.id)" as NSString)
             }
@@ -456,7 +462,7 @@ private struct PCodeBoardCardView: View {
                 .controlSize(.mini)
                 .scaleEffect(0.7)
                 .frame(width: 10, height: 10)
-        case .needsYou:
+        case .unfinished, .needsYou:
             Circle()
                 .fill(needsYouColor)
                 .frame(width: 8, height: 8)
@@ -469,8 +475,9 @@ private struct PCodeBoardCardView: View {
 
     private var needsYouColor: Color {
         switch card.needsYouReason {
-        case .waiting, .blocked: return .orange
-        case .failed, .stuck: return .red
+        case .waiting, .blocked, .stale: return .orange
+        case .failed, .stuck, .interrupted: return .red
+        case .unreported: return .yellow
         case .unread: return .accentColor
         case .pending: return .secondary
         case .review, .none: return .green
@@ -502,6 +509,7 @@ private struct PCodeBoardCardView: View {
     @ViewBuilder
     private var metadataRow: some View {
         let hasChips = card.isBlocked
+            || card.task?.isAuto == true
             || (card.task?.discoveredFrom.isEmpty == false)
             || card.worktreeName != nil
             || card.needsYouReason != nil
@@ -517,6 +525,10 @@ private struct PCodeBoardCardView: View {
                         color: .orange
                     )
                     .help("Blocked by: \(card.blockerTitles.joined(separator: ", "))")
+                }
+                if card.task?.isAuto == true {
+                    chip(text: "auto", icon: "wand.and.stars", color: .secondary)
+                        .help("Filed for an unfinished turn of this session (/done untrack to stop)")
                 }
                 if let wt = card.worktreeName {
                     chip(text: wt, icon: "arrow.triangle.branch", color: .secondary)
@@ -601,7 +613,7 @@ private struct PCodeBoardCardView: View {
                 }
                 .controlSize(.mini)
                 .buttonStyle(.bordered)
-            case .needsYou:
+            case .unfinished, .needsYou:
                 if card.canMerge {
                     Button("Merge") {
                         workspace.mergeBoardCard(card)
@@ -629,7 +641,7 @@ private struct PCodeBoardCardView: View {
     }
 
     private func primaryClick() {
-        if card.column == .running || card.column == .needsYou {
+        if card.column == .running || card.column == .needsYou || card.column == .unfinished {
             workspace.openBoardCard(card)
         } else if let task = card.task {
             workspace.peek.dismiss(restoreFocus: false)
@@ -669,6 +681,12 @@ private struct PCodeBoardCardView: View {
                 Button("Merge & Remove Worktree (/worktree finish)") {
                     workspace.mergeBoardCard(card)
                 }
+            }
+            if card.column == .unfinished {
+                Button("Move to Backlog") {
+                    workspace.moveTask(id: task.id, projectPath: projectPath, to: .backlog)
+                }
+                .help("Unbind it from its session and keep it as a Backlog idea")
             }
             Divider()
             Button(task.done ? "Reopen Task" : "Mark Done") {

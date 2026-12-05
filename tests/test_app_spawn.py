@@ -184,3 +184,29 @@ def test_fork_turn_requires_fork(monkeypatch, capsys, tmp_path):
         main()
     assert exit_info.value.code == 2
     assert "--fork-turn needs --fork" in capsys.readouterr().err
+
+
+def test_fork_keep_turn_is_forwarded_only_when_asked(monkeypatch, capsys, tmp_path, host_dir):
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    identity = saved.info.id
+    saved.close()
+    base = ("-c", identity, "--fork", "--session-dir", str(root))
+    with fake_spawn() as spawn:
+        run(monkeypatch, capsys, *base)
+    assert spawn.call_args.kwargs["fork_keep_turn"] is False
+    with fake_spawn() as spawn:
+        run(monkeypatch, capsys, *base, "--fork-keep-turn")
+    assert spawn.call_args.kwargs["fork_keep_turn"] is True
+
+
+def test_fork_keep_turn_requires_fork(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pcode", "--host", "--spawn-only", "-c", "s1", "--fork-keep-turn"],
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 2
+    assert "--fork-keep-turn needs --fork" in capsys.readouterr().err

@@ -552,6 +552,7 @@ final class PCodeComposerSession: ObservableObject {
             if let turnID = fork.turnID, !turnID.isEmpty {
                 args += ["--fork-turn", turnID]
             }
+            if fork.keepsRunningTurn { args.append("--fork-keep-turn") }
         } else if let resume {
             args += ["-c", resume]
         } else if let taskID, !taskID.isEmpty {
@@ -827,9 +828,27 @@ final class PCodeComposerSession: ObservableObject {
                 receive(method, (call[1] as? [Any]) ?? [], (call.count > 2 ? call[2] as? [String: Any] : nil) ?? [:])
             }
         }
+        offerForkDraft((welcome["draft"] as? String) ?? "")
         flushPendingConfig(welcomeModel: welcomeModel)
         flushPendingSandbox()
         flushOutbox()
+    }
+
+    /// Whether the prompt a fork left unanswered goes into the composer: only an idle one
+    /// with nothing typed or waiting to send, so it never replaces the user's own words.
+    static func offersForkDraft(_ draft: String, typed: String, waiting: Bool, busy: Bool) -> Bool {
+        !draft.isEmpty && typed.isEmpty && !waiting && !busy
+    }
+
+    /// A fork made while its original was mid-turn rests before that turn, and its host's
+    /// welcome carries the turn's prompt: put it in the composer to edit, re-model and send.
+    private func offerForkDraft(_ draft: String) {
+        guard !draft.isEmpty else { return }  // Before `editor`: asking for it makes one.
+        guard Self.offersForkDraft(
+            draft, typed: editor.textView.string, waiting: !outbox.isEmpty, busy: state.busy
+        ) else { return }
+        replaceText(with: draft)  // Without opening completion for a draft that names a path.
+        showToast("Forked mid-turn: its prompt is here to edit, switch model, or send.", seconds: 6)
     }
 
     /// Flush pre-attach model/effort picks ahead of queued prompts so prompts run on the

@@ -1105,7 +1105,10 @@ private struct PCodeBrowserWebViewContainer: NSViewRepresentable {
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        if webView.superview !== container {
+        // In element fullscreen WebKit moves the view into its own window and leaves a
+        // placeholder here; re-attaching would yank it out (and drop the placeholder WebKit
+        // restores it to on exit).
+        if webView.superview !== container, webView.fullscreenState == .notInFullscreen {
             attach(webView, to: container)
         }
     }
