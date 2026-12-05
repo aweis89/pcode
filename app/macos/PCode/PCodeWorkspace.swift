@@ -8472,6 +8472,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onTogglePin: sessionID.map { id in { workspace.toggleStar(id) } },
             onToggleForkCollapse: onToggleForkCollapse,
             onOpenBrowser: { workspace.openBrowser(for: pane) },
+            onMarkRead: { workspace.setUnread(false, row: .pane(pane)) },
             onArchive: sessionID.map { _ in { workspace.archive(pane: pane) } },
             onHoverChange: { hovering in
                 guard pane.id != workspace.selected else { return }
@@ -8500,6 +8501,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onSelect: { workspace.wake(info.id) },
             onTogglePin: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onMarkRead: { workspace.setUnread(false, row: .dormant(info)) },
             onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
@@ -8525,6 +8527,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onSelect: { workspace.open(hosted.info) },
             onTogglePin: { workspace.toggleStar(hosted.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onMarkRead: { workspace.setUnread(false, row: .hosted(hosted)) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
             }
@@ -8549,6 +8552,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onSelect: { workspace.open(info) },
             onTogglePin: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onMarkRead: { workspace.setUnread(false, row: .recent(info)) },
             onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
@@ -9564,6 +9568,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    var onMarkRead: (() -> Void)? = nil
     var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
@@ -9596,6 +9601,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 onTogglePin: onTogglePin,
                 onToggleForkCollapse: onToggleForkCollapse,
                 onOpenBrowser: onOpenBrowser,
+                onMarkRead: onMarkRead,
                 onArchive: onArchive,
                 onHoverChange: onHoverChange,
                 actions: actions)
@@ -9684,11 +9690,14 @@ private struct PCodeSessionRow<Actions: View>: View {
     var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    /// Shown on hover beside Pin/Archive while unread: one click marks the session read.
+    var onMarkRead: (() -> Void)? = nil
     /// Shown on hover beside the … button: one click archives the session.
     var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
+    @State private var markReadHovered = false
     @State private var pinHovered = false
     @State private var archiveHovered = false
     @State private var hoverControlsWidth: CGFloat = 0
@@ -9804,10 +9813,14 @@ private struct PCodeSessionRow<Actions: View>: View {
         .onHover { inside in
             hovering = inside
             if !inside {
+                markReadHovered = false
                 pinHovered = false
                 archiveHovered = false
             }
             onHoverChange?(inside)
+        }
+        .onChange(of: unread) { isUnread in
+            if !isUnread { markReadHovered = false }
         }
         .padding(.leading, pillLeadingX)
         .padding(.top, isNested ? PCodeSidebarForkTree.nestedRowTopGap : 0)
@@ -9979,6 +9992,28 @@ private struct PCodeSessionRow<Actions: View>: View {
                     compact: compact,
                     action: onOpenBrowser
                 )
+            }
+            if PCodeSidebarRowLayout.showsMarkReadButton(unread: unread, hasAction: onMarkRead != nil),
+               let onMarkRead {
+                Button(action: onMarkRead) {
+                    Image(systemName: PCodeSidebarRowLayout.markReadSymbol)
+                        .font(.system(size: compact ? 8 : 9, weight: .medium))
+                        .foregroundStyle(
+                            markReadHovered
+                                ? Color.primary.opacity(0.95)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(markReadHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { markReadHovered = $0 }
+                .help("Mark as read")
+                .accessibilityLabel("Mark as read")
             }
             if let onTogglePin {
                 Button(action: onTogglePin) {

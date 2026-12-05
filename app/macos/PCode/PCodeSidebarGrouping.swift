@@ -80,6 +80,14 @@ enum PCodeSidebarRowLayout {
     static func showsUnreadDot(activity: PCodeSessionPane.Activity?, unread: Bool) -> Bool {
         unread && (activity == nil || activity == .idle)
     }
+
+    /// SF Symbol for the unread row's quick Mark as Read hover button.
+    static let markReadSymbol = "envelope.open"
+
+    /// Whether a hovered row shows the quick Mark as Read button beside Pin/Archive.
+    static func showsMarkReadButton(unread: Bool, hasAction: Bool) -> Bool {
+        unread && hasAction
+    }
 }
 
 /// Pins the selected row in `Inbox` while the user is reading or resolving it so it

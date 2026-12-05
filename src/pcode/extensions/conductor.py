@@ -144,8 +144,27 @@ def _find_running(selector: str, directory: Path | None = None) -> HostEntry | N
     return matches[0] if matches else None
 
 
-def _find_stopped(selector: str, directory: Path | None = None) -> HostEntry | None:
-    entries = [e for e in list_stopped(directory) if not e.conductor]
+def _is_archived(session_dir: Path | None, session_id: str | None) -> bool:
+    """True when `session_id`'s manifest marks it archived; False if absent/unreadable."""
+    if not session_id:
+        return False
+    from pcode.sessions import SessionError, read_info, session_root
+
+    root = session_dir or session_root()
+    try:
+        return bool(read_info(root / session_id).archived_at)
+    except SessionError, OSError:
+        return False
+
+
+def _find_stopped(
+    selector: str, directory: Path | None = None, *, session_dir: Path | None = None
+) -> HostEntry | None:
+    entries = [
+        e
+        for e in list_stopped(directory)
+        if not e.conductor and not _is_archived(session_dir, e.session_id)
+    ]
     matches = _match_entries(entries, selector)
     if len(matches) > 1:
         ids = ", ".join(e.session_id or e.id for e in matches[:6])
@@ -354,7 +373,9 @@ def setup(pcode) -> None:
         directory = host_dir()
         entries = list(discover_hosts(directory))
         if include_stopped and state in ("all", "stopped"):
-            entries.extend(list_stopped(directory))
+            entries.extend(
+                e for e in list_stopped(directory) if not _is_archived(session_dir, e.session_id)
+            )
         needle = workspace.strip().lower()
         items = []
         for entry in entries:
@@ -380,7 +401,7 @@ def setup(pcode) -> None:
         directory = host_dir()
         entry = _find_running(selector, directory)
         if entry is None:
-            stopped = _find_stopped(selector, directory)
+            stopped = _find_stopped(selector, directory, session_dir=session_dir)
             if stopped is not None:
                 sid = stopped.session_id or stopped.id
                 return {
@@ -610,7 +631,7 @@ def setup(pcode) -> None:
                 continue
             entry = _find_running(selector, directory)
             if entry is None:
-                stopped = _find_stopped(selector, directory)
+                stopped = _find_stopped(selector, directory, session_dir=session_dir)
                 if stopped is not None:
                     sid = stopped.session_id or stopped.id
                     completed.append(
@@ -744,7 +765,7 @@ def setup(pcode) -> None:
         directory = host_dir()
         entry = _find_running(selector, directory)
         if entry is None:
-            stopped = _find_stopped(selector, directory)
+            stopped = _find_stopped(selector, directory, session_dir=session_dir)
             if stopped is not None:
                 return {
                     "status": "already_stopped",

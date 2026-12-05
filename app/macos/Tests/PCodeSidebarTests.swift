@@ -1273,6 +1273,14 @@ struct PCodeSidebarTests {
         #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .failed, unread: true))
     }
 
+    @Test func markReadHoverButtonShowsOnlyWhenUnreadWithAction() {
+        #expect(PCodeSidebarRowLayout.markReadSymbol == "envelope.open")
+        #expect(PCodeSidebarRowLayout.showsMarkReadButton(unread: true, hasAction: true))
+        #expect(!PCodeSidebarRowLayout.showsMarkReadButton(unread: false, hasAction: true))
+        #expect(!PCodeSidebarRowLayout.showsMarkReadButton(unread: true, hasAction: false))
+        #expect(!PCodeSidebarRowLayout.showsMarkReadButton(unread: false, hasAction: false))
+    }
+
     @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {
         let t1 = Date(timeIntervalSince1970: 100)
         let t2 = Date(timeIntervalSince1970: 200)

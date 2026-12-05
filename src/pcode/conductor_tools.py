@@ -157,11 +157,17 @@ def _fallback_sessions(
     stopped = [e for e in list_stopped() if not e.conductor]
     project_q = (project or "").strip().lower()
     from pcode.notifications import load_attention
-    from pcode.sessions import session_root
+    from pcode.sessions import SessionError, read_info, session_root
 
     sroot = session_root()
     sessions: list[dict[str, Any]] = []
     for entry in (*entries, *stopped):
+        if entry.state == "stopped" and entry.session_id:
+            try:
+                if read_info(sroot / entry.session_id).archived_at:
+                    continue
+            except SessionError, OSError:
+                pass
         if project_q and project_q not in entry.workspace.lower():
             continue
         activity = (

@@ -359,7 +359,7 @@ enum PCodeConductorWorkspaceRPC {
                     || group.path.lowercased().contains(projectFilter)
                 if !matchesProject { continue }
             }
-            let projectTasks = workspace.tasks(for: group.path)
+            let projectTasks = workspace.tasks(for: group.path).filter { !$0.archived }
             let tasksBySession = Dictionary(grouping: projectTasks.filter { !$0.sessionID.isEmpty }, by: \.sessionID)
 
             for row in group.visualRows {
@@ -411,7 +411,7 @@ enum PCodeConductorWorkspaceRPC {
                 if !matches { continue }
             }
             let tasks = workspace.tasks(for: group.path)
-            for task in tasks where includeDone || !task.done {
+            for task in tasks where !task.archived && (includeDone || !task.done) {
                 result.append(serializeTask(task, projectName: group.name, projectPath: group.path))
             }
         }

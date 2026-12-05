@@ -208,6 +208,7 @@ def delete_session(identity: str, root: Path | None = None) -> None:
         except SessionError:
             info = None
         shutil.rmtree(directory)
+    _forget_stopped(identity)
     if info is not None:
         # By the directory just removed: its refs are keyed by that id.
         forget_refs(info.model_copy(update={"id": identity}))
@@ -234,10 +235,22 @@ def _set_archived(identity: str, root: Path | None, stamp: str | None) -> Sessio
         if bool(info.archived_at) != bool(stamp):
             info = info.model_copy(update={"archived_at": stamp})
             write_info(directory, info)
+    if stamp is not None:
+        _forget_stopped(info.id)
     # After the manifest, and even when it was already in this state: a task
     # bound since, or a task store update that failed last time, is caught up.
     _archive_tasks(info, archived=stamp is not None)
     return info
+
+
+def _forget_stopped(identity: str) -> None:
+    """Drop any remembered `/attach` stopped-host entry for `identity`."""
+    from pcode.host_protocol import forget_stopped
+
+    try:
+        forget_stopped(identity)
+    except OSError:
+        pass
 
 
 def _archive_tasks(info: SessionInfo, *, archived: bool) -> None:
