@@ -72,7 +72,12 @@ def test_session_help_lists_delete_binding(tmp_path):
             browser.prefix_keys.browsing = True
             assert (
                 "Delete",
-                "Delete selected session (twice; list focused)",
+                "Archive selected session (list focused)",
+            ) in browser.prefix_keys.hint_rows()
+            browser.archived = True
+            assert (
+                "Delete",
+                "Delete selected session permanently (twice; list focused)",
             ) in browser.prefix_keys.hint_rows()
             assert browser.prefix_keys.summary().endswith("Keys")
             assert "Delete" not in browser.prefix_keys.summary()

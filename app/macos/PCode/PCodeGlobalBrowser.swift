@@ -103,13 +103,13 @@ private struct PCodeSidebarBrowserIndicatorButton: View {
         {
             Button(action: action) {
                 Image(systemName: "globe")
-                    .font(.system(size: compact ? 9 : 10, weight: .medium))
+                    .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
                     .foregroundStyle(
                         waitingOrPaused
                             ? Color.orange
                             : ((driving || agentEnabled) ? Color.accentColor : Color.secondary)
                     )
-                    .frame(width: compact ? 14 : 16, height: compact ? 13 : 15)
+                    .frame(width: compact ? 13 : 14, height: compact ? 13 : 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

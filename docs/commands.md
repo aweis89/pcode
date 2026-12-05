@@ -845,7 +845,7 @@ these actions alongside the current popup's navigation and editing keys:
 | `/btw` | `r` reply · `y` copy · `o` link · `s` summarize · `t` merge into the conversation · `k` stop (or type `/copy`, `/links`, `/summarize`, `/merge`, `/stop` in the follow-up editor) |
 | `/tools` | `f` search · `x` failures only · `e` edits only · `t` tool filter · `y` copy command · `o` copy output |
 | `/diffs` | `f` search the focused pane · `s` / `r` next / previous match · `v` next view · `n` note · `a` mark reviewed · `e` open in editor · `g` refresh |
-| `/resume` | `f` search · `r` prompts only · `g` all workspaces · `x` delete (twice) |
+| `/resume` | `f` search · `r` prompts only · `g` all workspaces · `x` archive · `a` archived sessions, where `t` restores and `x` deletes permanently (twice) |
 | `/attach` | `n` new session · `x` stop (twice; Delete too, with the search empty) |
 | `/jobs` | `w` watch in the preview · `k` stop |
 | `/links` | `t` show/hide tool links |

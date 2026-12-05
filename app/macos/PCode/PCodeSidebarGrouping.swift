@@ -49,45 +49,30 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
     }
 }
 
-/// How a session row lays out its lines.
+/// Pure layout helpers for single-line sidebar session rows.
 enum PCodeSidebarRowLayout {
-    /// Whether a row fits on one line, its age right-aligned on the title line. Nested
-    /// forked rows are attached sub-items so they always stay on a single compact line.
-    /// Root idle rows with nothing else to say fit on one line too; root rows with change
-    /// stats keep a second line for the chip, and Inbox and Running root rows stay two-line
-    /// so they read as the active group (the unread list passes `.needsYou`: it is an inbox,
-    /// and names each row's folder). In classic order (no section) a busy root row keeps
-    /// two lines. Unread doesn't count there, so reading a row doesn't shrink it under the
-    /// cursor; its dot says unread.
-    static func isSingleLine(
-        section: PCodeSidebarSectionKind?,
-        activity: PCodeSessionPane.Activity?,
-        hasChangeStats: Bool,
-        isNested: Bool = false
-    ) -> Bool {
-        if isNested { return true }
-        if hasChangeStats { return false }
-        switch section {
-        case .needsYou?, .running?:
-            return false
-        case .drafts?, .inactive?:
-            return true
-        case nil:
-            return activity == nil || activity == .idle
-        }
-    }
+    /// Width of the soft alpha-fade ramp leading into the trailing hover buttons.
+    static let rootHoverFadeWidth: CGFloat = 24
+    static let nestedHoverFadeWidth: CGFloat = 18
+    /// Small clear buffer between the end of the text fade and the first hover button.
+    static let hoverOverlayClearance: CGFloat = 4
 
-    /// Trailing age text shown inline on a single-line row. Nested rows with visible
-    /// change stats drop the age at rest so the diff chip doesn't crowd the indented title.
-    static func inlineAge(
-        subtitle: String,
-        singleLine: Bool,
-        isNested: Bool,
-        hasChangeStats: Bool
-    ) -> String {
-        guard singleLine, !subtitle.isEmpty else { return "" }
-        if isNested && hasChangeStats { return "" }
-        return subtitle
+    /// Normalized gradient stops `(fadeStart, fadeEnd)` in `0...1` for masking a row's
+    /// title underneath its trailing hover buttons. Returns `nil` when no mask is needed.
+    static func hoverFadeStops(
+        contentWidth: CGFloat,
+        overlayWidth: CGFloat,
+        fadeWidth: CGFloat,
+        clearance: CGFloat = hoverOverlayClearance
+    ) -> (fadeStart: CGFloat, fadeEnd: CGFloat)? {
+        guard contentWidth > 0, overlayWidth > 0 else { return nil }
+        let hiddenWidth = overlayWidth + max(0, clearance)
+        let transparentStart = max(0, contentWidth - hiddenWidth)
+        let opaqueEnd = max(0, transparentStart - max(0, fadeWidth))
+        return (
+            fadeStart: min(1, opaqueEnd / contentWidth),
+            fadeEnd: min(1, transparentStart / contentWidth)
+        )
     }
 
     /// The left status slot is the row's one status mark: a running, waiting or failed

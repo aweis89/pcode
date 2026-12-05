@@ -345,6 +345,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let project: String?
     /// The session this one was forked from (`/fork`, `--fork`), if any.
     let forkedFrom: String?
+    /// When the session was archived (`pcode --archive-session`); nil while it is listed.
+    let archivedAt: String?
     /// Precomputed at decode time off the main thread.
     let normalizedProjectPath: String
     let worktreeName: String?
@@ -354,6 +356,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, model, context, status, project
         case forkedFrom = "forked_from"
+        case archivedAt = "archived_at"
     }
 
     init(from decoder: Decoder) throws {
@@ -372,6 +375,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         project = try c.decodeIfPresent(String.self, forKey: .project)
         forkedFrom = (try c.decodeIfPresent(String.self, forKey: .forkedFrom))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        archivedAt = (try c.decodeIfPresent(String.self, forKey: .archivedAt))
             .flatMap { $0.isEmpty ? nil : $0 }
         let rawProject = project.flatMap { $0.isEmpty ? nil : $0 } ?? workspace
         normalizedProjectPath = PCodeWorkspace.normalizePath(rawProject)
@@ -398,6 +403,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         status = row.status
         project = row.project
         forkedFrom = row.forkedFrom
+        archivedAt = row.archivedAt
         normalizedProjectPath = row.normalizedProjectPath
         worktreeName = row.worktreeName
         createdDate = row.createdReference.map(Date.init(timeIntervalSinceReferenceDate:))
@@ -406,6 +412,10 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     /// What the sidebar groups by (main checkout for worktrees, else workspace).
     var projectPath: String { project.flatMap { $0.isEmpty ? nil : $0 } ?? workspace }
+
+    /// Archived sessions are left out of the sidebar, recents and the board; the
+    /// Archived Sessions sheet lists them.
+    var isArchived: Bool { archivedAt != nil }
 
     /// Whether a pcode process holds this session now: pcode keeps an
     /// exclusive `flock` on its `.lock` while it is open (`sessions.is_open`).
@@ -649,15 +659,39 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     /// Saved sessions with at least one turn (or a live host, or an unfinished/failed turn 1),
     /// newest first by `updated`: every one, for the sidebar to slice per project.
+    /// Archived sessions are left out (see `loadSplit`).
     static func load(
         root: URL = root,
         hosted: Set<String> = hosted(),
         cache: LoadCache = .shared
     ) -> [PCodeSessionInfo] {
-        cache.infos(root: root).filter {
-            $0.turns > 0 || hosted.contains($0.id)
-                || $0.status == "running" || $0.status == "failed" || $0.status == "interrupted"
+        loadSplit(root: root, hosted: hosted, cache: cache).listed
+    }
+
+    /// `load`'s sessions, plus the archived ones (any turn count), newest first, from one scan.
+    static func loadSplit(
+        root: URL = root,
+        hosted: Set<String> = hosted(),
+        cache: LoadCache = .shared
+    ) -> (listed: [PCodeSessionInfo], archived: [PCodeSessionInfo]) {
+        split(cache.infos(root: root), hosted: hosted)
+    }
+
+    /// Sort sessions into the sidebar's and the archive's, keeping their order.
+    static func split(
+        _ infos: [PCodeSessionInfo], hosted: Set<String>
+    ) -> (listed: [PCodeSessionInfo], archived: [PCodeSessionInfo]) {
+        var listed: [PCodeSessionInfo] = []
+        var archived: [PCodeSessionInfo] = []
+        for info in infos {
+            if info.isArchived {
+                archived.append(info)
+            } else if info.turns > 0 || hosted.contains(info.id)
+                || info.status == "running" || info.status == "failed" || info.status == "interrupted" {
+                listed.append(info)
+            }
         }
+        return (listed, archived)
     }
 
     /// An index of every saved session's summary, keyed by directory name and
@@ -668,7 +702,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 5
+        static let indexVersion = 6
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -697,6 +731,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             let status: String
             let project: String?
             let forkedFrom: String?
+            let archivedAt: String?
             let normalizedProjectPath: String
             let worktreeName: String?
             let createdReference: Double?
@@ -715,6 +750,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                 status = info.status
                 project = info.project
                 forkedFrom = info.forkedFrom
+                archivedAt = info.archivedAt
                 normalizedProjectPath = info.normalizedProjectPath
                 worktreeName = info.worktreeName
                 createdReference = info.createdDate?.timeIntervalSinceReferenceDate
@@ -1875,6 +1911,11 @@ final class PCodeWorkspace: ObservableObject {
             historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         }
     }
+    /// Archived sessions (`archived_at` in `session.json`), newest first: the
+    /// Archived Sessions sheet lists them; nothing else in the app does.
+    @Published private(set) var archivedHistory: [PCodeSessionInfo] = []
+    /// Whether the Archived Sessions sheet is up.
+    @Published var showingArchivedSessions = false
     /// Sessions a live host held at the last history load.
     private var hostedAtLastLoad: Set<String> = []
     /// Live background hosts not currently open in a pane, published only when the detached subset changes.
@@ -3398,8 +3439,9 @@ final class PCodeWorkspace: ObservableObject {
             .union(stoppedUnseenAbsorbed.keys)
         DispatchQueue.global(qos: .userInitiated).async {
             let hosted = PCodeSessionInfo.hosted()
-            let all = PCodeSessionInfo.load(hosted: hosted)
-                .filter { !PCodeConductor.isConductorSession($0) }
+            let split = PCodeSessionInfo.loadSplit(hosted: hosted)
+            let all = split.listed.filter { !PCodeConductor.isConductorSession($0) }
+            let archived = split.archived.filter { !PCodeConductor.isConductorSession($0) }
             // Probe `.lock` only for the handful of sessions whose `session.json` says "running"
             // without a live host (e.g. a plain CLI `pcode` in a terminal vs. a crashed process).
             let lockedRunning = Set(
@@ -3433,6 +3475,13 @@ final class PCodeWorkspace: ObservableObject {
                     self.dismissedAttentionIDs.removeValue(forKey: sid)
                 }
                 if mergedAttention != self.sessionAttention { self.sessionAttention = mergedAttention }
+                if archived != self.archivedHistory { self.archivedHistory = archived }
+                // Archived elsewhere (CLI, /resume) while dormant here: it leaves the sidebar too.
+                let archivedIDs = Set(archived.map(\.id))
+                if self.dormant.contains(where: { archivedIDs.contains($0.id) }) {
+                    self.dormant.removeAll { archivedIDs.contains($0.id) }
+                    self.saveOpen()
+                }
                 self.hostedAtLastLoad = hosted
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
@@ -5525,8 +5574,8 @@ final class PCodeWorkspace: ObservableObject {
         return "\(seconds / (86_400 * 7))w"
     }
 
-    /// A row's second line: folder name (in the unread flat list) and how long ago it last answered.
-    /// Worktree names are omitted from the sidebar to keep room for status icons and change stats;
+    /// A row's metadata string: folder name (in the unread flat list) and how long ago it last answered.
+    /// Worktree names are omitted from the sidebar to keep room for titles and status icons;
     /// the active worktree stays visible in the top titlebar.
     static func sessionSubtitle(
         folderName: String? = nil, worktreeName: String? = nil, updatedDate: Date?, now: Date = Date()
@@ -5547,14 +5596,58 @@ final class PCodeWorkspace: ObservableObject {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    /// Delete a session for good, after asking (the Archived Sessions sheet offers it).
     func confirmDelete(info: PCodeSessionInfo) {
-        confirm("Delete “\(info.label)”?") { [weak self] in
+        confirm("Delete “\(info.label)” permanently?") { [weak self] in
             guard let self else { return }
             let wasDormant = self.dormant.contains { $0.id == info.id }
             if wasDormant { self.closeDormant(info.id) }
             // A hibernating host may still be letting go of it.
-            self.delete(id: info.id, retries: wasDormant ? 10 : 0)
+            self.runSessionCommand(.delete, id: info.id, retries: wasDormant ? 10 : 0)
         }
+    }
+
+    /// Archive a closed (recent or dormant) session at once: it is reversible
+    /// from the Archived Sessions sheet, so nothing asks first.
+    func archive(info: PCodeSessionInfo) {
+        let wasDormant = dormant.contains { $0.id == info.id }
+        if wasDormant { closeDormant(info.id) }
+        // A hibernating host may still be letting go of it.
+        runSessionCommand(.archive, id: info.id, retries: wasDormant ? 10 : 0)
+    }
+
+    /// Close an open pane, ending pcode in it, then archive its session. Only a
+    /// pane mid-turn asks first: one click would otherwise end a running agent.
+    func archive(pane: PCodeSessionPane) {
+        guard let id = pane.sessionID else { return }
+        let go: () -> Void = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            self.close(pane)
+            // pcode lets go of the session a moment after its terminal closes.
+            self.runSessionCommand(.archive, id: id, retries: 10)
+        }
+        guard pane.activity == .running else { return go() }
+        let alert = NSAlert()
+        alert.messageText = "Archive “\(displayTitle(for: pane))”?"
+        alert.informativeText = "It is still running. Archiving closes it first, stopping pcode in it."
+        alert.addButton(withTitle: "Archive")
+        alert.addButton(withTitle: "Cancel")
+        guard let window = alertWindow else { return }
+        alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { go() } }
+    }
+
+    /// Put an archived session back in the sidebar.
+    func restore(info: PCodeSessionInfo) {
+        runSessionCommand(.unarchive, id: info.id)
+    }
+
+    /// Show the Archived Sessions sheet.
+    func presentArchivedSessions() {
+        peek.dismiss(restoreFocus: false)
+        showingDirectoryPicker = false
+        // Next tick, once anything being dismissed has gone.
+        DispatchQueue.main.async { self.showingArchivedSessions = true }
+        reloadHistory()
     }
 
     // MARK: Dormant sessions (lazy restore, hibernation)
@@ -5608,17 +5701,6 @@ final class PCodeWorkspace: ObservableObject {
         reloadHistory()
     }
 
-    func confirmDelete(pane: PCodeSessionPane) {
-        guard let id = pane.sessionID else { return }
-        let title = displayTitle(for: pane)
-        confirm("Delete “\(title)”?", detail: "It is closed first, ending pcode in it.") { [weak self, weak pane] in
-            guard let self, let pane else { return }
-            self.close(pane)
-            // pcode lets go of the session a moment after its terminal closes.
-            self.delete(id: id, retries: 10)
-        }
-    }
-
     private func confirm(_ message: String, detail: String? = nil, then action: @escaping () -> Void) {
         let alert = NSAlert()
         alert.messageText = message
@@ -5627,15 +5709,20 @@ final class PCodeWorkspace: ObservableObject {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
-        guard let window else { return }
+        guard let window = alertWindow else { return }
         alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
     }
 
-    /// `pcode --delete-session <id>`, which refuses a session still open in
-    /// a process: retried while one is letting go of it.
-    private func delete(id: String, retries: Int = 0) {
+    /// Where an alert goes: over a sheet that is up (the Archived Sessions
+    /// sheet), else the workspace window.
+    private var alertWindow: NSWindow? { window?.attachedSheet ?? window }
+
+    /// `pcode --delete-session`/`--archive-session`/`--unarchive-session <id>`,
+    /// each refusing a session still open in a process: retried while one is
+    /// letting go of it.
+    private func runSessionCommand(_ action: PCodeSessionCommand, id: String, retries: Int = 0) {
         guard PCode.valid(id, length: 1...64) else { return }
-        let command = "\(PCodeWorkspaceMode.command) --delete-session \(PCode.shellQuoted(id))"
+        let command = "\(PCodeWorkspaceMode.command) \(action.flag) \(PCode.shellQuoted(id))"
         let shell = PCodeWorkspaceMode.loginShell
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let process = Process()
@@ -5654,20 +5741,23 @@ final class PCodeWorkspace: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if status != 0, retries > 0, message.contains("open in another process") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.delete(id: id, retries: retries - 1) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        self.runSessionCommand(action, id: id, retries: retries - 1)
+                    }
                     return
                 }
-                if status == 0 {
+                if status == 0, action != .unarchive {
                     self.unseenIDs.remove(id)
-                    self.starredSessionIDs.remove(id)
+                    // An archived session keeps its star for when it is restored.
+                    if action == .delete { self.starredSessionIDs.remove(id) }
                     self.peek.clearHover(sessionID: id)
                 }
                 self.reloadHistory()
                 guard status != 0 else { return }
                 let alert = NSAlert()
-                alert.messageText = "Couldn't delete the session"
+                alert.messageText = action.failureTitle
                 alert.informativeText = message.isEmpty ? "pcode exited with status \(status)." : message
-                if let window = self.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
             }
         }
     }
@@ -7654,6 +7744,9 @@ struct PCodeWorkspaceView: View {
             )
             .environmentObject(ghostty)
         }
+        .sheet(isPresented: $workspace.showingArchivedSessions) {
+            PCodeArchivedSessionsSheet(workspace: workspace)
+        }
     }
 
     private var detailPane: some View {
@@ -7921,6 +8014,11 @@ struct PCodeWorkspaceView: View {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else {
                 sessionList
+                if !workspace.archivedHistory.isEmpty {
+                    PCodeArchivedSessionsFooter(count: workspace.archivedHistory.count) {
+                        workspace.presentArchivedSessions()
+                    }
+                }
             }
         }
         .overlay(
@@ -8076,8 +8174,6 @@ struct PCodeWorkspaceView: View {
                         row: entry.row,
                         now: now,
                         folderName: entry.folder,
-                        // An inbox: two-line rows naming their folder.
-                        section: .needsYou,
                         menu: { rowMenu($0) }
                     )
                 }
@@ -8177,11 +8273,11 @@ struct PCodeWorkspaceView: View {
         readStateItem(.pane(pane))
         errorStateItem(.pane(pane))
         if let id = pane.sessionID {
-            let starred = workspace.isStarred(id)
+            let pinned = workspace.isStarred(id)
             Button {
                 workspace.toggleStar(id)
             } label: {
-                Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
+                Label(pinned ? "Unpin Session" : "Pin Session", systemImage: pinned ? "pin.slash" : "pin")
             }
             if let target = workspace.forkTarget(for: pane) {
                 Button {
@@ -8194,7 +8290,9 @@ struct PCodeWorkspaceView: View {
         Divider()
         Button("Close Session") { workspace.requestClose(pane) }
         if pane.sessionID != nil {
-            Button("Delete Session…", role: .destructive) { workspace.confirmDelete(pane: pane) }
+            Button { workspace.archive(pane: pane) } label: {
+                Label("Archive Session", systemImage: "archivebox")
+            }
         }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(pane.directory) }
@@ -8212,11 +8310,11 @@ struct PCodeWorkspaceView: View {
         Divider()
         readStateItem(.dormant(info))
         errorStateItem(.dormant(info))
-        let starred = workspace.isStarred(info.id)
+        let pinned = workspace.isStarred(info.id)
         Button {
             workspace.toggleStar(info.id)
         } label: {
-            Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
+            Label(pinned ? "Unpin Session" : "Pin Session", systemImage: pinned ? "pin.slash" : "pin")
         }
         Button {
             workspace.presentForkSheet(workspace.forkTarget(for: info))
@@ -8225,7 +8323,9 @@ struct PCodeWorkspaceView: View {
         }
         Divider()
         Button("Close Session") { workspace.closeDormant(info.id) }
-        Button("Delete Session…", role: .destructive) { workspace.confirmDelete(info: info) }
+        Button { workspace.archive(info: info) } label: {
+            Label("Archive Session", systemImage: "archivebox")
+        }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
@@ -8241,11 +8341,11 @@ struct PCodeWorkspaceView: View {
         Divider()
         readStateItem(.hosted(hosted))
         errorStateItem(.hosted(hosted))
-        let starred = workspace.isStarred(hosted.id)
+        let pinned = workspace.isStarred(hosted.id)
         Button {
             workspace.toggleStar(hosted.id)
         } label: {
-            Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
+            Label(pinned ? "Unpin Session" : "Pin Session", systemImage: pinned ? "pin.slash" : "pin")
         }
         Button {
             workspace.presentForkSheet(workspace.forkTarget(for: hosted.info))
@@ -8267,18 +8367,20 @@ struct PCodeWorkspaceView: View {
         Divider()
         readStateItem(.recent(info))
         errorStateItem(.recent(info))
-        let starred = workspace.isStarred(info.id)
+        let pinned = workspace.isStarred(info.id)
         Button {
             workspace.toggleStar(info.id)
         } label: {
-            Label(starred ? "Unstar Session" : "Star Session", systemImage: starred ? "star.slash" : "star")
+            Label(pinned ? "Unpin Session" : "Pin Session", systemImage: pinned ? "pin.slash" : "pin")
         }
         Button {
             workspace.presentForkSheet(workspace.forkTarget(for: info))
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
-        Button("Delete Session…", role: .destructive) { workspace.confirmDelete(info: info) }
+        Button { workspace.archive(info: info) } label: {
+            Label("Archive Session", systemImage: "archivebox")
+        }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
@@ -8314,8 +8416,6 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
     var folderName: String? = nil
     /// Optional fork-tree layout metadata (present inside folder sections).
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
-    /// The status section the row sits in (nil in classic order and the unread list).
-    var section: PCodeSidebarSectionKind? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
     @ViewBuilder var menu: (PCodeSidebarRow) -> RowMenu
 
@@ -8349,14 +8449,13 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             now: now,
             folderName: folderName,
             isSelected: pane.id == workspace.selected,
-            isStarred: workspace.isStarred(sessionID),
+            isPinned: workspace.isStarred(sessionID),
             forkEntry: forkEntry,
-            section: section,
             onSelect: { workspace.select(pane) },
-            onToggleStar: sessionID.map { id in { workspace.toggleStar(id) } },
+            onTogglePin: sessionID.map { id in { workspace.toggleStar(id) } },
             onToggleForkCollapse: onToggleForkCollapse,
-            onShowChanges: { workspace.openInspectorChanges(in: pane) },
             onOpenBrowser: { workspace.openBrowser(for: pane) },
+            onArchive: sessionID.map { _ in { workspace.archive(pane: pane) } },
             onHoverChange: { hovering in
                 guard pane.id != workspace.selected else { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
@@ -8373,16 +8472,18 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         PCodeSessionRow(
             title: PCodeWorkspace.displayTitle(paneTitle: host?.title ?? "", savedLabel: info.label),
             subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
-            section: section,
+            folderName: folderName,
+            ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now),
             activity: resolution.activity,
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
-            isStarred: workspace.isStarred(info.id),
+            isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
-            onToggleStar: { workspace.toggleStar(info.id) },
+            onTogglePin: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
             }
@@ -8396,15 +8497,16 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         PCodeSessionRow(
             title: hosted.title,
             subtitle: subtitle(worktreeName: hosted.info.worktreeName, updatedDate: hosted.updatedDate),
-            section: section,
+            folderName: folderName,
+            ageText: PCodeWorkspace.relativeTime(hosted.updatedDate, now: now),
             activity: resolution.activity,
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
-            isStarred: workspace.isStarred(hosted.id),
+            isPinned: workspace.isStarred(hosted.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
-            onToggleStar: { workspace.toggleStar(hosted.id) },
+            onTogglePin: { workspace.toggleStar(hosted.id) },
             onToggleForkCollapse: onToggleForkCollapse,
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: hosted), hovering: hovering)
@@ -8419,16 +8521,18 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
         PCodeSessionRow(
             title: info.label,
             subtitle: subtitle(worktreeName: info.worktreeName, updatedDate: info.updatedDate),
-            section: section,
+            folderName: folderName,
+            ageText: PCodeWorkspace.relativeTime(info.updatedDate, now: now),
             activity: resolution.activity,
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
-            isStarred: workspace.isStarred(info.id),
+            isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
-            onToggleStar: { workspace.toggleStar(info.id) },
+            onTogglePin: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
             }
@@ -8721,7 +8825,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         row: entry.row,
                         now: now,
                         forkEntry: entry,
-                        section: section,
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
@@ -9438,14 +9541,13 @@ private struct PCodePaneRow<Actions: View>: View {
     var now: Date = Date()
     var folderName: String? = nil
     var isSelected = false
-    var isStarred = false
+    var isPinned = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
-    var section: PCodeSidebarSectionKind? = nil
     var onSelect: () -> Void
-    var onToggleStar: (() -> Void)? = nil
+    var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
-    var onShowChanges: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
 
@@ -9458,62 +9560,34 @@ private struct PCodePaneRow<Actions: View>: View {
                 onHoverChange: onHoverChange,
                 actions: actions)
         } else {
-            PCodeChangeStatsReader(changesStore: pane.changesStore) { hasChangeStats in
-                sessionRow(hasChangeStats: hasChangeStats)
-            }
+            let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
+            let responseDate = pane.lastResponseDate(saved: info)
+            PCodeSessionRow(
+                title: title,
+                subtitle: PCodeWorkspace.sessionSubtitle(
+                    folderName: folderName, updatedDate: responseDate, now: now),
+                folderName: folderName,
+                ageText: PCodeWorkspace.relativeTime(responseDate, now: now),
+                activity: activity,
+                failureHelp: failureHelp,
+                unread: pane.unseen,
+                isSelected: isSelected,
+                isPinned: isPinned,
+                forkEntry: forkEntry,
+                browserPane: pane,
+                onSelect: onSelect,
+                onTogglePin: onTogglePin,
+                onToggleForkCollapse: onToggleForkCollapse,
+                onOpenBrowser: onOpenBrowser,
+                onArchive: onArchive,
+                onHoverChange: onHoverChange,
+                actions: actions)
         }
-    }
-
-    @ViewBuilder private func sessionRow(hasChangeStats: Bool) -> some View {
-        let title = PCodeWorkspace.displayTitle(paneTitle: pane.title, savedLabel: pane.savedLabel(saved: info))
-        let responseDate = pane.lastResponseDate(saved: info)
-        PCodeSessionRow(
-            title: title,
-            subtitle: PCodeWorkspace.sessionSubtitle(
-                folderName: folderName, updatedDate: responseDate, now: now),
-            section: section,
-            hasChangeStats: hasChangeStats,
-            activity: activity,
-            failureHelp: failureHelp,
-            unread: pane.unseen,
-            isSelected: isSelected,
-            isStarred: isStarred,
-            forkEntry: forkEntry,
-            changesStore: pane.changesStore,
-            browserPane: pane,
-            onSelect: onSelect,
-            onToggleStar: onToggleStar,
-            onToggleForkCollapse: onToggleForkCollapse,
-            onShowChanges: onShowChanges,
-            onOpenBrowser: onOpenBrowser,
-            onHoverChange: onHoverChange,
-            actions: actions)
-    }
-}
-
-/// Hands its content whether the session's change chip is showing, so the row can pick
-/// its one- or two-line layout. It redraws only when that answer changes, not on every
-/// store update (edits stream in throughout a turn); the chip observes the store itself.
-private struct PCodeChangeStatsReader<Content: View>: View {
-    let changesStore: PCodeSessionChangesStore
-    @ViewBuilder var content: (Bool) -> Content
-    @State private var hasStats: Bool?
-
-    var body: some View {
-        content(hasStats ?? PCodeSidebarSessionChangeStats.isVisible(changesStore))
-            .onReceive(changesStore.objectWillChange) { _ in
-                // `objectWillChange` fires before the change lands.
-                DispatchQueue.main.async {
-                    let visible = PCodeSidebarSessionChangeStats.isVisible(changesStore)
-                    if hasStats != visible { hasStats = visible }
-                }
-            }
-            .onChange(of: ObjectIdentifier(changesStore)) { _ in hasStats = nil }
     }
 }
 
 /// A blank pane's row (`PCodeBlankPane`): a draft, not a session. It is titled with the
-/// draft's first line and has no star, change stats or age.
+/// draft's first line and has no pin or age.
 private struct PCodeDraftPaneRow<Actions: View>: View {
     @ObservedObject var draft: PCodeComposerDraftTitle
     var isSelected: Bool
@@ -9534,20 +9608,49 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
     }
 }
 
-/// A sidebar row; its actions are a click to select, star button, right-click menu, and hover … button.
+private struct PCodeHoverOverlayWidthKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+/// Caps a single child's width without expanding smaller children to fill `maxWidth`.
+private struct PCodeMaxWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let capped = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        let size = subview.sizeThatFits(ProposedViewSize(width: capped, height: proposal.height))
+        return CGSize(width: min(size.width, capped), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
+    }
+}
+
+/// A single-line sidebar row; its actions are a click to select, pin button, right-click menu,
+/// and hover … button.
 ///
 /// The leading slot is the row's one status mark: the running spinner, the waiting or
 /// failed dot, or the accent unread dot (`PCodeSidebarRowLayout.showsUnreadDot`). An
-/// unread row's title is also full contrast; a read row is slightly dimmed. Idle rows
-/// with no change stats fit on one line with their age at the trailing end
-/// (`PCodeSidebarRowLayout.isSingleLine`).
+/// unread row's title is full contrast; a read row is slightly dimmed. At rest the title
+/// reaches as far right as possible next to compact trailing metadata (pin indicator and
+/// age). On hover, action buttons overlay the trailing edge while the title smoothly fades
+/// underneath them without reflowing.
 private struct PCodeSessionRow<Actions: View>: View {
     var title: String
     var subtitle: String?
-    /// The status section the row sits in (nil in classic order and the unread list).
-    var section: PCodeSidebarSectionKind? = nil
-    /// Whether the change chip is showing (`PCodeSidebarSessionChangeStats.isVisible`).
-    var hasChangeStats = false
+    /// Folder name shown inline on the flat unread list (nil inside folder sections).
+    var folderName: String? = nil
+    /// Short relative age shown at the trailing edge at rest (e.g. "4m", "1d").
+    var ageText: String? = nil
     /// Resolved conversation status (idle draws nothing).
     var activity: PCodeSessionPane.Activity?
     /// Optional tooltip override when `activity == .failed`.
@@ -9555,20 +9658,23 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
-    var isStarred = false
+    var isPinned = false
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
-    var changesStore: PCodeSessionChangesStore? = nil
     var browserPane: PCodeSessionPane? = nil
     var onSelect: () -> Void
-    var onToggleStar: (() -> Void)? = nil
+    var onTogglePin: (() -> Void)? = nil
     var onToggleForkCollapse: (() -> Void)? = nil
-    var onShowChanges: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    /// Shown on hover beside the … button: one click archives the session.
+    var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
+    @State private var pinHovered = false
+    @State private var archiveHovered = false
+    @State private var hoverControlsWidth: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var forkHelpText: String {
@@ -9594,20 +9700,11 @@ private struct PCodeSessionRow<Actions: View>: View {
     var body: some View {
         let subtitleText = subtitle ?? ""
         let isNested = forkEntry?.isNested == true
-        let singleLine = PCodeSidebarRowLayout.isSingleLine(
-            section: section, activity: activity, hasChangeStats: hasChangeStats, isNested: isNested)
-        // A row with no subtitle (a draft without a worktree, a session with no
-        // date) keeps its controls on the title line rather than gaining a blank
-        // one; a starred row or parent with a fork toggle keeps the line so its badge stays visible.
-        let hasForkToggle = (forkEntry?.collapseControl ?? .none) != .none && onToggleForkCollapse != nil
-        let hasSecondLine = !singleLine
-            && (!subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle || hasChangeStats)
-        let inlineAge = PCodeSidebarRowLayout.inlineAge(
-            subtitle: subtitleText, singleLine: singleLine, isNested: isNested, hasChangeStats: hasChangeStats)
         let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
         let isActive = activity != nil && activity != .idle
         let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
+        let hasOrphanForkBadge = !isNested && forkEntry?.isFork == true
         let titleColor: Color = {
             if isDraft { return Color.secondary }
             if unread || isSelected { return Color.primary }
@@ -9616,20 +9713,15 @@ private struct PCodeSessionRow<Actions: View>: View {
             }
             return Color.primary.opacity(0.72)
         }()
-        HStack(spacing: isNested ? 0 : PCodeSidebarLayout.rowStatusGap) {
+        HStack(spacing: isNested ? (hasNestedStatus ? 3.5 : 0) : PCodeSidebarLayout.rowStatusGap) {
             if !isNested {
                 statusMark(showsUnreadDot: showsUnreadDot, compact: false)
+            } else if hasNestedStatus {
+                statusMark(showsUnreadDot: showsUnreadDot, compact: true)
             }
-            // A two-line row gives the title the whole first line; the change chip,
-            // star and … menu sit at the trailing end of the subtitle line, so the
-            // title isn't cut short to make room for them. A single-line row puts
-            // them, and its age, at the end of the title line.
-            VStack(alignment: .leading, spacing: 1) {
+            ZStack(alignment: .trailing) {
                 HStack(spacing: isNested ? 3.5 : 4) {
-                    if hasNestedStatus {
-                        statusMark(showsUnreadDot: showsUnreadDot, compact: true)
-                    } else if !isNested && forkEntry?.isFork == true {
-                        // Orphan fork whose parent is not in this folder keeps the branch badge.
+                    if hasOrphanForkBadge {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(.secondary.opacity(0.75))
@@ -9643,28 +9735,39 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
-                    if !hasSecondLine {
-                        trailingControls(inlineAge: inlineAge, hoverStar: !singleLine, compact: isNested)
+                    if !hovering {
+                        restingTrailingControls(compact: isNested)
+                            .accessibilityHidden(true)
                     }
                 }
-                // Same height for every single-line row, whichever controls it shows.
-                .frame(minHeight: isNested ? 14 : 16)
-                if hasSecondLine {
-                    HStack(spacing: 4) {
-                        Text(subtitleText)
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary.opacity(unread ? 1 : 0.8))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityHidden(true)
-                        trailingControls(inlineAge: "", hoverStar: true, compact: false)
+                .mask {
+                    if hovering {
+                        GeometryReader { proxy in
+                            hoverFadeGradient(contentWidth: proxy.size.width, compact: isNested)
+                        }
+                    } else {
+                        Color.black
                     }
-                    // Sized to the chip (the tallest control) so it never spills
-                    // toward the title.
-                    .frame(height: 15)
+                }
+
+                // Kept mounted while unhovered so the … Menu is never torn down while open,
+                // and so `hoverControlsWidth` is already measured on the first hover frame.
+                hoverTrailingControls(compact: isNested)
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear.preference(key: PCodeHoverOverlayWidthKey.self, value: proxy.size.width)
+                        }
+                    )
+                    .opacity(hovering ? 1 : 0)
+                    .allowsHitTesting(hovering)
+            }
+            .onPreferenceChange(PCodeHoverOverlayWidthKey.self) { width in
+                if abs(width - hoverControlsWidth) > 0.5 {
+                    hoverControlsWidth = width
                 }
             }
+            // Same height for every single-line row, whichever controls it shows.
+            .frame(minHeight: isNested ? 14 : 16)
         }
         .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
         .padding(.trailing, PCodeSidebarLayout.rowPadding)
@@ -9683,6 +9786,10 @@ private struct PCodeSessionRow<Actions: View>: View {
         .onTapGesture { onSelect() }
         .onHover { inside in
             hovering = inside
+            if !inside {
+                pinHovered = false
+                archiveHovered = false
+            }
             onHoverChange?(inside)
         }
         .padding(.leading, pillLeadingX)
@@ -9704,6 +9811,30 @@ private struct PCodeSessionRow<Actions: View>: View {
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 
+    @ViewBuilder private func hoverFadeGradient(contentWidth: CGFloat, compact: Bool) -> some View {
+        let fadeWidth = compact
+            ? PCodeSidebarRowLayout.nestedHoverFadeWidth
+            : PCodeSidebarRowLayout.rootHoverFadeWidth
+        if let stops = PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: contentWidth,
+            overlayWidth: hoverControlsWidth,
+            fadeWidth: fadeWidth
+        ) {
+            LinearGradient(
+                stops: [
+                    .init(color: .black, location: 0),
+                    .init(color: .black, location: stops.fadeStart),
+                    .init(color: .clear, location: stops.fadeEnd),
+                    .init(color: .clear, location: 1),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        } else {
+            Color.black
+        }
+    }
+
     /// The row's one status mark (see the type comment), in the fixed leading slot.
     @ViewBuilder private func statusMark(showsUnreadDot: Bool, compact: Bool) -> some View {
         let slot: CGFloat = compact ? 10 : PCodeSidebarLayout.rowStatusSlot
@@ -9722,35 +9853,29 @@ private struct PCodeSessionRow<Actions: View>: View {
         .frame(width: slot, height: slot)
     }
 
-    /// Fork pill, browser, change chip, star, then the … menu. `inlineAge` is a
-    /// single-line row's age: it holds the menu's slot at rest and gives way to it on hover.
-    /// Without `hoverStar` the star shows only once starred (Star is in the … and context
-    /// menus), so hovering a single-line row doesn't squeeze its title.
-    @ViewBuilder private func trailingControls(inlineAge: String, hoverStar: Bool, compact: Bool) -> some View {
+    /// Compact trailing metadata shown at rest: collapsed fork count, active browser globe,
+    /// pinned glyph, and relative age (plus folder name in the flat unread list).
+    @ViewBuilder private func restingTrailingControls(compact: Bool) -> some View {
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
-            case .none:
+            case .manual(let count, true):
+                forkCollapsePill(
+                    count: count,
+                    isCollapsed: true,
+                    compact: compact,
+                    helpText: "Show \(count) forked session\(count == 1 ? "" : "s")",
+                    action: onToggleForkCollapse
+                )
+            case .activeQuiet(let count, false):
+                forkCollapsePill(
+                    count: count,
+                    isCollapsed: true,
+                    compact: compact,
+                    helpText: "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                    action: onToggleForkCollapse
+                )
+            case .none, .manual(_, false), .activeQuiet(_, true):
                 EmptyView()
-            case .manual(let count, let isCollapsed):
-                forkCollapsePill(
-                    count: count,
-                    isCollapsed: isCollapsed,
-                    compact: compact,
-                    helpText: isCollapsed
-                        ? "Show \(count) forked session\(count == 1 ? "" : "s")"
-                        : "Collapse forked sessions",
-                    action: onToggleForkCollapse
-                )
-            case .activeQuiet(let count, let isExpanded):
-                forkCollapsePill(
-                    count: count,
-                    isCollapsed: !isExpanded,
-                    compact: compact,
-                    helpText: isExpanded
-                        ? "Hide idle forks"
-                        : "Show \(count) idle fork\(count == 1 ? "" : "s")",
-                    action: onToggleForkCollapse
-                )
             }
         }
         if let browserPane, let onOpenBrowser {
@@ -9760,52 +9885,140 @@ private struct PCodeSessionRow<Actions: View>: View {
                 action: onOpenBrowser
             )
         }
-        if let changesStore {
-            PCodeSidebarSessionChangeStats(changesStore: changesStore, compact: compact, action: onShowChanges)
+        if isPinned, onTogglePin != nil {
+            Image(systemName: "pin.fill")
+                .font(.system(size: compact ? 7.5 : 8.5, weight: .medium))
+                .foregroundStyle(isSelected ? Color.primary.opacity(0.85) : Color.secondary.opacity(0.85))
+                .frame(width: compact ? 13 : 14, height: compact ? 13 : 15)
+                .accessibilityHidden(true)
         }
-        if let onToggleStar, isStarred || (hovering && hoverStar) {
-            Button(action: onToggleStar) {
-                Image(systemName: isStarred ? "star.fill" : "star")
-                    .font(.system(size: compact ? 9 : 10))
-                    .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
-                    .frame(width: compact ? 14 : 16, height: compact ? 13 : 15)
-                    .contentShape(Rectangle())
+        restingMetaLabel(compact: compact)
+    }
+
+    @ViewBuilder private func restingMetaLabel(compact: Bool) -> some View {
+        let folder = folderName?.isEmpty == false ? folderName : nil
+        let age = ageText?.isEmpty == false ? ageText : nil
+        let font: Font = compact ? .system(size: 10) : .caption
+        let color = Color.secondary.opacity(compact ? 0.68 : 0.78)
+        if let folder {
+            HStack(spacing: 3) {
+                PCodeMaxWidthLayout(maxWidth: 84) {
+                    Text(folder)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                if let age {
+                    Text("\u{00B7} \(age)")
+                        .lineLimit(1)
+                        .fixedSize()
+                }
             }
-            .buttonStyle(.plain)
-            .help(isStarred ? "Unstar session" : "Star session")
+            .font(font)
+            .foregroundStyle(color)
+            .accessibilityHidden(true)
+        } else if let age {
+            Text(age)
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityHidden(true)
         }
-        // A single-line row's age and the … button share the trailing slot: the age
-        // at rest, the button on hover. With neither showing the slot folds to zero
-        // width, so a starred row's star sits flush right. The Menu stays in the tree
-        // either way: removing it when hover ends could tear it down while its menu is open.
-        let showSlot = !inlineAge.isEmpty || hovering
-        ZStack(alignment: .trailing) {
-            if !inlineAge.isEmpty {
-                Text(inlineAge)
-                    .font(compact ? .system(size: 10) : .caption)
-                    .foregroundStyle(Color.secondary.opacity(compact ? 0.68 : 0.8))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .opacity(hovering ? 0 : 1)
-                    .accessibilityHidden(true)
+    }
+
+    /// Trailing hover overlay: fork toggle (collapsed or expanded), browser indicator,
+    /// compact pin toggle, and the … session menu.
+    @ViewBuilder private func hoverTrailingControls(compact: Bool) -> some View {
+        HStack(spacing: compact ? 2 : 3) {
+            if let entry = forkEntry, let onToggleForkCollapse {
+                switch entry.collapseControl {
+                case .none:
+                    EmptyView()
+                case .manual(let count, let isCollapsed):
+                    forkCollapsePill(
+                        count: count,
+                        isCollapsed: isCollapsed,
+                        compact: compact,
+                        helpText: isCollapsed
+                            ? "Show \(count) forked session\(count == 1 ? "" : "s")"
+                            : "Collapse forked sessions",
+                        action: onToggleForkCollapse
+                    )
+                case .activeQuiet(let count, let isExpanded):
+                    forkCollapsePill(
+                        count: count,
+                        isCollapsed: !isExpanded,
+                        compact: compact,
+                        helpText: isExpanded
+                            ? "Hide idle forks"
+                            : "Show \(count) idle fork\(count == 1 ? "" : "s")",
+                        action: onToggleForkCollapse
+                    )
+                }
+            }
+            if let browserPane, let onOpenBrowser {
+                PCodeSidebarBrowserIndicator(
+                    pane: browserPane,
+                    compact: compact,
+                    action: onOpenBrowser
+                )
+            }
+            if let onTogglePin {
+                Button(action: onTogglePin) {
+                    Image(systemName: isPinned ? "pin.fill" : "pin")
+                        .font(.system(size: compact ? 8 : 9, weight: .medium))
+                        .foregroundStyle(
+                            isPinned || pinHovered
+                                ? Color.primary.opacity(isSelected || pinHovered ? 0.95 : 0.85)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(pinHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { pinHovered = $0 }
+                .help(isPinned ? "Unpin session" : "Pin session")
+                .accessibilityLabel(isPinned ? "Unpin session" : "Pin session")
+            }
+            if let onArchive {
+                Button(action: onArchive) {
+                    Image(systemName: "archivebox")
+                        .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
+                        .foregroundStyle(
+                            archiveHovered
+                                ? Color.primary.opacity(0.95)
+                                : Color.secondary
+                        )
+                        .frame(width: compact ? 15 : 16, height: compact ? 14 : 16)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(Color.primary.opacity(archiveHovered ? 0.12 : 0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { archiveHovered = $0 }
+                .help("Archive session")
+                .accessibilityLabel("Archive session")
             }
             Menu {
                 actions()
             } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(compact ? .system(size: 11) : nil)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: compact ? 9.5 : 10.5, weight: .medium))
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: compact ? 14 : 15, height: compact ? 13 : 15)
+                    .contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .opacity(hovering ? 1 : 0)
-            .allowsHitTesting(hovering)
             .help("Session actions")
         }
-        // Hidden and click-through at rest, so an unclipped zero-width frame is fine;
-        // the negative padding cancels the HStack spacing it would otherwise leave.
-        .frame(width: showSlot ? nil : 0)
-        .padding(.leading, showSlot ? 0 : (compact ? -3.5 : -4))
     }
 
     private func forkCollapsePill(
@@ -9830,7 +10043,7 @@ private struct PCodeSessionRow<Actions: View>: View {
             .frame(height: compact ? 13 : 15)
             .background(
                 Capsule().fill(
-                    Color.primary.opacity(isCollapsed ? 0.1 : (hovering ? 0.08 : 0.04))
+                    Color.primary.opacity(isCollapsed ? 0.1 : 0.08)
                 )
             )
         }
@@ -11060,6 +11273,10 @@ private struct PCodeActiveSessionTitleContent: View {
 
     private var trailingCluster: some View {
         HStack(spacing: 6) {
+            PCodeSessionChangeStatsChip(changesStore: pane.changesStore) {
+                workspace.openInspectorChanges(in: pane)
+            }
+
             if showTitlebarModel {
                 HStack(spacing: 4) {
                     if let provider = modelParts.provider {

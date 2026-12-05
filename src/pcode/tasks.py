@@ -604,6 +604,30 @@ class TaskStore:
                 updated.append(self.save(replace(task, done=True)))
         return updated
 
+    def set_session_fields(
+        self, session_id: str, fields: dict[str, str], *, done: bool | None = None
+    ) -> list[Task]:
+        """Set extra frontmatter fields (an empty value removes one) on the session's tasks."""
+        if not session_id:
+            return []
+        updated: list[Task] = []
+        for listed in self.list(include_done=True):
+            if listed.session_id != session_id:
+                continue
+            try:
+                task = self.get(listed.id)
+            except TaskError:
+                continue
+            if task.session_id != session_id:
+                continue
+            extra = [(k, v) for k, v in task.extra if k not in fields]
+            extra += [(k, _clean_single_line(v)) for k, v in fields.items() if v.strip()]
+            changes: dict = {"extra": tuple(extra)}
+            if done is not None:
+                changes["done"] = done
+            updated.append(self.save(replace(task, **changes)))
+        return updated
+
 
 def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:
     if task.done:

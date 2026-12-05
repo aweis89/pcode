@@ -1,0 +1,139 @@
+"""Archiving sessions: hidden from listings, reversible, and carrying their board tasks."""
+
+import json
+import sys
+
+import pytest
+
+from pcode.history_serve import SessionListing
+from pcode.sessions import (
+    SavedSession,
+    SessionError,
+    archive_session,
+    list_sessions,
+    read_info,
+    resolve_session,
+    unarchive_session,
+)
+from pcode.tasks import TaskStore
+
+
+def saved(tmp_path, root):
+    session = SavedSession.create("test:local", tmp_path, root)
+    session.close()
+    return session.info.id
+
+
+def test_archive_hides_a_session_until_restored(tmp_path):
+    root = tmp_path / "sessions"
+    kept, archived = saved(tmp_path, root), saved(tmp_path, root)
+    before = read_info(root / archived)
+
+    info = archive_session(archived, root)
+
+    assert info.archived_at
+    # Stored in the manifest, where Pcode.app reads it, with `updated` kept.
+    manifest = json.loads((root / archived / "session.json").read_text())
+    assert manifest["archived_at"] == info.archived_at
+    assert manifest["updated"] == before.updated
+    assert [s.id for s in list_sessions(root)] == [kept]
+    assert {s.id for s in list_sessions(root, include_archived=True)} == {kept, archived}
+    assert [s.id for s in SessionListing()(root)] == [kept]
+    # An ID still finds it; "latest" passes over it.
+    assert resolve_session(archived[:8], root) == root / archived
+    assert resolve_session("latest", root) == root / kept
+
+    restored = unarchive_session(archived, root)
+
+    assert restored.archived_at is None
+    assert json.loads((root / archived / "session.json").read_text())["archived_at"] is None
+    assert {s.id for s in list_sessions(root)} == {kept, archived}
+
+
+def test_archive_refuses_an_open_or_missing_session(tmp_path):
+    root = tmp_path / "sessions"
+    session = SavedSession.create("test:local", tmp_path, root)
+    try:
+        with pytest.raises(SessionError, match="open in another process"):
+            archive_session(session.info.id, root)
+    finally:
+        session.close()
+    assert read_info(root / session.info.id).archived_at is None
+    with pytest.raises(SessionError, match="No such session"):
+        archive_session("0" * 8, root)
+
+
+def test_archive_marks_and_restore_unmarks_bound_tasks(tmp_path):
+    root = tmp_path / "sessions"
+    identity = saved(tmp_path, root)
+    store = TaskStore(tmp_path)
+    bound = store.update(store.create("Bound", session_id=identity).id, done=True)
+    open_task = store.create("Still open", session_id=identity)
+    other = store.create("Unrelated", session_id="someone-else")
+
+    archive_session(identity, root)
+
+    tasks = {task.id: task for task in store.list(include_done=True)}
+    assert ("archived", "true") in tasks[bound.id].extra
+    assert ("archived", "true") in tasks[open_task.id].extra
+    assert ("archived", "true") not in tasks[other.id].extra
+    # Archiving never changes whether a task is done.
+    assert tasks[bound.id].done and not tasks[open_task.id].done
+
+    unarchive_session(identity, root)
+
+    tasks = {task.id: task for task in store.list(include_done=True)}
+    for task_id in (bound.id, open_task.id):
+        assert all(key != "archived" for key, _ in tasks[task_id].extra)
+    assert tasks[bound.id].done and not tasks[open_task.id].done
+
+
+def test_archive_survives_a_failing_task_store(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    identity = saved(tmp_path, root)
+
+    def broken(self, *args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(TaskStore, "set_session_fields", broken)
+    assert archive_session(identity, root).archived_at
+    assert read_info(root / identity).archived_at
+
+
+def test_fork_of_an_archived_session_is_not_archived(tmp_path):
+    root = tmp_path / "sessions"
+    identity = saved(tmp_path, root)
+    archive_session(identity, root)
+    copy = SavedSession.fork(root / identity)
+    try:
+        assert copy.info.archived_at is None
+    finally:
+        copy.close()
+    assert read_info(root / copy.info.id).archived_at is None
+
+
+def test_cli_archives_lists_restores_and_deletes(tmp_path, monkeypatch, capsys):
+    from pcode.app import main
+
+    root = tmp_path / "sessions"
+    identity = saved(tmp_path, root)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["pcode", *args, "--session-dir", str(root)])
+        main()
+        return " ".join(capsys.readouterr().out.split())
+
+    run("--archive-session", identity)
+    assert read_info(root / identity).archived_at
+    assert identity not in run("--sessions")
+    assert identity in run("--sessions", "--archived")
+
+    run("--unarchive-session", identity)
+    assert read_info(root / identity).archived_at is None
+    assert identity in run("--sessions")
+    assert "No archived sessions." in run("--sessions", "--archived")
+
+    run("--delete-session", identity)
+    assert not (root / identity).exists()
+    with pytest.raises(SystemExit, match="No such session"):
+        run("--archive-session", identity)

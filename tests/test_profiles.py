@@ -177,3 +177,76 @@ def test_apply_profile_env_scrubs_leaked_profile_dir_even_with_default_id(
     }
     profiles.apply_profile_env(personal_dir, config=profiles.ProfilesConfig(), env=env)
     assert "CLAUDE_CONFIG_DIR" not in env
+
+
+def test_profile_fallback_models_roundtrip_and_cli_catalog(tmp_path: Path, monkeypatch, capsys):
+    import pytest
+
+    from pcode.fallback_chains import save_chain
+
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(cfg_dir))
+    work_id = "11111111-1111-1111-1111-111111111111"
+    cfg = profiles.ProfilesConfig(
+        profiles=[
+            profiles.default_profile(),
+            profiles.Profile(
+                id=work_id,
+                name="Work",
+                directories=["~/work"],
+                fallback_models=[
+                    "claude:claude-opus-4-6",
+                    "antigravity:gemini-4-neon",
+                    "claude:claude-opus-4-6",
+                    "  ",
+                ],
+            ),
+        ]
+    )
+    # Normalize deduplicates and strips whitespace.
+    assert cfg.profile(work_id).fallback_models == [
+        "claude:claude-opus-4-6",
+        "antigravity:gemini-4-neon",
+    ]
+    profiles.save_profiles(cfg)
+    raw = json.loads(profiles.profiles_path().read_text())
+    # Default with empty backups omits `fallback_models` cleanly.
+    assert "fallback_models" not in raw["profiles"][0]
+    assert raw["profiles"][1]["fallback_models"] == [
+        "claude:claude-opus-4-6",
+        "antigravity:gemini-4-neon",
+    ]
+
+    # Active profile helper reads the active profile's backups from disk.
+    assert profiles.active_profile_fallback_models({"PCODE_PROFILE_ID": work_id}) == [
+        "claude:claude-opus-4-6",
+        "antigravity:gemini-4-neon",
+    ]
+    assert profiles.active_profile_fallback_models({}) == []
+
+    # set_profile_fallback_models validates, deduplicates, and saves.
+    saved = profiles.set_profile_fallback_models(
+        work_id,
+        ["antigravity:gemini-4-neon", "openai-codex:gpt-5.4", "chain:extra"],
+    )
+    assert saved == ["antigravity:gemini-4-neon", "openai-codex:gpt-5.4", "chain:extra"]
+    assert profiles.active_profile_fallback_models({"PCODE_PROFILE_ID": work_id}) == saved
+
+    with pytest.raises(ValueError, match="Invalid model entry"):
+        profiles.set_profile_fallback_models(work_id, ["not-a-model"])
+
+    # `--profile-auth fallback-catalog` returns chains, active models, and provider labels.
+    save_chain("extra", ["claude:claude-opus-4-6", "openai-codex:gpt-5.4"])
+    monkeypatch.setattr("pcode.models.active_providers", lambda _cur: {"claude", "antigravity"})
+    code = profiles.run_profile_auth_cli(["fallback-catalog", "--profile", work_id])
+    assert code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["profile_id"] == work_id
+    assert payload["chains"] == [
+        {"name": "extra", "members": ["claude:claude-opus-4-6", "openai-codex:gpt-5.4"]}
+    ]
+    assert any(m.startswith("claude:") for m in payload["models"])
+    assert any(m.startswith("antigravity:") for m in payload["models"])
+    assert payload["providers"]["claude"] == "Claude Code"
+    assert payload["providers"]["antigravity"] == "Antigravity"
+    assert payload["providers"]["openai-codex"] == "OpenAI Codex"

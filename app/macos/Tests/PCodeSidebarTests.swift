@@ -163,14 +163,16 @@ struct PCodeSidebarTests {
         func write(
             _ id: String, workspace: String = "/tmp/proj", turns: Int = 1,
             created: String? = nil, updated: String = "2026-11-26T01:00:00+00:00",
-            title: String? = nil, status: String? = nil
+            title: String? = nil, status: String? = nil, archivedAt: String? = nil
         ) throws {
             let dir = url.appendingPathComponent(id)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let createdField = created.map { #""created":"\#($0)","# } ?? ""
             let statusField = status.map { #","status":"\#($0)""# } ?? ""
+            // pcode writes `null` once a session is restored.
+            let archivedField = #","archived_at":"# + (archivedAt.map { #""\#($0)""# } ?? "null")
             let json = """
-            {"id":"\(id)","workspace":"\(workspace)",\(createdField)"updated":"\(updated)","title":"\(title ?? id)","turns":\(turns)\(statusField)}
+            {"id":"\(id)","workspace":"\(workspace)",\(createdField)"updated":"\(updated)","title":"\(title ?? id)","turns":\(turns)\(statusField)\(archivedField)}
             """
             try Data(json.utf8).write(to: dir.appendingPathComponent("session.json"))
         }
@@ -193,6 +195,72 @@ struct PCodeSidebarTests {
         // Every session with a turn, a live host, or an unfinished/failed turn 1, newest first; no cap.
         #expect(loaded.map(\.id) == ["completed-new", "failed-turn-1", "crashed-turn-1", "live-zero-turns", "live-old"])
         #expect(loaded.first(where: { $0.id == "failed-turn-1" })?.status == "failed")
+    }
+
+    @Test func sessionLoadLeavesArchivedSessionsToTheArchive() throws {
+        let root = try SessionRoot("archive-test")
+        defer { root.remove() }
+        try root.write("listed", turns: 1, updated: "2026-11-26T03:00:00+00:00")
+        try root.write(
+            "archived-new", turns: 0, updated: "2026-11-26T02:00:00+00:00",
+            archivedAt: "2026-11-27T00:00:00.123456+00:00")
+        try root.write(
+            "archived-hosted", turns: 4, updated: "2026-11-26T01:00:00+00:00",
+            archivedAt: "2026-11-27T00:00:00+00:00")
+        let cache = PCodeSessionInfo.LoadCache()
+
+        let split = PCodeSessionInfo.loadSplit(root: root.url, hosted: ["archived-hosted"], cache: cache)
+
+        // Archived ones never reach the sidebar, even with a host or no turns;
+        // the archive lists every one of them, newest first.
+        #expect(split.listed.map(\.id) == ["listed"])
+        #expect(split.archived.map(\.id) == ["archived-new", "archived-hosted"])
+        #expect(split.archived.allSatisfy { $0.isArchived })
+        #expect(!split.listed[0].isArchived)
+        #expect(PCodeSessionInfo.load(root: root.url, hosted: [], cache: cache).map(\.id) == ["listed"])
+
+        // Restoring rewrites session.json, so the cache notices.
+        try root.write("archived-new", turns: 0, updated: "2026-11-26T02:00:00+00:00", status: "running")
+        #expect(PCodeSessionInfo.load(root: root.url, hosted: [], cache: cache).map(\.id) == ["listed", "archived-new"])
+    }
+
+    @Test func persistedSessionIndexKeepsArchivedState() throws {
+        let root = try SessionRoot("archive-index-test")
+        defer { root.remove() }
+        let index = root.fm.temporaryDirectory.appendingPathComponent("pcode-index-\(UUID().uuidString).json")
+        defer { try? root.fm.removeItem(at: index) }
+        try root.write("a", archivedAt: "2026-11-27T00:00:00+00:00")
+        try root.write("b")
+        let first = PCodeSessionInfo.LoadCache(indexURL: index, persistingFor: root.url)
+        _ = first.infos(root: root.url)
+        first.flush()
+
+        let reread = PCodeSessionInfo.LoadCache(indexURL: index, persistingFor: root.url)
+        let infos = reread.infos(root: root.url)
+        #expect(reread.decodes == 0)
+        #expect(infos.first { $0.id == "a" }?.archivedAt == "2026-11-27T00:00:00+00:00")
+        #expect(infos.first { $0.id == "b" }?.isArchived == false)
+    }
+
+    @Test func archivedSessionsFilterAndSubtitle() throws {
+        let root = try SessionRoot("archive-sheet-test")
+        defer { root.remove() }
+        try root.write("abc123", workspace: "/tmp/alpha", title: "Fix login bug", archivedAt: "2026-11-27T00:00:00+00:00")
+        try root.write("def456", workspace: "/tmp/beta", title: "Add theme", archivedAt: "2026-11-27T03:00:00+00:00")
+        let archived = PCodeSessionInfo.loadSplit(root: root.url, hosted: [], cache: PCodeSessionInfo.LoadCache()).archived
+
+        #expect(PCodeArchivedSessions.matching(archived, query: "").count == 2)
+        #expect(PCodeArchivedSessions.matching(archived, query: "login FIX").map(\.id) == ["abc123"])
+        #expect(PCodeArchivedSessions.matching(archived, query: "beta").map(\.id) == ["def456"])
+        #expect(PCodeArchivedSessions.matching(archived, query: "def4").map(\.id) == ["def456"])
+        #expect(PCodeArchivedSessions.matching(archived, query: "nothing").isEmpty)
+
+        let now = PCodeWorkspace.parseISO8601("2026-11-27T05:00:00+00:00")!
+        let alpha = try #require(archived.first { $0.id == "abc123" })
+        #expect(PCodeArchivedSessions.subtitle(alpha, now: now) == "alpha · archived 5h ago")
+        #expect(PCodeSessionCommand.archive.flag == "--archive-session")
+        #expect(PCodeSessionCommand.unarchive.flag == "--unarchive-session")
+        #expect(PCodeSessionCommand.delete.flag == "--delete-session")
     }
 
     @Test func lockProbeDetectsExclusiveFlock() throws {
@@ -1147,51 +1215,53 @@ struct PCodeSidebarTests {
             == .init(showsHeader: false, isCollapsed: false, count: 1))
     }
 
-    @Test func idleRowsWithoutChangeStatsFitOnOneLine() {
-        func single(
-            _ section: PCodeSidebarSectionKind?,
-            activity: PCodeSessionPane.Activity? = .idle,
-            stats: Bool = false
-        ) -> Bool {
-            PCodeSidebarRowLayout.isSingleLine(section: section, activity: activity, hasChangeStats: stats)
-        }
-        #expect(single(.inactive))
-        #expect(single(.inactive, activity: nil))
-        #expect(single(.drafts))
-        // Change stats need their own line.
-        #expect(!single(.inactive, stats: true))
-        // Inbox (and the unread list, which passes it) and Running stay two-line, even
-        // for a selected row pinned in Inbox after reading.
-        #expect(!single(.needsYou))
-        #expect(!single(.running, activity: .running))
-        // Classic order goes by activity, not unread, so reading a row keeps its height.
-        #expect(single(nil))
-        #expect(!single(nil, activity: .running))
-        #expect(!single(nil, activity: .waiting))
-        #expect(!single(nil, activity: .failed))
-        #expect(!single(nil, stats: true))
+    @Test func hoverFadeStopsTrackOverlayAndClampNarrowRows() throws {
+        // Normal root row: 240pt content, 36pt overlay, 4pt clearance, 24pt fade ramp.
+        let normal = try #require(PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: 240, overlayWidth: 36, fadeWidth: 24, clearance: 4))
+        #expect(abs(normal.fadeStart - (176.0 / 240.0)) < 0.0001)
+        #expect(abs(normal.fadeEnd - (200.0 / 240.0)) < 0.0001)
+        #expect(normal.fadeStart < normal.fadeEnd)
+
+        // Narrow row where fade ramp reaches the leading edge: clamps cleanly to 0 without inverting.
+        let narrow = try #require(PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: 50, overlayWidth: 36, fadeWidth: 24, clearance: 4))
+        #expect(narrow.fadeStart == 0)
+        #expect(abs(narrow.fadeEnd - (10.0 / 50.0)) < 0.0001)
+
+        // Ultra-narrow row where overlay + clearance exceeds content width: fully transparent.
+        let tiny = try #require(PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: 30, overlayWidth: 36, fadeWidth: 24, clearance: 4))
+        #expect(tiny.fadeStart == 0)
+        #expect(tiny.fadeEnd == 0)
+
+        // Zero content or zero overlay needs no mask.
+        #expect(PCodeSidebarRowLayout.hoverFadeStops(contentWidth: 0, overlayWidth: 36, fadeWidth: 24) == nil)
+        #expect(PCodeSidebarRowLayout.hoverFadeStops(contentWidth: 240, overlayWidth: 0, fadeWidth: 24) == nil)
     }
 
-    @Test func nestedForkRowsAlwaysStaySingleLineAndOmitAgeWhenChangeStatsShow() {
-        for section in [PCodeSidebarSectionKind?.none, .drafts, .needsYou, .running, .inactive] {
-            for activity in [PCodeSessionPane.Activity?.none, .idle, .running, .waiting, .failed] {
-                for stats in [false, true] {
-                    #expect(PCodeSidebarRowLayout.isSingleLine(
-                        section: section, activity: activity, hasChangeStats: stats, isNested: true))
-                }
-            }
-        }
-        // Inline age stays on single-line rows unless a nested row is already showing change stats.
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: true, isNested: false, hasChangeStats: false) == "4m")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: false, isNested: false, hasChangeStats: false) == "")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: true, isNested: true, hasChangeStats: false) == "4m")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: true, isNested: true, hasChangeStats: true) == "")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "", singleLine: true, isNested: true, hasChangeStats: false) == "")
+    @Test func changeStatsCompactCountFormatsThresholdsCleanly() {
+        #expect(PCodeSessionChangeStatsChip.compactCount(-5) == "0")
+        #expect(PCodeSessionChangeStatsChip.compactCount(0) == "0")
+        #expect(PCodeSessionChangeStatsChip.compactCount(42) == "42")
+        #expect(PCodeSessionChangeStatsChip.compactCount(999) == "999")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_000) == "1k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_049) == "1k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_050) == "1.1k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(2_884) == "2.9k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(3_200) == "3.2k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(9_949) == "9.9k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(9_950) == "10k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(12_400) == "12k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(999_499) == "999k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(999_500) == "1m")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_240_000) == "1.2m")
+        #expect(PCodeSessionChangeStatsChip.compactCount(9_950_000) == "10m")
+
+        #expect(PCodeSessionChangeStatsChip.summary(added: 2_884, removed: 186, files: 1)
+            == "Show changes: 1 file, 2884 added, 186 removed")
+        #expect(PCodeSessionChangeStatsChip.summary(added: 12, removed: 0, files: 3)
+            == "Show changes: 3 files, 12 added, 0 removed")
     }
 
     @Test func unreadDotYieldsTheStatusSlotToActivity() {

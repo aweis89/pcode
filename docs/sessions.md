@@ -311,9 +311,35 @@ updated member. Searching lists matches flat, best first.
   [shortcuts](commands.md#shortcut-prefix)).
 - Enter resumes the selected session in place, restoring its model, history, and
   plan. Esc cancels.
-- Ctrl+X (or Delete in the session list), pressed twice, permanently deletes the
-  selected session. The active session and one open in another process are
-  refused; use `/delete` to remove the active session.
+- Ctrl+X (or Delete in the session list) [archives](#archiving-sessions) the
+  selected session. Ctrl+A switches to the archived sessions, where Ctrl+T
+  restores one and Ctrl+X, pressed twice, deletes it permanently. The active
+  session and one open in another process are refused; use `/delete` to remove
+  the active session.
+
+### Archiving sessions
+
+Archiving hides a session without deleting anything, so it is the default way
+to tidy up. An archived session drops out of `--sessions`, `/resume`, the
+workspace picker, the newest-session pick of `--continue`, and
+`session_history` searches, and every board task bound to it is archived with
+it. Restoring brings back the session and its tasks. A task's done state is
+never changed.
+
+```sh
+pcode --archive-session SESSION_ID
+pcode --sessions --archived                  # list archived sessions
+pcode --unarchive-session SESSION_ID
+pcode --delete-session SESSION_ID            # permanent
+```
+
+All three refuse a session open in another process. `/delete` still deletes
+the current session permanently. `--continue SESSION_ID`
+still opens an archived session, and it stays archived until you restore it.
+In Pcode.app, the archive button on a session row (or Archive Session in its
+menu) archives it at once, closing it first if it is open. **Archived** at the
+foot of the sidebar lists archived sessions with Restore and Delete
+Permanently.
 
 A session from another worktree of the same repository switches the workspace to
 that worktree: file tools, the shell, extensions, and skill commands move there,

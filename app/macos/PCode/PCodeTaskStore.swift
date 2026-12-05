@@ -78,6 +78,9 @@ struct PCodeTask: Identifiable, Equatable, Hashable, Sendable {
         set { setExtraValue("effort", Self.efforts.contains(newValue) ? newValue : "") }
     }
 
+    /// Hidden with its archived session (`archived: true`); restoring the session restores it.
+    var archived: Bool { extraValue("archived") == "true" }
+
     private func extraValue(_ key: String) -> String {
         extra.first { $0.key == key }?.value.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
@@ -1044,6 +1047,11 @@ enum PCodeTaskBoard {
         var claimedSessions = Set<String>()
 
         for task in tasks {
+            if task.archived {
+                // Hidden with its session; still claim the session so it gets no ad-hoc card.
+                if !task.sessionID.isEmpty { claimedSessions.insert(task.sessionID) }
+                continue
+            }
             let blockers = activeBlockers(for: task, in: tasksByID)
             let linkedSession = task.sessionID.isEmpty ? nil : sessionsByID[task.sessionID]
             if !task.sessionID.isEmpty {

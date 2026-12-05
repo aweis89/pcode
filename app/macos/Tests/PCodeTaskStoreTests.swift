@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Ghostty
@@ -372,28 +373,74 @@ struct PCodeTaskStoreTests {
         controller.scrollDidSettle()
     }
 
-    @Test @MainActor func hoverOpensOnRestAndSweepsDebounceAfterTwoFreeSwitches() async throws {
-        let targets = (0..<6).map { i in
+    private final class PeekClock {
+        var time: TimeInterval = 100
+        private var queue: [(id: Int, fireAt: TimeInterval, work: DispatchWorkItem)] = []
+        private var nextID = 0
+
+        func attach(to controller: PCodePeekController) {
+            controller.now = { [weak self] in self?.time ?? 0 }
+            controller.scheduleAfter = { [weak self] delay, work in
+                guard let self else { return }
+                self.nextID += 1
+                self.queue.append((self.nextID, self.time + delay, work))
+            }
+        }
+
+        func advance(by delta: TimeInterval) {
+            let target = time + delta
+            while true {
+                queue.removeAll { $0.work.isCancelled }
+                guard let nextIndex = queue.indices.min(by: { lhs, rhs in
+                    if queue[lhs].fireAt != queue[rhs].fireAt {
+                        return queue[lhs].fireAt < queue[rhs].fireAt
+                    }
+                    return queue[lhs].id < queue[rhs].id
+                }) else {
+                    break
+                }
+                let item = queue[nextIndex]
+                guard item.fireAt <= target + 1e-9 else { break }
+                queue.remove(at: nextIndex)
+                time = max(time, item.fireAt)
+                if !item.work.isCancelled {
+                    item.work.perform()
+                }
+            }
+            time = target
+        }
+    }
+
+    @Test @MainActor func hoverOpensOnRestAndSweepsDebounceAfterTwoFreeSwitches() {
+        let targets = (0..<8).map { i in
             PCodePeekTarget.task(PCodeTask(id: "task\(i)aaaa", title: "T\(i)", body: ""), projectPath: "/tmp/proj")
         }
+        let clock = PeekClock()
         let controller = PCodePeekController()
+        clock.attach(to: controller)
         var pointer = CGPoint(x: 100, y: 100)
         controller.pointerLocation = { pointer }
 
-        // A pointer that keeps moving (a sweep toward some other row) opens nothing early...
+        // A fresh resting hover opens at minOpenDelay (0.12 s), well before the 0.45 s cap.
+        controller.rowHoverChanged(targets[0], hovering: true)
+        clock.advance(by: 0.09)
+        #expect(controller.target == nil)
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[0])
+        controller.dismiss(restoreFocus: false)
+
+        // A pointer that keeps moving stays closed early, then hits the hoverDwellDelay cap.
         controller.rowHoverChanged(targets[0], hovering: true)
         for _ in 0..<8 {
             pointer.y += 10
-            try await Task.sleep(nanoseconds: 30_000_000)
+            clock.advance(by: 0.03)
         }
         #expect(controller.target == nil)
-        // ...and once it rests, Peek opens well before the old fixed 0.45 s dwell.
-        let restStart = Date()
-        while controller.target == nil && Date().timeIntervalSince(restStart) < 1 {
-            try await Task.sleep(nanoseconds: 10_000_000)
+        for _ in 0..<8 {
+            pointer.y += 10
+            clock.advance(by: 0.03)
         }
         #expect(controller.target == targets[0])
-        #expect(Date().timeIntervalSince(restStart) < 0.35)
 
         // The first two switches are instant.
         controller.rowHoverChanged(targets[0], hovering: false)
@@ -408,18 +455,88 @@ struct PCodeTaskStoreTests {
         controller.rowHoverChanged(targets[3], hovering: true)
         #expect(controller.target == targets[2])
         pointer.y += 20
+        clock.advance(by: 0.03)
+        #expect(controller.target == targets[2])
         controller.rowHoverChanged(targets[3], hovering: false)
         controller.rowHoverChanged(targets[4], hovering: true)
         #expect(controller.target == targets[2])
-        // The row the pointer stops on swaps in once it rests.
-        try await Task.sleep(nanoseconds: 250_000_000)
+        // The row the pointer stops on swaps in after restSamples (3 × 0.03 s).
+        clock.advance(by: 0.06)
+        #expect(controller.target == targets[2])
+        clock.advance(by: 0.03)
         #expect(controller.target == targets[4])
 
-        // A pause refills the allowance, so the next switch is instant again.
-        try await Task.sleep(nanoseconds: 700_000_000)
+        // A pause past switchWindow refills the allowance, so the next switch is instant again.
+        clock.advance(by: 0.65)
         controller.rowHoverChanged(targets[4], hovering: false)
         controller.rowHoverChanged(targets[5], hovering: true)
         #expect(controller.target == targets[5])
+
+        // Exhaust the allowance again, then verify dismiss() resets it.
+        controller.rowHoverChanged(targets[5], hovering: false)
+        controller.rowHoverChanged(targets[6], hovering: true)
+        #expect(controller.target == targets[6])
+        controller.dismiss(restoreFocus: false)
+
+        // Pressing ⌥ mid-rest opens immediately instead of restarting a wait.
+        controller.rowHoverChanged(targets[6], hovering: true)
+        clock.advance(by: 0.06)
+        #expect(controller.target == nil)
+        controller.handleFlagsChanged(.option)
+        #expect(controller.target == targets[6])
+        controller.handleFlagsChanged([])
+
+        // After dismiss(), two fresh switches are instant again.
+        controller.rowHoverChanged(targets[6], hovering: false)
+        controller.rowHoverChanged(targets[7], hovering: true)
+        #expect(controller.target == targets[7])
+    }
+
+    @Test @MainActor func restTimerDoesNotRetainControllerAndEngageCancelsPendingSweep() {
+        let targets = (0..<5).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "leak\(i)aaaa", title: "L\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let clock = PeekClock()
+        weak var weakController: PCodePeekController?
+
+        do {
+            let controller = PCodePeekController()
+            weakController = controller
+            clock.attach(to: controller)
+            controller.pointerLocation = { CGPoint(x: 50, y: 50) }
+
+            // Start a rest timer, then let the controller go out of scope mid-tick.
+            controller.rowHoverChanged(targets[0], hovering: true)
+            clock.advance(by: 0.03)
+            #expect(controller.target == nil)
+        }
+        #expect(weakController == nil)
+
+        // Engaging mid-sweep pins the current card, cancels the pending swap, and does not leak.
+        do {
+            let controller = PCodePeekController()
+            weakController = controller
+            clock.attach(to: controller)
+            controller.pointerLocation = { CGPoint(x: 50, y: 50) }
+
+            controller.rowHoverChanged(targets[0], hovering: true)
+            clock.advance(by: 0.12)
+            #expect(controller.target == targets[0])
+            // Spend the two free switches.
+            controller.rowHoverChanged(targets[0], hovering: false)
+            controller.rowHoverChanged(targets[1], hovering: true)
+            controller.rowHoverChanged(targets[1], hovering: false)
+            controller.rowHoverChanged(targets[2], hovering: true)
+            // Start a debounced sweep timer on targets[3], then engage on targets[2].
+            controller.rowHoverChanged(targets[2], hovering: false)
+            controller.rowHoverChanged(targets[3], hovering: true)
+            controller.engage()
+            controller.rowHoverChanged(targets[4], hovering: true)
+            clock.advance(by: 0.5)
+            #expect(controller.target == targets[2])
+            #expect(controller.pinned)
+        }
+        #expect(weakController == nil)
     }
 
     @Test func taskPeekTargetEqualityAndControllerState() {

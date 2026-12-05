@@ -836,6 +836,10 @@ private struct PCodeProfilesSettingsPane: View {
 
                 Divider()
 
+                PCodeProfileFallbacksSection(store: store, profile: selectedProfile)
+
+                Divider()
+
                 PCodeProfileMCPSection(store: store, profile: selectedProfile)
 
                 Divider()
@@ -921,6 +925,7 @@ private struct PCodeProfilesSettingsPane: View {
 
     private func refreshStatus(for profileID: UUID) {
         store.refreshAuthStatus(for: profileID)
+        store.refreshFallbackCatalog(for: profileID)
         store.refreshMCPStatus(for: profileID)
         store.refreshEnvVars(for: profileID)
     }
@@ -1025,6 +1030,400 @@ private struct PCodeSectionFootnote: View {
             .font(.caption)
             .foregroundStyle(color)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: Profiles > Rate-Limit Backups
+
+/// Per-profile ordered backup models or `/chain`s used automatically when a turn
+/// hits a rate limit or quota error.
+private struct PCodeProfileFallbacksSection: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profile: PCodeProfile
+
+    @State private var showingAdd = false
+
+    private var catalog: PCodeFallbackCatalog? { store.fallbackCatalogByProfile[profile.id] }
+    private var isLoading: Bool { store.loadingFallbackCatalogProfiles.contains(profile.id) }
+    private var entries: [String] { store.profile(id: profile.id)?.fallbackModels ?? profile.fallbackModels }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            PCodeSectionHeader(
+                title: "Rate-Limit Backups",
+                isLoading: isLoading,
+                refreshHelp: "Refresh backups and available models",
+                refresh: {
+                    store.reload()
+                    store.refreshFallbackCatalog(for: profile.id)
+                }
+            )
+
+            if !entries.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(entries.enumerated()), id: \.element) { idx, spec in
+                        if idx > 0 { Divider() }
+                        backupRow(spec: spec, index: idx, count: entries.count)
+                    }
+                }
+                .background(PCodeSettingsListBackground())
+            } else {
+                PCodeSectionFootnote(
+                    "No backup models configured. Add one or more models or /chains to use automatically when rate limited."
+                )
+            }
+
+            HStack {
+                Button("Add Backup…") {
+                    if catalog == nil, !isLoading {
+                        store.refreshFallbackCatalog(for: profile.id)
+                    }
+                    showingAdd = true
+                }
+                .controlSize(.small)
+                Spacer()
+            }
+
+            if let err = store.fallbackCatalogErrorByProfile[profile.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+            }
+
+            PCodeSectionFootnote(
+                "When a turn hits a rate limit or quota error, pcode automatically tries these in order, skipping the model that just failed. Add multiple so another backup is available if you're already using the first."
+            )
+        }
+        .sheet(isPresented: $showingAdd) {
+            PCodeAddFallbackSheet(store: store, profileID: profile.id)
+        }
+    }
+
+    private func backupRow(spec: String, index: Int, count: Int) -> some View {
+        let display = PCodeProfileStore.formatFallbackDisplay(spec, catalog: catalog)
+        return HStack(spacing: 8) {
+            Text("\(index + 1)")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .frame(width: 14, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    if display.isChain {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(display.title)
+                        .font(.callout.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if !display.subtitle.isEmpty {
+                    Text(display.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            .help(spec)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 2) {
+                Button {
+                    store.moveFallbackModel(at: index, by: -1, in: profile.id)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.caption2)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .disabled(index == 0)
+                .help("Move up")
+                .accessibilityLabel("Move \(spec) up")
+
+                Button {
+                    store.moveFallbackModel(at: index, by: 1, in: profile.id)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .disabled(index >= count - 1)
+                .help("Move down")
+                .accessibilityLabel("Move \(spec) down")
+            }
+
+            Button {
+                store.removeFallbackModel(spec, from: profile.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.tertiary)
+            }
+            .buttonStyle(.plain)
+            .help("Remove backup")
+            .accessibilityLabel("Remove \(spec)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
+}
+
+/// Picker sheet for adding backup models (`provider:model`) or `/chain`s to a profile.
+private struct PCodeAddFallbackSheet: View {
+    @ObservedObject var store: PCodeProfileStore
+    let profileID: UUID
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var catalog: PCodeFallbackCatalog? { store.fallbackCatalogByProfile[profileID] }
+    private var isLoading: Bool { store.loadingFallbackCatalogProfiles.contains(profileID) }
+    private var existing: Set<String> { Set(store.profile(id: profileID)?.fallbackModels ?? []) }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var knownProviders: Set<String> {
+        if let providers = catalog?.providers {
+            return PCodeProfileStore.knownProviderNames.union(providers.keys)
+        }
+        return PCodeProfileStore.knownProviderNames
+    }
+
+    private var canAddCustom: Bool {
+        PCodeProfileStore.isValidFallbackSpec(trimmedQuery, knownProviders: knownProviders)
+            && !existing.contains(trimmedQuery)
+    }
+
+    private var customNotice: (text: String, isError: Bool)? {
+        guard !trimmedQuery.isEmpty else { return nil }
+        if existing.contains(trimmedQuery) {
+            return ("\(trimmedQuery) is already in this profile's backups.", false)
+        }
+        if trimmedQuery.contains(":"),
+           !PCodeProfileStore.isValidFallbackSpec(trimmedQuery, knownProviders: knownProviders)
+        {
+            return (
+                "Use a known provider:model (for example claude:claude-opus-4-6, antigravity:gemini-4-neon, or openai-codex:gpt-5.4) or chain:NAME without spaces.",
+                true
+            )
+        }
+        return nil
+    }
+
+    private var filteredChains: [PCodeFallbackChainInfo] {
+        let all = catalog?.chains ?? []
+        guard !trimmedQuery.isEmpty else { return all }
+        let needle = trimmedQuery.lowercased()
+        return all.filter { chain in
+            chain.spec.lowercased().contains(needle)
+                || chain.name.lowercased().contains(needle)
+                || chain.members.joined(separator: " ").lowercased().contains(needle)
+        }
+    }
+
+    private var filteredModels: [String] {
+        let all = catalog?.models ?? []
+        guard !trimmedQuery.isEmpty else { return all }
+        let needle = trimmedQuery.lowercased()
+        let providers = catalog?.providers ?? PCodeProfileStore.fallbackProviderLabels
+        return all.filter { spec in
+            if spec.lowercased().contains(needle) { return true }
+            let provider = spec.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+            if let label = providers[provider], label.lowercased().contains(needle) {
+                return true
+            }
+            return false
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add Rate-Limit Backup")
+                .font(.headline)
+
+            HStack(spacing: 6) {
+                TextField("Search models or /chains, or type provider:model", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { addCustomIfValid() }
+                Button("Add") { addCustomIfValid() }
+                    .disabled(!canAddCustom)
+                    .help("Add typed model or chain spec")
+            }
+
+            if let notice = customNotice {
+                PCodeSectionFootnote(notice.text, color: notice.isError ? .red : .secondary)
+            }
+
+            if let err = store.fallbackCatalogErrorByProfile[profileID], catalog != nil {
+                HStack(spacing: 6) {
+                    PCodeSectionFootnote(err, color: .red)
+                    Spacer(minLength: 4)
+                    Button("Retry") { store.refreshFallbackCatalog(for: profileID) }
+                        .controlSize(.mini)
+                        .disabled(isLoading)
+                }
+            }
+
+            Group {
+                if isLoading, catalog == nil {
+                    VStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Loading models for this profile…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else if let err = store.fallbackCatalogErrorByProfile[profileID], catalog == nil {
+                    VStack(spacing: 8) {
+                        Text("Could not load available models")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                        Button("Retry") { store.refreshFallbackCatalog(for: profileID) }
+                            .controlSize(.small)
+                            .disabled(isLoading)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else if filteredChains.isEmpty, filteredModels.isEmpty {
+                    VStack(spacing: 6) {
+                        Text(trimmedQuery.isEmpty ? "No active models found for this profile." : "No matching models or chains.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Text("You can type any provider:model (for example claude:claude-opus-4-6, antigravity:gemini-4-neon, or openai-codex:gpt-5.4) or chain:NAME above.")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            if !filteredChains.isEmpty {
+                                sectionLabel("Fallback Chains")
+                                ForEach(Array(filteredChains.enumerated()), id: \.element.id) { idx, chain in
+                                    if idx > 0 { Divider() }
+                                    pickerRow(
+                                        spec: chain.spec,
+                                        title: chain.spec,
+                                        subtitle: chain.members.joined(separator: " → "),
+                                        isChain: true
+                                    )
+                                }
+                            }
+                            if !filteredModels.isEmpty {
+                                if !filteredChains.isEmpty { Divider() }
+                                sectionLabel("Available Models")
+                                ForEach(Array(filteredModels.enumerated()), id: \.element) { idx, spec in
+                                    if idx > 0 { Divider() }
+                                    let display = PCodeProfileStore.formatFallbackDisplay(spec, catalog: catalog)
+                                    pickerRow(
+                                        spec: spec,
+                                        title: display.title,
+                                        subtitle: display.subtitle,
+                                        isChain: false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: 240)
+                }
+            }
+            .background(PCodeSettingsListBackground())
+
+            HStack {
+                if let count = store.profile(id: profileID)?.fallbackModels.count, count > 0 {
+                    Text("\(count) backup\(count == 1 ? "" : "s") configured")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 440)
+        .onAppear {
+            if !isLoading {
+                store.refreshFallbackCatalog(for: profileID)
+            }
+        }
+    }
+
+    private func sectionLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+    }
+
+    private func pickerRow(spec: String, title: String, subtitle: String, isChain: Bool) -> some View {
+        let added = existing.contains(spec)
+        return Button {
+            if added {
+                store.removeFallbackModel(spec, from: profileID)
+            } else {
+                store.addFallbackModel(spec, to: profileID)
+            }
+        } label: {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        if isChain {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text(title)
+                            .font(.callout.monospaced())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 8)
+                if added {
+                    Label("Added", systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                } else {
+                    Text("Add")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(spec)
+    }
+
+    private func addCustomIfValid() {
+        guard canAddCustom else { return }
+        store.addFallbackModel(trimmedQuery, to: profileID)
+        query = ""
     }
 }
 
