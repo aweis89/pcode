@@ -195,4 +195,36 @@ struct PCodeConductorTests {
         #expect(session.outbox.isEmpty)
         #expect(session.toast?.contains("Wait for Conductor to finish") == true)
     }
+
+    @Test @MainActor
+    func conductorPendingResetMarksBusyBlocksRacesAndClearsOnCancel() {
+        let session = PCodeComposerSession(
+            directory: "/tmp/pcode-conductor-test",
+            resumeSessionID: nil,
+            launchHostID: "conductor-test-3",
+            isConductor: true
+        )
+        defer { session.stop() }
+
+        session.resetConversationAndSubmit("First prompt")
+        #expect(session.isBusy)
+        #expect(session.pendingPromptAfterReset == "First prompt")
+
+        // Second /new <prompt> and racing regular prompt are both refused while reset is in flight.
+        #expect(!session.submit("/new Second prompt"))
+        #expect(!session.submit("Regular follow-up"))
+        #expect(session.pendingPromptAfterReset == "First prompt")
+
+        // Ctrl+C cancels both the queued /new and the armed post-reset prompt.
+        session.cancel()
+        #expect(session.pendingPromptAfterReset == nil)
+        #expect(session.outbox.isEmpty)
+        #expect(!session.isBusy)
+
+        // Startup error refuses /new <prompt> cleanly without arming a dangling reset prompt.
+        session.receive("session_state", [["startup_error": "Invalid model"]], [:])
+        #expect(!session.submit("/new After error"))
+        #expect(session.pendingPromptAfterReset == nil)
+        #expect(session.toast?.contains("Fix the startup error") == true)
+    }
 }

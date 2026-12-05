@@ -163,7 +163,10 @@ final class PCodeComposerSession: ObservableObject {
         didSet {
             guard connection != oldValue else { return }
             updatePhaseClock()
-            if case .failed(let message) = connection { failWaitingRequests(message) }
+            if case .failed(let message) = connection {
+                pendingPromptAfterReset = nil
+                failWaitingRequests(message)
+            }
         }
     }
     @Published private(set) var state = PCodeHostClientState()
@@ -319,7 +322,7 @@ final class PCodeComposerSession: ObservableObject {
     /// Fired when the host sends `conversation_reset` (e.g. `/new`).
     var onConversationReset: (() -> Void)?
     /// Prompt waiting to be sent once `conversation_reset` arrives after Conductor `/new <prompt>`.
-    private(set) var pendingPromptAfterReset: String?
+    @Published private(set) var pendingPromptAfterReset: String?
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `workspace_action` requests from the global Conductor host.
@@ -779,6 +782,7 @@ final class PCodeComposerSession: ObservableObject {
         next.promptState = ""
         next.mcp?.clearTransientBusy()
         setState(next)
+        pendingPromptAfterReset = nil
         resolveApproval(false)
         if let successor {
             // `/restart`: the host handed the session to a successor; follow it.
@@ -834,6 +838,19 @@ final class PCodeComposerSession: ObservableObject {
         offerForkDraft((welcome["draft"] as? String) ?? "")
         flushPendingConfig(welcomeModel: welcomeModel)
         flushPendingSandbox()
+        if pendingPromptAfterReset != nil, state.busy || !state.startupError.isEmpty {
+            pendingPromptAfterReset = nil
+            outbox.removeAll { item in
+                if case .command(let cmd, _) = item {
+                    return cmd == "/new"
+                }
+                return false
+            }
+            let message = !state.startupError.isEmpty
+                ? "Fix the startup error before starting a new conversation."
+                : "Conductor is already busy; wait for it to finish or press Ctrl+C before starting a new conversation."
+            showToast(message)
+        }
         flushOutbox()
     }
 
@@ -1121,11 +1138,23 @@ final class PCodeComposerSession: ObservableObject {
     func submit(_ raw: String, interrupt: Bool = false) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        let failedConnection: Bool
+        if case .failed = connection { failedConnection = true } else { failedConnection = false }
         if isConductor,
-           isBusy,
+           !failedConnection,
            case .action(.newSession) = PCodeNativeCommands.route(for: text)
         {
-            showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+            if isBusy {
+                showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+                return false
+            }
+            if !state.startupError.isEmpty {
+                showToast("Fix the startup error before starting a new conversation.")
+                return false
+            }
+        }
+        if pendingPromptAfterReset != nil {
+            showToast("Starting a new conversation — wait a moment or press Ctrl+C.")
             return false
         }
         pendingPromptAfterReset = nil
@@ -1241,21 +1270,27 @@ final class PCodeComposerSession: ObservableObject {
     }
 
     /// Whether Ctrl+C on an empty composer has something to interrupt.
-    var isBusy: Bool { state.busy || !outbox.isEmpty }
+    var isBusy: Bool { state.busy || !outbox.isEmpty || pendingPromptAfterReset != nil }
 
     /// Ctrl+C with nothing typed: stop the turn and clear the queue.
     func cancel() {
+        let hadPendingReset = pendingPromptAfterReset != nil
+        pendingPromptAfterReset = nil
         resolveApproval(false)
         if let client, connection == .attached {
             client.notify("cancel")
             return
         }
-        guard !outbox.isEmpty else { return }
-        let count = outbox.count
-        outbox.removeAll()
-        transcript.dropLocalPrompts()
-        showToast("Cleared \(count) queued message\(count == 1 ? "" : "s").")
-        updatePhaseClock()
+        if !outbox.isEmpty {
+            let count = outbox.count
+            outbox.removeAll()
+            transcript.dropLocalPrompts()
+            showToast("Cleared \(count) queued message\(count == 1 ? "" : "s").")
+            updatePhaseClock()
+        } else if hadPendingReset {
+            showToast("Cancelled pending new conversation.")
+            updatePhaseClock()
+        }
     }
 
     /// The mode the next prompt goes with: a toggle pick, else the saved default.
