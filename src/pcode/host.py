@@ -1198,6 +1198,17 @@ class SessionHost:
         # Shown now, so whatever finished while nobody watched has been seen.
         self.update(attached=len(self.terminals()), unseen=False, touch=False)
         self._state = self.controller.session_state()
+        session = getattr(self.controller.runtime, "session", None)
+        # The prompt a fork left unanswered, for this terminal's editor. Read from
+        # the session being resumed while the agent is still starting (never
+        # later: `/new` leaves that one behind). Offered once, so a reconnect
+        # does not put back what the user deleted.
+        holder = session
+        if holder is None and self.controller.startup_pending:
+            holder = getattr(self.controller, "_saved_session", None)
+        draft = getattr(holder, "fork_draft", "")
+        if draft:
+            holder.fork_draft = ""
         return {
             "id": self.entry.id,
             "pid": os.getpid(),
@@ -1205,13 +1216,9 @@ class SessionHost:
             "activity": self.activity.session_fields(),
             "asides": [self.aside_state(aside) for aside in self.controller.asides.items],
             "settled_end": self.settled_end,
-            "forked_from": getattr(
-                getattr(self.controller.runtime, "session", None), "forked_from", None
-            )
-            or "",
-            "fork_requested": getattr(
-                getattr(self.controller.runtime, "session", None), "fork_requested", False
-            ),
+            "forked_from": getattr(session, "forked_from", None) or "",
+            "fork_requested": getattr(session, "fork_requested", False),
+            "draft": draft,
             "plan": self.plan,
             # Already encoded: a buffered call's arguments are whatever the view got.
             "calls": [
@@ -1868,6 +1875,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--resume")
     parser.add_argument("--fork", action="store_true")
     parser.add_argument("--fork-turn")
+    # A prompt follows the fork: a turn the original is running stays its tip.
+    parser.add_argument("--fork-keep-turn", action="store_true")
     parser.add_argument("--session-dir", type=Path)
     parser.add_argument("--no-save", action="store_true")
     parser.add_argument("--worktree", nargs="?", const=True)
@@ -2042,6 +2051,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 fork_if_open=True,
                 fork=args.fork,
                 fork_turn=args.fork_turn,
+                fork_keep_turn=args.fork_keep_turn,
             )
             try:
                 if profile is not None:

@@ -183,6 +183,7 @@ def test_spawn_for_app_resolves_workspace_profile_even_from_other_profile_env(tm
             resume=None,
             fork=False,
             fork_turn=None,
+            fork_keep_turn=False,
             task=None,
             session_dir=None,
             model=None,
