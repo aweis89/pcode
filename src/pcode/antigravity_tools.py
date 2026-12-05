@@ -174,8 +174,9 @@ CONDUCTOR_ANTIGRAVITY_NOTE = (
     "shell tools (`read_file`, `edit_file`, `write_file`, `run_command`, etc.). Do NOT "
     "use those built-in coding or shell tools here: Conductor is a global control plane "
     "over other agents, not a project workspace. Use only the `mcp_pcode_*` workspace, "
-    "conductor, session-history, and delegation tools (and steer or query project "
-    "sessions with `mcp_pcode_send_to_host` or `mcp_pcode_ask_host`)."
+    "conductor, session-history, and delegation tools (start new project sessions with "
+    "`mcp_pcode_start_session`, or steer/query existing project sessions with "
+    "`mcp_pcode_send_to_host` or `mcp_pcode_ask_host`)."
 )
 CONDUCTOR_WORKER_ANTIGRAVITY_NOTE = (
     "You are a read-only Conductor triage worker running inside Antigravity. Do NOT use "

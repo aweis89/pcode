@@ -4819,6 +4819,99 @@ final class PCodeWorkspace: ObservableObject {
         return createdPane
     }
 
+    /// Attach a pane to an already-running session host (for example one spawned headless
+    /// by Conductor's `start_session`, or opened before history reload indexes a new session).
+    @discardableResult
+    func openHost(
+        hostID: String,
+        directory: String,
+        projectPath: String? = nil,
+        sessionID: String? = nil,
+        model: String = "",
+        effort: String = "",
+        taskID: String? = nil,
+        title: String? = nil,
+        select shouldSelect: Bool = true
+    ) -> PCodeSessionPane? {
+        guard PCode.valid(hostID, length: 1...64) else { return nil }
+        let cleanSessionID = sessionID.flatMap { $0.isEmpty ? nil : $0 }
+        if let existing = panes.first(where: {
+            $0.hostID == hostID
+                || $0.launchHostID == hostID
+                || (cleanSessionID != nil && $0.sessionID == cleanSessionID)
+        }) {
+            if shouldSelect {
+                showingDirectoryPicker = false
+                select(existing)
+            }
+            return existing
+        }
+        let normalizedDir = Self.normalizePath(directory)
+        let resolvedProjectRaw: String
+        if let projectPath, !projectPath.isEmpty {
+            resolvedProjectRaw = projectPath
+        } else {
+            resolvedProjectRaw = PCodeTaskStore.resolveMainCheckout(for: normalizedDir)
+        }
+        let normalizedProject = Self.normalizePath(resolvedProjectRaw)
+        let cleanTaskID = taskID.flatMap { $0.isEmpty ? nil : $0 }
+        var createdPane: PCodeSessionPane?
+        withDeferredFolderOrderSync {
+            hiddenFolders.remove(normalizedProject)
+            collapsedFolders.remove(normalizedProject)
+            showingDirectoryPicker = false
+            let pane: PCodeSessionPane
+            if PCodeNativeComposer.enabled {
+                pane = makeNativePane(
+                    directory: normalizedDir,
+                    projectPath: normalizedProject,
+                    sessionID: cleanSessionID,
+                    existingHostID: hostID,
+                    taskID: cleanTaskID,
+                    model: model,
+                    effort: effort
+                )
+            } else {
+                guard let terminalPane = makePane(
+                    args: ["--attach", hostID],
+                    directory: normalizedDir,
+                    projectPath: normalizedProject,
+                    sessionID: cleanSessionID,
+                    taskID: cleanTaskID,
+                    model: model,
+                    effort: effort
+                ) else { return }
+                pane = terminalPane
+            }
+            createdPane = pane
+            if let title, !title.isEmpty {
+                pane.openedLabel = title
+            }
+            if let cleanTaskID {
+                pane.launchedTaskID = cleanTaskID
+            }
+            adopt(pane)
+            if let cleanSessionID {
+                releasing[cleanSessionID] = nil
+                if dormant.contains(where: { $0.id == cleanSessionID }) {
+                    dormant.removeAll { $0.id == cleanSessionID }
+                }
+            }
+            panes.insert(pane, at: 0)
+            schedulePresize()
+            saveOpen()
+            if shouldSelect {
+                showingBoard = false
+                select(pane)
+            }
+            syncWatchedTaskProjects()
+            if cleanTaskID != nil {
+                taskWatcher.reload(projectPath: normalizedProject)
+            }
+        }
+        return createdPane
+    }
+
     /// Open a closed/dormant Peek target in the background (waiting for any releasing host to
     /// finish exiting first, like `wake(_:)`) and invoke `onReady` with the live pane.
     private func openForPeek(

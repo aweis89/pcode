@@ -227,4 +227,74 @@ struct PCodeConductorTests {
         #expect(session.pendingPromptAfterReset == nil)
         #expect(session.toast?.contains("Fix the startup error") == true)
     }
+
+    @Test
+    func resolveLiveHostFindsRunningProjectHostAndSkipsConductorOrStopped() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-live-hosts-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        func writeHost(_ filename: String, _ payload: [String: Any]) throws {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            try data.write(to: dir.appendingPathComponent(filename))
+        }
+
+        try writeHost("abcd1111.json", [
+            "id": "abcd1111",
+            "pid": pid,
+            "session_id": "sess-aaaa9999",
+            "workspace": "/tmp/proj-a",
+            "model": "anthropic:claude-sonnet-4-6",
+            "state": "idle",
+            "title": "Fix cache",
+            "conductor": false,
+        ])
+        try writeHost("abcd2222.json", [
+            "id": "abcd2222",
+            "pid": pid,
+            "session_id": "",
+            "workspace": "/tmp/proj-b",
+            "model": "openai:gpt-5.4",
+            "state": "idle",
+            "title": "",
+            "conductor": false,
+        ])
+        try writeHost("cond0001.json", [
+            "id": "cond0001",
+            "pid": pid,
+            "session_id": "sess-cond",
+            "workspace": "/tmp/conductor",
+            "state": "idle",
+            "conductor": true,
+        ])
+        try writeHost("stop0001.json", [
+            "id": "stop0001",
+            "pid": pid,
+            "session_id": "sess-stop",
+            "workspace": "/tmp/stopped",
+            "state": "stopped",
+            "conductor": false,
+        ])
+
+        // Exact host ID and exact/prefix session ID resolve cleanly.
+        let byHost = PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd1111", in: dir)
+        #expect(byHost?.hostID == "abcd1111")
+        #expect(byHost?.sessionID == "sess-aaaa9999")
+        #expect(byHost?.workspace == "/tmp/proj-a")
+
+        let bySessionPrefix = PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "sess-aaaa", in: dir)
+        #expect(bySessionPrefix?.hostID == "abcd1111")
+
+        // Blank host with no session_id yet still resolves by host ID.
+        let blankHost = PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd2222", in: dir)
+        #expect(blankHost?.hostID == "abcd2222")
+        #expect(blankHost?.sessionID == "")
+
+        // Ambiguous prefix returns nil; Conductor and stopped hosts are ignored.
+        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd", in: dir) == nil)
+        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "cond0001", in: dir) == nil)
+        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "stop0001", in: dir) == nil)
+    }
 }
