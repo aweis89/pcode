@@ -562,9 +562,21 @@ class HostView:
 
     # Turns: the buffer restarts where a turn begins.
 
-    def turn_started(self, text: str, *, echo: bool) -> None:
-        self._host.turn_began(text)
-        self._host.emit("turn_started", (text,), {"echo": echo})
+    def turn_started(
+        self,
+        text: str,
+        *,
+        echo: bool,
+        continuation: bool = False,
+        continue_kind: str = "",
+    ) -> None:
+        self._host.turn_began("" if continuation else text)
+        kwargs: dict = {"echo": echo}
+        if continuation:
+            kwargs["continuation"] = True
+        if continue_kind:
+            kwargs["continue_kind"] = continue_kind
+        self._host.emit("turn_started", (text,), kwargs)
 
     async def after_turn(self) -> None:
         self._host.turn_finished()

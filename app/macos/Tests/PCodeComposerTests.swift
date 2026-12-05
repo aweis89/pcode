@@ -438,6 +438,7 @@ struct PCodeComposerTests {
 
     @Test func echoedPromptsReplaceLocalRows() {
         #expect(PCodeLiveTranscriptController.echoedPrompt(.turnStarted(prompt: "hi", isSide: false, runID: "")) == "hi")
+        #expect(PCodeLiveTranscriptController.echoedPrompt(.turnStarted(prompt: "hi", isSide: false, runID: "", continuation: .checkpoint)) == nil)
         #expect(PCodeLiveTranscriptController.echoedPrompt(.turnStarted(prompt: "q", isSide: true, runID: "")) == nil)
         #expect(PCodeLiveTranscriptController.echoedPrompt(.user(text: "!ls")) == "!ls")
         #expect(PCodeLiveTranscriptController.echoedPrompt(.note("x")) == nil)

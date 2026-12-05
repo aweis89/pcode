@@ -458,13 +458,15 @@ final class PCodeTranscriptLoader {
 
             if kind == "turn_started" {
                 guard let prompt = record["prompt"] as? String else { continue }
-                let isContinuation = (record["continuation"] as? Bool) == true
+                let hasContinueKind = !((record["continue_kind"] as? String) ?? "").isEmpty
+                let hasRequest = !((record["request"] as? String) ?? "").isEmpty
+                let isContinuation = (record["continuation"] as? Bool) == true || hasContinueKind || hasRequest
                 let isSide = (record["side"] as? Bool) == true
                 let treeID = PCodeJournalBranches.isMainTurnStart(record) && !(runID ?? "").isEmpty
                     ? runID : nil
 
-                if isContinuation, let idx = currentIndex,
-                   prompt.isEmpty || turns[idx].prompt == prompt {
+                if isContinuation, !isSide, let idx = currentIndex,
+                   hasContinueKind || hasRequest || prompt.isEmpty || turns[idx].prompt == prompt {
                     turns[idx].status = .running
                     turns[idx].error = nil
                     if let runID { byRun[runID] = idx }

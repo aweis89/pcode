@@ -107,7 +107,7 @@ enum PCodeConversationTreePrimaryAction: Equatable, Sendable {
         if !row.isOnActivePath {
             return .continueFromHere(nodeID: row.id)
         }
-        if row.node.kind == .turn && !row.node.prompt.isEmpty {
+        if row.node.kind == .turn && !row.node.continuation && !row.node.prompt.isEmpty {
             return .editAndFork(nodeID: row.id)
         }
         if !row.isActiveHead {
@@ -1366,6 +1366,9 @@ struct PCodeConversationTreeView: View {
     private func rowTitle(_ node: PCodeConversationTurnNode) -> String {
         if node.kind == .compaction {
             return node.prompt.isEmpty ? "Context compaction" : node.promptExcerpt
+        }
+        if let continuation = node.continuationKind {
+            return continuation.label
         }
         let excerpt = node.promptExcerpt
         return excerpt.isEmpty ? "(continuation)" : excerpt

@@ -783,7 +783,14 @@ class PreviewApp:
         if self.output is not None:
             self.output.app.invalidate()
 
-    def turn_started(self, text: str, *, echo: bool) -> None:
+    def turn_started(
+        self,
+        text: str,
+        *,
+        echo: bool,
+        continuation: bool = False,
+        continue_kind: str = "",
+    ) -> None:
         self.activity.tools.clear()
         self.activity.forget_calls()
         self.activity.cache_note = ""

@@ -482,7 +482,14 @@ class SessionView(Protocol):
 
     # A turn, in order: started, its events, retries, ended. `drop_output`
     # removes a live command preview once its command is done.
-    def turn_started(self, text: str, *, echo: bool) -> None: ...
+    def turn_started(
+        self,
+        text: str,
+        *,
+        echo: bool,
+        continuation: bool = False,
+        continue_kind: str = "",
+    ) -> None: ...
     def turn_event(self, event) -> None: ...
     def turn_retry(self, text: str) -> None: ...
     def turn_ended(self) -> None: ...
@@ -2329,7 +2336,21 @@ class SessionController:
         a finished job started, and `provider_wake` drains unsolicited post-turn
         updates from a provider (`agy acp`) without sending a new prompt."""
         runtime = self.runtime
-        self.view.turn_started("" if provider_wake else text, echo=not (wake or provider_wake))
+        continue_kind = ""
+        if provider_wake:
+            continue_kind = "background"
+        elif continuing:
+            kind_fn = getattr(runtime, "continue_kind", None)
+            continue_kind = kind_fn() if callable(kind_fn) else "checkpoint"
+        if continue_kind:
+            self.view.turn_started(
+                "" if provider_wake else text,
+                echo=not (wake or provider_wake),
+                continuation=True,
+                continue_kind=continue_kind,
+            )
+        else:
+            self.view.turn_started(text, echo=not wake)
         if provider_wake:
             self.activity.start_prompt(
                 "Antigravity", kind="system", detail="Continuing from background work"

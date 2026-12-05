@@ -435,6 +435,40 @@ struct PCodeConversationTreeTests {
         #expect(PCodeConversationTreePrimaryAction.forRow(rowCmp) == .jump(nodeID: "cmp1"))
     }
 
+    @Test @MainActor func continuationNodesExcludedFromActivePromptsAndNotEditableAsPrimaryAction() {
+        let data = Self.jsonl([
+            ["kind": "turn_started", "run_id": "t1", "parent_id": NSNull(), "prompt": "Fix parser"],
+            ["kind": "turn_failed", "run_id": "t1"],
+            ["kind": "turn_started", "run_id": "t2", "parent_id": "t1", "prompt": "Fix parser", "continuation": false, "continue_kind": "retry"],
+            ["kind": "turn_completed", "run_id": "t2"],
+            ["kind": "turn_started", "run_id": "t3", "parent_id": "t2", "prompt": "Add tests"],
+            ["kind": "turn_completed", "run_id": "t3"],
+        ])
+
+        let tree = PCodeConversationTree.parse(journalData: data)
+        #expect(tree.nodesByID["t2"]?.continuation == true)
+        #expect(tree.nodesByID["t2"]?.continuationKind == .retry)
+
+        let rows = tree.flattenedRows()
+        let rowT2 = rows.first { $0.id == "t2" }!
+        // Continuation before HEAD defaults to "Continue from here", not "Edit prompt".
+        #expect(PCodeConversationTreePrimaryAction.forRow(rowT2) == .continueFromHere(nodeID: "t2"))
+
+        let store = PCodeConversationTreeStore()
+        store.apply(.history([
+            .turnStarted(prompt: "Fix parser", isSide: false, runID: "t1"),
+            .turnEnded(status: .failed),
+            .turnStarted(prompt: "Fix parser", isSide: false, runID: "t2", continuation: .retry),
+            .turnEnded(status: .complete),
+            .turnStarted(prompt: "Add tests", isSide: false, runID: "t3"),
+            .turnEnded(status: .complete),
+        ]))
+        let snap = store.currentTranscriptSnapshot()
+        #expect(snap.activePromptTurnIDs == ["t1", "t3"])
+        #expect(snap.activeContinuationTurnIDs == ["t2"])
+        #expect(snap.activeHeadTurnID == "t3")
+    }
+
     @Test @MainActor func promptHoverActionsAndSiblingBranchSwitcher() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let pasteboard = NSPasteboard.withUniqueName()

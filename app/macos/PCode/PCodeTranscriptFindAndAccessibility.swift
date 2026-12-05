@@ -379,6 +379,8 @@ extension PCodeTranscriptDocumentView {
             }
         case .status(let status):
             return (.staticText, "Status", PCodeStatusRowView.displayLabel(for: status), false)
+        case .continuation(let kind):
+            return (.staticText, "Turn continuation", kind.label, false)
         case .answerActions:
             return (.button, "Button", "Copy answer as Markdown", true)
         }

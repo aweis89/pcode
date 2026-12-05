@@ -300,8 +300,12 @@ final class PCodeInspectorAgentsStore: ObservableObject {
 
     private func applyInternal(_ event: PCodeHostEvent, now: Date, replayingHistory: Bool) {
         switch event {
-        case .turnStarted(let prompt, let isSide, let runID):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation):
             guard !isSide else { return }
+            if continuation != nil, currentTurnIndex > 0 {
+                if !runID.isEmpty { currentTurnID = runID }
+                return
+            }
             currentTurnIndex += 1
             currentTurnID = runID.isEmpty ? nil : runID
             currentTurnTitle = Self.firstLineSnippet(prompt)
