@@ -134,22 +134,31 @@ struct PCodeSessionAttention: Identifiable, Equatable, Hashable, Codable, Sendab
         return URL(fileURLWithPath: state, isDirectory: true).appendingPathComponent("pcode/notifications", isDirectory: true)
     }
 
-    private static func safeSessionID(_ id: String) -> String? {
+    static func isSafeSessionID(_ id: String) -> Bool {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              !trimmed.contains("/"),
-              !trimmed.contains("\\"),
-              trimmed != ".",
-              trimmed != "..",
-              !trimmed.contains("..")
-        else { return nil }
-        return trimmed
+        return !trimmed.isEmpty
+            && !trimmed.contains("\0")
+            && !trimmed.contains("/")
+            && !trimmed.contains("\\")
+            && trimmed != "."
+            && trimmed != ".."
+            && !trimmed.contains("..")
+    }
+
+    static func isSymlink(_ url: URL) -> Bool {
+        var st = stat()
+        guard lstat(url.path, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFLNK
     }
 
     static func attentionURL(sessionID: String, root: URL = PCodeSessionInfo.root) -> URL? {
-        guard let clean = safeSessionID(sessionID) else { return nil }
-        return root.appendingPathComponent(clean, isDirectory: true)
-            .appendingPathComponent(attentionFilename, isDirectory: false)
+        let trimmed = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isSafeSessionID(trimmed) else { return nil }
+        let dir = root.appendingPathComponent(trimmed, isDirectory: true)
+        guard !isSymlink(dir) else { return nil }
+        let file = dir.appendingPathComponent(attentionFilename, isDirectory: false)
+        guard !isSymlink(file) else { return nil }
+        return file
     }
 
     static func load(sessionID: String, root: URL = PCodeSessionInfo.root) -> PCodeSessionAttention? {
@@ -226,6 +235,9 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     private var hoveredToastIDs: Set<String> = []
     private let startTime: Date
     private var requestedNativeAuth = false
+    /// Existing `UNUserNotificationCenter.delegate` (Ghostty's AppDelegate), chained so
+    /// Ghostty's OSC 9/777 terminal notifications keep working alongside `notify_user`.
+    private weak var previousNotificationDelegate: (any UNUserNotificationCenterDelegate)?
 
     private static let maxVisibleToasts = 3
     private static let toastDuration: TimeInterval = 10.0
@@ -244,16 +256,26 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     }
 
     deinit {
-        stop()
+        // Cancel sources/timers directly without capturing `[weak self]` (ObjC traps on weak self in deinit).
+        let source = dirSource
+        let timer = pollTimer
+        let timers = dismissTimers
+        source?.cancel()
+        timer?.cancel()
+        for work in timers.values { work.cancel() }
+    }
+
+    private func installNotificationDelegateIfNeeded() {
+        guard Self.canUseNativeNotifications else { return }
+        let center = UNUserNotificationCenter.current()
+        if center.delegate !== self {
+            previousNotificationDelegate = center.delegate
+            center.delegate = self
+        }
     }
 
     func start() {
-        if Self.canUseNativeNotifications {
-            let center = UNUserNotificationCenter.current()
-            if center.delegate == nil {
-                center.delegate = self
-            }
-        }
+        installNotificationDelegateIfNeeded()
         queue.async { [weak self] in
             guard let self else { return }
             self.seedExisting()
@@ -263,6 +285,13 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     }
 
     func stop() {
+        if Self.canUseNativeNotifications {
+            let center = UNUserNotificationCenter.current()
+            if center.delegate === self {
+                center.delegate = previousNotificationDelegate
+            }
+            previousNotificationDelegate = nil
+        }
         queue.async { [weak self] in
             guard let self else { return }
             self.dirSource?.cancel()
@@ -274,6 +303,7 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
             guard let self else { return }
             for work in self.dismissTimers.values { work.cancel() }
             self.dismissTimers.removeAll()
+            self.hoveredToastIDs.removeAll()
         }
     }
 
@@ -303,7 +333,9 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         onEvent?(event)
         let active = isAppActive ?? NSApp.isActive
         if active {
-            if !event.sessionID.isEmpty && (isViewingSession?(event.sessionID) == true) {
+            // Actionable kinds already show the inline banner inside the active session;
+            // non-actionable `info` notices have no banner, so still show a toast.
+            if event.isActionable, !event.sessionID.isEmpty, isViewingSession?(event.sessionID) == true {
                 return
             }
             enqueueToast(event)
@@ -314,11 +346,21 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
 
     @MainActor
     private func enqueueToast(_ event: PCodeSessionAttention) {
-        activeToasts.removeAll { $0.id == event.id || (!event.sessionID.isEmpty && $0.sessionID == event.sessionID) }
+        let replaced = activeToasts.filter {
+            $0.id == event.id || (!event.sessionID.isEmpty && $0.sessionID == event.sessionID)
+        }
+        for old in replaced {
+            dismissTimers.removeValue(forKey: old.id)?.cancel()
+            hoveredToastIDs.remove(old.id)
+        }
+        activeToasts.removeAll {
+            $0.id == event.id || (!event.sessionID.isEmpty && $0.sessionID == event.sessionID)
+        }
         activeToasts.insert(event, at: 0)
         if activeToasts.count > Self.maxVisibleToasts {
             let dropped = activeToasts.removeLast()
             dismissTimers.removeValue(forKey: dropped.id)?.cancel()
+            hoveredToastIDs.remove(dropped.id)
         }
         scheduleAutoDismiss(id: event.id, delay: Self.toastDuration)
     }
@@ -336,16 +378,15 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
 
     private func postNativeNotification(_ event: PCodeSessionAttention) {
         guard Self.canUseNativeNotifications else { return }
+        installNotificationDelegateIfNeeded()
         let center = UNUserNotificationCenter.current()
-        if center.delegate == nil {
-            center.delegate = self
-        }
         let send = {
             let content = UNMutableNotificationContent()
             content.title = "\(event.displayTitle) · \(event.label)"
             content.body = event.summaryLine
             content.sound = .default
             content.userInfo = [
+                "pcode_notify": true,
                 "id": event.id,
                 "session_id": event.sessionID,
                 "workspace": event.workspace,
@@ -375,8 +416,19 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        // When frontmost, the custom in-app toast handles display cleanly.
-        completionHandler([])
+        let info = notification.request.content.userInfo
+        if (info["pcode_notify"] as? Bool) == true {
+            // When frontmost, the custom in-app toast handles display cleanly.
+            completionHandler([])
+            return
+        }
+        if let previous = previousNotificationDelegate,
+           previous.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)))
+        {
+            previous.userNotificationCenter?(center, willPresent: notification, withCompletionHandler: completionHandler)
+            return
+        }
+        completionHandler([.banner, .sound])
     }
 
     func userNotificationCenter(
@@ -385,6 +437,16 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let info = response.notification.request.content.userInfo
+        guard (info["pcode_notify"] as? Bool) == true else {
+            if let previous = previousNotificationDelegate,
+               previous.responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:)))
+            {
+                previous.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
+                return
+            }
+            completionHandler()
+            return
+        }
         let event = PCodeSessionAttention(
             id: (info["id"] as? String) ?? "",
             sessionID: (info["session_id"] as? String) ?? "",
@@ -470,6 +532,7 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
     }
 
     private func scanDirectory() {
+        guard !PCodeSessionAttention.isSymlink(directory) else { return }
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: directory,
@@ -478,7 +541,7 @@ final class PCodeNotificationWatcher: NSObject, ObservableObject, UNUserNotifica
         ) else { return }
 
         let sorted = urls
-            .filter { $0.pathExtension == "json" }
+            .filter { $0.pathExtension == "json" && !PCodeSessionAttention.isSymlink($0) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
 
         var fresh: [PCodeSessionAttention] = []
@@ -522,6 +585,7 @@ struct PCodeInAppNotificationOverlay: View {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
+            Spacer(minLength: 0)
             ForEach(watcher.activeToasts) { event in
                 PCodeInAppNotificationCard(
                     event: event,
@@ -545,10 +609,9 @@ struct PCodeInAppNotificationOverlay: View {
                 )
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
-            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.top, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .padding(.bottom, 16)
         .padding(.trailing, 14)
         .animation(
             reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
@@ -743,40 +806,48 @@ private struct PCodeChipFlowLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
+        let childProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
         var x: CGFloat = 0
         var y: CGFloat = 0
         var rowHeight: CGFloat = 0
         var usedWidth: CGFloat = 0
 
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0 && x + size.width > maxWidth {
+            let raw = view.sizeThatFits(childProposal)
+            let width = maxWidth.isFinite ? min(raw.width, maxWidth) : raw.width
+            if x > 0 && x + width > maxWidth {
                 x = 0
                 y += rowHeight + spacing
                 rowHeight = 0
             }
-            x += size.width + spacing
+            x += width + spacing
             usedWidth = max(usedWidth, min(x - spacing, maxWidth))
-            rowHeight = max(rowHeight, size.height)
+            rowHeight = max(rowHeight, raw.height)
         }
         return CGSize(width: proposal.width ?? usedWidth, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        let childProposal = ProposedViewSize(width: maxWidth, height: nil)
         var x = bounds.minX
         var y = bounds.minY
         var rowHeight: CGFloat = 0
 
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            let raw = view.sizeThatFits(childProposal)
+            let width = min(raw.width, maxWidth)
+            if x > bounds.minX && x + width > bounds.maxX {
                 x = bounds.minX
                 y += rowHeight + spacing
                 rowHeight = 0
             }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            view.place(
+                at: CGPoint(x: x, y: y),
+                proposal: ProposedViewSize(width: width, height: raw.height)
+            )
+            x += width + spacing
+            rowHeight = max(rowHeight, raw.height)
         }
     }
 }
@@ -789,7 +860,7 @@ private struct PCodeOptionChipWrap: View {
 
     var body: some View {
         PCodeChipFlowLayout(spacing: 6) {
-            ForEach(options, id: \.self) { option in
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 Button {
                     onSelect(option)
                 } label: {

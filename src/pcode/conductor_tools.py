@@ -165,10 +165,12 @@ def _fallback_sessions(
             activity = "failed"
         if unread_only and not entry.unseen:
             continue
-        if state != "all" and activity != state:
-            continue
         sid = entry.session_id or entry.id
         attn = load_attention(sroot, entry.session_id) if entry.session_id else None
+        if activity == "idle" and attn is not None:
+            activity = "waiting"
+        if state != "all" and activity != state:
+            continue
         row_data: dict[str, Any] = {
             "session_id": sid,
             "host_id": entry.id,

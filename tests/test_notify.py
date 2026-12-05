@@ -108,10 +108,46 @@ def test_info_kind_emits_event_without_attention_flag(tmp_path, monkeypatch):
     assert json.loads(events[0].read_text())["id"] == ev.id
 
 
-def test_path_traversal_session_id_is_rejected(tmp_path):
+def test_path_traversal_and_nul_session_id_are_rejected(tmp_path):
     assert notif.attention_path(tmp_path, "../escape") is None
     assert notif.attention_path(tmp_path, "a/b") is None
+    assert notif.attention_path(tmp_path, "bad\x00id") is None
     assert notif.load_attention(tmp_path, "../escape") is None
+    assert notif.load_attention(tmp_path, "bad\x00id") is None
+
+
+def test_long_options_deduplicate_after_truncation(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    sid = "sess-long"
+    (session_dir / sid).mkdir(parents=True)
+    event_dir = tmp_path / "notifications"
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(event_dir))
+
+    prefix = "A" * notif.MAX_OPTION_CHARS
+    ev = notif.publish(
+        session_dir=session_dir,
+        session_id=sid,
+        kind="question",
+        message="Choose",
+        options=[prefix + " first", prefix + " second", "Short"],
+    )
+    assert ev.options == (prefix, "Short")
+
+
+def test_symlink_drop_dir_is_skipped(tmp_path):
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link"
+    link_dir.symlink_to(real_dir)
+
+    notif.publish(
+        session_dir=None,
+        session_id="",
+        kind="info",
+        message="Hello",
+        event_dir=link_dir,
+    )
+    assert list(real_dir.iterdir()) == []
 
 
 def test_prune_events_drops_old_and_keeps_fresh(tmp_path):
@@ -136,7 +172,10 @@ def test_extension_skips_workers_and_bridges_to_acp(tmp_path):
     assert _tool_fn(main_api) is not None
 
 
-def test_extension_tool_and_before_run_clear(tmp_path, monkeypatch):
+def test_extension_tool_and_side_guard(tmp_path, monkeypatch):
+    from pcode.aside_guard import REFUSED_TOOLS
+
+    assert "notify_user" in REFUSED_TOOLS
     event_dir = tmp_path / "notifications"
     monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(event_dir))
     api, ui, session_dir = _make_api(tmp_path)
@@ -176,9 +215,45 @@ def test_extension_tool_and_before_run_clear(tmp_path, monkeypatch):
     assert attn is not None
     assert attn.options == ("Staging", "Production")
 
-    # before_run clears prior attention for main runs, but not side runs
-    asyncio.run(api.hooks.before_run(side_ctx))
-    assert notif.load_attention(session_dir, sid) is not None
-
-    asyncio.run(api.hooks.before_run(ctx))
+    # Clearing removes persisted attention cleanly
+    assert notif.clear_attention(session_dir, sid) is True
     assert notif.load_attention(session_dir, sid) is None
+
+
+def test_conductor_fallback_elevates_attention_to_waiting(tmp_path, monkeypatch):
+    from pcode import conductor_tools
+    from pcode.host_protocol import HostEntry
+
+    session_dir = tmp_path / "sessions"
+    sid = "sess-attn"
+    (session_dir / sid).mkdir(parents=True)
+    event_dir = tmp_path / "notifications"
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(session_dir))
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(event_dir))
+
+    notif.publish(
+        session_dir=session_dir,
+        session_id=sid,
+        kind="question",
+        message="Need decision",
+        question="A or B?",
+        options=["A", "B"],
+    )
+
+    entry = HostEntry(
+        id="h1",
+        pid=os.getpid(),
+        model="preview",
+        workspace=str(tmp_path),
+        session_id=sid,
+        state="idle",
+        title="My task",
+        outcome="done",
+    )
+    monkeypatch.setattr(conductor_tools, "discover_hosts", lambda: [entry])
+    monkeypatch.setattr(conductor_tools, "list_stopped", lambda: [])
+
+    res = conductor_tools._fallback_sessions(state="waiting")
+    assert res["count"] == 1
+    assert res["sessions"][0]["activity"] == "waiting"
+    assert res["sessions"][0]["attention"]["question"] == "A or B?"

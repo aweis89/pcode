@@ -372,7 +372,7 @@ enum PCodeSidebarStatus {
         // Live pane connection or startup failure (host crashed/failed to boot/agent failed).
         if let paneFailureReason, !paneFailureReason.isEmpty {
             return Resolution(
-                activity: paneErrorDismissed ? .idle : .failed,
+                activity: paneErrorDismissed ? (hasAttention ? .waiting : .idle) : .failed,
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: paneErrorDismissed,
                 failureReason: paneFailureReason)
@@ -382,7 +382,7 @@ enum PCodeSidebarStatus {
             let token = failureToken(turns: info?.turns ?? 0, status: host.outcome)
             let ack = acknowledgedToken == token
             return Resolution(
-                activity: ack ? .idle : .failed,
+                activity: ack ? (hasAttention ? .waiting : .idle) : .failed,
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: ack,
                 failureReason: failureReason(for: host.outcome))
@@ -410,7 +410,7 @@ enum PCodeSidebarStatus {
                 let token = failureToken(turns: info.turns, status: info.status)
                 let ack = acknowledgedToken == token
                 return Resolution(
-                    activity: ack ? .idle : .failed,
+                    activity: ack ? (hasAttention ? .waiting : .idle) : .failed,
                     hasUnderlyingFailure: true,
                     isFailureAcknowledged: ack,
                     failureReason: failureReason(for: info.status))
@@ -419,7 +419,7 @@ enum PCodeSidebarStatus {
         // Unhosted terminal pane with an OSC error report.
         if paneActivity == .failed {
             return Resolution(
-                activity: paneErrorDismissed ? .idle : .failed,
+                activity: paneErrorDismissed ? (hasAttention ? .waiting : .idle) : .failed,
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: paneErrorDismissed,
                 failureReason: "Last turn failed")

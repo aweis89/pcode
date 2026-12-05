@@ -135,11 +135,3 @@ def setup(pcode) -> None:
             instructions=INSTRUCTIONS,
         )
     )
-
-    @pcode.hooks.on.before_run
-    async def clear_prior_attention(ctx: RunContext) -> None:
-        if _is_side(ctx):
-            return
-        session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
-        if session_id:
-            await asyncio.to_thread(notif.clear_attention, session_dir, session_id)

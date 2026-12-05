@@ -63,9 +63,9 @@ class SessionNotification:
         options: list[str] = []
         if isinstance(raw_options, list):
             for item in raw_options:
-                cleaned = " ".join(str(item).split())
+                cleaned = " ".join(str(item).split())[:MAX_OPTION_CHARS]
                 if cleaned and cleaned not in options:
-                    options.append(cleaned[:MAX_OPTION_CHARS])
+                    options.append(cleaned)
                     if len(options) >= MAX_OPTIONS:
                         break
         return cls(
@@ -95,7 +95,14 @@ def notification_dir() -> Path:
 
 def _safe_session_id(session_id: str) -> str | None:
     clean = session_id.strip()
-    if not clean or "/" in clean or "\\" in clean or clean in (".", "..") or ".." in clean:
+    if (
+        not clean
+        or "\x00" in clean
+        or "/" in clean
+        or "\\" in clean
+        or clean in (".", "..")
+        or ".." in clean
+    ):
         return None
     return clean
 
@@ -135,9 +142,9 @@ def _clean_options(options: list[str] | tuple[str, ...] | None) -> tuple[str, ..
         return ()
     cleaned: list[str] = []
     for raw in options:
-        text = " ".join(str(raw).split())
+        text = " ".join(str(raw).split())[:MAX_OPTION_CHARS]
         if text and text not in cleaned:
-            cleaned.append(text[:MAX_OPTION_CHARS])
+            cleaned.append(text)
             if len(cleaned) >= MAX_OPTIONS:
                 break
     return tuple(cleaned)
@@ -169,6 +176,8 @@ def clear_attention(session_dir: Path, session_id: str) -> bool:
 
 def prune_events(directory: Path, *, max_age: float = MAX_EVENT_AGE_SECONDS) -> None:
     """Best-effort cleanup of old drop-box event files so the directory stays small."""
+    if directory.is_symlink():
+        return
     cutoff = time.time() - max_age
     try:
         entries = list(directory.iterdir())
@@ -224,7 +233,8 @@ def publish(
             _atomic_write_json(target, payload)
 
     drop_dir = event_dir or notification_dir()
-    stamp_ms = int(time.time() * 1000)
-    _atomic_write_json(drop_dir / f"{stamp_ms}-{event.id}.json", payload)
-    prune_events(drop_dir)
+    if not drop_dir.is_symlink():
+        stamp_ms = int(time.time() * 1000)
+        _atomic_write_json(drop_dir / f"{stamp_ms}-{event.id}.json", payload)
+        prune_events(drop_dir)
     return event

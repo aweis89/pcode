@@ -1891,6 +1891,13 @@ final class PCodeWorkspace: ObservableObject {
     let notificationWatcher = PCodeNotificationWatcher()
     /// Active `notify_user` attention flags persisted per session (`attention.json`).
     @Published private(set) var sessionAttention: [String: PCodeSessionAttention] = [:]
+    /// Monotonic generation bumped on live `handleNotificationEvent` / `dismissAttention`
+    /// so an overlapping `reloadHistory` merges instead of clobbering newer state.
+    private var attentionGeneration: UInt64 = 0
+    /// Event IDs dismissed in memory (by session ID) so an overlapping disk scan cannot resurrect them.
+    private var dismissedAttentionIDs: [String: String] = [:]
+    /// Timestamps of recent live kqueue attention arrivals (guards against polling-lag wipes).
+    private var liveAttentionReceivedAt: [String: Date] = [:]
     @Published private(set) var tasksByProject: [String: [PCodeTask]] = [:]
     @Published var showingBoard = false
     @Published var boardProjectPath: String?
@@ -2219,6 +2226,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         notificationWatcher.isViewingSession = { [weak self] sessionID in
             guard let self, !self.showingBoard, !self.showingConductor,
+                  !self.isGlobalBrowserFullWidth,
                   let pane = self.selectedPane, pane.sessionID == sessionID else { return false }
             return self.isViewed(pane)
         }
@@ -2478,11 +2486,19 @@ final class PCodeWorkspace: ObservableObject {
             markUnseen(pane)
         }
         // Starting a new turn clears any previous error acknowledgment and prior attention flag.
+        // Require an observed idle -> working transition (`previous[id]?.isWorking == false`)
+        // and a short grace window so a fast mid-turn `notify_user` arriving ahead of the poll
+        // or a reconnect to an already-working host never wipes live attention.
+        let now = Date()
         for (id, host) in statuses where host.isWorking {
             if acknowledgedFailures[id] != nil {
                 acknowledgedFailures.removeValue(forKey: id)
             }
-            if previous[id]?.isWorking != true, sessionAttention[id] != nil {
+            if previous[id]?.isWorking == false,
+               sessionAttention[id] != nil,
+               now.timeIntervalSince(liveAttentionReceivedAt[id] ?? .distantPast) > 2.5
+            {
+                attentionGeneration &+= 1
                 sessionAttention.removeValue(forKey: id)
             }
         }
@@ -2994,6 +3010,9 @@ final class PCodeWorkspace: ObservableObject {
     func handleNotificationEvent(_ event: PCodeSessionAttention) {
         guard !event.sessionID.isEmpty else { return }
         if event.isActionable {
+            attentionGeneration &+= 1
+            dismissedAttentionIDs.removeValue(forKey: event.sessionID)
+            liveAttentionReceivedAt[event.sessionID] = Date()
             if sessionAttention[event.sessionID] != event {
                 sessionAttention[event.sessionID] = event
             }
@@ -3003,18 +3022,26 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func dismissAttention(for sessionID: String) {
         guard !sessionID.isEmpty else { return }
-        sessionAttention.removeValue(forKey: sessionID)
-        DispatchQueue.global(qos: .utility).async {
-            _ = PCodeSessionAttention.clear(sessionID: sessionID)
+        attentionGeneration &+= 1
+        if let existing = sessionAttention.removeValue(forKey: sessionID), !existing.id.isEmpty {
+            dismissedAttentionIDs[sessionID] = existing.id
         }
+        liveAttentionReceivedAt.removeValue(forKey: sessionID)
+        // Single local unlink; deleting synchronously avoids racing an overlapping reloadHistory.
+        _ = PCodeSessionAttention.clear(sessionID: sessionID)
     }
 
     @MainActor
     @discardableResult
-    func openSessionFromNotification(sessionID: String, workspacePath: String = "") -> PCodeSessionPane? {
+    func openSessionFromNotification(
+        sessionID: String,
+        workspacePath: String = "",
+        allowWorkspaceFallback: Bool = true
+    ) -> PCodeSessionPane? {
         if showingBoard { closeBoard() }
         if showingConductor && !isConductorPoppedOut { dismissConductor() }
-        guard !sessionID.isEmpty else { return selectedPane }
+        if isGlobalBrowserFullWidth { dismissGlobalBrowser() }
+        guard !sessionID.isEmpty else { return allowWorkspaceFallback ? selectedPane : nil }
         if let pane = panes.first(where: { $0.sessionID == sessionID }) {
             select(pane)
             return pane
@@ -3022,15 +3049,19 @@ final class PCodeWorkspace: ObservableObject {
         if let info = historyByID[sessionID] ?? allHistory.first(where: { $0.id == sessionID }) {
             return open(info, select: true)
         }
-        let infoURL = PCodeSessionInfo.root
-            .appendingPathComponent(sessionID, isDirectory: true)
-            .appendingPathComponent("session.json")
-        if let data = try? Data(contentsOf: infoURL),
-           let info = try? JSONDecoder().decode(PCodeSessionInfo.self, from: data)
-        {
-            return open(info, select: true)
+        if PCodeSessionAttention.isSafeSessionID(sessionID) {
+            let sessionDir = PCodeSessionInfo.root.appendingPathComponent(sessionID, isDirectory: true)
+            let infoURL = sessionDir.appendingPathComponent("session.json", isDirectory: false)
+            if !PCodeSessionAttention.isSymlink(sessionDir),
+               !PCodeSessionAttention.isSymlink(infoURL),
+               let data = try? Data(contentsOf: infoURL),
+               let info = try? JSONDecoder().decode(PCodeSessionInfo.self, from: data),
+               info.id == sessionID
+            {
+                return open(info, select: true)
+            }
         }
-        if !workspacePath.isEmpty {
+        if allowWorkspaceFallback, !workspacePath.isEmpty {
             let norm = Self.normalizePath(workspacePath)
             if let pane = panes.first(where: { self.projectPath(for: $0) == norm }) {
                 select(pane)
@@ -3043,17 +3074,24 @@ final class PCodeWorkspace: ObservableObject {
     @MainActor
     func replyToSessionAttention(sessionID: String, workspacePath: String = "", answer: String) {
         let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let pane = openSessionFromNotification(sessionID: sessionID, workspacePath: workspacePath)
-        dismissAttention(for: sessionID)
-        if let pane {
-            if let composer = pane.composer {
-                _ = composer.submitPrompt(trimmed)
-                composer.focus()
-            } else {
-                // Terminal-backed pane: deliver via surface text + return if composer is absent.
-                pane.surface?.surfaceModel?.sendText(trimmed + "\r")
+        guard !trimmed.isEmpty, !sessionID.isEmpty else { return }
+        let wasAlreadyOpen = panes.contains { $0.sessionID == sessionID }
+        guard let pane = openSessionFromNotification(
+            sessionID: sessionID,
+            workspacePath: workspacePath,
+            allowWorkspaceFallback: false
+        ), pane.sessionID == sessionID else { return }
+
+        if let composer = pane.composer {
+            if composer.submitPrompt(trimmed) {
+                dismissAttention(for: sessionID)
             }
+            composer.focus()
+        } else if wasAlreadyOpen, let surfaceModel = pane.surface?.surfaceModel {
+            // Only send directly into an already-live terminal pane; a freshly opened terminal
+            // pane still needs pcode to boot, so keep the banner visible until the user replies.
+            surfaceModel.sendText(trimmed + "\r")
+            dismissAttention(for: sessionID)
         }
     }
 
@@ -3350,6 +3388,7 @@ final class PCodeWorkspace: ObservableObject {
         lastHistoryReload = Date()
         historyGeneration += 1
         let generation = historyGeneration
+        let attnGen = attentionGeneration
         let unseen = unseenIDs
         let starred = starredSessionIDs
         let asleep = Set(dormant.map(\.id))
@@ -3378,7 +3417,22 @@ final class PCodeWorkspace: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.historyGeneration else { return }
                 if all != self.allHistory { self.allHistory = all }
-                if attentionMap != self.sessionAttention { self.sessionAttention = attentionMap }
+                var mergedAttention = attentionMap.filter { sid, attn in
+                    self.dismissedAttentionIDs[sid] != attn.id
+                }
+                if attnGen != self.attentionGeneration {
+                    // Preserve any live kqueue notifications received while reloadHistory was scanning.
+                    for (sid, liveAttn) in self.sessionAttention where mergedAttention[sid] == nil {
+                        if self.dismissedAttentionIDs[sid] != liveAttn.id {
+                            mergedAttention[sid] = liveAttn
+                        }
+                    }
+                }
+                // Drop dismissed IDs once disk no longer reports them.
+                for (sid, dismissedID) in self.dismissedAttentionIDs where attentionMap[sid]?.id != dismissedID {
+                    self.dismissedAttentionIDs.removeValue(forKey: sid)
+                }
+                if mergedAttention != self.sessionAttention { self.sessionAttention = mergedAttention }
                 self.hostedAtLastLoad = hosted
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {

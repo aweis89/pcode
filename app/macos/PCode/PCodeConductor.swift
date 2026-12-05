@@ -208,28 +208,43 @@ struct PCodeConductorFleetSummary: Equatable {
     let waiting: Int
     let attention: Int
     let failed: Int
+    /// Unique sessions in Inbox (unread, waiting/attention, or failed) without double-counting.
+    let inboxCount: Int
     let totalProjects: Int
 
     var needsAttention: Int { waiting + failed }
 
-    static func capture(from workspace: PCodeWorkspace) -> PCodeConductorFleetSummary {
+    static func capture(
+        from workspace: PCodeWorkspace,
+        projectPath: String? = nil
+    ) -> PCodeConductorFleetSummary {
+        let filterPath = projectPath.map(PCodeWorkspace.normalizePath)
         var seen = Set<String>()
         var unread = 0
         var running = 0
         var waiting = 0
         var attention = 0
         var failed = 0
+        var inboxCount = 0
 
         for group in workspace.projectGroups {
+            if let filterPath, !filterPath.isEmpty, group.path != filterPath {
+                continue
+            }
             for row in group.visualRows {
                 guard seen.insert(row.key).inserted else { continue }
-                if workspace.isUnread(row) { unread += 1 }
+                let rowUnread = workspace.isUnread(row)
+                if rowUnread { unread += 1 }
                 if workspace.attention(for: row.sessionID) != nil { attention += 1 }
-                switch workspace.statusResolution(for: row).activity {
+                let activity = workspace.statusResolution(for: row).activity
+                switch activity {
                 case .running: running += 1
                 case .waiting: waiting += 1
                 case .failed: failed += 1
                 case .idle: break
+                }
+                if rowUnread || activity == .waiting || activity == .failed {
+                    inboxCount += 1
                 }
             }
         }
@@ -239,6 +254,7 @@ struct PCodeConductorFleetSummary: Equatable {
             waiting: waiting,
             attention: attention,
             failed: failed,
+            inboxCount: inboxCount,
             totalProjects: workspace.projectGroups.count
         )
     }
@@ -1157,14 +1173,16 @@ struct PCodeConductorEmptyView: View {
         let scopedProject = workspace.conductorScope == .currentProject
             ? workspace.conductorFocusedProjectName
             : nil
-        let inboxCount = fleet.unread + fleet.needsAttention
+        let scopedFleet = workspace.conductorScope == .currentProject
+            ? PCodeConductorFleetSummary.capture(from: workspace, projectPath: workspace.conductorFocusedProjectPath)
+            : fleet
         list.append(
             QuickAction(
                 id: "summarize-inbox",
                 icon: "sparkles",
                 title: scopedProject.map { "Summarize Inbox for \($0)" } ?? "Summarize Inbox (check what's done)",
-                badge: inboxCount > 0 ? "\(inboxCount)" : nil,
-                tint: fleet.needsAttention > 0 ? .orange : .accentColor
+                badge: scopedFleet.inboxCount > 0 ? "\(scopedFleet.inboxCount)" : nil,
+                tint: scopedFleet.needsAttention > 0 ? .orange : .accentColor
             ) {
                 workspace.summarizeInbox(projectName: scopedProject)
             }

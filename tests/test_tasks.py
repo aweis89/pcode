@@ -191,7 +191,8 @@ def test_tasks_extension_files_to_backlog_with_discovered_from(tmp_path, monkeyp
     tasks_ext.setup(api)
     caps = api.capabilities()
     assert len(caps) == 1
-    tool = caps[0].tools[0]
+    cap = getattr(caps[0], "wrapped", caps[0])
+    tool = cap.tools[0]
     assert tool.name == "task_create"
 
     ctx = SimpleNamespace(conversation_id="sess9876543210")

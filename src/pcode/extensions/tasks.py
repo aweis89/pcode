@@ -24,6 +24,8 @@ INSTRUCTIONS = (
 
 
 def setup(pcode) -> None:
+    pcode.bridge_to_acp = True
+
     async def task_create(
         ctx: RunContext,
         title: str,

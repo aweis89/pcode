@@ -55,10 +55,33 @@ struct PCodeNotificationsTests {
         #expect(PCodeSessionAttention.load(sessionID: sid, root: root) == nil)
     }
 
-    @Test func pathTraversalSessionIDRejected() {
+    @Test func pathTraversalAndSymlinkRejected() throws {
         let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-attn-sym-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
         #expect(PCodeSessionAttention.attentionURL(sessionID: "../escape", root: root) == nil)
         #expect(PCodeSessionAttention.attentionURL(sessionID: "a/b", root: root) == nil)
+        #expect(PCodeSessionAttention.attentionURL(sessionID: "bad\0id", root: root) == nil)
+
+        let target = root.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("linked-sess", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(PCodeSessionAttention.attentionURL(sessionID: "linked-sess", root: root) == nil)
+    }
+
+    @Test func acknowledgedFailureDoesNotMaskAttention() throws {
+        let json = #"{"id":"sess-1","workspace":"/tmp/demo","updated":"2026-12-04T22:00:00Z","turns":2,"status":"failed"}"#
+        let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        let token = PCodeSidebarStatus.failureToken(turns: 2, status: "failed")
+        let resolved = PCodeSidebarStatus.resolve(
+            info: info,
+            acknowledgedToken: token,
+            hasAttention: true
+        )
+        #expect(resolved.activity == .waiting)
     }
 
     @Test func sidebarStatusAndBoardIncludeAttention() {
@@ -121,10 +144,44 @@ struct PCodeNotificationsTests {
         )
         watcher.deliver(viewed, isAppActive: true)
         #expect(opened == viewed)
-        #expect(watcher.activeToasts.count == 1) // suppressed because user is already viewing it
+        #expect(watcher.activeToasts.count == 1) // actionable suppressed because banner is already visible
 
-        watcher.dismissToast(id: "t1")
+        // Non-actionable `info` toast still displays on the focused session (no inline banner).
+        let viewedInfo = PCodeSessionAttention(
+            id: "t3",
+            sessionID: "viewed-sess",
+            kind: "info",
+            message: "Deploy finished"
+        )
+        watcher.deliver(viewedInfo, isAppActive: true)
+        #expect(watcher.activeToasts.count == 2)
+
+        // Replacing an existing session's toast keeps a single entry cleanly.
+        let replacement = PCodeSessionAttention(
+            id: "t4",
+            sessionID: "other-sess",
+            kind: "incomplete",
+            message: "Updated notice"
+        )
+        watcher.deliver(replacement, isAppActive: true)
+        #expect(watcher.activeToasts.count == 2)
+        #expect(watcher.activeToasts.first?.id == "t4")
+
+        watcher.dismissToast(id: "t4")
+        watcher.dismissToast(id: "t3")
         #expect(watcher.activeToasts.isEmpty)
+    }
+
+    @Test @MainActor func watcherDeallocatesCleanlyWithoutTrapping() {
+        var watcher: PCodeNotificationWatcher? = PCodeNotificationWatcher(
+            directory: FileManager.default.temporaryDirectory
+        )
+        watcher?.deliver(
+            PCodeSessionAttention(id: "d1", sessionID: "s1", kind: "info", message: "Hi"),
+            isAppActive: true
+        )
+        watcher = nil
+        #expect(watcher == nil)
     }
 
     @Test func summarizeInboxPromptIncludesScopeAndGuidelines() {
