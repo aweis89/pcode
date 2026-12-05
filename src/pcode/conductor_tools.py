@@ -296,6 +296,12 @@ def _parse_model_and_effort(model: str, effort: str | None) -> tuple[str, str]:
         parsed_model = base.strip()
         parsed_effort = tail_lower
 
+    if parsed_model and ("+" in parsed_model or any(ch.isspace() for ch in parsed_model)):
+        raise ModelRetry(
+            f"Invalid model specification {raw_model!r}; use `provider:model` or "
+            "`provider:model+effort`."
+        )
+
     if explicit_effort and parsed_effort and explicit_effort != parsed_effort:
         raise ModelRetry(
             f"Conflicting reasoning efforts: {parsed_effort!r} in model vs "
@@ -304,19 +310,24 @@ def _parse_model_and_effort(model: str, effort: str | None) -> tuple[str, str]:
     return parsed_model, explicit_effort or parsed_effort
 
 
-def _match_named_projects(query: str, projects: list[tuple[str, str]]) -> Path | None:
-    """Match `query` against `(name, path)` pairs: exact path, exact name, then unique substring."""
+def _match_named_projects(query: str, projects: list[tuple[str, str]]) -> tuple[Path, str] | None:
+    """Match `query` against `(name, path)` pairs: exact path, exact name, then unique substring.
+
+    Returns `(resolved_path, raw_project_path)` so callers can preserve the exact sidebar path
+    when a project folder was added through a symlink.
+    """
     if not projects:
         return None
     normalized_query = os.path.normpath(os.path.expanduser(query))
     for _name, path in projects:
         if os.path.normpath(path) == normalized_query:
-            return Path(path).expanduser().resolve()
+            return Path(path).expanduser().resolve(), path
 
     lower = query.lower()
     exact_names = [(name, path) for name, path in projects if name.lower() == lower]
     if len(exact_names) == 1:
-        return Path(exact_names[0][1]).expanduser().resolve()
+        path = exact_names[0][1]
+        return Path(path).expanduser().resolve(), path
     if len(exact_names) > 1:
         opts = ", ".join(f"{name} ({path})" for name, path in exact_names[:6])
         raise ModelRetry(f"Project {query!r} matches multiple projects: {opts}. Pass a path.")
@@ -325,11 +336,33 @@ def _match_named_projects(query: str, projects: list[tuple[str, str]]) -> Path |
         (name, path) for name, path in projects if lower in name.lower() or lower in path.lower()
     ]
     if len(partial) == 1:
-        return Path(partial[0][1]).expanduser().resolve()
+        path = partial[0][1]
+        return Path(path).expanduser().resolve(), path
     if len(partial) > 1:
         opts = ", ".join(f"{name} ({path})" for name, path in partial[:6])
         raise ModelRetry(f"Project {query!r} is ambiguous: {opts}. Pass an exact name or path.")
     return None
+
+
+def _host_project_pairs(session_dir: Path | None = None) -> list[tuple[str, str]]:
+    """Collect `(project_name, canonical_path)` pairs from running and stopped hosts."""
+    from pcode.tasks import resolve_project
+
+    seen: dict[str, str] = {}
+    for entry in (
+        *(e for e in discover_hosts() if not e.conductor),
+        *(e for e in list_stopped(session_dir=session_dir) if not e.conductor),
+    ):
+        if not entry.workspace:
+            continue
+        ws_path = Path(entry.workspace).expanduser()
+        if not ws_path.is_dir():
+            continue
+        canonical = resolve_project(ws_path)
+        key = str(canonical)
+        if key not in seen:
+            seen[key] = canonical.name or key
+    return [(name, path) for path, name in seen.items()]
 
 
 async def _resolve_project_workspace(
@@ -337,21 +370,33 @@ async def _resolve_project_workspace(
     call_app: Callable[[str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     *,
     session_dir: Path | None = None,
-) -> Path:
-    """Resolve a project name or workspace path to an existing non-Conductor directory."""
-    from pcode.tasks import resolve_project
-
+) -> tuple[Path, str | None]:
+    """Resolve a project name or absolute/tilde path to `(workspace, app_project_path)`."""
     raw = project.strip()
     if not raw:
         raise ModelRetry("Provide a project name or workspace directory path.")
 
+    # Conductor runs in its own state directory, never a project checkout, so relative
+    # paths like `.`, `..`, `./foo`, `../bar` have no meaningful project target.
+    if raw in (".", "..") or raw.startswith(("./", "../")):
+        raise ModelRetry(
+            f"Relative project path {raw!r} is not supported; "
+            "pass an absolute path or project name."
+        )
+
     workspace: Path | None = None
-    looks_like_path = raw.startswith(("/", "~", "./", "../")) or (os.sep in raw)
-    expanded = Path(raw).expanduser()
-    if looks_like_path:
+    app_project_path: str | None = None
+    is_absolute_or_tilde = raw.startswith(("/", "~"))
+    if is_absolute_or_tilde:
+        expanded = Path(raw).expanduser()
         if not expanded.is_dir():
             raise ModelRetry(f"Project directory does not exist: {raw}")
         workspace = expanded.resolve()
+    elif os.sep in raw:
+        raise ModelRetry(
+            f"Relative project path {raw!r} is not supported; "
+            "pass an absolute path or project name."
+        )
     else:
         reply = await call_app("get_context", None)
         if not reply.get("detached") and reply.get("ok") is not False:
@@ -362,36 +407,25 @@ async def _resolve_project_workspace(
                     for item in raw_projects
                     if isinstance(item, dict) and item.get("path")
                 ]
-                workspace = _match_named_projects(raw, pairs)
-        if workspace is None and expanded.is_dir():
-            workspace = expanded.resolve()
+                matched = _match_named_projects(raw, pairs)
+                if matched is not None:
+                    workspace, app_project_path = matched
         if workspace is None:
-            seen: dict[str, str] = {}
-            for entry in (
-                *(e for e in discover_hosts() if not e.conductor),
-                *(e for e in list_stopped(session_dir=session_dir) if not e.conductor),
-            ):
-                if not entry.workspace:
-                    continue
-                ws_path = Path(entry.workspace).expanduser()
-                if not ws_path.is_dir():
-                    continue
-                canonical = resolve_project(ws_path)
-                key = str(canonical)
-                if key not in seen:
-                    seen[key] = canonical.name or key
-            workspace = _match_named_projects(raw, [(name, path) for path, name in seen.items()])
+            pairs = await asyncio.to_thread(_host_project_pairs, session_dir)
+            matched = _match_named_projects(raw, pairs)
+            if matched is not None:
+                workspace, _ = matched
 
     if workspace is None or not workspace.is_dir():
         raise ModelRetry(
             f"No known project or existing directory matching {raw!r}. "
-            "Pass a directory path or call get_workspace_context to see known projects."
+            "Pass an absolute directory path or call get_workspace_context to see known projects."
         )
 
     cond_dir = conductor_state_dir().resolve()
     if workspace == cond_dir or cond_dir in workspace.parents:
         raise ModelRetry("Cannot start a project session inside Conductor's state directory.")
-    return workspace
+    return workspace, app_project_path
 
 
 class WorkspaceControlCapability(Capability):
@@ -712,7 +746,7 @@ class WorkspaceControlCapability(Capability):
             if wait and not cleaned_prompt and not clean_task_id:
                 raise ModelRetry("Provide a prompt (or task_id) when wait=True.")
 
-            workspace = await _resolve_project_workspace(
+            workspace, app_project_path = await _resolve_project_workspace(
                 project, _call_app, session_dir=self._session_dir
             )
 
@@ -721,7 +755,7 @@ class WorkspaceControlCapability(Capability):
             from pcode.gateway import older_send
             from pcode.gateway import send as gateway_send
             from pcode.host_protocol import find_host, host_dir, socket_path
-            from pcode.models import qualify_model
+            from pcode.models import has_provider, qualify_model
             from pcode.preferences import effort_setting, effort_unavailable, load_preferences
             from pcode.remote import HostError
             from pcode.rpc import RemoteError
@@ -733,7 +767,8 @@ class WorkspaceControlCapability(Capability):
                 resolve_project,
             )
 
-            project_root = resolve_project(workspace)
+            project_root = await asyncio.to_thread(resolve_project, workspace)
+            display_project_path = app_project_path or str(project_root)
             task_store: TaskStore | None = None
             claimed = None
 
@@ -744,7 +779,7 @@ class WorkspaceControlCapability(Capability):
             if clean_task_id:
                 task_store = TaskStore(workspace)
                 try:
-                    task = task_store.get(clean_task_id)
+                    task = await asyncio.to_thread(task_store.get, clean_task_id)
                 except (TaskNotFoundError, TaskError) as error:
                     raise ModelRetry(str(error)) from None
                 if task.done:
@@ -754,18 +789,18 @@ class WorkspaceControlCapability(Capability):
                         f"Task {task.id} already has linked session {task.session_id}; "
                         "use send_to_host or open_session instead."
                     )
-                blockers = task_store.active_blockers(task)
+                blockers = await asyncio.to_thread(task_store.active_blockers, task)
                 if blockers:
                     names = ", ".join(f"{b.id} ({b.title})" for b in blockers[:5])
                     raise ModelRetry(f"Task {task.id} is blocked by: {names}.")
                 try:
-                    claimed = task_store.claim(task.id)
+                    claimed = await asyncio.to_thread(task_store.claim, task.id)
                 except TaskClaimedError as error:
                     raise ToolFailed(str(error)) from None
                 except TaskError as error:
                     raise ModelRetry(str(error)) from None
 
-            prefs = load_preferences(workspace=workspace)
+            prefs = await asyncio.to_thread(load_preferences, workspace=workspace)
             default_model = (prefs.get("model") or "").strip()
             chosen_model = explicit_model or (claimed.model if claimed else "") or default_model
             if not chosen_model:
@@ -776,20 +811,33 @@ class WorkspaceControlCapability(Capability):
             chosen_model = qualify_model(chosen_model, default_model or None)
 
             chosen_effort = explicit_effort or (claimed.effort if claimed else "")
-            if explicit_effort:
-                if effort_setting(chosen_model) is None:
-                    _release_claim()
-                    raise ModelRetry(effort_unavailable(chosen_model))
-            elif chosen_effort and effort_setting(chosen_model) is None:
-                chosen_effort = ""
+            if has_provider(chosen_model):
+                if explicit_effort:
+                    if effort_setting(chosen_model) is None:
+                        _release_claim()
+                        raise ModelRetry(effort_unavailable(chosen_model))
+                elif chosen_effort and effort_setting(chosen_model) is None:
+                    chosen_effort = ""
 
-            if worktree is True and worktree_mod.main_checkout(workspace) is None:
+            main_repo = await asyncio.to_thread(worktree_mod.main_checkout, workspace)
+            if worktree is True and main_repo is None:
                 _release_claim()
                 raise ModelRetry(
                     f"worktree=True requires a git repository; {workspace} is not in one."
                 )
             wt_arg = True if worktree is True else None
             no_wt = worktree is False
+            spawn_workspace = workspace
+            # When creating a fresh worktree (explicitly or for a task), spawn from the
+            # main checkout if the caller passed a linked worktree path so host.py does
+            # not silently reuse that other session's linked checkout.
+            if (
+                not no_wt
+                and (worktree is True or claimed is not None)
+                and main_repo is not None
+                and await asyncio.to_thread(worktree_mod.is_linked, workspace)
+            ):
+                spawn_workspace = project_root
 
             initial_prompt = cleaned_prompt or (claimed.prompt_text().strip() if claimed else "")
             if wait and not initial_prompt:
@@ -801,7 +849,7 @@ class WorkspaceControlCapability(Capability):
                 identity, process, log = remote.spawn_host(
                     model=chosen_model,
                     effort=chosen_effort or None,
-                    workspace=workspace,
+                    workspace=spawn_workspace,
                     session_dir=self._session_dir,
                     directory=directory,
                     worktree=wt_arg,
@@ -815,69 +863,99 @@ class WorkspaceControlCapability(Capability):
             if task_store is not None and claimed is not None:
                 task_store.update_claim(claimed.id, owner_pid=process.pid, host_id=identity)
 
-            sock = socket_path(identity, directory)
-            boot_timeout = 60.0
-            deadline = time.monotonic() + boot_timeout
-            while not sock.exists():
-                if process.poll() is not None:
-                    _release_claim()
-                    raise ToolFailed(
-                        f"Failed to start session host for {workspace}. "
-                        f"{remote.exit_message(process, log)}"
-                    )
-                if time.monotonic() > deadline:
+            entry = None
+
+            async def _abort_spawned_host() -> None:
+                """Stop/terminate the newly spawned host and release any task claim cleanly."""
+                stopped = False
+                if entry is not None:
+                    try:
+                        await remote.stop_entry(entry, keep_worktree=False)
+                        stopped = True
+                    except HostError, RemoteError, OSError:
+                        pass
+                if not stopped and process.poll() is None:
                     try:
                         process.terminate()
                     except OSError:
                         pass
-                    _release_claim()
-                    raise ToolFailed(
-                        f"Session host ({identity}) did not finish starting within "
-                        f"{boot_timeout:g}s and was terminated; see {log}."
-                    )
-                await asyncio.sleep(0.05)
-
-            try:
-                entry = find_host(identity, directory)
-            except LookupError as error:
+                # Wait briefly for the host to exit before unlinking the claim so we do not
+                # race the dying host's own finally-block release_claim().
+                wait_end = time.monotonic() + 2.0
+                while process.poll() is None and time.monotonic() < wait_end:
+                    await asyncio.sleep(0.05)
                 _release_claim()
-                raise ToolFailed(f"Started host {identity} disappeared: {error}") from None
 
-            effective_model = entry.model or chosen_model
-            effective_effort = chosen_effort
-            snap: dict[str, Any] = {}
-            while True:
-                try:
-                    snap = await remote.request_host(entry, "peek", timeout=10.0)
-                except (HostError, RemoteError, OSError) as error:
+            def _terminate_sync_on_cancel() -> None:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                    except OSError:
+                        pass
+                _release_claim()
+
+            sock = socket_path(identity, directory)
+            boot_timeout = 60.0
+            deadline = time.monotonic() + boot_timeout
+            try:
+                while not sock.exists():
                     if process.poll() is not None:
                         _release_claim()
                         raise ToolFailed(
-                            f"Session host {identity} exited during startup: "
+                            f"Failed to start session host for {spawn_workspace}. "
                             f"{remote.exit_message(process, log)}"
-                        ) from None
+                        )
                     if time.monotonic() > deadline:
-                        _release_claim()
+                        await _abort_spawned_host()
                         raise ToolFailed(
-                            f"Could not contact started host {identity}: {error}"
-                        ) from None
+                            f"Session host ({identity}) did not finish starting within "
+                            f"{boot_timeout:g}s and was terminated; see {log}."
+                        )
                     await asyncio.sleep(0.05)
-                    continue
-                if not snap.get("startup_pending"):
-                    break
-                if time.monotonic() > deadline:
-                    break
-                await asyncio.sleep(0.05)
 
-            if snap.get("startup_error"):
                 try:
-                    await remote.stop_entry(entry, keep_worktree=False)
-                except HostError, RemoteError, OSError:
-                    pass
-                _release_claim()
-                raise ToolFailed(
-                    f"Session host {identity} failed during startup: {snap['startup_error']}"
-                )
+                    entry = find_host(identity, directory)
+                except LookupError as error:
+                    await _abort_spawned_host()
+                    raise ToolFailed(f"Started host {identity} disappeared: {error}") from None
+
+                effective_model = entry.model or chosen_model
+                effective_effort = chosen_effort
+                snap: dict[str, Any] = {}
+                while True:
+                    try:
+                        snap = await remote.request_host(entry, "peek", timeout=10.0)
+                    except (HostError, RemoteError, OSError) as error:
+                        if process.poll() is not None:
+                            _release_claim()
+                            raise ToolFailed(
+                                f"Session host {identity} exited during startup: "
+                                f"{remote.exit_message(process, log)}"
+                            ) from None
+                        if time.monotonic() > deadline:
+                            await _abort_spawned_host()
+                            raise ToolFailed(
+                                f"Could not contact started host {identity}: {error}"
+                            ) from None
+                        await asyncio.sleep(0.05)
+                        continue
+                    if not snap.get("startup_pending"):
+                        break
+                    if time.monotonic() > deadline:
+                        await _abort_spawned_host()
+                        raise ToolFailed(
+                            f"Session host ({identity}) did not finish booting within "
+                            f"{boot_timeout:g}s and was stopped; see {log}."
+                        )
+                    await asyncio.sleep(0.05)
+
+                if snap.get("startup_error"):
+                    err_text = str(snap["startup_error"])
+                    await _abort_spawned_host()
+                    raise ToolFailed(f"Session host {identity} failed during startup: {err_text}")
+            except asyncio.CancelledError:
+                _terminate_sync_on_cancel()
+                raise
 
             effective_model = str(snap.get("model") or effective_model)
             snap_effort = str(snap.get("effort") or "")
@@ -904,7 +982,7 @@ class WorkspaceControlCapability(Capability):
                         "host_id": entry.id,
                         "session_id": sid,
                         "directory": entry.workspace,
-                        "project_path": str(project_root),
+                        "project_path": display_project_path,
                         "model": effective_model,
                         "effort": "" if effective_effort == "n/a" else effective_effort,
                         "task_id": claimed.id if claimed is not None else "",
@@ -929,7 +1007,7 @@ class WorkspaceControlCapability(Capability):
                     "host_id": entry.id,
                     "session_id": sid,
                     "workspace": entry.workspace,
-                    "project_path": str(project_root),
+                    "project_path": display_project_path,
                     "model": effective_model,
                     "effort": effective_effort,
                 }
@@ -944,25 +1022,25 @@ class WorkspaceControlCapability(Capability):
 
             async def _refresh_session_id(*, wait_seconds: float = 0.0) -> str:
                 sid = str(snap.get("session_id") or entry.session_id or "")
+                if sid or wait_seconds <= 0:
+                    return sid
                 end = time.monotonic() + wait_seconds
                 while True:
                     try:
-                        current = find_host(entry.id, directory)
+                        current = await asyncio.to_thread(find_host, entry.id, directory)
                         if current.session_id:
-                            sid = current.session_id
-                            break
+                            return current.session_id
                     except LookupError:
-                        pass
-                    try:
-                        latest = await remote.request_host(entry, "peek", timeout=5.0)
-                        if latest.get("session_id"):
-                            sid = str(latest["session_id"])
-                            break
-                    except HostError, RemoteError, OSError:
                         pass
                     if time.monotonic() >= end:
                         break
-                    await asyncio.sleep(0.05)
+                    await asyncio.sleep(0.1)
+                try:
+                    latest = await remote.request_host(entry, "peek", timeout=5.0)
+                    if latest.get("session_id"):
+                        return str(latest["session_id"])
+                except HostError, RemoteError, OSError:
+                    pass
                 return sid
 
             if not initial_prompt:
@@ -983,8 +1061,10 @@ class WorkspaceControlCapability(Capability):
                         await remote.request_host(entry, "send", initial_prompt, timeout=15.0)
                         status = "queued"
                 except RemoteError as error:
+                    await _abort_spawned_host()
                     raise ToolFailed(f"Host {entry.id} rejected prompt: {error}") from None
                 except (HostError, OSError) as error:
+                    await _abort_spawned_host()
                     raise ToolFailed(f"Could not send to host {entry.id}: {error}") from None
                 sid = await _refresh_session_id(wait_seconds=5.0)
                 await _maybe_open_pane(sid)
@@ -1015,6 +1095,8 @@ class WorkspaceControlCapability(Capability):
                 )
                 return _build_result(status, sid, note=note)
             except (HostError, RemoteError, OSError) as error:
+                if not queued:
+                    await _abort_spawned_host()
                 raise ToolFailed(f"Failed while running turn on host {entry.id}: {error}") from None
 
             sid = await _refresh_session_id(wait_seconds=0.5)

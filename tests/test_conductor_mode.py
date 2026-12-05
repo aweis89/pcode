@@ -648,9 +648,12 @@ async def test_start_session_schema_and_validation(
     with pytest.raises(ToolFailed, match="only available to Conductor"):
         await fn(worker_ctx, project=str(proj_a))
 
-    # Empty project and missing directory path.
+    # Empty project, relative paths, and missing directory path.
     with pytest.raises(ModelRetry, match="Provide a project"):
         await fn(parent_ctx, project="   ")
+    for rel in (".", "..", "./foo", "../sessions", "sub/dir"):
+        with pytest.raises(ModelRetry, match="Relative project path"):
+            await fn(parent_ctx, project=rel)
     with pytest.raises(ModelRetry, match="does not exist"):
         await fn(parent_ctx, project=str(tmp_path / "missing"))
 
@@ -664,11 +667,15 @@ async def test_start_session_schema_and_validation(
     with pytest.raises(ModelRetry, match="Conductor's state directory"):
         await fn(parent_ctx, project=str(conductor_state_dir()))
 
-    # Invalid effort (separate and +effort suffix) and conflicting efforts.
+    # Invalid effort (separate and +effort suffix), malformed model, and conflicting efforts.
     with pytest.raises(ModelRetry, match="Invalid reasoning effort"):
         await fn(parent_ctx, project=str(proj_a), effort="ultra")
     with pytest.raises(ModelRetry, match="Invalid reasoning effort"):
         await fn(parent_ctx, project=str(proj_a), model="anthropic:claude-sonnet-4-6+ultra")
+    with pytest.raises(ModelRetry, match="Invalid model specification"):
+        await fn(parent_ctx, project=str(proj_a), model="anthropic:claude-sonnet-4-6+high+low")
+    with pytest.raises(ModelRetry, match="Invalid model specification"):
+        await fn(parent_ctx, project=str(proj_a), model="anthropic:claude sonnet+high")
     with pytest.raises(ModelRetry, match="Conflicting reasoning efforts"):
         await fn(
             parent_ctx,
@@ -1031,3 +1038,124 @@ def test_spawn_host_and_host_parser_support_effort(
     assert "--effort" in captured_argv
     idx = captured_argv.index("--effort")
     assert captured_argv[idx + 1] == "xhigh"
+
+
+@pytest.mark.anyio
+async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import os
+    import tempfile
+
+    from pydantic_ai import Agent
+    from pydantic_ai.models.function import FunctionModel
+
+    from pcode.host import SessionHost
+    from pcode.live import AgentRuntime
+    from pcode.tasks import TaskStore
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    project = tmp_path / "detached-proj"
+    project.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    store = TaskStore(project)
+    cancel_task = store.create("Cancelled during boot", ready=True)
+
+    with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+        hosts_dir = Path(raw_hosts)
+        monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+
+        # Seed a running host entry so detached mode can resolve "detached-proj" by name.
+        write_entry(
+            HostEntry(
+                id="ee000001",
+                pid=os.getpid(),
+                model="anthropic:claude-sonnet-4-6",
+                workspace=str(project),
+                session_id="existing-1",
+                state="idle",
+            ),
+            hosts_dir,
+        )
+
+        # 1. Detached name resolution + bare model name across providers ("gpt-5.4+high")
+        #    + SessionHost.peek() includes "effort".
+        spawned_calls: list[dict] = []
+        active_hosts: list[SessionHost] = []
+        loop = asyncio.get_running_loop()
+
+        def fake_spawn_ok(**kwargs):
+            spawned_calls.append(dict(kwargs))
+            identity = "ee000002"
+
+            async def responder(messages, info):
+                yield "ok"
+
+            agent = Agent(FunctionModel(stream_function=responder))
+            entry = HostEntry(
+                id=identity,
+                pid=os.getpid(),
+                model=kwargs["model"],
+                workspace=str(kwargs["workspace"]),
+                state="idle",
+            )
+            host = SessionHost(entry, directory=hosts_dir)
+            host.controller.model = kwargs["model"]
+            host.controller.workspace = kwargs["workspace"]
+            host.controller.session_dir = sessions_dir
+            host.controller.session_effort = kwargs.get("effort")
+            host.controller.runtime = AgentRuntime(agent)
+            active_hosts.append(host)
+
+            async def _boot():
+                await host.serve()
+                host.start()
+
+            loop.create_task(_boot())
+            proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None, terminate=lambda: None)
+            return identity, proc, hosts_dir / f"{identity}.log"
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_ok)
+
+        cap = WorkspaceControlCapability(workspace_action=None, session_dir=sessions_dir)
+        fn = _start_session_tool(cap).function
+        ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+
+        try:
+            res = await fn(ctx, project="detached-proj", model="gpt-5.4+high")
+            assert res["ok"] is True
+            assert res["model"] == "gpt-5.4"
+            assert res["effort"] == "high"
+            assert spawned_calls[0]["model"] == "gpt-5.4"
+            assert spawned_calls[0]["effort"] == "high"
+            assert "effort" in await active_hosts[0].peek()
+        finally:
+            for h in active_hosts:
+                await h.close()
+
+        # 2. Cancellation during socket-wait terminates the spawned process and releases claim.
+        terminated: list[bool] = []
+
+        def fake_spawn_hanging(**kwargs):
+            proc = SimpleNamespace(
+                pid=os.getpid(),
+                poll=lambda: None,
+                terminate=lambda: terminated.append(True),
+            )
+            return "ee000003", proc, hosts_dir / "ee000003.log"
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_hanging)
+        runner = asyncio.create_task(
+            fn(ctx, project=str(project), task_id=cancel_task.id, wait=False)
+        )
+        await asyncio.sleep(0.15)
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
+        assert terminated == [True]
+        assert not (store.claims_dir / f"{cancel_task.id}.json").exists()

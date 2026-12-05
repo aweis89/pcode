@@ -278,23 +278,59 @@ struct PCodeConductorTests {
             "conductor": false,
         ])
 
-        // Exact host ID and exact/prefix session ID resolve cleanly.
-        let byHost = PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd1111", in: dir)
+        // Exact host ID and exact/prefix session ID resolve cleanly when PID is verified alive.
+        let byHost = PCodeConductorWorkspaceRPC.resolveLiveHost(
+            selector: "abcd1111", in: dir, isAlive: { $0 == pid }
+        )
         #expect(byHost?.hostID == "abcd1111")
         #expect(byHost?.sessionID == "sess-aaaa9999")
         #expect(byHost?.workspace == "/tmp/proj-a")
 
-        let bySessionPrefix = PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "sess-aaaa", in: dir)
+        let bySessionPrefix = PCodeConductorWorkspaceRPC.resolveLiveHost(
+            selector: "sess-aaaa", in: dir, isAlive: { $0 == pid }
+        )
         #expect(bySessionPrefix?.hostID == "abcd1111")
 
         // Blank host with no session_id yet still resolves by host ID.
-        let blankHost = PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd2222", in: dir)
+        let blankHost = PCodeConductorWorkspaceRPC.resolveLiveHost(
+            selector: "abcd2222", in: dir, isAlive: { $0 == pid }
+        )
         #expect(blankHost?.hostID == "abcd2222")
         #expect(blankHost?.sessionID == "")
 
+        // Reused/non-pcode PID (default isAlive check against test runner PID) is rejected.
+        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd1111", in: dir) == nil)
+
+        // Conductor workspace path is rejected even if conductor flag was omitted.
+        try writeHost("cws00001.json", [
+            "id": "cws00001",
+            "pid": pid,
+            "session_id": "sess-cws",
+            "workspace": PCodeConductor.directoryPath(),
+            "state": "idle",
+            "conductor": false,
+        ])
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "cws00001", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+
         // Ambiguous prefix returns nil; Conductor and stopped hosts are ignored.
-        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd", in: dir) == nil)
-        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "cond0001", in: dir) == nil)
-        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "stop0001", in: dir) == nil)
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "abcd", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "cond0001", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "stop0001", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
     }
 }

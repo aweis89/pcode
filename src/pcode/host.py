@@ -2172,11 +2172,10 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         if host.carried is not None and (carried_effort := host.carried.pop("effort", None)):
             controller.session_effort = carried_effort
         explicit_effort = (getattr(args, "effort", "") or "").strip().lower()
-        if explicit_effort:
-            from pcode.preferences import EFFORTS
+        from pcode.preferences import EFFORTS
 
-            if explicit_effort in EFFORTS:
-                controller.session_effort = explicit_effort
+        if explicit_effort in EFFORTS:
+            controller.session_effort = explicit_effort
         elif pending_task_id and not controller.session_effort:
             from pcode.tasks import TaskError, TaskStore
 

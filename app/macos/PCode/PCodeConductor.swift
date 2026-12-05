@@ -663,12 +663,12 @@ enum PCodeConductorWorkspaceRPC {
         params: [String: Any],
         workspace: PCodeWorkspace
     ) -> [String: Any] {
-        let hostID = ((params["host_id"] as? String) ?? "")
+        var hostID = ((params["host_id"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hostID.isEmpty else {
             return ["ok": false, "error": "Provide a host_id."]
         }
-        let sessionID = ((params["session_id"] as? String) ?? "")
+        var sessionID = ((params["session_id"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         var directory = ((params["directory"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -686,12 +686,21 @@ enum PCodeConductorWorkspaceRPC {
         let dismissConductor = (params["dismiss_conductor"] as? Bool) ?? false
 
         if directory.isEmpty, let live = resolveLiveHost(selector: hostID) {
+            hostID = live.hostID
+            if sessionID.isEmpty { sessionID = live.sessionID }
             directory = live.workspace
             if model.isEmpty { model = live.model }
             if title.isEmpty { title = live.title }
         }
         guard !directory.isEmpty else {
             return ["ok": false, "error": "No running host or directory found for '\(hostID)'."]
+        }
+        if PCodeConductor.isConductorWorkspace(directory)
+            || (!projectPath.isEmpty && PCodeConductor.isConductorWorkspace(projectPath))
+            || workspace.conductorPane?.hostID == hostID
+            || workspace.conductorPane?.launchHostID == hostID
+        {
+            return ["ok": false, "error": "Cannot open Conductor's own host as a project pane."]
         }
         guard let pane = workspace.openHost(
             hostID: hostID,
@@ -780,6 +789,7 @@ enum PCodeConductorWorkspaceRPC {
         let matches = workspace.panes.filter {
             $0.sessionID?.hasPrefix(selector) == true
                 || $0.hostID?.hasPrefix(selector) == true
+                || $0.launchHostID?.hasPrefix(selector) == true
         }
         return matches.count == 1 ? matches.first : nil
     }
@@ -797,7 +807,8 @@ enum PCodeConductorWorkspaceRPC {
     /// `PCodeHistoryWatcher` indexes a newly started session.
     static func resolveLiveHost(
         selector: String,
-        in directory: URL = PCodeSessionInfo.hostRoot
+        in directory: URL = PCodeSessionInfo.hostRoot,
+        isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
     ) -> LiveHostRecord? {
         let needle = selector.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return nil }
@@ -818,10 +829,11 @@ enum PCodeConductorWorkspaceRPC {
                   let hostID = obj["id"] as? String, PCode.valid(hostID, length: 1...64),
                   hostID == file.deletingPathExtension().lastPathComponent,
                   let pid = (obj["pid"] as? NSNumber)?.int32Value, pid > 0,
-                  kill(pid, 0) == 0,
+                  isAlive(pid),
                   (obj["state"] as? String) != "stopped",
                   (obj["conductor"] as? Bool) != true,
-                  let ws = obj["workspace"] as? String, !ws.isEmpty
+                  let ws = obj["workspace"] as? String, !ws.isEmpty,
+                  !PCodeConductor.isConductorWorkspace(ws)
             else { continue }
             let sid = (obj["session_id"] as? String) ?? ""
             let record = LiveHostRecord(

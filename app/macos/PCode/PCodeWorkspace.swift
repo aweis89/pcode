@@ -4860,29 +4860,16 @@ final class PCodeWorkspace: ObservableObject {
             hiddenFolders.remove(normalizedProject)
             collapsedFolders.remove(normalizedProject)
             showingDirectoryPicker = false
-            let pane: PCodeSessionPane
-            if PCodeNativeComposer.enabled {
-                pane = makeNativePane(
-                    directory: normalizedDir,
-                    projectPath: normalizedProject,
-                    sessionID: cleanSessionID,
-                    existingHostID: hostID,
-                    taskID: cleanTaskID,
-                    model: model,
-                    effort: effort
-                )
-            } else {
-                guard let terminalPane = makePane(
-                    args: ["--attach", hostID],
-                    directory: normalizedDir,
-                    projectPath: normalizedProject,
-                    sessionID: cleanSessionID,
-                    taskID: cleanTaskID,
-                    model: model,
-                    effort: effort
-                ) else { return }
-                pane = terminalPane
-            }
+            guard let pane = makePane(
+                args: ["--attach", hostID],
+                directory: normalizedDir,
+                projectPath: normalizedProject,
+                sessionID: cleanSessionID,
+                existingHostID: hostID,
+                taskID: cleanTaskID,
+                model: model,
+                effort: effort
+            ) else { return }
             createdPane = pane
             if let title, !title.isEmpty {
                 pane.openedLabel = title
@@ -7187,6 +7174,7 @@ final class PCodeWorkspace: ObservableObject {
         directory: String,
         projectPath: String? = nil,
         sessionID: String?,
+        existingHostID: String? = nil,
         fork: PCodeForkSpawnOptions? = nil,
         taskID: String? = nil,
         model: String = "",
@@ -7216,6 +7204,7 @@ final class PCodeWorkspace: ObservableObject {
                 directory: resolvedDir,
                 projectPath: resolvedProject,
                 sessionID: sessionID,
+                existingHostID: existingHostID,
                 fork: fork,
                 taskID: taskID,
                 model: model,
@@ -7245,9 +7234,12 @@ final class PCodeWorkspace: ObservableObject {
         // Suppress macOS `login(1)` "Last login:" banner in pcode session panes.
         config.environmentVariables["PCODE_HUSH_LOGIN"] = "1"
         // The id of the host pcode starts, known here before the host boots and
-        // reports it, so closing the pane early still stops it.
-        let launchHostID = Self.newHostID()
-        config.environmentVariables["PCODE_HOST_ID"] = launchHostID
+        // reports it, so closing the pane early still stops it. When attaching to an
+        // existing host (`existingHostID`), track that host's ID instead of inventing one.
+        let launchHostID = existingHostID ?? Self.newHostID()
+        if existingHostID == nil {
+            config.environmentVariables["PCODE_HOST_ID"] = launchHostID
+        }
         // pcode keeps its own startup errors on screen until Enter (`hold_failed_start`).
         config.waitAfterCommand = false
         let view = Ghostty.SurfaceView(app, baseConfig: config)
