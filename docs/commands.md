@@ -37,7 +37,8 @@ since the editor keeps the keyboard, and clicking a row accepts it.
 - `/done`: show what done means for this session and the agent's last verdict.
   `/done + TEXT` adds to the repository's definition, `/done = TEXT` replaces
   it, `/done reset` drops the override, and `/done checks` lists the named
-  checks. See [Defining done](done.md).
+  checks. `/done track` and `/done untrack` put this session on the board as a
+  task, or keep it off. See [Defining done](done.md).
 - `/unbind KEY`: disable a prompt action key, including a default binding.
   Changes apply immediately and are saved for your user, not the project.
 - `/login [claude|openai-codex|antigravity]`: sign in in a browser (bare `/login`
