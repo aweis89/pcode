@@ -192,10 +192,18 @@ struct PCodeActivitySpinnerTests {
     }
 
     @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
-        #expect(PCodeActivitySpinnerStyle.allCases == [.adaptive, .nebula, .filament, .mercury, .glyphs, .shimmerArc])
+        #expect(
+            PCodeActivitySpinnerStyle.allCases == [
+                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .shimmerArc,
+            ]
+        )
         #expect(PCodeActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.shimmerArc])
-        // Canvas-drawn styles are exactly the four new ones.
-        #expect(PCodeActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [.nebula, .filament, .mercury, .glyphs])
+        // Canvas-drawn styles are the six morphing canvas designs.
+        #expect(
+            PCodeActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [
+                .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe,
+            ]
+        )
     }
 
     @Test func retiredSpinnerStylesResolveToTheDefault() {

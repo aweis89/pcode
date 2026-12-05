@@ -373,6 +373,8 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
     case filament = "filament"
     case mercury = "mercury"
     case glyphs = "glyphs"
+    case harmonicMatrix = "harmonic-matrix"
+    case astrolabe = "astrolabe"
     case shimmerArc = "shimmer+arc"
 
     var label: String {
@@ -382,6 +384,8 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
         case .filament: return "Filament"
         case .mercury: return "Mercury"
         case .glyphs: return "Glyphs"
+        case .harmonicMatrix: return "Harmonic Matrix"
+        case .astrolabe: return "Astrolabe"
         case .shimmerArc: return "Shimmer + Arc"
         }
     }
@@ -403,6 +407,8 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
         case .filament: return PCodeFilamentSpinner.draw
         case .mercury: return PCodeMercurySpinner.draw
         case .glyphs: return PCodeGlyphsSpinner.draw
+        case .harmonicMatrix: return PCodeHarmonicMatrixSpinner.draw
+        case .astrolabe: return PCodeAstrolabeSpinner.draw
         case .adaptive, .shimmerArc: return nil
         }
     }
