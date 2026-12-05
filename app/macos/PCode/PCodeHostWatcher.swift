@@ -81,8 +81,51 @@ struct PCodeHostStatus: Equatable {
     /// Remembered idle-stopped host metadata (`hosts/stopped/<session_id>.json`) for a host
     /// whose last turn finished unseen while no client was attached.
     struct StoppedUnseenEntry: Equatable {
+        let hostID: String?
         let updated: Double
-        let turns: Int
+        let turns: Int?
+
+        /// Token matching `PCodeUnread.hostUnseenToken` when both `hostID` and `turns` are present.
+        var hostUnseenToken: String? {
+            guard let hostID, !hostID.isEmpty, let turns else { return nil }
+            return PCodeUnread.hostUnseenToken(hostID: hostID, turns: turns)
+        }
+    }
+
+    private static func parseStoppedUnseenFile(
+        _ file: URL,
+        expectedSessionID: String,
+        uid: uid_t
+    ) -> StoppedUnseenEntry? {
+        var st = stat()
+        guard Darwin.lstat(file.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_uid == uid,
+              let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              (obj["state"] as? String) == "stopped",
+              (obj["unseen"] as? Bool) == true,
+              (obj["conductor"] as? Bool) != true,
+              let sessionID = obj["session_id"] as? String,
+              !sessionID.isEmpty,
+              sessionID == expectedSessionID
+        else { return nil }
+        let hostID = (obj["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let updated = (obj["updated"] as? NSNumber)?.doubleValue ?? 0
+        let turns = (obj["turns"] as? NSNumber)?.intValue
+        return StoppedUnseenEntry(hostID: hostID, updated: updated, turns: turns)
+    }
+
+    /// Read a single session's remembered idle-stopped host file, if present and unseen.
+    static func stoppedUnseenEntry(
+        forSessionID sessionID: String,
+        in directory: URL = PCodeSessionInfo.hostRoot
+    ) -> StoppedUnseenEntry? {
+        guard PCode.valid(sessionID, length: 1...64) else { return nil }
+        let file = directory
+            .appendingPathComponent("stopped", isDirectory: true)
+            .appendingPathComponent("\(sessionID).json")
+        return parseStoppedUnseenFile(file, expectedSessionID: sessionID, uid: Darwin.getuid())
     }
 
     /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) whose last turn
@@ -91,8 +134,8 @@ struct PCodeHostStatus: Equatable {
         stoppedUnseenEntries(in: directory).mapValues(\.updated)
     }
 
-    /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) with both their
-    /// `updated` timestamp and completed `turns` count, so already-dismissed turns stay read.
+    /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) with their `hostID`,
+    /// `updated` timestamp, and per-host `turns` count, so already-dismissed host turns stay read.
     static func stoppedUnseenEntries(
         in directory: URL = PCodeSessionInfo.hostRoot
     ) -> [String: StoppedUnseenEntry] {
@@ -104,23 +147,12 @@ struct PCodeHostStatus: Equatable {
         let uid = Darwin.getuid()
         var result: [String: StoppedUnseenEntry] = [:]
         for file in files where file.pathExtension == "json" {
-            var st = stat()
-            guard Darwin.lstat(file.path, &st) == 0,
-                  (st.st_mode & S_IFMT) == S_IFREG,
-                  st.st_uid == uid,
-                  let data = try? Data(contentsOf: file),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  (obj["state"] as? String) == "stopped",
-                  (obj["unseen"] as? Bool) == true,
-                  (obj["conductor"] as? Bool) != true,
-                  let sessionID = obj["session_id"] as? String,
-                  !sessionID.isEmpty,
-                  sessionID == file.deletingPathExtension().lastPathComponent
-            else { continue }
-            let updated = (obj["updated"] as? NSNumber)?.doubleValue ?? 0
-            let turns = (obj["turns"] as? NSNumber)?.intValue ?? 0
-            if let existing = result[sessionID], existing.updated >= updated { continue }
-            result[sessionID] = StoppedUnseenEntry(updated: updated, turns: turns)
+            let sessionID = file.deletingPathExtension().lastPathComponent
+            guard let entry = parseStoppedUnseenFile(file, expectedSessionID: sessionID, uid: uid) else {
+                continue
+            }
+            if let existing = result[sessionID], existing.updated >= entry.updated { continue }
+            result[sessionID] = entry
         }
         return result
     }

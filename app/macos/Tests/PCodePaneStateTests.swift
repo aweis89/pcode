@@ -196,11 +196,25 @@ struct PCodePaneStateTests {
             .write(to: stopped.appendingPathComponent("s2.json"))
         try Data(#"{"id":"h3","pid":3,"session_id":"other","state":"stopped","unseen":true,"turns":2,"updated":99.0}"#.utf8)
             .write(to: stopped.appendingPathComponent("s3.json"))
+        // Legacy stopped file missing "turns": still read, with nil turns and nil hostUnseenToken.
+        try Data(#"{"id":"h4","pid":4,"session_id":"s4","state":"stopped","unseen":true,"updated":55.0}"#.utf8)
+            .write(to: stopped.appendingPathComponent("s4.json"))
 
         let result = PCodeHostStatus.stoppedUnseen(in: dir)
-        #expect(result == ["s1": 42.5])
+        #expect(result == ["s1": 42.5, "s4": 55.0])
         let entries = PCodeHostStatus.stoppedUnseenEntries(in: dir)
-        #expect(entries == ["s1": PCodeHostStatus.StoppedUnseenEntry(updated: 42.5, turns: 3)])
+        #expect(entries == [
+            "s1": PCodeHostStatus.StoppedUnseenEntry(hostID: "h1", updated: 42.5, turns: 3),
+            "s4": PCodeHostStatus.StoppedUnseenEntry(hostID: "h4", updated: 55.0, turns: nil),
+        ])
+        #expect(entries["s1"]?.hostUnseenToken == "h1:3")
+        #expect(entries["s4"]?.hostUnseenToken == nil)
+        #expect(
+            PCodeHostStatus.stoppedUnseenEntry(forSessionID: "s1", in: dir)
+                == PCodeHostStatus.StoppedUnseenEntry(hostID: "h1", updated: 42.5, turns: 3)
+        )
+        #expect(PCodeHostStatus.stoppedUnseenEntry(forSessionID: "s2", in: dir) == nil)
+        #expect(PCodeHostStatus.stoppedUnseenEntry(forSessionID: "missing", in: dir) == nil)
     }
 
     @Test func sidebarStatusResolvesDiskLiveAndAcknowledgedStates() throws {

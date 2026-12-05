@@ -624,7 +624,8 @@ enum PCodeConductorWorkspaceRPC {
                     if !matches { continue }
                 }
                 for row in group.visualRows where seen.insert(row.key).inserted {
-                    let isCurrentlyUnread = workspace.isUnread(row)
+                    let sid = row.sessionID ?? ""
+                    let isCurrentlyUnread = workspace.isUnread(row) || (!sid.isEmpty && workspace.unseenIDs.contains(sid))
                     guard isCurrentlyUnread != markUnread else { continue }
                     workspace.setUnread(markUnread, row: row)
                     updated.append([

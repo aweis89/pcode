@@ -212,27 +212,30 @@ async def test_workspace_control_routes_actions_to_callback() -> None:
 
 @pytest.mark.anyio
 async def test_mark_sessions_done_clears_unread_across_subsequent_list_reads() -> None:
-    """mark_sessions_done(done=True, mark_read=True) clears unread for unlinked sessions too."""
+    """mark_sessions_done(done=True, mark_read=True) forwards exact flags and clears unread."""
     sessions = {
         "sess-unlinked": {"session_id": "sess-unlinked", "unread": True, "tasks": []},
         "sess-still-unread": {"session_id": "sess-still-unread", "unread": True, "tasks": []},
     }
+    recorded: list[tuple[str, dict]] = []
 
     async def stateful_action(action: str, params: dict | None = None) -> dict:
-        p = params or {}
+        p = dict(params or {})
+        recorded.append((action, p))
         if action == "list_sessions":
             rows = list(sessions.values())
-            if p.get("unread_only"):
+            if p["unread_only"]:
                 rows = [r for r in rows if r["unread"]]
             return {"ok": True, "count": len(rows), "sessions": rows}
         if action == "mark_done":
+            assert set(p) == {"session_ids", "done", "mark_read", "close_pane"}
             marked_read: list[str] = []
             no_linked_task: list[str] = []
-            for sid in p.get("session_ids", []):
+            for sid in p["session_ids"]:
                 row = sessions[sid]
                 if not row["tasks"]:
                     no_linked_task.append(sid)
-                if p.get("done", True) and p.get("mark_read", True):
+                if p["done"] and p["mark_read"]:
                     if row["unread"]:
                         marked_read.append(sid)
                     row["unread"] = False
@@ -254,11 +257,20 @@ async def test_mark_sessions_done_clears_unread_across_subsequent_list_reads() -
     assert [s["session_id"] for s in before["sessions"]] == ["sess-unlinked", "sess-still-unread"]
 
     done_res = await toolset.tools["mark_sessions_done"].function(
-        ctx, session_ids=["sess-unlinked"], done=True, mark_read=True
+        ctx, session_ids=["  sess-unlinked  "], done=True, mark_read=True
     )
     assert done_res["ok"] is True
     assert done_res["marked_read"] == ["sess-unlinked"]
     assert done_res["no_linked_task"] == ["sess-unlinked"]
+    assert recorded[1] == (
+        "mark_done",
+        {
+            "session_ids": ["sess-unlinked"],
+            "done": True,
+            "mark_read": True,
+            "close_pane": False,
+        },
+    )
 
     after = await toolset.tools["list_workspace_sessions"].function(ctx, unread_only=True)
     assert [s["session_id"] for s in after["sessions"]] == ["sess-still-unread"]

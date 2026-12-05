@@ -417,6 +417,20 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// Archived Sessions sheet lists them.
     var isArchived: Bool { archivedAt != nil }
 
+    /// Read the current cumulative `turns` count directly from `sessions/<id>/session.json`,
+    /// returning nil if the file does not exist or cannot be parsed.
+    static func diskTurnCount(sessionID: String, root: URL = PCodeSessionInfo.root) -> Int? {
+        guard PCode.valid(sessionID, length: 1...64) else { return nil }
+        let file = root
+            .appendingPathComponent(sessionID, isDirectory: true)
+            .appendingPathComponent("session.json")
+        guard let data = try? Data(contentsOf: file),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let turns = (obj["turns"] as? NSNumber)?.intValue
+        else { return nil }
+        return turns
+    }
+
     /// Whether a pcode process holds this session now: pcode keeps an
     /// exclusive `flock` on its `.lock` while it is open (`sessions.is_open`).
     /// Reopening one of those would only continue a copy of it.
@@ -2131,11 +2145,11 @@ final class PCodeWorkspace: ObservableObject {
     /// Since when the selected pane has been continuously viewed, for the read dwell.
     private var viewedSince: Date?
     private var dwellWork: DispatchWorkItem?
-    /// Hosts whose `unseen` flag the user answered with Mark as Read, by the turn
-    /// count it was raised for: the flag stays up until someone attaches, so persist
-    /// dismissals across app restarts and host idle-stops.
-    private var hostUnseenDismissed: [String: Int] =
-        (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.hostUnseenDismissedKey) as? [String: Int]) ?? [:] {
+    /// Hosts whose `unseen` flag the user answered with Mark as Read, keyed by
+    /// `sessionID -> "<hostID>:<turns>"`: the flag stays up until someone attaches, so
+    /// persist dismissals across app restarts and host idle-stops without colliding across hosts.
+    private var hostUnseenDismissed: [String: String] =
+        (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.hostUnseenDismissedKey) as? [String: String]) ?? [:] {
         didSet {
             if hostUnseenDismissed != oldValue {
                 UserDefaults.standard.set(hostUnseenDismissed, forKey: Self.hostUnseenDismissedKey)
@@ -3733,16 +3747,18 @@ final class PCodeWorkspace: ObservableObject {
                     viewedSessionID: viewedID,
                     stoppedUnseen: stoppedEntries.mapValues(\.updated),
                     stoppedAbsorbed: self.stoppedUnseenAbsorbed,
-                    stoppedUnseenTurns: stoppedEntries.mapValues(\.turns),
-                    dismissedHostTurns: self.hostUnseenDismissed)
+                    stoppedUnseenTokens: stoppedEntries.compactMapValues(\.hostUnseenToken),
+                    dismissedHostTokens: self.hostUnseenDismissed)
                 self.lastSeenTurns = reconciled.lastSeenTurns
                 self.stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
+                self.hostUnseenDismissed = reconciled.dismissedHostTokens
                 if !self.lastSeenTurnsSeeded { self.lastSeenTurnsSeeded = true }
                 if !reconciled.newlyUnseen.isEmpty {
                     for id in reconciled.newlyUnseen {
                         if let pane = self.panes.first(where: { $0.sessionID == id }) {
                             self.markUnseen(pane)
                         } else {
+                            self.hostUnseenDismissed[id] = nil
                             self.unseenIDs.insert(id)
                         }
                     }
@@ -6223,7 +6239,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
     private func hostReportsUnseen(_ host: PCodeHostStatus) -> Bool {
-        PCodeUnread.hostReportsUnseen(host, dismissedHostTurns: hostUnseenDismissed)
+        PCodeUnread.hostReportsUnseen(host, dismissedHostTokens: hostUnseenDismissed)
     }
 
     private func markUnseen(_ pane: PCodeSessionPane) {
@@ -6244,13 +6260,17 @@ final class PCodeWorkspace: ObservableObject {
         }
         if let id = pane.sessionID {
             let liveHost = allHostStatuses[id] ?? pane.hostStatus
+            let stoppedEntry = liveHost == nil ? PCodeHostStatus.stoppedUnseenEntry(forSessionID: id) : nil
             PCodeUnread.applyMarkRead(
                 sessionID: id,
+                diskTurns: PCodeSessionInfo.diskTurnCount(sessionID: id),
                 savedTurns: historyByID[id]?.turns,
                 liveHost: liveHost,
+                stoppedEntry: stoppedEntry,
                 unseenIDs: &unseenIDs,
                 lastSeenTurns: &lastSeenTurns,
-                dismissedHostTurns: &hostUnseenDismissed
+                dismissedHostTokens: &hostUnseenDismissed,
+                stoppedAbsorbed: &stoppedUnseenAbsorbed
             )
         }
     }
@@ -6401,27 +6421,24 @@ final class PCodeWorkspace: ObservableObject {
             hostUnseenDismissed[id] = nil
             unseenIDs.insert(id)
         } else {
-            let rowTurns: Int
             let liveHost: PCodeHostStatus?
-            switch row {
-            case .dormant(let info), .recent(let info):
-                rowTurns = info.turns
-                liveHost = allHostStatuses[id]
-            case .hosted(let hosted):
-                rowTurns = max(hosted.info.turns, hosted.host.turns)
+            if case .hosted(let hosted) = row {
                 liveHost = allHostStatuses[id] ?? hosted.host
-            case .pane:
-                rowTurns = 0
+            } else {
                 liveHost = allHostStatuses[id]
             }
+            let stoppedEntry = liveHost == nil ? PCodeHostStatus.stoppedUnseenEntry(forSessionID: id) : nil
             PCodeUnread.applyMarkRead(
                 sessionID: id,
+                diskTurns: PCodeSessionInfo.diskTurnCount(sessionID: id),
                 savedTurns: historyByID[id]?.turns,
                 liveHost: liveHost,
-                rowTurns: rowTurns,
+                stoppedEntry: stoppedEntry,
+                rowTurns: row.sessionTurns ?? 0,
                 unseenIDs: &unseenIDs,
                 lastSeenTurns: &lastSeenTurns,
-                dismissedHostTurns: &hostUnseenDismissed
+                dismissedHostTokens: &hostUnseenDismissed,
+                stoppedAbsorbed: &stoppedUnseenAbsorbed
             )
             pruneExpandedActiveForkParents()
         }
