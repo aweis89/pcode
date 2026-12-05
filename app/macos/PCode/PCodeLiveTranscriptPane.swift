@@ -324,13 +324,13 @@ final class PCodeLiveTranscriptController: ObservableObject {
     /// Synchronously clear transcript rows when the composer receives `conversation_reset`
     /// so blank-state tracking can re-arm immediately without waiting on the observer socket.
     func clearForConversationReset() {
-        localPrompts.removeAll()
         shownHistory = nil
         reducer?.apply(.conversationReset, reveal: false)
         if reducer == nil {
             documentView?.setItems([], pinToBottom: true)
         }
-        if hasItems { hasItems = false }
+        restoreLocalPrompts(after: [])
+        if hasItems, localPrompts.isEmpty { hasItems = false }
         attachedSessionID = nil
         resetSessionState(sessionID: "")
     }

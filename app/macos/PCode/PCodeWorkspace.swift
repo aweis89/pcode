@@ -1404,7 +1404,10 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 self.isBlank = false
                 self.onBlankEnded?()
                 // Sticky: nothing can make it blank again, so stop watching.
-                DispatchQueue.main.async { [weak self] in self?.blankSubscription = nil }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.isBlank else { return }
+                    self.blankSubscription = nil
+                }
             }
     }
 
@@ -1911,6 +1914,7 @@ final class PCodeWorkspace: ObservableObject {
     private var conductorProfileSwitchGeneration: UInt64 = 0
     private var conductorStoppingSessionIDs: Set<String> = []
     private var conductorStopWaiters: [String: [() -> Void]] = [:]
+    private var conductorPendingStopSessionID: String?
     private weak var conductorPreviousResponder: NSResponder?
     /// What the sidebar shows of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
@@ -2264,7 +2268,9 @@ final class PCodeWorkspace: ObservableObject {
             self.sessionReported(pane, sessionID: view.pcodeSession, hostID: view.pcodeHost)
         })
         observers.append(center.addObserver(
-            forName: PCodeProfileStore.profileWillBeDeletedNotification, object: nil, queue: .main
+            forName: PCodeProfileStore.profileWillBeDeletedNotification,
+            object: PCodeProfileStore.shared,
+            queue: nil
         ) { [weak self] note in
             guard let self, let deletedID = note.userInfo?["profileID"] as? UUID else { return }
             MainActor.assumeIsolated {
@@ -2892,33 +2898,43 @@ final class PCodeWorkspace: ObservableObject {
                 setConductorScope(.all)
             }
         }
-        guard let existing = conductorPane else { return }
-        let oldHostID = existing.hostID ?? existing.launchHostID
-        let oldSessionID = existing.sessionID
-        existing.composer?.stop()
-        conductorCancellable = nil
-        conductorPane = nil
         conductorProfileSwitchGeneration &+= 1
         let generation = conductorProfileSwitchGeneration
+        conductorPendingStopSessionID = nil
 
-        if let oldSessionID, !oldSessionID.isEmpty {
-            conductorStoppingSessionIDs.insert(oldSessionID)
-        }
-        if oldHostID != nil || oldSessionID != nil {
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
-                guard let oldSessionID, !oldSessionID.isEmpty else { return }
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.conductorStoppingSessionIDs.remove(oldSessionID)
-                    let waiters = self.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
-                    for waiter in waiters { waiter() }
+        let hadPaneOrVisible = conductorPane != nil || showingConductor || isConductorPoppedOut
+        if let existing = conductorPane {
+            let oldHostID = existing.hostID ?? existing.launchHostID
+            let oldSessionID = existing.sessionID
+            existing.composer?.stop()
+            conductorCancellable = nil
+            conductorPane = nil
+
+            if let oldSessionID, !oldSessionID.isEmpty {
+                conductorStoppingSessionIDs.insert(oldSessionID)
+            }
+            if oldHostID != nil || oldSessionID != nil {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                    let pids = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+                    let deadline = Date().addingTimeInterval(5)
+                    while Date() < deadline, pids.contains(where: { kill($0, 0) == 0 }) {
+                        usleep(50_000)
+                    }
+                    guard let oldSessionID, !oldSessionID.isEmpty else { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.conductorStoppingSessionIDs.remove(oldSessionID)
+                        let waiters = self.conductorStopWaiters.removeValue(forKey: oldSessionID) ?? []
+                        for waiter in waiters { waiter() }
+                    }
                 }
             }
         }
+        guard hadPaneOrVisible else { return }
 
         let activateFreshPane: () -> Void = { [weak self] in
             guard let self, self.conductorProfileSwitchGeneration == generation else { return }
+            self.conductorPendingStopSessionID = nil
             let fresh = self.ensureConductorPane(attachExistingHost: false)
             if self.showingConductor || self.isConductorPoppedOut {
                 DispatchQueue.main.async { [weak fresh] in
@@ -2931,6 +2947,7 @@ final class PCodeWorkspace: ObservableObject {
         if let nextSaved = PCodeConductor.loadSessionID(forProfile: resolved),
            conductorStoppingSessionIDs.contains(nextSaved)
         {
+            conductorPendingStopSessionID = nextSaved
             conductorStopWaiters[nextSaved, default: []].append(activateFreshPane)
         } else {
             activateFreshPane()
@@ -2953,7 +2970,8 @@ final class PCodeWorkspace: ObservableObject {
                let data = try? Data(contentsOf: infoURL),
                let info = try? JSONDecoder().decode(PCodeSessionInfo.self, from: data)
             {
-                validForProfile = Self.normalizePath(info.workspace) == directory
+                validForProfile = PCodeProfilesConfig.normalizedPath(info.workspace)
+                    == PCodeProfilesConfig.normalizedPath(directory)
             }
             if !validForProfile {
                 savedSessionID = nil
@@ -3014,10 +3032,14 @@ final class PCodeWorkspace: ObservableObject {
                 PCodeConductorWorkspaceRPC.contextPayload(for: self)
             }
         }
-        session.onWorkspaceAction = { [weak self] action, params, completion in
-            DispatchQueue.main.async { [weak self] in
+        session.onWorkspaceAction = { [weak self, weak session] action, params, completion in
+            DispatchQueue.main.async { [weak self, weak session] in
                 guard let self else {
                     completion(["ok": false, "error": "Pcode.app workspace is no longer available."])
+                    return
+                }
+                guard let session, self.conductorPane?.composer === session else {
+                    completion(["ok": false, "error": "Conductor switched profiles; action ignored."])
                     return
                 }
                 let result = PCodeConductorWorkspaceRPC.handle(
@@ -3072,8 +3094,9 @@ final class PCodeWorkspace: ObservableObject {
             setConductorProfile(PCodeProfile.defaultID)
         }
         peek.dismiss(restoreFocus: false)
-        let pane = ensureConductorPane()
         showingConductor = true
+        guard conductorPendingStopSessionID == nil else { return }
+        let pane = ensureConductorPane()
         DispatchQueue.main.async { [weak pane] in
             pane?.composer?.focus()
         }
@@ -3301,7 +3324,7 @@ final class PCodeWorkspace: ObservableObject {
     func markAllSessionsReadFromConductor(projectPath: String? = nil) {
         var params: [String: Any] = ["all": true, "unread": false]
         if let projectPath, !projectPath.isEmpty {
-            params["project"] = projectPath
+            params["project_path"] = projectPath
         }
         let result = PCodeConductorWorkspaceRPC.handle(
             action: "mark_read",
@@ -3334,7 +3357,10 @@ final class PCodeWorkspace: ObservableObject {
             controller.closeProgrammatically()
         }
         conductorCancellable = nil
+        conductorProfileSwitchGeneration &+= 1
+        conductorPendingStopSessionID = nil
         conductorStopWaiters.removeAll()
+        conductorStoppingSessionIDs.removeAll()
         showingConductor = false
         isConductorPoppedOut = false
         conductorPane?.composer?.stop()
@@ -9854,9 +9880,19 @@ private struct PCodeFolderHeader: View {
                             .accessibilityLabel("Failed or incomplete turn")
                     }
                 }
+                .opacity(hovering ? 0 : 1)
             }
 
-            if hovering {
+            // Unread pill stays in flow so the folder name keeps full width when unhovered.
+            PCodeUnreadCountPill(count: unreadCount)
+                .help(PCodeUnread.countDescription(unreadCount))
+                .opacity(hovering ? 0 : 1)
+                .frame(minWidth: 18, alignment: .trailing)
+        }
+        // Keep both hover buttons mounted in a trailing overlay so hovering never shifts
+        // the header layout and VoiceOver can always discover both actions.
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 2) {
                 Button(action: onOpenConductor) {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
                         .font(.system(size: 10.5, weight: .medium))
@@ -9872,13 +9908,7 @@ private struct PCodeFolderHeader: View {
                 .onHover { conductorHovered = $0 }
                 .help("Open Conductor for \(group.name)")
                 .accessibilityLabel("Open Conductor for \(group.name)")
-            }
 
-            // The + takes the pill's place on hover, so the header never grows.
-            ZStack(alignment: .trailing) {
-                PCodeUnreadCountPill(count: unreadCount)
-                    .help(PCodeUnread.countDescription(unreadCount))
-                    .opacity(hovering ? 0 : 1)
                 Button(action: onNewSession) {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .medium))
@@ -9892,17 +9922,22 @@ private struct PCodeFolderHeader: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { newSessionHovered = $0 }
-                .opacity(hovering ? 1 : 0)
-                .allowsHitTesting(hovering)
                 .help("New session in \(group.name)")
                 .accessibilityLabel("New session in \(group.name)")
             }
-            .frame(minWidth: 18)
+            .opacity(hovering ? 1 : 0)
+            .allowsHitTesting(hovering)
         }
         .textCase(nil)
         .padding(.vertical, compact ? 2.5 : 4)
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
+        .onHover { inside in
+            hovering = inside
+            if !inside {
+                conductorHovered = false
+                newSessionHovered = false
+            }
+        }
     }
 }
 

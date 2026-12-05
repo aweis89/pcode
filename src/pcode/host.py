@@ -2074,9 +2074,18 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
         resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
         active_profile_id = resolved_profile.profile.id
-        workspace = (
-            args.workspace.resolve() if args.workspace else conductor_state_dir(active_profile_id)
-        )
+        expected_workspace = conductor_state_dir(active_profile_id).resolve()
+        if args.workspace:
+            requested_ws = args.workspace.resolve()
+            cond_root = conductor_state_dir().resolve()
+            # If the caller passed another profile's Conductor directory (e.g. a stale `/restart`
+            # after switching profiles), align to the active profile's Conductor workspace.
+            if requested_ws == cond_root or cond_root in requested_ws.parents:
+                workspace = expected_workspace
+            else:
+                workspace = requested_ws
+        else:
+            workspace = expected_workspace
         workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
     else:
         workspace = args.workspace.resolve()
@@ -2118,21 +2127,27 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 fork_keep_turn=args.fork_keep_turn,
             )
             try:
-                if profile is not None:
+                if conductor_mode and Path(saved.info.workspace).resolve() != workspace.resolve():
+                    # Never resume a Conductor session belonging to another profile.
+                    saved.abandon()
+                    saved = None
+                elif profile is not None:
                     workspace = remote_resume_workspace(saved.info, workspace, profile)
                 else:
                     workspace = Path(_resume_workspace(saved.info, workspace)).resolve()
                     if args.fork and args.worktree:
                         workspace = fork_worktree(saved, workspace)
             except BaseException:
-                saved.abandon()  # A copy made for this resume is removed, not left listed.
+                if saved is not None:
+                    saved.abandon()  # A copy made for this resume is removed, not left listed.
                 raise
-            entry.session_id = saved.info.id
-            entry.forked_from = saved.info.forked_from or ""
-            prompt = first_prompt(saved.info, saved.directory.parent)
-            first = "" if prompt.startswith("(") else prompt
-            entry.title = saved.info.name or saved.info.title or first
-            entry.updated = _activity_time(saved.info.updated)
+            if saved is not None:
+                entry.session_id = saved.info.id
+                entry.forked_from = saved.info.forked_from or ""
+                prompt = first_prompt(saved.info, saved.directory.parent)
+                first = "" if prompt.startswith("(") else prompt
+                entry.title = saved.info.name or saved.info.title or first
+                entry.updated = _activity_time(saved.info.updated)
         elif profile is not None:
             # Never the shared checkout, even from inside a linked worktree.
             workspace, session_id = _enter_worktree(

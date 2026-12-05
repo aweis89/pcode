@@ -370,4 +370,20 @@ struct PCodeConductorTests {
         #expect(!session.hasSentInput)
         #expect(session.state.context.isEmpty)
     }
+
+    @Test @MainActor
+    func regularSessionConversationResetPreservesHasSentInputForPostResetNotes() {
+        let session = PCodeComposerSession(
+            directory: "/tmp/pcode-regular-test",
+            resumeSessionID: nil,
+            launchHostID: "regular-reset-1",
+            isConductor: false
+        )
+        defer { session.stop() }
+
+        _ = session.submit("Hello")
+        #expect(session.hasSentInput)
+        session.receive("conversation_reset", ["New conversation"], [:])
+        #expect(session.hasSentInput)
+    }
 }

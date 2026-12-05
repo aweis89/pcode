@@ -359,6 +359,9 @@ struct PCodeSettingsView: View {
                             .fixedSize()
                             .onChange(of: conductorProfileID) { _, next in
                                 PCodeConductor.saveProfileID(next)
+                                conductorModelChoices = PCodeCatalogStore().catalog(
+                                    workspace: PCodeConductor.directoryPath(profileID: next)
+                                ).snapshot.models
                                 PCodeWorkspaceController.existing?.workspace.setConductorProfile(next)
                             }
                         }

@@ -1034,7 +1034,7 @@ final class PCodeComposerSession: ObservableObject {
             setState(next)
             let queuedAfterReset = pendingPromptAfterReset
             pendingPromptAfterReset = nil
-            if queuedAfterReset == nil {
+            if isConductor && queuedAfterReset == nil && outbox.isEmpty {
                 hasSentInput = false
                 transcript.clearForConversationReset()
             }

@@ -724,3 +724,151 @@ def test_conductor_reset_skips_mcp_note_so_empty_state_returns() -> None:
     assert resets == ["New conversation"]
     assert view.notes == []
     assert controller.mcp_defaults_requested is False
+
+
+def test_app_spawn_conductor_never_kills_running_coding_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import tempfile
+
+    from pcode import app_spawn
+    from pcode.conductor_tools import conductor_state_dir
+    from pcode.sessions import SavedSession
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="pcode-h-") as short_hosts:
+        monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        work_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        save_preferences(conductor_profile=work_id, model="antigravity:gemini-4-neon")
+
+        coding_ws = tmp_path / "repo"
+        coding_ws.mkdir()
+        sessions_root = tmp_path / "sessions"
+        saved = SavedSession.create("antigravity:gemini-4-neon", coding_ws, root=sessions_root)
+        coding_sid = saved.info.id
+        saved.close()
+
+        # Simulate a live coding host for that session ID (conductor=False, profile_id="").
+        write_entry(
+            HostEntry(
+                id="12345678",
+                pid=os.getpid(),
+                model="antigravity:gemini-4-neon",
+                workspace=str(coding_ws.resolve()),
+                session_id=coding_sid,
+                state="idle",
+                conductor=False,
+                profile_id="",
+            ),
+            Path(short_hosts),
+        )
+
+        stopped: list[str] = []
+
+        async def fake_stop_entry(entry, **_kwargs):
+            stopped.append(entry.id)
+            return True
+
+        monkeypatch.setattr("pcode.remote.stop_entry", fake_stop_entry)
+        monkeypatch.setattr(
+            "pcode.profiles.apply_profile_env",
+            lambda workspace=None, *, profile_id=None, **kwargs: SimpleNamespace(
+                profile=SimpleNamespace(id=profile_id)
+            ),
+        )
+        captured: dict = {}
+        monkeypatch.setattr(
+            "pcode.remote.spawn_host",
+            lambda **kwargs: (
+                captured.update(kwargs)
+                or ("cafe9999", SimpleNamespace(pid=4246), tmp_path / "cafe9999.log")
+            ),
+        )
+
+        args = argparse.Namespace(
+            spawn_only="ask",
+            workspace=None,
+            resume=coding_sid,
+            fork=False,
+            fork_turn=None,
+            session_dir=sessions_root,
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            model=None,
+            task=None,
+            conductor=True,
+        )
+        out = app_spawn.spawn_for_app(args)
+        assert out["id"] == "cafe9999"
+        assert stopped == []
+        assert captured["resume"] is None
+        assert captured["workspace"] == conductor_state_dir(work_id).resolve()
+
+
+def test_fallback_sessions_and_tasks_filter_by_active_conductor_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from pydantic_ai.exceptions import ToolFailed
+
+    from pcode.conductor_tools import _fallback_sessions, _fallback_tasks
+    from pcode.profiles import Profile, ProfilesConfig, save_profiles
+
+    cfg_dir = tmp_path / "cfg"
+    hosts_dir = tmp_path / "hosts"
+    sessions_dir = tmp_path / "sessions"
+    personal_repo = tmp_path / "personal" / "repo-a"
+    work_repo = tmp_path / "work" / "repo-b"
+    for d in (cfg_dir, hosts_dir, sessions_dir, personal_repo, work_repo):
+        d.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(cfg_dir))
+    monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+    monkeypatch.setenv("PCODE_SESSION_DIR", str(sessions_dir))
+
+    work_id = "11111111-2222-3333-4444-555555555555"
+    save_profiles(
+        ProfilesConfig(
+            profiles=[
+                Profile(id=work_id, name="Work", directories=[str((tmp_path / "work").resolve())])
+            ]
+        )
+    )
+    monkeypatch.setenv("PCODE_PROFILE_ID", work_id)
+
+    write_entry(
+        HostEntry(
+            id="aaaa1111",
+            pid=os.getpid(),
+            model="test",
+            workspace=str(personal_repo.resolve()),
+            session_id="sess-personal",
+            state="idle",
+        ),
+        hosts_dir,
+    )
+    write_entry(
+        HostEntry(
+            id="bbbb2222",
+            pid=os.getpid(),
+            model="test",
+            workspace=str(work_repo.resolve()),
+            session_id="sess-work",
+            state="idle",
+        ),
+        hosts_dir,
+    )
+
+    sessions = _fallback_sessions()
+    assert [s["session_id"] for s in sessions["sessions"]] == ["sess-work"]
+
+    with pytest.raises(ToolFailed, match="different profile"):
+        _fallback_tasks(str(personal_repo))
+    work_tasks = _fallback_tasks(str(work_repo))
+    assert work_tasks["ok"] is True

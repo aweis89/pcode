@@ -82,23 +82,30 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
                 args.resume, args.session_dir, workspace, include_conductor=conductor
             )
             if running is not None:
-                # For Conductor, never reuse a running host from a different account profile.
-                profile_mismatch = (
-                    conductor
-                    and desired_profile_id
-                    and (running.profile_id or "").upper() != desired_profile_id.upper()
-                )
-                if profile_mismatch:
-                    import asyncio
-
-                    from pcode.remote import HostError, stop_entry
-                    from pcode.rpc import RemoteError
-
+                if conductor:
+                    same_workspace = False
                     try:
-                        asyncio.run(stop_entry(running, keep_worktree=True))
-                    except HostError, RemoteError, OSError:
-                        pass
-                else:
+                        same_workspace = Path(running.workspace).resolve() == workspace
+                    except OSError:
+                        same_workspace = False
+                    if not running.conductor or not same_workspace:
+                        # Never touch or attach to a non-Conductor host or another profile's host.
+                        running = None
+                    elif (
+                        desired_profile_id
+                        and (running.profile_id or "").upper() != desired_profile_id.upper()
+                    ):
+                        import asyncio
+
+                        from pcode.remote import HostError, stop_entry
+                        from pcode.rpc import RemoteError
+
+                        try:
+                            asyncio.run(stop_entry(running, keep_worktree=True))
+                        except HostError, RemoteError, OSError:
+                            pass
+                        running = None
+                if running is not None:
                     return {
                         "id": running.id,
                         "socket": str(socket_path(running.id)),

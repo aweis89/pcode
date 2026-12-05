@@ -97,6 +97,14 @@ extension PCodeNativeCommands {
             MainActor.assumeIsolated { PCodeSettingsController.shared.show() }
         case .switchSession(let wanted):
             guard let workspace else { return }
+            if session.isConductor || workspace.conductorPane?.composer === session {
+                if let wanted, !wanted.isEmpty {
+                    session.sendSessionCommand("/resume \(wanted)")
+                } else {
+                    toast("Use /resume <session-id> to resume a Conductor conversation for this profile.")
+                }
+                return
+            }
             if let wanted {
                 let hosted = workspace.projectGroups.flatMap(\.hostedSessions)
                 let running = Set(hosted.map(\.info.id))

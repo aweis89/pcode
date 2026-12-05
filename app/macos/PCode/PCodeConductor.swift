@@ -484,6 +484,9 @@ enum PCodeConductorWorkspaceRPC {
         params: [String: Any],
         workspace: PCodeWorkspace
     ) -> [String: Any] {
+        let exactProjectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -495,7 +498,9 @@ enum PCodeConductorWorkspaceRPC {
         var seen = Set<String>()
 
         for group in workspace.conductorProjectGroups {
-            if !projectFilter.isEmpty {
+            if !exactNormPath.isEmpty {
+                if group.path != exactNormPath { continue }
+            } else if !projectFilter.isEmpty {
                 let matchesProject = group.name.lowercased().contains(projectFilter)
                     || group.path.lowercased().contains(projectFilter)
                 if !matchesProject { continue }
@@ -539,6 +544,9 @@ enum PCodeConductorWorkspaceRPC {
         params: [String: Any],
         workspace: PCodeWorkspace
     ) -> [String: Any] {
+        let exactProjectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -546,7 +554,9 @@ enum PCodeConductorWorkspaceRPC {
 
         var result: [[String: Any]] = []
         for group in workspace.conductorProjectGroups {
-            if !projectFilter.isEmpty {
+            if !exactNormPath.isEmpty {
+                if group.path != exactNormPath { continue }
+            } else if !projectFilter.isEmpty {
                 let matches = group.name.lowercased().contains(projectFilter)
                     || group.path.lowercased().contains(projectFilter)
                 if !matches { continue }
@@ -570,6 +580,9 @@ enum PCodeConductorWorkspaceRPC {
     ) -> [String: Any] {
         let selectors = (params["session_ids"] as? [String]) ?? []
         let applyAll = (params["all"] as? Bool) ?? false
+        let exactProjectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -581,7 +594,9 @@ enum PCodeConductorWorkspaceRPC {
         if applyAll {
             var seen = Set<String>()
             for group in workspace.conductorProjectGroups {
-                if !projectFilter.isEmpty {
+                if !exactNormPath.isEmpty {
+                    if group.path != exactNormPath { continue }
+                } else if !projectFilter.isEmpty {
                     let matches = group.name.lowercased().contains(projectFilter)
                         || group.path.lowercased().contains(projectFilter)
                     if !matches { continue }
@@ -1045,11 +1060,12 @@ struct PCodeConductorHeader: View {
             }
 
             // Scope chip ("All projects ▾" / specific project in the active profile)
+            let effectivelyAll = workspace.conductorScope == .all || activeProjectPath == nil
             Menu {
                 Button {
                     workspace.selectConductorProject(nil)
                 } label: {
-                    Label("All projects", systemImage: workspace.conductorScope == .all ? "checkmark" : "")
+                    Label("All projects", systemImage: effectivelyAll ? "checkmark" : "")
                 }
                 if !profileProjects.isEmpty {
                     Divider()

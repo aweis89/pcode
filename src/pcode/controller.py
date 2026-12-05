@@ -4865,12 +4865,13 @@ class SessionController:
         self.view.conversation_reset("New conversation")
         if error is not None:
             self.view.warning(f"Could not delete session {identity[:8]}: {error}")
-        else:
+        elif not self.conductor_mode:
             self.view.note(
                 f"Deleted session {identity[:8]}. Context reset; MCP servers are off unless "
                 "marked enabled. Screen cleared; input history is unchanged."
             )
-        self.mcp_defaults_requested = True
+        if not self.conductor_mode:
+            self.mcp_defaults_requested = True
         # The old conversation's name leaves the tab with it.
         self.view.session_changed()
 

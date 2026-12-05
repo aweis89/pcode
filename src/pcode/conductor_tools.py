@@ -150,6 +150,34 @@ def _format_conductor_context(context: dict[str, Any] | None) -> str:
     return "<conductor-context>\n" + "\n".join(lines) + "\n</conductor-context>"
 
 
+def _active_conductor_profile_id() -> str:
+    """Resolve the active Conductor profile ID for detached fallback filtering."""
+    import os
+
+    from pcode.preferences import load_preferences
+    from pcode.profiles import DEFAULT_PROFILE_ID, load_profiles
+
+    raw = (
+        os.environ.get("PCODE_PROFILE_ID")
+        or (load_preferences().get("conductor_profile") or "")
+        or DEFAULT_PROFILE_ID
+    ).strip()
+    cfg = load_profiles()
+    matched = cfg.profile(raw) if raw else None
+    return (matched.id if matched else DEFAULT_PROFILE_ID).upper()
+
+
+def _matches_conductor_profile(workspace: Path | str, active_profile_id: str) -> bool:
+    """True when `workspace` resolves to `active_profile_id`."""
+    from pcode.profiles import resolve_profile
+
+    try:
+        resolved = resolve_profile(Path(workspace))
+    except OSError:
+        return False
+    return resolved.profile.id.upper() == active_profile_id.upper()
+
+
 def _fallback_sessions(
     project: str | None = None,
     unread_only: bool = False,
@@ -159,6 +187,7 @@ def _fallback_sessions(
     entries = [e for e in discover_hosts() if not e.conductor]
     stopped = [e for e in list_stopped() if not e.conductor]
     project_q = (project or "").strip().lower()
+    active_profile_id = _active_conductor_profile_id()
     from pcode.notifications import load_attention
     from pcode.sessions import is_archived, session_root
 
@@ -166,6 +195,8 @@ def _fallback_sessions(
     sessions: list[dict[str, Any]] = []
     for entry in (*entries, *stopped):
         if entry.state == "stopped" and is_archived(entry.session_id, sroot):
+            continue
+        if not _matches_conductor_profile(entry.workspace, active_profile_id):
             continue
         if project_q and project_q not in entry.workspace.lower():
             continue
@@ -230,6 +261,11 @@ def _fallback_tasks(project: str | None = None, include_done: bool = False) -> d
     path = Path(project).expanduser()
     if not path.is_dir():
         raise ModelRetry(f"Project directory does not exist: {project}")
+    active_profile_id = _active_conductor_profile_id()
+    if not _matches_conductor_profile(path.resolve(), active_profile_id):
+        raise ToolFailed(
+            f"Project {project} belongs to a different profile than the active Conductor profile."
+        )
     try:
         tasks = TaskStore(path).list(include_done=include_done)
     except (OSError, TaskError) as error:
