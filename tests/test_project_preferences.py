@@ -48,6 +48,8 @@ def test_project_file_overlays_user_except_user_only_keys(tmp_path):
         folder_trust="off",
         # A repository must not choose who controls it by email, or loosen its limits.
         **{key: "1" for key in USER_ONLY if key.startswith("email_")},
+        # A repository must not reconfigure the global Conductor agent.
+        **{key: "1" for key in USER_ONLY if key.startswith("conductor_")},
         bogus="x",
         autocompact="maybe",  # invalid value: ignored, user default stands
     )
