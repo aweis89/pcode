@@ -16,6 +16,7 @@ model reads why and carries on answering.
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
 
+from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
 from pcode.tool_display import PLAN_TOOLS
 
 # Reading the plan is how a side question learns what the turn is doing.
@@ -25,9 +26,13 @@ DELEGATION_TOOLS = frozenset({"delegate_task"})
 ACTION_TOOLS = frozenset({"task_worktree", "manage_worker"})
 # The local advisor tool: a consultation is the turn's to spend, not a side question's.
 ADVISOR_TOOLS = frozenset({"advisor"})
-# Cross-session conductor controls belong to the main conversation, and allowing
-# ask_host inside a side question would allow unbounded cross-host cycles.
-CONDUCTOR_TOOLS = frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host"})
+# Cross-session conductor controls and Conductor workspace mutations belong to the
+# main conversation, and allowing ask_host inside a side question would allow
+# unbounded cross-host cycles.
+CONDUCTOR_TOOLS = (
+    frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host"})
+    | WORKSPACE_MUTATING_TOOLS
+)
 NOTIFY_TOOLS = frozenset({"notify_user"})
 REFUSED_TOOLS = (
     (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | CONDUCTOR_TOOLS | NOTIFY_TOOLS

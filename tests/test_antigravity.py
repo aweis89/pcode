@@ -5213,3 +5213,228 @@ def test_native_failed_command_and_interrupted_child_preserve_command():
     assert len(interrupted) == 1
     assert interrupted[0].command == "make test"
     assert interrupted[0].purpose == "suite"
+
+
+def test_conductor_mode_bridges_workspace_tools_and_instructions_on_antigravity(fake_agy, tmp_path):
+    from pcode.agent import PCODE_CLIENT_INSTRUCTIONS, create_agent
+    from pcode.antigravity_tools import (
+        CONDUCTOR_ANTIGRAVITY_NOTE,
+        CONDUCTOR_DELEGATION_PROMPT_NOTE,
+        CONDUCTOR_INTRO,
+    )
+    from pcode.conductor_tools import (
+        CONDUCTOR_INSTRUCTIONS,
+        PARENT_ONLY_TOOLS,
+        load_conductor_extensions,
+    )
+    from pcode.ext import ExtensionUI
+
+    actions: list[tuple[str, dict]] = []
+
+    async def fake_workspace_action(action: str, params: dict | None = None) -> dict:
+        actions.append((action, dict(params or {})))
+        return {"ok": True, "action": action, "params": params or {}}
+
+    ui = ExtensionUI(workspace_action=fake_workspace_action)
+    conductor_context: dict[str, object] | None = None
+    loaded = load_conductor_extensions(
+        tmp_path,
+        ui,
+        session_dir=tmp_path,
+        context_provider=lambda: conductor_context,
+    )
+    agent = create_agent(
+        "antigravity:fake-neon",
+        tmp_path,
+        loaded.capabilities,
+        loaded.subagents,
+        conductor_mode=True,
+    )
+    agent.model_settings = {**(agent.model_settings or {}), CWD_SETTING: str(tmp_path)}
+
+    async def go():
+        nonlocal conductor_context
+        r1 = await streamed(
+            agent,
+            mcp_prompt("list_workspace_sessions", {"project": "pcode", "unread_only": True}),
+        )
+        r2 = await streamed(
+            agent,
+            mcp_prompt("mark_sessions_read", {"session_ids": ["s1"]}),
+            r1.all_messages(),
+        )
+        conductor_context = {
+            "scope": "project",
+            "project_name": "pcode",
+            "unread_count": 3,
+        }
+        r3 = await streamed(agent, "Summarize unread", r2.all_messages())
+        return r1.output, r2.output, r3.output
+
+    out1, out2, _out3 = run(go())
+    assert '"action": "list_sessions"' in out1
+    assert '"action": "mark_read"' in out2
+    assert actions == [
+        (
+            "list_sessions",
+            {"project": "pcode", "unread_only": True, "state": "all", "include_recent": True},
+        ),
+        (
+            "mark_read",
+            {"session_ids": ["s1"], "all": False, "project": "", "unread": False},
+        ),
+    ]
+
+    [listed] = [e for e in fake_agy() if "mcp_tools" in e][:1]
+    tools_by_name = {t["name"]: t for t in listed["mcp_tools"]}
+    expected_workspace = {
+        "list_workspace_sessions",
+        "get_workspace_context",
+        "list_tasks",
+        *PARENT_ONLY_TOOLS,
+    }
+    assert expected_workspace <= set(tools_by_name)
+    assert {
+        "list_hosts",
+        "inspect_host",
+        "ask_host",
+        "send_to_host",
+        "wait_for_hosts",
+        "stop_host",
+        "search_sessions",
+        "read_session",
+        "delegate_task",
+        "manage_worker",
+    } <= set(tools_by_name)
+    assert "task_worktree" not in tools_by_name
+    assert tools_by_name["delegate_task"]["description"].startswith(CONDUCTOR_INTRO)
+
+    mcp_instructions = listed["mcp_initialize"]["instructions"]
+    assert CONDUCTOR_INSTRUCTIONS in mcp_instructions
+    assert CONDUCTOR_ANTIGRAVITY_NOTE in mcp_instructions
+
+    new_calls = fake_agy("session/new")
+    assert len(new_calls) == 1
+    append = new_calls[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+    assert CONDUCTOR_INSTRUCTIONS in append
+    assert CONDUCTOR_ANTIGRAVITY_NOTE in append
+    assert CONDUCTOR_DELEGATION_PROMPT_NOTE in append
+    assert PCODE_CLIENT_INSTRUCTIONS not in append
+    assert "mcp_pcode_task_worktree" not in append
+
+    prompt_calls = fake_agy("session/prompt")
+    context_prompt_text = "\n".join(
+        block.get("text", "") for block in prompt_calls[2]["params"]["prompt"]
+    )
+    assert "<conductor-context>" in context_prompt_text
+    assert "Active scope: project pcode" in context_prompt_text
+
+
+def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravity(
+    fake_agy, tmp_path
+):
+    from pcode.antigravity_tools import (
+        CONDUCTOR_ANTIGRAVITY_NOTE,
+        CONDUCTOR_WORKER_ANTIGRAVITY_NOTE,
+    )
+    from pcode.aside_guard import AsideGuard
+    from pcode.conductor_tools import (
+        CONDUCTOR_INSTRUCTIONS,
+        PARENT_ONLY_TOOLS,
+        WORKER_INSTRUCTIONS,
+        load_conductor_extensions,
+    )
+    from pcode.ext import ExtensionUI
+
+    async def fake_workspace_action(action: str, params: dict | None = None) -> dict:
+        return {"ok": True, "action": action, "params": params or {}}
+
+    ui = ExtensionUI(workspace_action=fake_workspace_action)
+    loaded = load_conductor_extensions(
+        tmp_path,
+        ui,
+        session_dir=tmp_path,
+        context_provider=lambda: {"scope": "project", "project_name": "pcode"},
+    )
+
+    async def go():
+        worker_agent = Agent(
+            AntigravityModel("fake-neon", worker=True),
+            name="worker",
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=list(loaded.capabilities),
+        )
+        w_ok = await streamed(worker_agent, mcp_prompt("list_workspace_sessions", {}))
+        w_denied = await streamed(
+            worker_agent,
+            mcp_prompt("mark_sessions_read", {"session_ids": ["s1"]}),
+            w_ok.all_messages(),
+        )
+
+        side_agent = Agent(
+            AntigravityModel("fake-neon", side=True),
+            name="pcode-conductor",
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=[AsideGuard(), *loaded.capabilities],
+        )
+        s_ok = await streamed(side_agent, mcp_prompt("list_tasks", {}))
+        s_denied = await streamed(
+            side_agent,
+            mcp_prompt("mark_sessions_done", {"session_ids": ["s1"]}),
+            s_ok.all_messages(),
+        )
+        return w_ok.output, w_denied.output, s_ok.output, s_denied.output
+
+    w_ok, w_denied, s_ok, s_denied = run(go())
+    assert '"action": "list_sessions"' in w_ok
+    assert "no tool named 'mark_sessions_read'" in w_denied
+    assert '"action": "list_tasks"' in s_ok
+    assert "no tool named 'mark_sessions_done'" in s_denied
+
+    listed_events = [e for e in fake_agy() if "mcp_tools" in e]
+    assert len(listed_events) == 4
+    worker_tools = {t["name"] for t in listed_events[0]["mcp_tools"]}
+    side_tools = {t["name"] for t in listed_events[2]["mcp_tools"]}
+
+    readonly_expected = {
+        "list_workspace_sessions",
+        "get_workspace_context",
+        "list_tasks",
+        "list_hosts",
+        "inspect_host",
+        "search_sessions",
+        "read_session",
+    }
+    forbidden_mutations = PARENT_ONLY_TOOLS | {
+        "ask_host",
+        "send_to_host",
+        "wait_for_hosts",
+        "stop_host",
+    }
+    assert readonly_expected <= worker_tools
+    assert worker_tools.isdisjoint(forbidden_mutations)
+    assert readonly_expected <= side_tools
+    assert side_tools.isdisjoint(forbidden_mutations)
+
+    new_calls = fake_agy("session/new")
+    assert len(new_calls) == 2
+    worker_append = new_calls[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+    assert WORKER_INSTRUCTIONS in worker_append
+    assert CONDUCTOR_WORKER_ANTIGRAVITY_NOTE in worker_append
+    assert CONDUCTOR_INSTRUCTIONS not in worker_append
+
+    worker_mcp_instructions = listed_events[0]["mcp_initialize"]["instructions"]
+    assert WORKER_INSTRUCTIONS in worker_mcp_instructions
+    assert CONDUCTOR_WORKER_ANTIGRAVITY_NOTE in worker_mcp_instructions
+    assert CONDUCTOR_INSTRUCTIONS not in worker_mcp_instructions
+
+    side_append = new_calls[1]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+    assert CONDUCTOR_INSTRUCTIONS in side_append
+    assert CONDUCTOR_ANTIGRAVITY_NOTE in side_append
+
+    # Side question prompts must NOT get `<conductor-context>` appended after the question.
+    prompt_calls = fake_agy("session/prompt")
+    side_prompt_text = "\n".join(
+        block.get("text", "") for block in prompt_calls[2]["params"]["prompt"]
+    )
+    assert "<conductor-context>" not in side_prompt_text

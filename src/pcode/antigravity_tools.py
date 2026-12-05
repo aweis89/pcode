@@ -64,6 +64,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDenied
 
 from pcode.antigravity import PREFIX, unwrap
+from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
 from pcode.models import offered_models
 
 SERVER_NAME = "pcode"
@@ -83,21 +84,25 @@ CORE_TOOLS = (
 # `delegate_task` and `manage_worker` are allowed on workers when offered by the
 # worker's tool manager (bounded by `MAX_DELEGATION_DEPTH`), while `task_worktree`
 # stays top-level only.
-WORKER_EXCLUDED_TOOLS = frozenset(
-    {
-        "task_worktree",
-        "advisor",
-        "ask_host",
-        "send_to_host",
-        "wait_for_hosts",
-        "stop_host",
-    }
+WORKER_EXCLUDED_TOOLS = (
+    frozenset(
+        {
+            "task_worktree",
+            "advisor",
+            "ask_host",
+            "send_to_host",
+            "wait_for_hosts",
+            "stop_host",
+        }
+    )
+    | WORKSPACE_MUTATING_TOOLS
 )
 # Capability IDs whose tools and instructions are bridged to Antigravity when active.
 # Any capability with `bridge_to_acp = True` is bridged the same way.
 BRIDGED_CAPABILITIES = frozenset(
     {
         "browser",
+        "conductor_workspace",
         "ext.browser",
         "ext.session_history",
         "ext.conductor",
@@ -127,6 +132,13 @@ WORKER_INTRO = (
     "the session's current model, or pass another provider:model. Set `purpose` and pass "
     "`run_in_background=True` for parallel or long-running tasks (over ~2 minutes).\n\n"
 )
+CONDUCTOR_INTRO = (
+    "Preferred over `invoke_subagent`: runs a read-only Conductor triage sub-agent, "
+    "streaming its progress live in the user's task panel and `/agents`. Omit `model` to "
+    "use Conductor's current model, or pass another provider:model (such as Claude or "
+    "OpenAI). Set `purpose` and pass `run_in_background=True` for parallel fan-out when "
+    "triaging multiple sessions.\n\n"
+)
 DELEGATION_PROMPT_NOTE = (
     "Always use `mcp_pcode_delegate_task` (with `mcp_pcode_manage_worker` and "
     "`mcp_pcode_task_worktree`) instead of `invoke_subagent` for sub-agent delegation "
@@ -145,6 +157,34 @@ WORKER_DELEGATION_PROMPT_NOTE = (
     "`invoke_subagent` for nested sub-agent delegation (nested sub-agents run in shared mode; "
     "omit `model` to use the current model, or pass another `provider:model`). Set `purpose` "
     "and pass `run_in_background=True` for parallel or long-running tasks."
+)
+CONDUCTOR_DELEGATION_PROMPT_NOTE = (
+    "Always use `mcp_pcode_delegate_task` (with `mcp_pcode_manage_worker`) instead of "
+    "`invoke_subagent` for delegating parallel read-only triage workers (omit `model` to "
+    "use Conductor's current model, or pass another `provider:model`). Unlike "
+    "`invoke_subagent`, pcode shows `mcp_pcode_delegate_task` workers live in the user's "
+    "task panel and `/agents` and keeps the turn active while they run; set `purpose` and "
+    "pass `run_in_background=True` for parallel fan-out. Never stop a running pcode "
+    "worker to redo its task with `invoke_subagent`: a quiet worker or one showing 0 "
+    "tokens is normally mid model call, so check `liveness` in `mcp_pcode_manage_worker` "
+    "list and keep waiting (if it says the worker may be stuck, tell the user)."
+)
+CONDUCTOR_ANTIGRAVITY_NOTE = (
+    "You are running inside Antigravity, whose harness exposes built-in file, edit, and "
+    "shell tools (`read_file`, `edit_file`, `write_file`, `run_command`, etc.). Do NOT "
+    "use those built-in coding or shell tools here: Conductor is a global control plane "
+    "over other agents, not a project workspace. Use only the `mcp_pcode_*` workspace, "
+    "conductor, session-history, and delegation tools (and steer or query project "
+    "sessions with `mcp_pcode_send_to_host` or `mcp_pcode_ask_host`)."
+)
+CONDUCTOR_WORKER_ANTIGRAVITY_NOTE = (
+    "You are a read-only Conductor triage worker running inside Antigravity. Do NOT use "
+    "built-in file, edit, or shell tools (`read_file`, `edit_file`, `write_file`, "
+    "`run_command`, etc.) — use only the read-only `mcp_pcode_*` tools "
+    "(`mcp_pcode_list_workspace_sessions`, `mcp_pcode_get_workspace_context`, "
+    "`mcp_pcode_list_tasks`, `mcp_pcode_list_hosts`, `mcp_pcode_inspect_host`, "
+    "`mcp_pcode_search_sessions`, `mcp_pcode_read_session`) to inspect sessions and "
+    "return a concise summary."
 )
 
 
@@ -444,10 +484,29 @@ def _revealed(manager: Any, name: str) -> Any:
     return replace(manager, tools=tools)
 
 
-def _bridge_instructions(ctx: RunContext[Any], exposed: list[str]) -> str:
+def _is_conductor_ctx(ctx: RunContext[Any] | None) -> bool:
+    """Whether `ctx` belongs to the global Conductor agent (or one of its triage workers)."""
+    if ctx is None:
+        return False
+    return "conductor_workspace" in (ctx.capabilities or {})
+
+
+def _bridge_instructions(
+    ctx: RunContext[Any],
+    exposed: list[str],
+    *,
+    worker: bool = False,
+) -> str:
     """Combined instructions for the capabilities currently bridged to Antigravity."""
     capabilities = ctx.capabilities or {}
     parts: list[str] = []
+    if _is_conductor_ctx(ctx):
+        from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
+
+        if worker:
+            parts.extend((WORKER_INSTRUCTIONS, CONDUCTOR_WORKER_ANTIGRAVITY_NOTE))
+        else:
+            parts.extend((CONDUCTOR_INSTRUCTIONS, CONDUCTOR_ANTIGRAVITY_NOTE))
     for cap_id, capability in capabilities.items():
         if cap_id == "advisor_guidance" and "advisor" not in exposed:
             continue
@@ -479,14 +538,29 @@ def _system_prompt_append(
     """Concise pcode-specific instructions appended to `agy`'s system prompt on `session/new`."""
     from pcode.agent import PCODE_CLIENT_INSTRUCTIONS
 
-    parts: list[str] = [] if (side or worker) else [PCODE_CLIENT_INSTRUCTIONS]
+    conductor = _is_conductor_ctx(ctx)
+    if conductor:
+        from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
+
+        parts: list[str] = (
+            [WORKER_INSTRUCTIONS, CONDUCTOR_WORKER_ANTIGRAVITY_NOTE]
+            if worker
+            else [CONDUCTOR_INSTRUCTIONS, CONDUCTOR_ANTIGRAVITY_NOTE]
+        )
+    else:
+        parts = [] if (side or worker) else [PCODE_CLIENT_INSTRUCTIONS]
     if ctx is not None:
         if repo := repo_context_instructions(ctx):
             parts.append(repo)
         if ctx.tool_manager is not None:
             exposed = _exposed_names(ctx, side=side, worker=worker)
             if "delegate_task" in exposed:
-                parts.append(WORKER_DELEGATION_PROMPT_NOTE if worker else DELEGATION_PROMPT_NOTE)
+                if worker:
+                    parts.append(WORKER_DELEGATION_PROMPT_NOTE)
+                elif conductor:
+                    parts.append(CONDUCTOR_DELEGATION_PROMPT_NOTE)
+                else:
+                    parts.append(DELEGATION_PROMPT_NOTE)
             if "advisor" in exposed:
                 for cap_id, capability in (ctx.capabilities or {}).items():
                     if cap_id in ("advisor", "advisor_guidance"):
@@ -589,7 +663,7 @@ class ToolBridge:
             (t["name"], t["description"], json.dumps(t["inputSchema"], sort_keys=True))
             for t in tools
         )
-        return tool_sig, _bridge_instructions(ctx, [t["name"] for t in tools])
+        return tool_sig, _bridge_instructions(ctx, [t["name"] for t in tools], worker=self._worker)
 
     def cancel_calls(self) -> None:
         """The turn ended: cancel the calls it was running and accept no more."""
@@ -695,7 +769,7 @@ class ToolBridge:
         ctx = self.run_context
         if ctx is None or ctx.tool_manager is None:
             return self._instructions_text
-        text = _bridge_instructions(ctx, self._exposed(ctx))
+        text = _bridge_instructions(ctx, self._exposed(ctx), worker=self._worker)
         self._instructions_text = text
         return text
 
@@ -716,7 +790,12 @@ class ToolBridge:
             schema = json.loads(json.dumps(definition.parameters_json_schema))
             description = definition.description or ""
             if name == "delegate_task":
-                intro = WORKER_INTRO if self._worker else INTRO
+                if self._worker:
+                    intro = WORKER_INTRO
+                elif _is_conductor_ctx(ctx):
+                    intro = CONDUCTOR_INTRO
+                else:
+                    intro = INTRO
                 schema, description = _delegation_schema(schema, ctx), intro + description
             elif name == "navigate" and has_browser:
                 description += BROWSER_NAVIGATE_NOTE
