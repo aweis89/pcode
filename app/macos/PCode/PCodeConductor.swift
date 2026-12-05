@@ -1324,7 +1324,7 @@ struct PCodeConductorHeader: View {
                         .foregroundStyle(foreground.opacity(0.86))
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .frame(maxWidth: 150, alignment: .leading)
+                        .frame(maxWidth: isPoppedOut ? 180 : 115, alignment: .leading)
                 }
             }
             .menuStyle(.borderlessButton)
@@ -1376,7 +1376,11 @@ struct PCodeConductorHeader: View {
             Spacer(minLength: 4)
 
             if isPoppedOut {
-                PCodeConductorFleetStrip(workspace: workspace, fleet: fleet)
+                PCodeConductorFleetStrip(
+                    workspace: workspace,
+                    fleet: fleet,
+                    scopedProjectName: scopedProjectForInbox
+                )
                     .padding(.trailing, 4)
 
                 // Full one-click Inbox triage pill in detached window
@@ -1447,6 +1451,14 @@ struct PCodeConductorHeader: View {
         .background(cardBackground)
     }
 
+    private var canStartNewConversation: Bool {
+        let isFailed: Bool = {
+            if case .failed = pane.composer?.connection { return true }
+            return false
+        }()
+        return (!pane.isBlank || isFailed) && (!isRunning || isFailed)
+    }
+
     private var sideCardActionsMenu: some View {
         Menu {
             Button {
@@ -1461,7 +1473,7 @@ struct PCodeConductorHeader: View {
             } label: {
                 Label("New conversation", systemImage: "square.and.pencil")
             }
-            .disabled(pane.isBlank)
+            .disabled(!canStartNewConversation)
 
             if profileStore.profiles.count > 1 {
                 Divider()
@@ -1580,6 +1592,7 @@ private struct PCodeConductorCollapseButton: View {
 private struct PCodeConductorFleetStrip: View {
     @ObservedObject var workspace: PCodeWorkspace
     let fleet: PCodeConductorFleetSummary
+    let scopedProjectName: String?
 
     private struct FleetChip {
         let text: String
@@ -1590,8 +1603,7 @@ private struct PCodeConductorFleetStrip: View {
 
     private var fleetItems: [FleetChip] {
         var result: [FleetChip] = []
-        let scopedProject = workspace.conductorScope == .currentProject ? activeProjectName : nil
-        let scopePhrase = scopedProject.map { " in \($0)" } ?? ""
+        let scopePhrase = scopedProjectName.map { " in \($0)" } ?? ""
         if fleet.unread > 0 {
             result.append(
                 FleetChip(
@@ -1669,16 +1681,27 @@ private struct PCodeConductorFleetStrip: View {
 /// running, or waiting/failed. Collapses completely when the fleet is quiet.
 private struct PCodeConductorFleetSubBar: View {
     @ObservedObject var workspace: PCodeWorkspace
-    @ObservedObject var pane: PCodeSessionPane
-    let isDark: Bool
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     let dividerColor: Color
 
-    private var fleet: PCodeConductorFleetSummary {
-        PCodeConductorFleetSummary.capture(from: workspace)
+    private var scopedProjectPath: String? {
+        workspace.conductorScope == .currentProject
+            ? workspace.conductorFocusedProjectPath(profileStore: profileStore)
+            : nil
     }
 
-    private var isRunning: Bool {
-        pane.activity == .running || pane.composer?.isBusy == true
+    private var scopedProjectName: String? {
+        workspace.conductorScope == .currentProject
+            ? workspace.conductorFocusedProjectName(profileStore: profileStore)
+            : nil
+    }
+
+    private var fleet: PCodeConductorFleetSummary {
+        PCodeConductorFleetSummary.capture(
+            from: workspace,
+            projectPath: scopedProjectPath,
+            profileStore: profileStore
+        )
     }
 
     private var hasCounts: Bool {
@@ -1689,28 +1712,12 @@ private struct PCodeConductorFleetSubBar: View {
         if hasCounts {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    PCodeConductorFleetStrip(workspace: workspace, fleet: fleet)
+                    PCodeConductorFleetStrip(
+                        workspace: workspace,
+                        fleet: fleet,
+                        scopedProjectName: scopedProjectName
+                    )
                     Spacer(minLength: 4)
-                    if fleet.inboxCount > 0 && !isRunning {
-                        Button {
-                            let project = workspace.conductorScope == .currentProject
-                                ? workspace.conductorFocusedProjectName
-                                : nil
-                            workspace.summarizeInbox(projectName: project)
-                        } label: {
-                            Text("Summarize")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(Color.primary.opacity(isDark ? 0.07 : 0.05))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .help("Summarize Inbox sessions")
-                    }
                 }
                 .padding(.horizontal, 12)
                 .frame(height: 26)
@@ -2069,6 +2076,8 @@ struct PCodeConductorSidePanel: View {
                 shouldDismiss: { window in canDismissOnEscape(in: window) },
                 onEscape: { workspace.dismissConductor() }
             )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
         )
         .environment(\.colorScheme, colorScheme)
     }
@@ -2130,6 +2139,8 @@ private struct PCodeConductorEscapeMonitor: NSViewRepresentable {
         var shouldDismiss: ((NSWindow?) -> Bool)?
         var onEscape: (() -> Void)?
         private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -2212,8 +2223,6 @@ private struct PCodeConductorCardBody: View {
             if !isPoppedOut {
                 PCodeConductorFleetSubBar(
                     workspace: workspace,
-                    pane: pane,
-                    isDark: isDark,
                     dividerColor: dividerColor
                 )
             }

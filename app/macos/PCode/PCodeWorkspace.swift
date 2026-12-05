@@ -3176,7 +3176,9 @@ final class PCodeWorkspace: ObservableObject {
         {
             return false
         }
-        if let composer = conductorPane?.composer, composer.hasActivePopoverOrMenu {
+        if let composer = conductorPane?.composer,
+           composer.hasActivePopoverOrMenu || composer.btwDrawer.isOpen
+        {
             return false
         }
         if let scroll = conductorPane?.transcriptScrollView {
@@ -3223,8 +3225,15 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
+    func dismissDockedConductorIfNeeded() {
+        if showingConductor && !isConductorPoppedOut {
+            dismissConductor()
+        }
+    }
+
+    @MainActor
     func popOutConductor() {
-        let pane = ensureConductorPane()
+        _ = ensureConductorPane()
         showingConductor = false
         conductorPreviousResponder = nil
         isConductorPoppedOut = true
@@ -7403,7 +7412,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            if showingConductor && !isConductorPoppedOut { dismissConductor() }
+            dismissDockedConductorIfNeeded()
             pane.inspectorState.selectTab(tab)
         }
     }
@@ -7424,7 +7433,7 @@ final class PCodeWorkspace: ObservableObject {
         }
         guard let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            if showingConductor && !isConductorPoppedOut { dismissConductor() }
+            dismissDockedConductorIfNeeded()
             pane.inspectorState.toggleExpanded()
         }
     }
@@ -7432,7 +7441,7 @@ final class PCodeWorkspace: ObservableObject {
     func openInspectorChanges(in pane: PCodeSessionPane) {
         select(pane)
         MainActor.assumeIsolated {
-            if showingConductor && !isConductorPoppedOut { dismissConductor() }
+            dismissDockedConductorIfNeeded()
             pane.inspectorState.openChanges(scope: .session)
         }
     }
@@ -7440,7 +7449,7 @@ final class PCodeWorkspace: ObservableObject {
     func openQuickFilePicker() {
         guard !showingDirectoryPicker, !isGlobalBrowserFullWidth, let pane = selectedPane else { return }
         MainActor.assumeIsolated {
-            if showingConductor && !isConductorPoppedOut { dismissConductor() }
+            dismissDockedConductorIfNeeded()
             pane.filesStore.ensureTreeAndIndexLoaded()
             pane.inspectorState.selectTab(.files)
             pane.inspectorState.isQuickOpenPresented = true
@@ -7609,8 +7618,11 @@ final class PCodeWorkspace: ObservableObject {
             guard let self, let pane else { return }
             self.close(pane)
         }
-        session.onShowPlan = { [weak pane] in
-            MainActor.assumeIsolated { pane?.inspectorState.openPlan() }
+        session.onShowPlan = { [weak self, weak pane] in
+            MainActor.assumeIsolated {
+                self?.dismissDockedConductorIfNeeded()
+                pane?.inspectorState.openPlan()
+            }
         }
         session.start()
         return pane
@@ -8255,9 +8267,12 @@ struct PCodeWorkspaceView: View {
                                         let borderNSColor: NSColor = activePromotion.wasLiveCard
                                             ? NSColor.controlAccentColor.withAlphaComponent(0.75)
                                             : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
+                                        let leftPaneWidth = conductorIsSplit
+                                            ? max(1, totalWidth - PCodeConductorLayout.reservedSplitWidth(cardWidth: conductorCardWidth))
+                                            : totalWidth
                                         PCodePeekRevealOverlay(
                                             token: activePromotion.token,
-                                            detailWidth: workspace.detailSize.width,
+                                            detailWidth: leftPaneWidth,
                                             wasTerminalPane: activePromotion.wasTerminalPane,
                                             borderColor: borderNSColor,
                                             surfaceBackground: bgNSColor,

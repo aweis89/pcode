@@ -309,6 +309,13 @@ struct PCodeConductorTests {
         session.uiPopoverOpenCount = 0
         #expect(session.editor.textView.onAction?(.escape) == true)
         #expect(escapedCount == 1)
+
+        // Open /btw drawer takes Escape first and does not fire the Conductor dismiss callback.
+        session.btwDrawer.show(host: "conductor-escape-1", thread: "t1", initialAsides: [], focusInput: false)
+        #expect(session.btwDrawer.isOpen)
+        #expect(session.editor.textView.onAction?(.escape) == true)
+        #expect(!session.btwDrawer.isOpen)
+        #expect(escapedCount == 1)
     }
 
     @Test
