@@ -6935,7 +6935,7 @@ struct PCodeWorkspaceView: View {
                             pane: workspace.selectedPane,
                             maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
                             .padding(.top, 6)
-                            .padding(.trailing, 12)
+                            .padding(.trailing, PCodeWindowTitleBar.trailingClearance)
                             .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))
                     }
                 }
@@ -9889,6 +9889,8 @@ private struct PCodeWindowTitleBar: View {
     /// inspector's at the trailing edge.
     private static let toggleWidth: CGFloat = 26
     private static let trailingInset: CGFloat = 12
+    /// Where the trailing content (the usage pill) ends; the usage card aligns under it.
+    static let trailingClearance: CGFloat = trailingInset + toggleWidth
 
     private var showingGlobalBrowserTitle: Bool {
         workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
@@ -9901,7 +9903,7 @@ private struct PCodeWindowTitleBar: View {
 
             Group {
                 let leading = leadingClearance + Self.toggleWidth
-                let trailing = Self.trailingInset + Self.toggleWidth
+                let trailing = Self.trailingClearance
                 if showingGlobalBrowserTitle {
                     PCodeGlobalBrowserTitleContent(
                         store: workspace.globalBrowserStore,
