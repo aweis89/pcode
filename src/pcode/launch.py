@@ -91,7 +91,7 @@ def workspaces(
     for info in sessions:  # newest first, so a row's first session is its latest
         path = Path(info.project or info.workspace)
         project_of[info.id] = path
-        if not info.turns:
+        if not info.turns and getattr(info, "status", "new") == "new":
             continue
         seen = found.get(path, Workspace(path))
         found[path] = Workspace(

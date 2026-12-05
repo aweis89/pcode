@@ -329,4 +329,23 @@ struct PCodePaneStateTests {
             sessionID: "sess-stopped", hostID: nil, in: dir,
             isAlive: { _ in true }, defaultVisibility: { false }) == false)
     }
+
+    @Test func sessionSplitKeepsCancelledFirstTurnAndDropsUnusedNewSession() throws {
+        func makeInfo(_ id: String, status: String, turns: Int) throws -> PCodeSessionInfo {
+            let json = """
+            {"id":"\(id)","workspace":"/tmp/p","updated":"2026-12-05T21:15:00+00:00","turns":\(turns),"status":"\(status)"}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+
+        let infos = try [
+            makeInfo("cancelled-t1", status: "cancelled", turns: 0),
+            makeInfo("unused-new", status: "new", turns: 0),
+            makeInfo("hosted-new", status: "new", turns: 0),
+            makeInfo("completed", status: "complete", turns: 1),
+        ]
+        let (listed, archived) = PCodeSessionInfo.split(infos, hosted: ["hosted-new"])
+        #expect(archived.isEmpty)
+        #expect(listed.map(\.id) == ["cancelled-t1", "hosted-new", "completed"])
+    }
 }

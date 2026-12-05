@@ -354,7 +354,7 @@ final class PCodeComposerSession: ObservableObject {
     var btwPopoverOpen = false
     private var successor: String?
     private var connectDeadline = Date.distantFuture
-    private var spawnAttempts = 0
+    private var relaunchAttempts = 0
     /// Bumped per spawn, so a spawn a newer one replaced (Reopen while starting) can't
     /// take the pane over when it finishes late.
     private var spawnGeneration = 0
@@ -483,24 +483,46 @@ final class PCodeComposerSession: ObservableObject {
         spawn(trust: trusted ? "trust" : "skip", hostID: hostID ?? launchHostID)
     }
 
-    /// The transcript's host never showed up, or the user pressed Reopen.
-    func requestRelaunch(isManual: Bool) -> PCodeLiveTranscriptController.RelaunchOutcome {
-        switch connection {
-        case .starting, .needsTrust, .attached:
-            if !isManual { return .keepWaiting }
-        case .reconnecting:
-            if !isManual { return .keepWaiting }
-        case .failed:
-            break
+    /// Decide how `requestRelaunch` should answer the transcript controller.
+    /// Returns `.keepWaiting` while a spawn or reconnect is in flight, `.relaunched`
+    /// when another spawn should start, or `.failed` once automatic retries are
+    /// exhausted so the transcript stops spinning and shows the error card.
+    static func relaunchDecision(
+        connection: Connection,
+        relaunchAttempts: Int,
+        maxAttempts: Int = maxRelaunchAttempts,
+        isManual: Bool
+    ) -> PCodeLiveTranscriptController.RelaunchOutcome {
+        if isManual {
+            return .relaunched(attempt: 1, maxAttempts: maxAttempts)
         }
-        relaunch(manual: isManual)
-        return .keepWaiting
+        switch connection {
+        case .starting, .needsTrust, .attached, .reconnecting:
+            return .keepWaiting
+        case .failed(let message):
+            if relaunchAttempts >= maxAttempts {
+                return .failed(message)
+            }
+            return .relaunched(attempt: relaunchAttempts + 1, maxAttempts: maxAttempts)
+        }
     }
 
-    private func relaunch(manual: Bool) {
-        if !manual, spawnAttempts > Self.maxRelaunchAttempts {
-            return
+    /// The transcript's host never showed up, or the user pressed Reopen.
+    func requestRelaunch(isManual: Bool) -> PCodeLiveTranscriptController.RelaunchOutcome {
+        let outcome = Self.relaunchDecision(
+            connection: connection,
+            relaunchAttempts: relaunchAttempts,
+            maxAttempts: Self.maxRelaunchAttempts,
+            isManual: isManual)
+        guard case .relaunched(let attempt, _) = outcome else {
+            return outcome
         }
+        relaunchAttempts = isManual ? max(relaunchAttempts, Self.maxRelaunchAttempts) : attempt
+        relaunch()
+        return outcome
+    }
+
+    private func relaunch() {
         client?.close()
         client = nil
         if !state.sessionID.isEmpty {
@@ -587,7 +609,6 @@ final class PCodeComposerSession: ObservableObject {
 
     private func spawn(trust: String?, hostID: String, stopping: (id: String?, pid: Int32?)? = nil) {
         connection = .starting
-        spawnAttempts += 1
         spawnGeneration += 1
         let generation = spawnGeneration
         // Reported before the host exists, so closing the pane now still stops it.
@@ -819,7 +840,7 @@ final class PCodeComposerSession: ObservableObject {
 
     private func attached(_ welcome: [String: Any]) {
         connection = .attached
-        spawnAttempts = 0
+        relaunchAttempts = 0
         let welcomeSession = welcome["session"] as? [String: Any]
         let welcomeModel = (welcomeSession?["model"] as? String) ?? ""
         if let welcomeSession { applySessionState(welcomeSession) }

@@ -69,6 +69,16 @@ class SessionInfo(BaseModel):
     # hide it until `unarchive_session` clears it. Pcode.app reads it too.
     archived_at: str | None = None
 
+    @property
+    def has_activity(self) -> bool:
+        """Whether this session has ever started a turn or been named/titled.
+
+        `turns` only counts completed turns, so a session whose first turn is
+        still running or was cancelled/interrupted/failed has `turns == 0` yet
+        still holds real history and checkpoints.
+        """
+        return self.turns > 0 or self.status != "new" or bool(self.name or self.title)
+
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -173,7 +183,7 @@ def sharing(
         if info.workspace != home or info.id == exclude:
             continue
         running = is_open(root / info.id)
-        if running or info.turns:
+        if running or info.has_activity:
             found.append((info.id, running))
     return found
 
@@ -1286,6 +1296,15 @@ class SavedSession(SessionJournal):
             if snapshot is not None:
                 return snapshot.messages
         return []
+
+    def is_empty(self) -> bool:
+        """Whether this session has never had a turn, title, or transcript event."""
+        if self.info.has_activity or self.tree.nodes:
+            return False
+        try:
+            return (self.directory / "transcript.jsonl").stat().st_size == 0
+        except OSError:
+            return True
 
     def close(self) -> None:
         self.lock.release()

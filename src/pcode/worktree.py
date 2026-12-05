@@ -1017,6 +1017,31 @@ def session_scope(info) -> Path:
     return Path(info.project) if info.project else workspace
 
 
+def _is_empty_session(session) -> bool:
+    """Whether `session` never had a turn, title, or transcript activity.
+
+    Only genuinely unused sessions are deleted with an untouched worktree. A
+    session whose first turn was cancelled, interrupted, or failed still has
+    `turns == 0` (since `turns` only counts completed turns) — including one
+    that already merged its branch into mainline before its host stopped.
+    """
+    if session is None:
+        return False
+    is_empty = getattr(session, "is_empty", None)
+    if callable(is_empty):
+        return bool(is_empty())
+    info = session.info
+    has_activity = getattr(info, "has_activity", None)
+    if isinstance(has_activity, bool):
+        return not has_activity
+    return (
+        info.turns == 0
+        and getattr(info, "status", "new") == "new"
+        and not getattr(info, "name", None)
+        and not getattr(info, "title", None)
+    )
+
+
 def leave_worktree(
     workspace: Path,
     session,
@@ -1147,7 +1172,7 @@ def leave_worktree(
         if untouched:
             remove(linked)
             delete_branch(linked, force=abandoned_fork)
-            deleted = session is not None and session.info.turns == 0
+            deleted = _is_empty_session(session)
             if deleted:
                 session.close()
                 shutil.rmtree(session.directory, ignore_errors=True)

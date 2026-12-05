@@ -111,6 +111,51 @@ def test_untouched_worktree_with_turns_keeps_session_and_repoints(repo, tmp_path
     reopened.close()
 
 
+@pytest.mark.parametrize("status", ["cancelled", "interrupted", "failed", "running"])
+def test_untouched_worktree_with_unfinished_first_turn_keeps_session(repo, tmp_path, status):
+    """A session whose first turn never completed (`turns == 0`) must not be deleted
+    when its worktree is untouched (e.g. its branch was already merged into mainline)."""
+    created, session, app = make(repo, tmp_path, turns=0)
+    session.info.status = status
+    session.info.title = "In-progress work"
+    session.save_info()
+    leave(app)
+    assert not created.path.exists()
+    assert session.directory.exists()
+    assert session.info.workspace == str(repo)
+    assert app.runtime.session is session
+    session.close()
+    reopened = SavedSession.open(session.info.id, tmp_path / "sessions")
+    assert reopened.info.workspace == str(repo)
+    assert reopened.info.status == status
+    reopened.close()
+
+
+def test_untouched_worktree_with_transcript_activity_keeps_session(repo, tmp_path):
+    """Even if `session.json` still has `status == 'new'` and `turns == 0`, recorded
+    transcript activity prevents `leave_worktree` from deleting the session."""
+    created, session, app = make(repo, tmp_path, turns=0)
+    session.append("turn_started", prompt="do the thing", run_id="r1")
+    leave(app)
+    assert not created.path.exists()
+    assert session.directory.exists()
+    assert session.info.workspace == str(repo)
+    session.close()
+
+
+def test_worktree_is_kept_for_closed_session_with_unfinished_first_turn(repo, tmp_path):
+    """A closed sibling session whose Turn 1 was cancelled still counts as resumable."""
+    created, session, app = make(repo, tmp_path)
+    other = SavedSession.create("test:local", created.path, tmp_path / "sessions")
+    other.info.status = "cancelled"
+    other.save_info()
+    other.close()
+    out = leave(app)
+    assert f"session {other.info.id} still works in" in out
+    assert created.path.exists()
+    session.close()
+
+
 def hibernate(created, session):
     """As the host does at shutdown: its runtime has let go of the session first."""
     session.close()

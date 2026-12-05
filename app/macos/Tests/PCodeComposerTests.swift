@@ -1080,4 +1080,36 @@ struct PCodeComposerTests {
         #expect(!seeded.isBusy)
         #expect(!seeded.hasSentInput)
     }
+
+    @Test func relaunchDecisionFailsOnceAutomaticRetriesAreExhausted() {
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .starting, relaunchAttempts: 0, maxAttempts: 2, isManual: false
+            ) == .keepWaiting)
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .reconnecting("stopped"), relaunchAttempts: 0, maxAttempts: 2, isManual: false
+            ) == .keepWaiting)
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 0, maxAttempts: 2, isManual: false
+            ) == .relaunched(attempt: 1, maxAttempts: 2))
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 1, maxAttempts: 2, isManual: false
+            ) == .relaunched(attempt: 2, maxAttempts: 2))
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 2, maxAttempts: 2, isManual: false
+            ) == .failed("No session matching '819cd77e'."))
+        // Manual Reopen still forces a relaunch even after automatic retries were exhausted.
+        #expect(
+            PCodeComposerSession.relaunchDecision(
+                connection: .failed("No session matching '819cd77e'."),
+                relaunchAttempts: 2, maxAttempts: 2, isManual: true
+            ) == .relaunched(attempt: 1, maxAttempts: 2))
+    }
 }

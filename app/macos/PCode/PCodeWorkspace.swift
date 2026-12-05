@@ -657,7 +657,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         return stateRoot.appendingPathComponent("pcode/sessions")
     }
 
-    /// Saved sessions with at least one turn (or a live host, or an unfinished/failed turn 1),
+    /// Saved sessions with at least one turn (or a live host, or an unfinished/failed/cancelled turn 1),
     /// newest first by `updated`: every one, for the sidebar to slice per project.
     /// Archived sessions are left out (see `loadSplit`).
     static func load(
@@ -687,7 +687,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             if info.isArchived {
                 archived.append(info)
             } else if info.turns > 0 || hosted.contains(info.id)
-                || info.status == "running" || info.status == "failed" || info.status == "interrupted" {
+                || info.status == "running" || info.status == "failed"
+                || info.status == "interrupted" || info.status == "cancelled" {
                 listed.append(info)
             }
         }
