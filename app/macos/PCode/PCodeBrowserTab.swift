@@ -152,6 +152,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         case reload
     }
 
+    private struct OpenDialog {
+        let sheet: NSWindow
+        let parent: NSWindow
+        let webView: ObjectIdentifier
+    }
+
+    /// JS dialogs and file pickers showing now, so they can be ended with a default answer.
+    private var openDialogs: [OpenDialog] = []
+    /// Web views (this tab's and its popups') whose page the user stopped showing dialogs for.
+    private var suppressedDialogViews: Set<ObjectIdentifier> = []
+
     private var pendingUserLoad: UserLoad?
     /// True while a user-initiated chrome load is still provisional (before commit/failure),
     /// so server redirects (301/302) stay marked as the user's rather than the agent's.
@@ -259,6 +270,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// Cancel a pending navigation, resolve any handoff/pause waiters, close popups, and drop WebKit handlers.
     func teardown() {
         resolveNavigation(.failure(BrowserError.cancelled))
+        dismissDialogs()
+        suppressedDialogViews.removeAll()
         if let cont = humanContinuation {
             humanContinuation = nil
             humanHandoffOwnerID = nil
@@ -292,6 +305,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 forName: Self.frameHandlerName,
                 contentWorld: PCodeInspectorBrowserStore.agentWorld
             )
+            if view.fullscreenState != .notInFullscreen {
+                view.closeAllMediaPresentations(completionHandler: nil)
+            }
             view.removeFromSuperview()
             _webView = nil
         }
@@ -693,7 +709,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
                 role: (peek["role"] as? String) ?? "",
                 submit: (params["submit"] as? Bool) ?? false
             )
-            if let view = _webView {
+            // Pinch magnification scales and pans the page under the view, which the CSS rect
+            // doesn't account for: show the caption without a misplaced ring.
+            if let view = _webView, view.magnification == 1 {
                 rect = PCodeBrowserAgentOverlay.viewRect(
                     cssX: Self.number(peek["x"]),
                     cssY: Self.number(peek["y"]),
@@ -1278,7 +1296,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard let dict = body as? [String: Any],
               let message = dict["message"] as? String
         else { return }
-        let level = (dict["level"] as? String) ?? "log"
+        appendConsoleEntry(level: (dict["level"] as? String) ?? "log", message: message)
+    }
+
+    private func appendConsoleEntry(level: String, message: String) {
         let trimmed = message.count > 1_000 ? String(message.prefix(1_000)) + "…" : message
         consoleEntries.append(PCodeBrowserConsoleEntry(timestamp: Date(), level: level, message: trimmed))
         if consoleEntries.count > Self.maxConsoleEntries {
@@ -1500,6 +1521,8 @@ extension PCodeBrowserTab: WKNavigationDelegate {
         // URL and agent flag recorded in history are this navigation's).
         let (url, byAgent) = MainActor.assumeIsolated {
             self.clearFrameRegistry()
+            // "Don't allow more dialogs" lasts for that page only.
+            self.suppressedDialogViews.remove(ObjectIdentifier(webView))
             self.userLoadInFlight = false
             self.committedURL = webView.url
             let byAgent = self.mainFrameNavigationByAgent
@@ -1642,8 +1665,10 @@ extension PCodeBrowserTab: WKUIDelegate {
     // MARK: JavaScript dialogs and file uploads
     //
     // WKWebView drops these unless the UI delegate implements them. They show as sheets on the
-    // web view's window for the human; while the agent is acting they're answered at once (as
-    // WebKit's default would) so a page can't stall an agent action behind a modal.
+    // web view's window for the human. On the tab's own page they're answered at once while
+    // the agent is acting (alert OK, confirm false, prompt and file picker nil, as WebKit's
+    // default would), and one already open is dismissed when an action starts: a page can't
+    // stall the agent behind a modal. Popups (OAuth) are the human's, so theirs always show.
 
     nonisolated func webView(
         _ webView: WKWebView,
@@ -1654,9 +1679,10 @@ extension PCodeBrowserTab: WKUIDelegate {
         MainActor.assumeIsolated {
             let alert = self.dialog(message: message, frame: frame)
             alert.addButton(withTitle: "OK")
-            if !self.presentDialog(alert, in: webView, completion: { _ in completionHandler() }) {
+            let shown = self.presentDialog(alert, in: webView, kind: "alert", message: message) { _ in
                 completionHandler()
             }
+            if !shown { completionHandler() }
         }
     }
 
@@ -1670,9 +1696,10 @@ extension PCodeBrowserTab: WKUIDelegate {
             let alert = self.dialog(message: message, frame: frame)
             alert.addButton(withTitle: "OK")
             alert.addButton(withTitle: "Cancel")
-            if !self.presentDialog(alert, in: webView, completion: { completionHandler($0 == .alertFirstButtonReturn) }) {
-                completionHandler(false)
+            let shown = self.presentDialog(alert, in: webView, kind: "confirm", message: message) {
+                completionHandler($0 == .alertFirstButtonReturn)
             }
+            if !shown { completionHandler(false) }
         }
     }
 
@@ -1690,11 +1717,12 @@ extension PCodeBrowserTab: WKUIDelegate {
             let field = NSTextField(string: defaultText ?? "")
             field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
             alert.accessoryView = field
-            alert.window.initialFirstResponder = field
-            let shown = self.presentDialog(alert, in: webView) { response in
+            let shown = self.presentDialog(alert, in: webView, kind: "prompt", message: prompt) { response in
                 completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
             }
-            if !shown {
+            if shown {
+                alert.window.makeFirstResponder(field)
+            } else {
                 completionHandler(nil)
             }
         }
@@ -1707,7 +1735,7 @@ extension PCodeBrowserTab: WKUIDelegate {
         completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
     ) {
         MainActor.assumeIsolated {
-            guard !self.agentIsActing, let window = webView.window else {
+            guard let window = self.dialogWindow(for: webView, kind: "file picker", message: "") else {
                 completionHandler(nil)
                 return
             }
@@ -1715,32 +1743,107 @@ extension PCodeBrowserTab: WKUIDelegate {
             panel.canChooseFiles = true
             panel.canChooseDirectories = parameters.allowsDirectories
             panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            panel.message = "\(Self.dialogSource(frame)) wants to upload"
+                + (parameters.allowsMultipleSelection ? " files" : " a file")
+            self.trackDialog(panel, on: window, for: webView)
             panel.beginSheetModal(for: window) { response in
-                completionHandler(response == .OK ? panel.urls : nil)
+                MainActor.assumeIsolated {
+                    self.untrackDialog(panel)
+                    completionHandler(response == .OK ? panel.urls : nil)
+                }
             }
         }
     }
 
+    /// Longest page text a dialog shows; past it the sheet can outgrow the screen.
+    private static let maxDialogMessage = 2_000
+
     private func dialog(message: String, frame: WKFrameInfo) -> NSAlert {
         let alert = NSAlert()
-        let host = frame.securityOrigin.host
-        alert.messageText = host.isEmpty ? "This page says:" : "\(host) says:"
-        alert.informativeText = message
+        let source = Self.dialogSource(frame)
+        alert.messageText = frame.isMainFrame ? "\(source) says:" : "An embedded page at \(source) says:"
+        alert.informativeText = message.count > Self.maxDialogMessage
+            ? String(message.prefix(Self.maxDialogMessage)) + "…"
+            : message
+        // A page looping on alert() would otherwise lock the window.
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = "Don't allow more dialogs from this page"
         return alert
     }
 
-    /// Show `alert` as a sheet, or return false (without calling `completion`) when the agent is
-    /// acting or the web view isn't in a window.
+    /// Who's asking, as an origin (`https://` left off).
+    private static func dialogSource(_ frame: WKFrameInfo) -> String {
+        let origin = frame.securityOrigin
+        guard let origin = originString(scheme: origin.protocol, host: origin.host, port: origin.port) else {
+            return "This page"
+        }
+        return origin.hasPrefix("https://") ? String(origin.dropFirst("https://".count)) : origin
+    }
+
+    /// The window to show a dialog from `webView` on, or nil when it's to be answered at once:
+    /// the web view isn't in a window, the user silenced its dialogs, or the agent is acting on
+    /// this tab's page (logged to the console so the agent can see what it missed).
+    private func dialogWindow(for webView: WKWebView, kind: String, message: String) -> NSWindow? {
+        guard let window = webView.window, !suppressedDialogViews.contains(ObjectIdentifier(webView)) else {
+            return nil
+        }
+        if webView === _webView, agentIsActing {
+            let shown = message.count > 200 ? String(message.prefix(200)) + "…" : message
+            appendConsoleEntry(
+                level: "warn",
+                message: shown.isEmpty ? "Page \(kind) dismissed automatically" : "Page \(kind) dismissed automatically: \(shown)"
+            )
+            return nil
+        }
+        return window
+    }
+
+    /// Show `alert` as a sheet, or return false (without calling `completion`) when it's to be
+    /// answered at once (see `dialogWindow`).
     private func presentDialog(
         _ alert: NSAlert,
         in webView: WKWebView,
+        kind: String,
+        message: String,
         completion: @escaping @MainActor (NSApplication.ModalResponse) -> Void
     ) -> Bool {
-        guard !agentIsActing, let window = webView.window else { return false }
+        guard let window = dialogWindow(for: webView, kind: kind, message: message) else { return false }
+        trackDialog(alert.window, on: window, for: webView)
         alert.beginSheetModal(for: window) { response in
-            MainActor.assumeIsolated { completion(response) }
+            MainActor.assumeIsolated {
+                self.untrackDialog(alert.window)
+                if alert.suppressionButton?.state == .on {
+                    self.suppressedDialogViews.insert(ObjectIdentifier(webView))
+                }
+                completion(response)
+            }
         }
         return true
+    }
+
+    private func trackDialog(_ sheet: NSWindow, on parent: NSWindow, for webView: WKWebView) {
+        openDialogs.append(OpenDialog(sheet: sheet, parent: parent, webView: ObjectIdentifier(webView)))
+    }
+
+    private func untrackDialog(_ sheet: NSWindow) {
+        openDialogs.removeAll { $0.sheet === sheet }
+    }
+
+    /// Ends open dialogs with their default answer (OK, false, nil): those from `webView`, or
+    /// all of them. WebKit requires each one's completion handler to run, so a dialog can't
+    /// just be dropped when its window or tab goes away.
+    func dismissDialogs(from webView: WKWebView? = nil) {
+        let key = webView.map(ObjectIdentifier.init)
+        for dialog in openDialogs where key == nil || dialog.webView == key {
+            dialog.parent.endSheet(dialog.sheet, returnCode: .abort)
+        }
+    }
+
+    var openDialogCount: Int { openDialogs.count }
+
+    /// Dismisses dialogs open on the tab's own page, before an agent action starts.
+    func dismissPageDialogsForAgent() {
+        if let view = _webView { dismissDialogs(from: view) }
     }
 
     private func removePopupWindow(_ window: NSWindow) {
@@ -1749,7 +1852,9 @@ extension PCodeBrowserTab: WKUIDelegate {
             NotificationCenter.default.removeObserver(observer)
         }
         if let view = window.contentView {
+            if let webView = view as? WKWebView { dismissDialogs(from: webView) }
             popupGates[ObjectIdentifier(view)] = nil
+            suppressedDialogViews.remove(ObjectIdentifier(view))
         }
         popupWindows.removeAll(where: { $0 === window })
     }

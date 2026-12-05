@@ -735,6 +735,9 @@ final class PCodeInspectorBrowserStore: NSObject, ObservableObject {
             // While the scope is open, main-frame navigations on this tab (the agent's navigate,
             // or a link, form or redirect its click set off) go through the trusted-sites gate.
             beginAgentScope(tab.id)
+            // An open alert/confirm/prompt blocks the page's script, so every bridge call
+            // would hang behind it.
+            tab.dismissPageDialogsForAgent()
             if action != "navigate", let blocked = await checkCurrentPageTrust(tab) {
                 endAgentScope(tab.id)
                 return ["ok": false, "error": Self.blockedNavigationMessage(blocked), "blocked_host": blocked]
