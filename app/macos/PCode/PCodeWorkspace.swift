@@ -2992,7 +2992,9 @@ final class PCodeWorkspace: ObservableObject {
     }
 
     @MainActor
-    func newConductorConversation() {
+    func newConductorConversation(prompt: String? = nil) {
+        let trimmed = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextPrompt = (trimmed?.isEmpty == false) ? trimmed : nil
         if let existing = conductorPane, let composer = existing.composer {
             if composer.isBusy {
                 composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
@@ -3011,17 +3013,27 @@ final class PCodeWorkspace: ObservableObject {
                     }
                 }
                 let fresh = ensureConductorPane(attachExistingHost: false)
+                if let nextPrompt {
+                    _ = fresh.composer?.submitPrompt(nextPrompt)
+                }
                 DispatchQueue.main.async { [weak fresh] in
                     fresh?.composer?.focus()
                 }
                 return
             }
-            composer.sendSessionCommand("/new")
+            if let nextPrompt {
+                composer.resetConversationAndSubmit(nextPrompt)
+            } else {
+                composer.sendSessionCommand("/new")
+            }
             composer.focus()
             return
         }
         PCodeConductor.saveSessionID(nil)
-        _ = ensureConductorPane()
+        let fresh = ensureConductorPane()
+        if let nextPrompt {
+            _ = fresh.composer?.submitPrompt(nextPrompt)
+        }
     }
 
     @MainActor

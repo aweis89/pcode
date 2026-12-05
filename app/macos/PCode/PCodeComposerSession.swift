@@ -318,6 +318,8 @@ final class PCodeComposerSession: ObservableObject {
     private var filePopoverDismissedAt = Date.distantPast
     /// Fired when the host sends `conversation_reset` (e.g. `/new`).
     var onConversationReset: (() -> Void)?
+    /// Prompt waiting to be sent once `conversation_reset` arrives after Conductor `/new <prompt>`.
+    private(set) var pendingPromptAfterReset: String?
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
     /// Handles `workspace_action` requests from the global Conductor host.
@@ -431,6 +433,7 @@ final class PCodeComposerSession: ObservableObject {
         debugPlanTimer = nil
         awaitingConfigClearWork?.cancel()
         awaitingConfigClearWork = nil
+        pendingPromptAfterReset = nil
         // The pane is going: nothing it closes takes the keyboard back.
         popoverRefocuses = false
         filePicker?.cancel()
@@ -993,8 +996,13 @@ final class PCodeComposerSession: ObservableObject {
             next.sessionID = ""
             next.plan = []
             setState(next)
+            let queuedAfterReset = pendingPromptAfterReset
+            pendingPromptAfterReset = nil
             onConversationReset?()
             onSessionReported?(nil, hostID)
+            if let queuedAfterReset, !queuedAfterReset.isEmpty {
+                _ = submitPrompt(queuedAfterReset)
+            }
         case "host_closed":
             successor = (args.first as? String).flatMap { $0.isEmpty ? nil : $0 }
         case "session_ended":
@@ -1113,6 +1121,14 @@ final class PCodeComposerSession: ObservableObject {
     func submit(_ raw: String, interrupt: Bool = false) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        if isConductor,
+           isBusy,
+           case .action(.newSession) = PCodeNativeCommands.route(for: text)
+        {
+            showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+            return false
+        }
+        pendingPromptAfterReset = nil
         onUserSubmit?()
         if Self.isBareBtw(text) {
             // Without a host yet there is nothing to show; queued, the host would only refuse.
@@ -1141,8 +1157,19 @@ final class PCodeComposerSession: ObservableObject {
     func sendSessionCommand(_ command: String) {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        pendingPromptAfterReset = nil
         onUserSubmit?()
         send(.command(trimmed))
+    }
+
+    /// Reset the conversation with `/new`, then submit `rawPrompt` once the host confirms
+    /// `conversation_reset` so `/new` never races with `IDLE_COMMANDS`.
+    func resetConversationAndSubmit(_ rawPrompt: String) {
+        let text = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        sendSessionCommand("/new")
+        if !text.isEmpty {
+            pendingPromptAfterReset = text
+        }
     }
 
     /// Send a literal prompt (for example, from a task card) directly to the model without
@@ -1151,6 +1178,7 @@ final class PCodeComposerSession: ObservableObject {
     func submitPrompt(_ raw: String) -> Bool {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
+        pendingPromptAfterReset = nil
         onUserSubmit?()
         let mode = nextSendMode
         if sendModeOnce != nil { sendModeOnce = nil }
