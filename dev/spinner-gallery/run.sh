@@ -5,7 +5,7 @@
 #
 #   dev/spinner-gallery/run.sh                 open the gallery window
 #   dev/spinner-gallery/run.sh --sheet DIR     write contact-sheet PNGs instead
-#                              [--light] [--t SECONDS]
+#                              [--light] [--t SECONDS | --still]
 #   dev/spinner-gallery/run.sh --snapshot PNG  write a picture of the window and quit
 set -eu
 

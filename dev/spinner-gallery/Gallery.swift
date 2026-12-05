@@ -210,7 +210,7 @@ func fail(_ message: String, status: Int32 = 1) -> Never {
 /// transitions between neighbouring states frozen half-way, and the real 28x22
 /// slot blown up pixel for pixel. Exits non-zero if a file cannot be written.
 @MainActor
-func renderSheets(to directory: String, isLight: Bool, t0: Double) {
+func renderSheets(to directory: String, isLight: Bool, t0: Double, still: Bool) {
     let theme = Theme(isLight: isLight)
     let (c1, c2) = SpinPalette.cyanViolet.colors(isLight: isLight)
     do {
@@ -240,14 +240,14 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double) {
         guard case let .custom(draw) = option.kind else { continue }
 
         func cell(_ w: [Double], _ t: Double, zoom: CGFloat) -> some View {
-            StaticSpinnerView(draw: draw, weights: w, t: t, c1: c1, c2: c2, isLight: isLight)
+            StaticSpinnerView(draw: draw, weights: w, t: t, c1: c1, c2: c2, isLight: isLight, still: still)
                 .frame(width: slot.width * zoom, height: slot.height * zoom)
                 .background(RoundedRectangle(cornerRadius: 6).fill(theme.shelf))
         }
 
         func pixels(_ w: [Double]) -> some View {
             let small = ImageRenderer(
-                content: StaticSpinnerView(draw: draw, weights: w, t: t0, c1: c1, c2: c2, isLight: isLight)
+                content: StaticSpinnerView(draw: draw, weights: w, t: t0, c1: c1, c2: c2, isLight: isLight, still: still)
                     .frame(width: slot.width, height: slot.height)
                     .background(theme.shelf)
             )
@@ -271,7 +271,7 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double) {
                     VStack(spacing: 3) {
                         HStack(spacing: 3) {
                             ForEach(0..<3, id: \.self) { k in
-                                cell(weights(state), t0 + Double(k) * 0.37, zoom: 4)
+                                cell(weights(state), still ? t0 : t0 + Double(k) * 0.37, zoom: 4)
                             }
                         }
                         label("\(stateNames[state]) · \(option.forms[state])")
@@ -370,13 +370,15 @@ enum GalleryMain {
         func value(_ flag: String) -> String? {
             guard let i = args.firstIndex(of: flag) else { return nil }
             guard i + 1 < args.count, !args[i + 1].hasPrefix("--") else {
-                fail("\(flag) needs a value (usage: [--sheet DIR [--light] [--t SECONDS]] [--snapshot PNG])", status: 2)
+                fail("\(flag) needs a value (usage: [--sheet DIR [--light] [--t SECONDS | --still]] [--snapshot PNG])", status: 2)
             }
             return args[i + 1]
         }
         if let directory = value("--sheet") {
-            let t0 = value("--t").flatMap(Double.init) ?? 3.7
-            renderSheets(to: directory, isLight: args.contains("--light"), t0: t0)
+            // --still: the Reduce Motion pose, at the time the app freezes on.
+            let still = args.contains("--still")
+            let t0 = still ? 0.65 : value("--t").flatMap(Double.init) ?? 3.7
+            renderSheets(to: directory, isLight: args.contains("--light"), t0: t0, still: still)
             return
         }
         let delegate = GalleryDelegate()

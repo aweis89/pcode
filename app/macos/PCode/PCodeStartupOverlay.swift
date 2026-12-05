@@ -367,8 +367,6 @@ struct PCodeGyroSpinner: View {
 }
 
 /// Selectable activity-strip spinner styles; clicking the indicator cycles through them.
-/// A stored raw value that no longer names a style (the retired `gyro`,
-/// `helix` and `shimmer+dot`) falls back to `adaptive`.
 enum PCodeActivitySpinnerStyle: String, CaseIterable {
     case adaptive = "adaptive"
     case nebula = "nebula"
@@ -386,6 +384,12 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
         case .glyphs: return "Glyphs"
         case .shimmerArc: return "Shimmer + Arc"
         }
+    }
+
+    /// The style for a stored preference. One that no longer names a style
+    /// (the retired `gyro`, `helix` and `shimmer+dot`) gets the default.
+    static func resolve(_ stored: String) -> Self {
+        Self(rawValue: stored) ?? .adaptive
     }
 
     /// Whether the spinner reshapes itself per activity state (and shifts to
@@ -516,7 +520,7 @@ struct PCodeStripActivityIndicator: View {
     private var styleRaw: String = PCodeActivitySpinnerStyle.adaptive.rawValue
 
     private var style: PCodeActivitySpinnerStyle {
-        PCodeActivitySpinnerStyle(rawValue: styleRaw) ?? .adaptive
+        PCodeActivitySpinnerStyle.resolve(styleRaw)
     }
 
     private var activityState: PCodeActivityState {

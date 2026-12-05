@@ -49,6 +49,16 @@ struct PCodeSpinFrame {
     let c1: PCodeGyroSpinner.RGB
     let c2: PCodeGyroSpinner.RGB
     let isLight: Bool
+    /// Reduce Motion: this one frame is all the user sees, so a design should
+    /// show each state's complete icon rather than a moment from mid-cycle.
+    var isStill = false
+    /// Room around the slot that is still drawable, for glows.
+    var bleed: Double = 0
+
+    /// The whole drawable area in the frame's coordinates: the slot plus its bleed.
+    var bounds: CGRect {
+        CGRect(origin: .zero, size: size).insetBy(dx: -bleed, dy: -bleed)
+    }
 
     var s: Double { Double(size.height) * 0.5 }
     var cx: Double { Double(size.width) * 0.5 }
@@ -92,7 +102,7 @@ struct PCodeSpinFrame {
 /// Per-view scratch memory, for phases that must be integrated over time so a
 /// speed change between states never makes the motion jump.
 final class PCodeSpinScratch {
-    var v = [Double](repeating: 0, count: 4)
+    var v = [Double](repeating: 0, count: 2)
 }
 
 typealias PCodeSpinDraw = (inout GraphicsContext, PCodeSpinFrame, PCodeSpinScratch) -> Void
@@ -110,6 +120,11 @@ struct PCodeCanvasMorphSpinner: View {
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var box = Box()
+
+    /// Glows reach past the 28x22 slot. The canvas is this much larger on every
+    /// side, without taking more room in the strip, so they fade out instead
+    /// of being cut off at the slot's edge.
+    private static let bleed: CGFloat = 4
 
     private final class Box {
         var engine = PCodeActivityMorphEngine()
@@ -135,22 +150,26 @@ struct PCodeCanvasMorphSpinner: View {
                     reduceMotion: reduceMotion,
                     paused: paused
                 )
-                // Capped, so a long pause off screen resumes where it stopped
-                // instead of spinning the integrated phases forward.
+                // Capped, so after a pause off screen the integrated phases
+                // carry on from where they stopped instead of leaping ahead.
                 let dt = reduceMotion ? 0.0 : box.last.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
                 box.last = now
                 let k = box.engine.attentionWeight
                 let frame = PCodeSpinFrame(
-                    size: size,
+                    size: CGSize(width: size.width - 2 * Self.bleed, height: size.height - 2 * Self.bleed),
                     t: reduceMotion ? 0.65 : now,
                     dt: dt,
                     w: PCodeActivityState.allCases.map { box.engine.weight(for: $0) },
                     c1: baseC1.mixed(with: attn.primary, t: k),
                     c2: baseC2.mixed(with: attn.secondary, t: k),
-                    isLight: isLight
+                    isLight: isLight,
+                    isStill: reduceMotion,
+                    bleed: Double(Self.bleed)
                 )
+                gc.translateBy(x: Self.bleed, y: Self.bleed)
                 draw(&gc, frame, box.scratch)
             }
+            .padding(-Self.bleed)
         }
         .accessibilityHidden(true)
     }
@@ -209,8 +228,8 @@ enum PCodeNebulaSpinner {
         }
 
         // Executing: a comet-tailed ring races around the core. It is the last
-        // thing to arrive and the first to go, growing out from the core, so
-        // mid-morph it never lies across a body that is still changing shape.
+        // thing to arrive and the first to go (invisible until the body is
+        // mostly a core), so mid-morph it never lies across a changing shape.
         let ring = M.smooth((f.w[2] - 0.45) / 0.5)
         if ring > 0.01 {
             let steps = 40
@@ -259,9 +278,11 @@ enum PCodeNebulaSpinner {
                 )
             )
 
-            // Three soft colour lobes churning inside the glass.
-            var lobes = layer
-            lobes.addFilter(.blur(radius: 0.16 * s))
+            // Three soft colour lobes churning inside the glass, blurred
+            // together in one pass.
+            var soft = layer
+            soft.addFilter(.blur(radius: 0.16 * s))
+            soft.drawLayer { lobes in
             // Mixed towards white by hand: `lit` darkens in light mode, and the
             // inside of the glass should glow in both.
             let white = PCodeGyroSpinner.RGB(r: 1, g: 1, b: 1)
@@ -291,6 +312,7 @@ enum PCodeNebulaSpinner {
                 let run = M.fract(swirl * 0.42 + Double(k) / 3.0)
                 lobe(sx, sy, 1.0 - f.w[3])
                 lobe(hw * 1.25 * (2.0 * run - 1.0), sy * 0.6, f.w[3] * M.smooth(min(run, 1.0 - run) / 0.15))
+            }
             }
 
             // Responding: a waveform runs through the pill.
@@ -590,7 +612,7 @@ enum PCodeMercurySpinner {
             return path
         }
         let shape = circles()
-        let bounds = CGRect(origin: .zero, size: f.size)
+        let bounds = f.bounds
 
         if !f.isLight {
             var halo = gc
@@ -601,7 +623,8 @@ enum PCodeMercurySpinner {
         gc.drawLayer { layer in
             // Blur then threshold fuses nearby circles into one liquid body
             // (filters run last-added first); the hairline blur on top restores
-            // the antialiasing the threshold removes.
+            // the antialiasing the threshold removes, so it is a fixed fraction
+            // of a point rather than scaled with the slot.
             var goo = layer
             goo.addFilter(.blur(radius: 0.3))
             goo.addFilter(.alphaThreshold(min: 0.5, color: .white))
@@ -687,7 +710,7 @@ enum PCodeGlyphsSpinner {
         if f.w[2] > 0.001 {
             // A shell prompt: the chevron nudges forward, the cursor blinks.
             let nudge = 0.10 * pow(max(0.0, sin(t * M.tau / 0.9)), 2.0)
-            let blink = M.fract(t / 0.9) < 0.55 ? 1.0 : 0.22
+            let blink = f.isStill || M.fract(t / 0.9) < 0.55 ? 1.0 : 0.22
             let chevron: [(Double, Double)] = [
                 (-0.86 + nudge, -0.50), (-0.58 + nudge, -0.25), (-0.30 + nudge, 0.0),
                 (-0.58 + nudge, 0.25), (-0.86 + nudge, 0.50),
@@ -699,7 +722,8 @@ enum PCodeGlyphsSpinner {
         }
         if f.w[3] > 0.001 {
             // Three lines of text written out one after another, then wiped.
-            let cycle = M.fract(t / 1.9)
+            // Held still, show all three lines fully written.
+            let cycle = f.isStill ? 0.83 : M.fract(t / 1.9)
             let wipe = M.smooth((cycle - 0.84) / 0.16)
             let lengths = [1.70, 1.70, 1.05]
             for k in 0..<strokes {
@@ -712,26 +736,35 @@ enum PCodeGlyphsSpinner {
         }
 
         let width = f.blend(0.34, 0.20, 0.20, 0.20) * s
+        var visible: [(path: Path, mix: Double, alpha: Double)] = []
         for k in 0..<strokes {
+            let a = M.clamp01(alpha[k])
+            guard a > 0.01 else { continue }
             var path = Path()
             path.move(to: f.pt(Double(pts[k][0].x), Double(pts[k][0].y)))
             for i in 1..<points {
                 path.addLine(to: f.pt(Double(pts[k][i].x), Double(pts[k][i].y)))
             }
-            let a = M.clamp01(alpha[k])
-            let mix = Double(k) / Double(strokes - 1)
-            if !f.isLight {
-                var halo = gc
-                halo.addFilter(.blur(radius: 0.16 * s))
-                halo.stroke(
-                    path,
-                    with: .color(f.color(mix, alpha: 0.50 * a)),
-                    style: StrokeStyle(lineWidth: width * 1.15, lineCap: .round, lineJoin: .round)
-                )
+            visible.append((path, Double(k) / Double(strokes - 1), a))
+        }
+        if !f.isLight {
+            // One blurred pass for all the halos.
+            var halo = gc
+            halo.addFilter(.blur(radius: 0.16 * s))
+            halo.drawLayer { layer in
+                for stroke in visible {
+                    layer.stroke(
+                        stroke.path,
+                        with: .color(f.color(stroke.mix, alpha: 0.50 * stroke.alpha)),
+                        style: StrokeStyle(lineWidth: width * 1.15, lineCap: .round, lineJoin: .round)
+                    )
+                }
             }
+        }
+        for stroke in visible {
             gc.stroke(
-                path,
-                with: .color(f.color(mix, lit: 0.12, alpha: a)),
+                stroke.path,
+                with: .color(f.color(stroke.mix, lit: 0.12, alpha: stroke.alpha)),
                 style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round)
             )
         }

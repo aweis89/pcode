@@ -84,10 +84,14 @@ struct StaticSpinnerView: View {
     let c1: RGB
     let c2: RGB
     let isLight: Bool
+    /// Draw the Reduce Motion pose.
+    var still = false
 
     var body: some View {
         Canvas { gc, size in
-            let frame = PCodeSpinFrame(size: size, t: t, dt: 0, w: weights, c1: c1, c2: c2, isLight: isLight)
+            let frame = PCodeSpinFrame(
+                size: size, t: t, dt: 0, w: weights, c1: c1, c2: c2, isLight: isLight, isStill: still
+            )
             let scratch = PCodeSpinScratch()
             scratch.v = scratch.v.map { _ in t }
             draw(&gc, frame, scratch)
