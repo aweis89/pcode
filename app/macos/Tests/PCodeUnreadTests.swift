@@ -182,4 +182,135 @@ struct PCodeUnreadTests {
         #expect(viewed.newlyUnseen.isEmpty)
         #expect(viewed.lastSeenTurns["s1"] == 4)
     }
+
+    @Test func dismissedHostsSurviveEmptyStartupScanAndIdleStopWithoutCollidingAcrossHosts() {
+        let hostH1Turn1 = PCodeHostStatus(
+            hostID: "aaaa1111", pid: 42, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 1, unseen: true, updated: 100)
+        let hostH1Attached = PCodeHostStatus(
+            hostID: "aaaa1111", pid: 42, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 1, unseen: false, updated: 105)
+        let hostH1Turn2 = PCodeHostStatus(
+            hostID: "aaaa1111", pid: 42, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 2, unseen: true, updated: 110)
+        // A later resumed host process restarts per-host `turns` at 0 -> first finished turn is 1.
+        let hostH2Turn1 = PCodeHostStatus(
+            hostID: "bbbb2222", pid: 43, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 1, unseen: true, updated: 500)
+
+        let dismissed = ["s1": PCodeUnread.hostUnseenToken(hostID: "aaaa1111", turns: 1)]
+
+        // Startup emits an empty status map before the first disk scan: persisted dismissals survive.
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: [:]) == dismissed)
+        // Same host still reporting unseen at turn 1 stays suppressed and retained.
+        #expect(!PCodeUnread.hostReportsUnseen(hostH1Turn1, dismissedHostTokens: dismissed))
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostH1Turn1]) == dismissed)
+        // A client attaching clears host.unseen -> drop the dismissal entry.
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostH1Attached]).isEmpty)
+        // A newer turn on the same host reports unseen again and drops the stale dismissal.
+        #expect(PCodeUnread.hostReportsUnseen(hostH1Turn2, dismissedHostTokens: dismissed))
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostH1Turn2]).isEmpty)
+        // A different resumed host process finishing its own turn 1 is NOT suppressed by H1's token.
+        #expect(PCodeUnread.hostReportsUnseen(hostH2Turn1, dismissedHostTokens: dismissed))
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostH2Turn1]).isEmpty)
+
+        // When dismissed host H1 idle-stops at the same (hostID, turns), its stopped file is
+        // absorbed without resurrecting unread AND the dismissal token is cleaned up.
+        let afterH1IdleStop = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 6)],
+            lastSeenTurns: ["s1": 6],
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s1": 300.0],
+            stoppedAbsorbed: [:],
+            stoppedUnseenTokens: ["s1": PCodeUnread.hostUnseenToken(hostID: "aaaa1111", turns: 1)],
+            dismissedHostTokens: dismissed)
+        #expect(afterH1IdleStop.newlyUnseen.isEmpty)
+        #expect(afterH1IdleStop.stoppedAbsorbed["s1"] == 300.0)
+        #expect(afterH1IdleStop.dismissedHostTokens.isEmpty)
+
+        // If a different resumed host H2 runs turn 1 and idle-stops while app was down, it still flags unread.
+        let afterH2IdleStop = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 6)],
+            lastSeenTurns: ["s1": 6],
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s1": 500.0],
+            stoppedAbsorbed: ["s1": 300.0],
+            stoppedUnseenTokens: ["s1": PCodeUnread.hostUnseenToken(hostID: "bbbb2222", turns: 1)],
+            dismissedHostTokens: dismissed)
+        #expect(afterH2IdleStop.newlyUnseen == ["s1"])
+        #expect(afterH2IdleStop.stoppedAbsorbed["s1"] == 500.0)
+
+        // Legacy stopped file missing turns (no token) is never falsely suppressed even if a dismissal exists.
+        let legacyStopped = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 6)],
+            lastSeenTurns: ["s1": 6],
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s1": 600.0],
+            stoppedAbsorbed: ["s1": 300.0],
+            stoppedUnseenTokens: [:],
+            dismissedHostTokens: dismissed)
+        #expect(legacyStopped.newlyUnseen == ["s1"])
+
+        // applyMarkRead:
+        // 1) Resumed host (cumulative diskTurns=6, stale savedTurns=5, per-host turns=1):
+        //    records cumulative diskTurns=6 and host token "aaaa1111:1".
+        var unseen: Set<String> = ["s1", "s2", "s3", "s4"]
+        var seenTurns: [String: Int] = ["s1": 5, "s2": 5, "s3": 5, "s4": 1]
+        var dismissedMap: [String: String] = ["s2": "aaaa1111:1"]
+        var stoppedAbsorbed: [String: Double] = [:]
+        PCodeUnread.applyMarkRead(
+            sessionID: "s1", diskTurns: 6, savedTurns: 5, liveHost: hostH1Turn1, rowTurns: 5,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns,
+            dismissedHostTokens: &dismissedMap, stoppedAbsorbed: &stoppedAbsorbed
+        )
+        #expect(!unseen.contains("s1"))
+        #expect(seenTurns["s1"] == 6)
+        #expect(dismissedMap["s1"] == "aaaa1111:1")
+
+        // 2) Attached live host clears any prior dismissal token.
+        PCodeUnread.applyMarkRead(
+            sessionID: "s2", diskTurns: 5, savedTurns: 5, liveHost: hostH1Attached, rowTurns: 5,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns,
+            dismissedHostTokens: &dismissedMap, stoppedAbsorbed: &stoppedAbsorbed
+        )
+        #expect(!unseen.contains("s2"))
+        #expect(dismissedMap["s2"] == nil)
+
+        // 3) /tree rewind: diskTurns=3 while prior lastSeenTurns=5 and per-host turns=6 ->
+        //    clamps lastSeenTurns to 3 so turn 4 still marks unread.
+        let rewoundHost = PCodeHostStatus(
+            hostID: "cccc3333", pid: 44, sessionID: "s3",
+            state: "idle", title: "T", outcome: "done",
+            turns: 6, unseen: true, updated: 700)
+        PCodeUnread.applyMarkRead(
+            sessionID: "s3", diskTurns: 3, savedTurns: 3, liveHost: rewoundHost, rowTurns: 3,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns,
+            dismissedHostTokens: &dismissedMap, stoppedAbsorbed: &stoppedAbsorbed
+        )
+        #expect(seenTurns["s3"] == 3)
+        #expect(dismissedMap["s3"] == "cccc3333:6")
+
+        // 4) Already-idle-stopped host (liveHost == nil, stoppedEntry present):
+        //    absorbs stoppedEntry.updated directly without inserting into dismissedHostTokens.
+        let stoppedS4 = PCodeHostStatus.StoppedUnseenEntry(hostID: "dddd4444", updated: 800.0, turns: 1)
+        PCodeUnread.applyMarkRead(
+            sessionID: "s4", diskTurns: 2, savedTurns: 2, liveHost: nil, stoppedEntry: stoppedS4, rowTurns: 2,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns,
+            dismissedHostTokens: &dismissedMap, stoppedAbsorbed: &stoppedAbsorbed
+        )
+        #expect(!unseen.contains("s4"))
+        #expect(seenTurns["s4"] == 2)
+        #expect(stoppedAbsorbed["s4"] == 800.0)
+        #expect(dismissedMap["s4"] == nil)
+    }
 }
