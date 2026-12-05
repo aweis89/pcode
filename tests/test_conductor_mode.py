@@ -477,3 +477,113 @@ def test_app_spawn_conductor_recovers_from_deleted_saved_session(
         assert out["id"] == "cafe1234"
         assert captured["resume"] is None
         assert captured["conductor"] is True
+
+
+@pytest.mark.anyio
+async def test_conductor_context_skipped_and_mutations_refused_during_aside() -> None:
+    from pydantic_ai.exceptions import ToolFailed
+
+    from pcode.antigravity_tools import BRIDGED_CAPABILITIES, WORKER_EXCLUDED_TOOLS
+    from pcode.aside_guard import REFUSED_TOOLS, AsideGuard
+
+    assert WorkspaceControlCapability.bridge_to_acp is True
+    assert "conductor_workspace" in BRIDGED_CAPABILITIES
+    assert PARENT_ONLY_TOOLS <= WORKER_EXCLUDED_TOOLS
+    assert PARENT_ONLY_TOOLS <= REFUSED_TOOLS
+
+    state = {"scope": "project", "project_name": "pcode", "unread_count": 2}
+    cap = WorkspaceControlCapability(context_provider=lambda: state)
+    msg = ModelRequest(parts=[UserPromptPart(content="Side question")])
+    ctx = SimpleNamespace(
+        run_id="aside-1",
+        agent=SimpleNamespace(name="pcode-conductor"),
+        capabilities={"aside": AsideGuard(), "conductor_workspace": cap},
+        messages=[msg],
+    )
+    req = SimpleNamespace(messages=[msg])
+    out = await cap.before_model_request(ctx, req)
+    assert len(out.messages[0].parts) == 1
+    assert "<conductor-context>" not in str(out.messages[0].parts[0].content)
+
+    guard = AsideGuard()
+
+    async def allow(args):
+        return {"allowed": args}
+
+    for mutating in sorted(PARENT_ONLY_TOOLS):
+        with pytest.raises(ToolFailed):
+            await guard.wrap_tool_execute(
+                ctx,
+                call=SimpleNamespace(tool_name=mutating),
+                tool_def=None,
+                args={},
+                handler=allow,
+            )
+
+    for readonly in ("list_workspace_sessions", "get_workspace_context", "list_tasks"):
+        res = await guard.wrap_tool_execute(
+            ctx,
+            call=SimpleNamespace(tool_name=readonly),
+            tool_def=None,
+            args={"project": "pcode"},
+            handler=allow,
+        )
+        assert res == {"allowed": {"project": "pcode"}}
+
+
+@pytest.mark.anyio
+async def test_conductor_context_post_cancel_and_provider_continuation() -> None:
+    from pcode.antigravity import PROVIDER_CONTINUATION_PROMPT
+    from pcode.live import CANCELLED_MARKER, UNANSWERED_MARKER
+
+    state = {"scope": "project", "project_name": "alpha", "unread_count": 1}
+    cap = WorkspaceControlCapability(context_provider=lambda: state)
+
+    # 1. Post-cancel merged request with prior <conductor-context> gets fresh context after marker.
+    state = {"scope": "project", "project_name": "beta", "unread_count": 4}
+    msg_after_cancel = ModelRequest(
+        parts=[
+            UserPromptPart(content="Old question"),
+            UserPromptPart(
+                content="<conductor-context>\nActive scope: project alpha\n</conductor-context>"
+            ),
+            UserPromptPart(content=CANCELLED_MARKER),
+            UserPromptPart(content="New question"),
+        ]
+    )
+    ctx1 = SimpleNamespace(
+        run_id="run-after-cancel",
+        agent=SimpleNamespace(name="pcode-conductor"),
+        messages=[msg_after_cancel],
+    )
+    await cap.before_model_request(ctx1, SimpleNamespace(messages=[msg_after_cancel]))
+    assert len(msg_after_cancel.parts) == 5
+    assert "Active scope: project beta" in str(msg_after_cancel.parts[-1].content)
+
+    # 2. Post-failure merged request after a ToolReturnPart also gets fresh context after marker.
+    msg_after_tool_fail = ModelRequest(
+        parts=[
+            ToolReturnPart(tool_name="list_tasks", content="{}", tool_call_id="t1"),
+            UserPromptPart(content=UNANSWERED_MARKER),
+            UserPromptPart(content="Retry summary"),
+        ]
+    )
+    ctx2 = SimpleNamespace(
+        run_id="run-after-fail",
+        agent=SimpleNamespace(name="pcode-conductor"),
+        messages=[msg_after_tool_fail],
+    )
+    await cap.before_model_request(ctx2, SimpleNamespace(messages=[msg_after_tool_fail]))
+    assert len(msg_after_tool_fail.parts) == 4
+    assert "<conductor-context>" in str(msg_after_tool_fail.parts[-1].content)
+
+    # 3. Antigravity synthetic provider_continuation turn stays single-part untouched.
+    cont_msg = ModelRequest(parts=[UserPromptPart(content=PROVIDER_CONTINUATION_PROMPT)])
+    ctx3 = SimpleNamespace(
+        run_id="run-continuation",
+        agent=SimpleNamespace(name="pcode-conductor"),
+        messages=[cont_msg],
+    )
+    await cap.before_model_request(ctx3, SimpleNamespace(messages=[cont_msg]))
+    assert len(cont_msg.parts) == 1
+    assert cont_msg.parts[0].content == PROVIDER_CONTINUATION_PROMPT
