@@ -1502,6 +1502,10 @@ class AgentRuntime:
                 **extra,
             )
             saved.fork_draft = ""
+            if not is_continuation:
+                from pcode.notifications import clear_attention
+
+                clear_attention(saved.directory.parent, saved.info.id)
             saved.info.status = "running"
             self.record_settings(saved.info)
             saved.save_info()

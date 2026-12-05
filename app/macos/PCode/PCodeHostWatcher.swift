@@ -347,7 +347,8 @@ enum PCodeSidebarStatus {
         }
     }
 
-    /// Combine live pane/host state with on-disk `session.json` state and error acknowledgment.
+    /// Combine live pane/host state with on-disk `session.json` state, error acknowledgment,
+    /// and any persisted `notify_user` attention flag.
     static func resolve(
         paneActivity: PCodeSessionPane.Activity? = nil,
         paneFailureReason: String? = nil,
@@ -355,7 +356,8 @@ enum PCodeSidebarStatus {
         info: PCodeSessionInfo? = nil,
         isLockHeld: Bool = false,
         acknowledgedToken: String? = nil,
-        paneErrorDismissed: Bool = false
+        paneErrorDismissed: Bool = false,
+        hasAttention: Bool = false
     ) -> Resolution {
         if paneActivity == .waiting || host?.waitingForUser == true {
             return Resolution(
@@ -387,6 +389,11 @@ enum PCodeSidebarStatus {
         }
         // Live host explicitly finished calmly ("done" or "cancelled"): authoritative even before history reloads.
         if let host, host.outcome == "done" || host.outcome == "cancelled" {
+            if hasAttention {
+                return Resolution(
+                    activity: .waiting, hasUnderlyingFailure: false,
+                    isFailureAcknowledged: false, failureReason: nil)
+            }
             return Resolution(
                 activity: .idle, hasUnderlyingFailure: false,
                 isFailureAcknowledged: false, failureReason: nil)
@@ -416,6 +423,11 @@ enum PCodeSidebarStatus {
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: paneErrorDismissed,
                 failureReason: "Last turn failed")
+        }
+        if hasAttention {
+            return Resolution(
+                activity: .waiting, hasUnderlyingFailure: false,
+                isFailureAcknowledged: false, failureReason: nil)
         }
         return Resolution(
             activity: .idle, hasUnderlyingFailure: false,

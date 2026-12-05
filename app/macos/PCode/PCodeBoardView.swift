@@ -189,6 +189,16 @@ struct PCodeBoardView: View {
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
 
             Button {
+                workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
+            } label: {
+                Label("Summarize Inbox", systemImage: "sparkles")
+                    .font(.caption.weight(.medium))
+            }
+            .controlSize(.small)
+            .disabled(activeProjectPath.isEmpty)
+            .help("Ask Conductor to inspect Inbox sessions and report what is done vs needs you")
+
+            Button {
                 workspace.openQuickAddTask(for: activeProjectPath)
             } label: {
                 Label("New Task", systemImage: "plus")
@@ -249,6 +259,16 @@ struct PCodeBoardView: View {
                     }
                     .buttonStyle(.plain)
                     .help(column == .ready ? "Add task to Ready" : "Quick add task to Backlog (⌘⇧T)")
+                } else if column == .needsYou && !cards.isEmpty {
+                    Button {
+                        workspace.summarizeInbox(projectName: projectDisplayName(activeProjectPath))
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Ask Conductor to summarize Inbox and check what is actually done")
                 }
             }
             .padding(.horizontal, 10)
@@ -389,6 +409,12 @@ private struct PCodeBoardCardView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+            } else if case .attention(_, let message) = card.needsYouReason, !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             if let planLabel = card.planLabel {
@@ -465,6 +491,12 @@ private struct PCodeBoardCardView: View {
     private var needsYouColor: Color {
         switch card.needsYouReason {
         case .waiting: return .orange
+        case .attention(let kind, _):
+            switch kind {
+            case "blocked": return .red
+            case "incomplete": return .yellow
+            default: return .orange
+            }
         case .failed: return .red
         case .unread: return .accentColor
         case .review, .none: return .green

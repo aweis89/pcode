@@ -50,12 +50,15 @@ question with `ask_host`).
 
 Workflow:
 - Start with `list_workspace_sessions` (which reflects Pcode.app's real sidebar \
-state: unread badges, running/waiting/failed status, starred state, project \
-grouping, and linked board tasks) or `get_workspace_context`.
-- When summarizing or triaging multiple sessions (for example, all unread \
-agents or all sessions in a project), delegate parallel read-only workers via \
+state: unread badges, running/waiting/failed status, explicit `attention` flags \
+from `notify_user`, starred state, project grouping, and linked board tasks) or \
+`get_workspace_context`.
+- When summarizing or triaging Inbox / multiple sessions, check `attention` \
+flags and failures first, then delegate parallel read-only workers via \
 `delegate_task` so each worker reads transcripts (`read_session`) and inspects \
-live hosts (`inspect_host`) without bloating this conversation.
+live hosts (`inspect_host`) without bloating this conversation. Only call \
+`ask_host` (read-only) when a session's last turn is ambiguous about whether \
+the work or git/PR steps actually finished.
 - When the user says "this project" or "this session", use the active scope and \
 selection from `<conductor-context>` (or call `get_workspace_context`).
 - For bulk state changes (`mark_sessions_read`, `mark_sessions_done`, \
@@ -63,7 +66,8 @@ selection from `<conductor-context>` (or call `get_workspace_context`).
 sessions/tasks were updated and note any that had no linked board task or were \
 skipped.
 - Keep responses concise, structured, and scannable — lead with what needs \
-attention (waiting/blocked/failed), then unread completions, then running work."""
+attention (questions/blockers/waiting/failed), then anything not actually done, \
+then genuinely completed items ready to mark read or done."""
 
 WORKER_INSTRUCTIONS = (
     "You are a read-only triage worker for Pcode's Conductor. Use "
@@ -124,6 +128,7 @@ def _format_conductor_context(context: dict[str, Any] | None) -> str:
         ("unread_count", "unread"),
         ("running_count", "running"),
         ("waiting_count", "waiting"),
+        ("attention_count", "needs attention"),
         ("failed_count", "failed"),
     ):
         value = context.get(key)
@@ -143,6 +148,10 @@ def _fallback_sessions(
     entries = [e for e in discover_hosts() if not e.conductor]
     stopped = [e for e in list_stopped() if not e.conductor]
     project_q = (project or "").strip().lower()
+    from pcode.notifications import load_attention
+    from pcode.sessions import session_root
+
+    sroot = session_root()
     sessions: list[dict[str, Any]] = []
     for entry in (*entries, *stopped):
         if project_q and project_q not in entry.workspace.lower():
@@ -158,23 +167,32 @@ def _fallback_sessions(
             continue
         if state != "all" and activity != state:
             continue
-        sessions.append(
-            {
-                "session_id": entry.session_id or entry.id,
-                "host_id": entry.id,
-                "project_path": entry.workspace,
-                "project_name": Path(entry.workspace).name or entry.workspace,
-                "title": entry.title or "(untitled)",
-                "activity": activity,
-                "unread": entry.unseen,
-                "starred": False,
-                "is_open_pane": entry.attached > 0,
-                "is_hosted": entry.state != "stopped",
-                "turns": entry.turns,
-                "outcome": entry.outcome,
-                "updated": entry.updated,
+        sid = entry.session_id or entry.id
+        attn = load_attention(sroot, entry.session_id) if entry.session_id else None
+        row_data: dict[str, Any] = {
+            "session_id": sid,
+            "host_id": entry.id,
+            "project_path": entry.workspace,
+            "project_name": Path(entry.workspace).name or entry.workspace,
+            "title": entry.title or "(untitled)",
+            "activity": activity,
+            "unread": entry.unseen,
+            "starred": False,
+            "is_open_pane": entry.attached > 0,
+            "is_hosted": entry.state != "stopped",
+            "turns": entry.turns,
+            "outcome": entry.outcome,
+            "updated": entry.updated,
+        }
+        if attn is not None:
+            row_data["attention"] = {
+                "kind": attn.kind,
+                "message": attn.message,
+                "question": attn.question,
+                "options": list(attn.options),
+                "created_at": attn.created_at,
             }
-        )
+        sessions.append(row_data)
     return {
         "ok": True,
         "source": "hosts_fallback",

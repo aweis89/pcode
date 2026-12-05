@@ -1,0 +1,184 @@
+"""Tests for `pcode.notifications` and the bundled `notify` extension."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+from pydantic_ai import ModelRetry
+from pydantic_ai.exceptions import ToolFailed
+
+from pcode import notifications as notif
+from pcode.aside_guard import AsideGuard
+from pcode.ext import ExtensionAPI
+from pcode.extensions import notify as notify_ext
+
+
+class _FakeUI:
+    def __init__(self) -> None:
+        self.notices: list[tuple[str, str]] = []
+
+    def notify(self, text: str, level: str = "info") -> None:
+        self.notices.append((text, level))
+
+
+def _make_api(tmp_path, *, is_worker: bool = False):
+    session_dir = tmp_path / "sessions"
+    session_dir.mkdir(exist_ok=True)
+    ui = _FakeUI()
+    api = ExtensionAPI(
+        "notify",
+        tmp_path / "repo",
+        ui=ui,
+        is_worker=is_worker,
+        session_dir=session_dir,
+    )
+    notify_ext.setup(api)
+    return api, ui, session_dir
+
+
+def _tool_fn(api: ExtensionAPI):
+    for cap in api.capabilities():
+        inner = getattr(cap, "wrapped", cap)
+        tools = getattr(inner, "tools", ())
+        for tool in tools:
+            if getattr(tool, "name", None) == "notify_user":
+                return tool.function
+    raise AssertionError("notify_user tool not registered")
+
+
+def test_publish_writes_attention_and_event_and_clears(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    sid = "sess-123"
+    (session_dir / sid).mkdir(parents=True)
+    event_dir = tmp_path / "notifications"
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(event_dir))
+
+    ev = notif.publish(
+        session_dir=session_dir,
+        session_id=sid,
+        kind="question",
+        message="  CI failed on   master  ",
+        question="Should I merge anyway?",
+        options=["Merge anyway", "Hold", "Merge anyway", ""],
+        workspace="/tmp/repo",
+        title="Fix build",
+    )
+
+    assert ev.kind == "question"
+    assert ev.message == "CI failed on master"
+    assert ev.question == "Should I merge anyway?"
+    assert ev.options == ("Merge anyway", "Hold")
+
+    loaded = notif.load_attention(session_dir, sid)
+    assert loaded == ev
+
+    events = list(event_dir.glob("*.json"))
+    assert len(events) == 1
+    payload = json.loads(events[0].read_text())
+    assert payload["id"] == ev.id
+    assert payload["options"] == ["Merge anyway", "Hold"]
+
+    assert notif.clear_attention(session_dir, sid) is True
+    assert notif.load_attention(session_dir, sid) is None
+    assert notif.clear_attention(session_dir, sid) is False
+
+
+def test_info_kind_emits_event_without_attention_flag(tmp_path, monkeypatch):
+    session_dir = tmp_path / "sessions"
+    sid = "sess-info"
+    (session_dir / sid).mkdir(parents=True)
+    event_dir = tmp_path / "notifications"
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(event_dir))
+
+    ev = notif.publish(
+        session_dir=session_dir,
+        session_id=sid,
+        kind="info",
+        message="Deployment completed cleanly",
+    )
+
+    assert notif.load_attention(session_dir, sid) is None
+    events = list(event_dir.glob("*.json"))
+    assert len(events) == 1
+    assert json.loads(events[0].read_text())["id"] == ev.id
+
+
+def test_path_traversal_session_id_is_rejected(tmp_path):
+    assert notif.attention_path(tmp_path, "../escape") is None
+    assert notif.attention_path(tmp_path, "a/b") is None
+    assert notif.load_attention(tmp_path, "../escape") is None
+
+
+def test_prune_events_drops_old_and_keeps_fresh(tmp_path):
+    old = tmp_path / "old.json"
+    fresh = tmp_path / "fresh.json"
+    old.write_text("{}")
+    fresh.write_text("{}")
+    stale_time = time.time() - 900
+    os.utime(old, (stale_time, stale_time))
+
+    notif.prune_events(tmp_path, max_age=600.0)
+    assert not old.exists()
+    assert fresh.exists()
+
+
+def test_extension_skips_workers_and_bridges_to_acp(tmp_path):
+    worker_api, _, _ = _make_api(tmp_path, is_worker=True)
+    assert worker_api.capabilities() == []
+
+    main_api, _, _ = _make_api(tmp_path, is_worker=False)
+    assert main_api.bridge_to_acp is True
+    assert _tool_fn(main_api) is not None
+
+
+def test_extension_tool_and_before_run_clear(tmp_path, monkeypatch):
+    event_dir = tmp_path / "notifications"
+    monkeypatch.setenv("PCODE_NOTIFICATION_DIR", str(event_dir))
+    api, ui, session_dir = _make_api(tmp_path)
+    sid = "sess-main"
+    (session_dir / sid).mkdir(parents=True)
+    fn = _tool_fn(api)
+
+    ctx = SimpleNamespace(conversation_id=sid, agent=None, capabilities={})
+
+    # Empty message triggers ModelRetry
+    with pytest.raises(ModelRetry):
+        asyncio.run(fn(ctx, "   "))
+
+    # Side question is refused
+    side_ctx = SimpleNamespace(
+        conversation_id=sid,
+        agent=None,
+        capabilities={"aside": AsideGuard()},
+    )
+    with pytest.raises(ToolFailed):
+        asyncio.run(fn(side_ctx, "Hello"))
+
+    # Normal question call persists attention + emits event + ui notice
+    reply = asyncio.run(
+        fn(
+            ctx,
+            "Need deployment target",
+            kind="question",
+            question="Deploy to staging or prod?",
+            options=["Staging", "Production"],
+        )
+    )
+    assert "Notified user (question)" in reply
+    assert len(ui.notices) == 1
+    assert "Need deployment target" in ui.notices[0][0]
+    attn = notif.load_attention(session_dir, sid)
+    assert attn is not None
+    assert attn.options == ("Staging", "Production")
+
+    # before_run clears prior attention for main runs, but not side runs
+    asyncio.run(api.hooks.before_run(side_ctx))
+    assert notif.load_attention(session_dir, sid) is not None
+
+    asyncio.run(api.hooks.before_run(ctx))
+    assert notif.load_attention(session_dir, sid) is None

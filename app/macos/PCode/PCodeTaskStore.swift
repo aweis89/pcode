@@ -132,6 +132,7 @@ enum PCodeTaskColumn: String, CaseIterable, Identifiable, Equatable, Sendable {
 /// Why a card is sitting in the "Inbox" column.
 enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     case waiting
+    case attention(kind: String, message: String)
     case failed(String?)
     case unread
     case review
@@ -139,6 +140,13 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     var label: String {
         switch self {
         case .waiting: return "Waiting"
+        case .attention(let kind, _):
+            switch kind {
+            case "question": return "Question"
+            case "blocked": return "Blocked"
+            case "incomplete": return "Incomplete"
+            default: return "Needs you"
+            }
         case .failed: return "Failed"
         case .unread: return "Unread"
         case .review: return "Review"
@@ -149,9 +157,10 @@ enum PCodeNeedsYouReason: Equatable, Hashable, Sendable {
     var sortPriority: Int {
         switch self {
         case .waiting: return 0
-        case .failed: return 1
-        case .unread: return 2
-        case .review: return 3
+        case .attention: return 1
+        case .failed: return 2
+        case .unread: return 3
+        case .review: return 4
         }
     }
 }
@@ -928,6 +937,39 @@ struct PCodeBoardSessionSnapshot: Equatable, Sendable {
     let planTotal: Int
     let planHeadline: String?
     let updatedDate: Date?
+    let attention: PCodeSessionAttention?
+
+    init(
+        sessionID: String,
+        paneID: UUID?,
+        title: String,
+        activity: PCodeSessionPane.Activity,
+        failureReason: String?,
+        isUnread: Bool,
+        isOpenPane: Bool,
+        isHosted: Bool,
+        worktreeName: String?,
+        planCompleted: Int,
+        planTotal: Int,
+        planHeadline: String?,
+        updatedDate: Date?,
+        attention: PCodeSessionAttention? = nil
+    ) {
+        self.sessionID = sessionID
+        self.paneID = paneID
+        self.title = title
+        self.activity = activity
+        self.failureReason = failureReason
+        self.isUnread = isUnread
+        self.isOpenPane = isOpenPane
+        self.isHosted = isHosted
+        self.worktreeName = worktreeName
+        self.planCompleted = planCompleted
+        self.planTotal = planTotal
+        self.planHeadline = planHeadline
+        self.updatedDate = updatedDate
+        self.attention = attention
+    }
 
     var planLabel: String? {
         guard planTotal > 0 else { return nil }
@@ -973,6 +1015,12 @@ enum PCodeTaskBoard {
 
     static func needsYouReason(for session: PCodeBoardSessionSnapshot?) -> PCodeNeedsYouReason {
         guard let session else { return .review }
+        if session.activity == .failed {
+            return .failed(session.failureReason)
+        }
+        if let attn = session.attention, attn.isActionable {
+            return .attention(kind: attn.kind, message: attn.summaryLine)
+        }
         switch session.activity {
         case .waiting:
             return .waiting
@@ -1067,7 +1115,7 @@ enum PCodeTaskBoard {
                     updatedDate: session.updatedDate
                 )
                 columns[.running, default: []].append(card)
-            } else if session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed {
+            } else if session.isOpenPane || session.isHosted || session.isUnread || session.activity == .waiting || session.activity == .failed || session.attention?.isActionable == true {
                 let card = PCodeBoardCard(
                     id: "session:\(session.sessionID)",
                     task: nil,
