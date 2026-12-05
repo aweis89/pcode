@@ -1100,36 +1100,41 @@ struct PCodeSessionChangeStatsChip: View {
     var body: some View {
         let stats = changesStore.sessionStats
         if Self.isVisible(changesStore) {
-            Button {
-                action?()
-            } label: {
-                HStack(spacing: 4) {
-                    if stats.added > 0 {
-                        Text("+\(Self.compactCount(stats.added))")
-                            .foregroundStyle(Color.green.opacity(0.88))
+            ViewThatFits(in: .horizontal) {
+                Button {
+                    action?()
+                } label: {
+                    HStack(spacing: 4) {
+                        if stats.added > 0 {
+                            Text("+\(Self.compactCount(stats.added))")
+                                .foregroundStyle(Color.green.opacity(0.88))
+                        }
+                        if stats.removed > 0 {
+                            Text("\u{2212}\(Self.compactCount(stats.removed))")
+                                .foregroundStyle(Color.red.opacity(0.88))
+                        }
                     }
-                    if stats.removed > 0 {
-                        Text("\u{2212}\(Self.compactCount(stats.removed))")
-                            .foregroundStyle(Color.red.opacity(0.88))
-                    }
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .frame(height: 14)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.primary.opacity(hovering ? 0.11 : 0.06))
+                    )
+                    .contentShape(Capsule())
                 }
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .frame(height: 14)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(hovering ? 0.11 : 0.06))
-                )
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .onHover { hovering = $0 }
+                .onDisappear { hovering = false }
+                .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: hovering)
+                .help(Self.summary(added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
+                .accessibilityLabel(Self.summary(
+                    added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
+
+                EmptyView()
             }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .onHover { hovering = $0 }
-            .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: hovering)
-            .help(Self.summary(added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
-            .accessibilityLabel(Self.summary(
-                added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
         }
     }
 

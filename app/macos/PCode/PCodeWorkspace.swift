@@ -4993,8 +4993,8 @@ final class PCodeWorkspace: ObservableObject {
         return "\(seconds / (86_400 * 7))w"
     }
 
-    /// A row's second line: folder name (in the unread flat list) and how long ago it last answered.
-    /// Worktree names are omitted from the sidebar to keep room for status icons and change stats;
+    /// A row's metadata string: folder name (in the unread flat list) and how long ago it last answered.
+    /// Worktree names are omitted from the sidebar to keep room for titles and status icons;
     /// the active worktree stays visible in the top titlebar.
     static func sessionSubtitle(
         folderName: String? = nil, worktreeName: String? = nil, updatedDate: Date?, now: Date = Date()
@@ -8953,6 +8953,26 @@ private struct PCodeHoverOverlayWidthKey: PreferenceKey {
     }
 }
 
+/// Caps a single child's width without expanding smaller children to fill `maxWidth`.
+private struct PCodeMaxWidthLayout: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let subview = subviews.first else { return .zero }
+        let capped = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        let size = subview.sizeThatFits(ProposedViewSize(width: capped, height: proposal.height))
+        return CGSize(width: min(size.width, capped), height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
+    }
+}
+
 /// A single-line sidebar row; its actions are a click to select, pin button, right-click menu,
 /// and hover … button.
 ///
@@ -9052,6 +9072,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
                     if !hovering {
                         restingTrailingControls(compact: isNested)
+                            .accessibilityHidden(true)
                     }
                 }
                 .mask {
@@ -9213,9 +9234,11 @@ private struct PCodeSessionRow<Actions: View>: View {
         let color = Color.secondary.opacity(compact ? 0.68 : 0.78)
         if let folder {
             HStack(spacing: 3) {
-                Text(folder)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                PCodeMaxWidthLayout(maxWidth: 84) {
+                    Text(folder)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
                 if let age {
                     Text("\u{00B7} \(age)")
                         .lineLimit(1)
@@ -9331,7 +9354,7 @@ private struct PCodeSessionRow<Actions: View>: View {
             .frame(height: compact ? 13 : 15)
             .background(
                 Capsule().fill(
-                    Color.primary.opacity(isCollapsed ? 0.1 : (hovering ? 0.08 : 0.04))
+                    Color.primary.opacity(isCollapsed ? 0.1 : 0.08)
                 )
             )
         }
