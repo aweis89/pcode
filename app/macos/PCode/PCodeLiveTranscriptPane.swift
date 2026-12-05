@@ -925,6 +925,7 @@ final class PCodeJournalCache {
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
+    private var inFlight: [String: [(Result<PCodeSettledJournal, Error>) -> Void]] = [:]
     private static let maxEntries = 32
 
     private init() {}
@@ -979,27 +980,41 @@ final class PCodeJournalCache {
             completion(.success(cached))
             return
         }
+        lock.lock()
+        if inFlight[sessionID] != nil {
+            inFlight[sessionID]?.append(completion)
+            lock.unlock()
+            return
+        }
+        inFlight[sessionID] = [completion]
+        lock.unlock()
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
+            let result: Result<PCodeSettledJournal, Error>
             var dirStat = stat()
-            guard Darwin.lstat(dir.path, &dirStat) == 0,
-                  (dirStat.st_mode & S_IFMT) == S_IFDIR,
-                  dirStat.st_uid == Darwin.getuid()
-            else {
-                DispatchQueue.main.async { completion(.failure(LoadError.symlinkedSession)) }
-                return
+            if Darwin.lstat(dir.path, &dirStat) != 0 ||
+                (dirStat.st_mode & S_IFMT) != S_IFDIR ||
+                dirStat.st_uid != Darwin.getuid() {
+                result = .failure(LoadError.symlinkedSession)
+            } else {
+                var fileStat = stat()
+                if Darwin.lstat(path, &fileStat) != 0 {
+                    result = .failure(LoadError.missingTranscript)
+                } else if (fileStat.st_mode & S_IFMT) != S_IFREG || fileStat.st_uid != Darwin.getuid() {
+                    result = .failure(LoadError.symlinkedSession)
+                } else {
+                    result = .success(self.loadSync(sessionID: sessionID, path: path))
+                }
             }
-            var fileStat = stat()
-            guard Darwin.lstat(path, &fileStat) == 0 else {
-                DispatchQueue.main.async { completion(.failure(LoadError.missingTranscript)) }
-                return
+            self.lock.lock()
+            let completions = self.inFlight.removeValue(forKey: sessionID) ?? []
+            self.lock.unlock()
+            DispatchQueue.main.async {
+                for callback in completions {
+                    callback(result)
+                }
             }
-            guard (fileStat.st_mode & S_IFMT) == S_IFREG, fileStat.st_uid == Darwin.getuid() else {
-                DispatchQueue.main.async { completion(.failure(LoadError.symlinkedSession)) }
-                return
-            }
-            let journal = self.loadSync(sessionID: sessionID, path: path)
-            DispatchQueue.main.async { completion(.success(journal)) }
         }
     }
 

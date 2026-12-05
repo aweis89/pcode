@@ -3504,7 +3504,7 @@ class SessionController:
         self.conductor_context = dict(context) if isinstance(context, dict) else None
 
     def persist_defaults(self, **updates: str | None) -> bool:
-        if self.conductor_mode and "model" in updates:
+        if getattr(self, "conductor_mode", False) is True and "model" in updates:
             updates = dict(updates)
             updates["conductor_model"] = updates.pop("model")
         try:

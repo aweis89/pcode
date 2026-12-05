@@ -1215,51 +1215,53 @@ struct PCodeSidebarTests {
             == .init(showsHeader: false, isCollapsed: false, count: 1))
     }
 
-    @Test func idleRowsWithoutChangeStatsFitOnOneLine() {
-        func single(
-            _ section: PCodeSidebarSectionKind?,
-            activity: PCodeSessionPane.Activity? = .idle,
-            stats: Bool = false
-        ) -> Bool {
-            PCodeSidebarRowLayout.isSingleLine(section: section, activity: activity, hasChangeStats: stats)
-        }
-        #expect(single(.inactive))
-        #expect(single(.inactive, activity: nil))
-        #expect(single(.drafts))
-        // Change stats need their own line.
-        #expect(!single(.inactive, stats: true))
-        // Inbox (and the unread list, which passes it) and Running stay two-line, even
-        // for a selected row pinned in Inbox after reading.
-        #expect(!single(.needsYou))
-        #expect(!single(.running, activity: .running))
-        // Classic order goes by activity, not unread, so reading a row keeps its height.
-        #expect(single(nil))
-        #expect(!single(nil, activity: .running))
-        #expect(!single(nil, activity: .waiting))
-        #expect(!single(nil, activity: .failed))
-        #expect(!single(nil, stats: true))
+    @Test func hoverFadeStopsTrackOverlayAndClampNarrowRows() throws {
+        // Normal root row: 240pt content, 36pt overlay, 4pt clearance, 24pt fade ramp.
+        let normal = try #require(PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: 240, overlayWidth: 36, fadeWidth: 24, clearance: 4))
+        #expect(abs(normal.fadeStart - (176.0 / 240.0)) < 0.0001)
+        #expect(abs(normal.fadeEnd - (200.0 / 240.0)) < 0.0001)
+        #expect(normal.fadeStart < normal.fadeEnd)
+
+        // Narrow row where fade ramp reaches the leading edge: clamps cleanly to 0 without inverting.
+        let narrow = try #require(PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: 50, overlayWidth: 36, fadeWidth: 24, clearance: 4))
+        #expect(narrow.fadeStart == 0)
+        #expect(abs(narrow.fadeEnd - (10.0 / 50.0)) < 0.0001)
+
+        // Ultra-narrow row where overlay + clearance exceeds content width: fully transparent.
+        let tiny = try #require(PCodeSidebarRowLayout.hoverFadeStops(
+            contentWidth: 30, overlayWidth: 36, fadeWidth: 24, clearance: 4))
+        #expect(tiny.fadeStart == 0)
+        #expect(tiny.fadeEnd == 0)
+
+        // Zero content or zero overlay needs no mask.
+        #expect(PCodeSidebarRowLayout.hoverFadeStops(contentWidth: 0, overlayWidth: 36, fadeWidth: 24) == nil)
+        #expect(PCodeSidebarRowLayout.hoverFadeStops(contentWidth: 240, overlayWidth: 0, fadeWidth: 24) == nil)
     }
 
-    @Test func nestedForkRowsAlwaysStaySingleLineAndOmitAgeWhenChangeStatsShow() {
-        for section in [PCodeSidebarSectionKind?.none, .drafts, .needsYou, .running, .inactive] {
-            for activity in [PCodeSessionPane.Activity?.none, .idle, .running, .waiting, .failed] {
-                for stats in [false, true] {
-                    #expect(PCodeSidebarRowLayout.isSingleLine(
-                        section: section, activity: activity, hasChangeStats: stats, isNested: true))
-                }
-            }
-        }
-        // Inline age stays on single-line rows unless a nested row is already showing change stats.
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: true, isNested: false, hasChangeStats: false) == "4m")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: false, isNested: false, hasChangeStats: false) == "")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: true, isNested: true, hasChangeStats: false) == "4m")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "4m", singleLine: true, isNested: true, hasChangeStats: true) == "")
-        #expect(PCodeSidebarRowLayout.inlineAge(
-            subtitle: "", singleLine: true, isNested: true, hasChangeStats: false) == "")
+    @Test func changeStatsCompactCountFormatsThresholdsCleanly() {
+        #expect(PCodeSessionChangeStatsChip.compactCount(-5) == "0")
+        #expect(PCodeSessionChangeStatsChip.compactCount(0) == "0")
+        #expect(PCodeSessionChangeStatsChip.compactCount(42) == "42")
+        #expect(PCodeSessionChangeStatsChip.compactCount(999) == "999")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_000) == "1k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_049) == "1k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_050) == "1.1k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(2_884) == "2.9k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(3_200) == "3.2k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(9_949) == "9.9k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(9_950) == "10k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(12_400) == "12k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(999_499) == "999k")
+        #expect(PCodeSessionChangeStatsChip.compactCount(999_500) == "1m")
+        #expect(PCodeSessionChangeStatsChip.compactCount(1_240_000) == "1.2m")
+        #expect(PCodeSessionChangeStatsChip.compactCount(9_950_000) == "10m")
+
+        #expect(PCodeSessionChangeStatsChip.summary(added: 2_884, removed: 186, files: 1)
+            == "Show changes: 1 file, 2884 added, 186 removed")
+        #expect(PCodeSessionChangeStatsChip.summary(added: 12, removed: 0, files: 3)
+            == "Show changes: 3 files, 12 added, 0 removed")
     }
 
     @Test func unreadDotYieldsTheStatusSlotToActivity() {

@@ -152,8 +152,8 @@ struct PCodeGyroSpinner: View {
     let primary: Color
     let secondary: Color
     let isLight: Bool
-    /// Tuned for small inline slots (~14pt): heavier strokes/beads, fewer
-    /// segments, and a 30fps cap so long turns stay cheap.
+    /// Tuned for inline strip slots (~22pt): slightly heavier strokes/beads,
+    /// smooth 32-segment rings, and a 30fps cap so long turns stay cheap.
     var compact: Bool = false
     @Environment(\.pcodeWindowOnScreen) private var onScreen
 
@@ -167,7 +167,7 @@ struct PCodeGyroSpinner: View {
         return (primary, secondary)
     }
 
-    fileprivate struct RGB {
+    struct RGB {
         let r: Double
         let g: Double
         let b: Double
@@ -227,10 +227,10 @@ struct PCodeGyroSpinner: View {
         let c1 = RGB(primary, isLight: isLight)
         let c2 = RGB(secondary, isLight: isLight)
 
-        let steps = compact ? 22 : 44
-        let ringRadius = compact ? 0.76 : 0.78
+        let steps = compact ? 32 : 44
+        let ringRadius = 0.78
         let interval: Double? = compact ? (1.0 / 30.0) : nil
-        let glowScale = compact ? 1.55 : 2.2
+        let glowScale = compact ? 1.75 : 2.2
 
         // Paused while the window is hidden or covered: nobody sees it.
         TimelineView(.animation(minimumInterval: interval, paused: !onScreen)) { context in
@@ -248,7 +248,7 @@ struct PCodeGyroSpinner: View {
                 // Pulsing center core.
                 let pulse = 0.5 + 0.5 * sin(ang * 2.0)
                 let coreRGB = c1.mixed(with: c2, t: 0.5).lit(0.28 + 0.22 * pulse, isLight: isLight)
-                let coreBase = compact ? 0.195 : 0.165
+                let coreBase = compact ? 0.175 : 0.165
                 let coreR = (coreBase + 0.045 * pulse) * scale
                 prims.append((
                     0.0,
@@ -261,10 +261,10 @@ struct PCodeGyroSpinner: View {
                 ]
 
                 let r = ringRadius
-                let strokeBase = compact ? 0.072 : 0.040
-                let strokeSpan = compact ? 0.064 : 0.042
-                let beadBase = compact ? 0.115 : 0.082
-                let beadSpan = compact ? 0.075 : 0.064
+                let strokeBase = compact ? 0.050 : 0.040
+                let strokeSpan = compact ? 0.050 : 0.042
+                let beadBase = compact ? 0.096 : 0.082
+                let beadSpan = compact ? 0.068 : 0.064
                 for (col, yaw, tiltX, roll, beadAng) in rings {
                     let cyw = cos(yaw), syw = sin(yaw)
                     let ctx = cos(tiltX), stx = sin(tiltX)
@@ -372,23 +372,25 @@ struct PCodeGyroSpinner: View {
 
 /// Selectable activity-strip spinner styles; clicking the indicator cycles through them.
 enum PCodeActivitySpinnerStyle: String, CaseIterable {
-    case shimmerArc = "shimmer+arc"
-    case helix = "helix"
-    case shimmerDot = "shimmer+dot"
+    case adaptive = "adaptive"
     case gyro = "gyro"
+    case helix = "helix"
+    case shimmerArc = "shimmer+arc"
+    case shimmerDot = "shimmer+dot"
 
     var label: String {
         switch self {
+        case .adaptive: return "Adaptive 3D"
+        case .gyro: return "3D Gyro"
         case .helix: return "Helix"
         case .shimmerArc: return "Shimmer + Arc"
         case .shimmerDot: return "Shimmer + Dot"
-        case .gyro: return "3D Gyro"
         }
     }
 
     func next() -> Self {
         let all = Self.allCases
-        guard let idx = all.firstIndex(of: self) else { return .shimmerArc }
+        guard let idx = all.firstIndex(of: self) else { return .adaptive }
         return all[(idx + 1) % all.count]
     }
 }
@@ -594,9 +596,17 @@ struct PCodePhaseText: View {
     let primary: Color
     let shimmer: Bool
     let isLight: Bool
+    var attention: Bool = false
     @Environment(\.pcodeWindowOnScreen) private var onScreen
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let period: Double = 2.1
+
+    private var attentionTextColor: Color {
+        isLight
+            ? Color(.sRGB, red: 0.68, green: 0.35, blue: 0.02, opacity: 1.0)
+            : Color.orange
+    }
 
     private var baseText: some View {
         Text(text)
@@ -606,15 +616,21 @@ struct PCodePhaseText: View {
     }
 
     var body: some View {
-        if shimmer {
+        if shimmer && !reduceMotion {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
                 // Sweep endpoints outside [0, 1] so the highlight enters and exits smoothly.
                 let center = -0.35 + frac * 1.7
                 let band = 0.24
-                let baseColor = Color.primary.opacity(0.52)
-                let highlightColor = (isLight ? primary : Color.white).opacity(0.95)
+                let baseColor = attention
+                    ? attentionTextColor.opacity(isLight ? 0.80 : 0.70)
+                    : Color.primary.opacity(0.52)
+                let highlightColor = attention
+                    ? (isLight
+                        ? Color(.sRGB, red: 0.48, green: 0.22, blue: 0.0, opacity: 1.0)
+                        : Color(red: 1.0, green: 0.88, blue: 0.56).opacity(0.98))
+                    : (isLight ? primary : Color.white).opacity(0.95)
 
                 baseText
                     .foregroundStyle(
@@ -631,7 +647,7 @@ struct PCodePhaseText: View {
             }
         } else {
             baseText
-                .foregroundStyle(.primary.opacity(0.82))
+                .foregroundStyle(attention ? attentionTextColor.opacity(0.94) : Color.primary.opacity(0.82))
         }
     }
 }
@@ -644,40 +660,67 @@ struct PCodeStripActivityIndicator: View {
     let isLight: Bool
 
     @AppStorage("pcode.activitySpinnerStyle")
-    private var styleRaw: String = PCodeActivitySpinnerStyle.shimmerArc.rawValue
+    private var styleRaw: String = PCodeActivitySpinnerStyle.adaptive.rawValue
 
     private var style: PCodeActivitySpinnerStyle {
-        PCodeActivitySpinnerStyle(rawValue: styleRaw) ?? .shimmerArc
+        PCodeActivitySpinnerStyle(rawValue: styleRaw) ?? .adaptive
+    }
+
+    private var activityState: PCodeActivityState {
+        PCodeActivityState.classify(phase)
+    }
+
+    private var isAttention: Bool {
+        PCodeActivityState.isAttention(phase)
+    }
+
+    private var helpText: String {
+        if style == .adaptive {
+            return "\(style.label) (\(activityState.label)) — click to switch spinner style"
+        }
+        return "\(style.label) — click to switch spinner style"
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: style == .adaptive ? 5 : 6) {
             switch style {
+            case .adaptive:
+                PCodeMorphSpinner(
+                    phase: phase,
+                    primary: primary,
+                    secondary: secondary,
+                    isLight: isLight
+                )
+                .frame(width: 28, height: 22)
+            case .gyro:
+                PCodeGyroSpinner(primary: primary, secondary: secondary, isLight: isLight, compact: true)
+                    .frame(width: 22, height: 22)
             case .helix:
                 PCodeHelixSpinner(primary: primary, secondary: secondary, isLight: isLight)
-                    .frame(width: 28, height: 16)
+                    .frame(width: 28, height: 18)
             case .shimmerArc:
                 PCodeMinimalArcSpinner(primary: primary, secondary: secondary)
                     .frame(width: 12, height: 12)
             case .shimmerDot:
                 PCodeBreathingDotSpinner(primary: primary)
                     .frame(width: 14, height: 14)
-            case .gyro:
-                PCodeGyroSpinner(primary: primary, secondary: secondary, isLight: isLight, compact: true)
-                    .frame(width: 14, height: 14)
             }
 
             PCodePhaseText(
                 text: phase.isEmpty ? "Working" : phase,
                 primary: primary,
-                shimmer: style == .shimmerArc || style == .shimmerDot,
-                isLight: isLight
+                shimmer: style == .shimmerArc
+                    || style == .shimmerDot
+                    || (style == .adaptive && activityState == .waiting),
+                isLight: isLight,
+                attention: style == .adaptive && isAttention
             )
         }
         .contentShape(Rectangle())
         .onTapGesture {
             styleRaw = style.next().rawValue
         }
-        .help("\(style.label) — click to switch spinner style")
+        .accessibilityAddTraits(.isButton)
+        .help(helpText)
     }
 }
