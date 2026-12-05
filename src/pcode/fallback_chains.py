@@ -33,16 +33,60 @@ from pydantic_ai.models.fallback import FallbackModel
 from pcode.accounts import (
     DEFAULT_PROFILE,
     _is_mcp_error,
+    account_provider,
     expand_wildcard_profiles,
     parse_model_spec,
     should_rotate_account,
 )
 from pcode.auth import LoginError
-from pcode.diagnostics import transient
+from pcode.diagnostics import error_details, quota_exhausted, transient
 from pcode.preferences import config_dir
 
 CHAIN_PREFIX = "chain:"
 _CHAIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+_RATE_LIMIT_ERROR_TYPES = frozenset(
+    {
+        "RateLimitError",
+        "ModelRateLimitError",
+        "ModelQuotaExceededError",
+    }
+)
+_RATE_LIMIT_MARKERS = (
+    "rate_limit_error",
+    "rate_limit_exceeded",
+    "rate_limit",
+    "rate limit",
+    "rate-limit",
+    "rate limited",
+    "too many requests",
+    "resource_exhausted",
+    "resource exhausted",
+    "quota exceeded",
+    "quota_exceeded",
+    "quota exhausted",
+    "quota limit",
+    "out of quota",
+    "model quota",
+    "no quota",
+    "exhausted your capacity",
+    "capacity exhausted",
+    "model capacity",
+    "no capacity available",
+    "hit your limit",
+    "usage_limit_reached",
+    "usage_limit",
+    "usage limit",
+    "http 429",
+    "status 429",
+    "code 429",
+    "error 429",
+    "(429)",
+    '"status": 429',
+    '"status":429',
+    '"code": 429',
+    '"code":429',
+)
 
 
 class ChainCycleError(ValueError):
@@ -205,19 +249,23 @@ class FailoverCandidate:
     `group` identifies which chain entry produced this candidate: multiple
     profiles expanded from one `PROVIDER@*:MODEL` share a `group`, while
     distinct entries in a fallback chain get distinct `group`s.
+    `is_profile_backup` marks candidates appended from the active profile's
+    rate-limit backup list (entered only on rate-limit/quota failures).
     """
 
     spec: str
     group: int = 0
     is_account_rotation: bool = False
+    is_profile_backup: bool = False
 
 
 def _dedup_spec_key(spec: str) -> str:
-    """Canonical dedup key equating `provider:model` and `provider@default:model`."""
+    """Canonical dedup key equating `provider:model`, `provider@default:model`, and wire aliases."""
     parsed = parse_model_spec(spec)
     if parsed.provider:
+        provider = account_provider(parsed.provider)
         profile = DEFAULT_PROFILE if parsed.profile in (None, DEFAULT_PROFILE) else parsed.profile
-        return f"{parsed.provider}@{profile}:{parsed.model_id}"
+        return f"{provider}@{profile}:{parsed.model_id}"
     return spec
 
 
@@ -289,19 +337,93 @@ def expand_failover_plan(
     return candidates
 
 
-def should_failover_chain(error: BaseException) -> bool:
-    """Whether `error` warrants falling back to the next model in a fallback chain.
+def expand_profile_fallbacks(
+    entries: Sequence[str],
+    *,
+    exclude_specs: Sequence[str] = (),
+    chains: dict[str, list[str]] | None = None,
+    start_group: int = 1,
+) -> list[FailoverCandidate]:
+    """Expand a profile's `fallback_models` into concrete backup candidates.
 
-    Allows retryable/API/rate-limit/quota/provider/auth errors while rejecting
-    local errors (cancellation, local usage limits, MCP server failures, session
-    or workspace errors, local tool-argument retry ceilings).
+    Deduplicates against `exclude_specs` (such as the model that just hit a
+    rate limit) and across backup entries, preserving order. Missing/cyclic
+    nested chains or empty wildcard providers are skipped rather than raising,
+    so one stale entry never prevents falling back to later entries.
     """
+    if not entries:
+        return []
+    loaded_chains = load_chains() if chains is None else chains
+    candidates: list[FailoverCandidate] = []
+    seen_specs: set[str] = {_dedup_spec_key(spec) for spec in exclude_specs if spec}
+    next_group = start_group
+
+    def add_leaf(entry: str) -> None:
+        nonlocal next_group
+        parsed = parse_model_spec(entry)
+        if parsed.is_wildcard:
+            try:
+                expanded = expand_wildcard_profiles(entry)
+            except ValueError:
+                return
+            group = next_group
+            next_group += 1
+            rotating = len(expanded) > 1
+            for concrete in expanded:
+                key = _dedup_spec_key(concrete)
+                if key not in seen_specs:
+                    seen_specs.add(key)
+                    candidates.append(
+                        FailoverCandidate(
+                            concrete,
+                            group=group,
+                            is_account_rotation=rotating,
+                            is_profile_backup=True,
+                        )
+                    )
+            return
+        key = _dedup_spec_key(entry)
+        if key not in seen_specs:
+            seen_specs.add(key)
+            candidates.append(
+                FailoverCandidate(
+                    entry,
+                    group=next_group,
+                    is_account_rotation=False,
+                    is_profile_backup=True,
+                )
+            )
+            next_group += 1
+
+    def walk(entry: str, stack: tuple[str, ...]) -> None:
+        cleaned = entry.strip()
+        if not cleaned:
+            return
+        chain_name = parse_chain_name(cleaned)
+        if chain_name is None:
+            add_leaf(cleaned)
+            return
+        if chain_name in stack or chain_name not in loaded_chains:
+            return
+        next_stack = (*stack, chain_name)
+        for member in loaded_chains[chain_name]:
+            walk(member, next_stack)
+
+    for item in entries:
+        walk(item, ())
+    return candidates
+
+
+def _is_excluded_local_error(error: BaseException) -> bool:
+    """Whether `error` (or any member of a group) is a local non-failover error."""
     from pcode.compaction import CompactionError
     from pcode.live import retry_ceiling
     from pcode.sessions import SessionError
     from pcode.workspace import WorkspaceGoneError
     from pcode.worktree import WorktreeError
 
+    if isinstance(error, BaseExceptionGroup):
+        return any(_is_excluded_local_error(exc) for exc in error.exceptions)
     if isinstance(
         error,
         (
@@ -315,16 +437,86 @@ def should_failover_chain(error: BaseException) -> bool:
             WorktreeError,
         ),
     ):
-        return False
+        return True
     if _is_mcp_error(error):
+        return True
+    return isinstance(error, Exception) and retry_ceiling(error) is not None
+
+
+def _is_provider_error(error: BaseException) -> bool:
+    """Whether `error` (or a cause in its chain) originated from a model provider."""
+    from pcode.antigravity import AntigravityError
+
+    cur: BaseException | None = error
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen and len(seen) < 16:
+        seen.add(id(cur))
+        if isinstance(cur, (ModelAPIError, AntigravityError, LoginError)):
+            return True
+        if isinstance(getattr(cur, "status_code", None), int):
+            return True
+        if type(cur).__name__ in _RATE_LIMIT_ERROR_TYPES:
+            return True
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+    return False
+
+
+def is_rate_limit_error(error: BaseException) -> bool:
+    """Whether `error` indicates a provider rate limit or quota/capacity exhaustion.
+
+    Covers Claude Code (`ClaudeHTTPError` 429, "hit your limit"), Antigravity
+    (`AntigravityError` with RESOURCE_EXHAUSTED / quota / capacity / 429),
+    OpenAI Codex / API providers (HTTP 429, `ModelRateLimitError`,
+    `ModelQuotaExceededError`, usage limits), and quota exhaustion messages.
+    Rejects local cancellations, budgets, MCP errors, non-provider errors, and
+    non-429 HTTP errors (except explicit quota/billing exhaustion).
+    """
+    if _is_excluded_local_error(error):
         return False
-    if isinstance(error, Exception) and retry_ceiling(error) is not None:
+    if isinstance(error, BaseExceptionGroup):
+        return any(is_rate_limit_error(exc) for exc in error.exceptions)
+    if not _is_provider_error(error):
         return False
+    if quota_exhausted(error):
+        return True
+    detail = error_details(error)
+    while detail:
+        status = detail.get("status")
+        if status == 429:
+            return True
+        if detail.get("type", "") in _RATE_LIMIT_ERROR_TYPES:
+            return True
+        if status is None:
+            text = " ".join(
+                str(detail.get(key, ""))
+                for key in ("provider_code", "provider_type", "provider_message", "message")
+            ).lower()
+            if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+                return True
+        detail = detail.get("cause", detail.get("context", {}))
+    return False
+
+
+def should_failover_chain(error: BaseException) -> bool:
+    """Whether `error` warrants falling back to the next model in a fallback chain.
+
+    Allows retryable/API/rate-limit/quota/provider/auth errors while rejecting
+    local errors (cancellation, local usage limits, MCP server failures, session
+    or workspace errors, local tool-argument retry ceilings).
+    """
+    from pcode.antigravity import AntigravityError
+
+    if _is_excluded_local_error(error):
+        return False
+    if isinstance(error, BaseExceptionGroup):
+        return any(should_failover_chain(exc) for exc in error.exceptions)
+    if is_rate_limit_error(error):
+        return True
     if should_rotate_account(error):
         return True
     if transient(error):
         return True
-    if isinstance(error, (ModelAPIError, LoginError)):
+    if isinstance(error, (ModelAPIError, LoginError, AntigravityError)):
         return True
     if isinstance(error, UserError):
         text = str(error).lower()
@@ -349,18 +541,35 @@ def next_failover_index(
     *,
     resolving: bool = False,
 ) -> tuple[int, str] | None:
-    """Choose the next candidate index and failover kind (`"account"` or `"chain"`), or `None`.
+    """Choose the next candidate index and failover kind, or `None`.
+
+    Kind is `"account"`, `"chain"`, or `"backup"`.
 
     When `resolving=True`, candidate-resolution errors (`LoginError`, `UserError`,
     `ValueError`, `ImportError`) are failover-eligible, matching `build_failover_model`.
+    Crossing from a non-backup candidate into profile-backup candidates requires
+    `is_rate_limit_error(error)`; once inside profile backups, resolution and
+    chain-eligible provider errors advance to the next backup.
     """
     if current_index + 1 >= len(candidates):
         return None
     current = candidates[current_index]
+    rate_limited = is_rate_limit_error(error)
+
+    def _allowed(target: FailoverCandidate) -> bool:
+        if target.is_profile_backup and not current.is_profile_backup:
+            return rate_limited
+        return True
+
+    def _kind(target: FailoverCandidate) -> str:
+        if target.group == current.group:
+            return "account"
+        return "backup" if target.is_profile_backup else "chain"
+
     if should_rotate_account(error):
         nxt = candidates[current_index + 1]
-        kind = "account" if nxt.group == current.group else "chain"
-        return current_index + 1, kind
+        if _allowed(nxt):
+            return current_index + 1, _kind(nxt)
     if should_failover_chain(error) or (
         resolving and isinstance(error, (LoginError, UserError, ValueError, ImportError))
     ):
@@ -368,11 +577,12 @@ def next_failover_index(
             # A credential/config failure on one profile (e.g. missing env var on
             # `default`) may not affect a saved named profile in the same group.
             nxt = candidates[current_index + 1]
-            kind = "account" if nxt.group == current.group else "chain"
-            return current_index + 1, kind
+            if _allowed(nxt):
+                return current_index + 1, _kind(nxt)
         for idx in range(current_index + 1, len(candidates)):
-            if candidates[idx].group != current.group:
-                return idx, "chain"
+            target = candidates[idx]
+            if target.group != current.group and _allowed(target):
+                return idx, _kind(target)
     return None
 
 
@@ -389,8 +599,11 @@ def failover_notice(
     reason = (
         error_message(error) if isinstance(error, Exception) else type(error).__name__
     ).rstrip(".")
-    verb = "Rotating to account" if kind == "account" else "Falling back to"
-    return f"{failed_spec} failed ({reason}). {verb} {next_spec}…"
+    if kind == "account":
+        return f"{failed_spec} failed ({reason}). Rotating to account {next_spec}…"
+    if kind == "backup" and is_rate_limit_error(error):
+        return f"{failed_spec} rate limited ({reason}). Falling back to {next_spec}…"
+    return f"{failed_spec} failed ({reason}). Falling back to {next_spec}…"
 
 
 class FailoverModel(FallbackModel):

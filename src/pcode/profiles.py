@@ -59,18 +59,22 @@ class Profile:
     name: str
     directories: list[str] = field(default_factory=list)
     allow_agent: bool = True
+    fallback_models: list[str] = field(default_factory=list)
 
     @property
     def is_default(self) -> bool:
         return self.id.upper() == DEFAULT_PROFILE_ID
 
     def to_dict(self) -> dict:
-        return {
+        data = {
             "id": self.id.upper(),
             "name": self.name,
             "directories": list(self.directories),
             "allow_agent": bool(self.allow_agent),
         }
+        if self.fallback_models:
+            data["fallback_models"] = list(self.fallback_models)
+        return data
 
     @classmethod
     def from_dict(cls, data: object) -> Profile | None:
@@ -88,12 +92,19 @@ class Profile:
             for entry in raw_dirs:
                 if isinstance(entry, str) and entry.strip():
                     directories.append(entry.strip())
+        raw_fallbacks = data.get("fallback_models")
+        fallback_models: list[str] = []
+        if isinstance(raw_fallbacks, list):
+            for entry in raw_fallbacks:
+                if isinstance(entry, str) and entry.strip():
+                    fallback_models.append(entry.strip())
         allow_agent = data.get("allow_agent")
         return cls(
             id=profile_id,
             name=name,
             directories=directories,
             allow_agent=allow_agent if isinstance(allow_agent, bool) else True,
+            fallback_models=fallback_models,
         )
 
 
@@ -133,6 +144,14 @@ class ProfilesConfig:
                     seen_dirs.add(norm)
                     deduped_dirs.append(raw_dir)
             profile.directories = deduped_dirs
+            deduped_fallbacks: list[str] = []
+            seen_fallbacks: set[str] = set()
+            for raw_model in profile.fallback_models:
+                cleaned_model = raw_model.strip()
+                if cleaned_model and cleaned_model not in seen_fallbacks:
+                    seen_fallbacks.add(cleaned_model)
+                    deduped_fallbacks.append(cleaned_model)
+            profile.fallback_models = deduped_fallbacks
             cleaned.append(profile)
         default_idx = next((i for i, p in enumerate(cleaned) if p.is_default), None)
         if default_idx is not None:
@@ -419,6 +438,50 @@ def active_profile_name(env: MutableMapping[str, str] | None = None) -> str | No
     return name or None
 
 
+def active_profile_fallback_models(
+    env: MutableMapping[str, str] | None = None,
+    *,
+    config: ProfilesConfig | None = None,
+) -> list[str]:
+    """Ordered rate-limit backup models/chains configured for the active profile."""
+    cfg = load_profiles() if config is None else config
+    profile = cfg.profile(active_profile_id(env))
+    if profile is None:
+        return []
+    return list(profile.fallback_models)
+
+
+def set_profile_fallback_models(
+    profile_id: str,
+    models: list[str] | tuple[str, ...],
+    *,
+    path: Path | None = None,
+) -> list[str]:
+    """Validate and save rate-limit backup models/chains for `profile_id`."""
+    from filelock import FileLock
+
+    from pcode.fallback_chains import _validate_chain_member
+
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in models:
+        member = _validate_chain_member(raw)
+        if member not in seen:
+            seen.add(member)
+            cleaned.append(member)
+
+    target = path if path is not None else profiles_path()
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with FileLock(str(target) + ".lock", timeout=5):
+        cfg = load_profiles(target)
+        profile = cfg.profile(profile_id)
+        if profile is None:
+            raise ProfileNotFoundError(f"Unknown profile: {profile_id}")
+        profile.fallback_models = cleaned
+        save_profiles(cfg, target)
+    return cleaned
+
+
 def delete_profile_data(profile_id: str) -> None:
     """Remove a non-default profile's credential directory from disk."""
     pid = profile_id.strip().upper()
@@ -648,7 +711,7 @@ def run_profile_auth_cli(argv: list[str]) -> int:
         "<status|login <provider>|logout <provider>|mcp-status|mcp-login NAME|"
         "mcp-logout NAME|mcp-default NAME on|off|inherit|mcp-add NAME URL [...]|"
         "mcp-remove NAME|env-list|env-set NAME [--shell]|env-unset NAME|"
-        "env-shell NAME on|off> [--profile <id>]",
+        "env-shell NAME on|off|fallback-catalog> [--profile <id>]",
         file=sys.stderr,
     )
     return 2
