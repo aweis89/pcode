@@ -622,9 +622,27 @@ final class PCodePeekController: ObservableObject {
     private var scrollGestureBeganOnOverlay = false
     private var loadToken = UUID()
 
-    /// Plain hover waits long enough that sweeping across the sidebar to click a row
-    /// does not flash Peek open.
-    private static let hoverDwellDelay: TimeInterval = 0.45
+    /// Plain hover opens once the pointer comes to rest on a row (`restSamples` still
+    /// samples, at least `minOpenDelay` in), so a deliberate stop opens fast while a sweep
+    /// across the sidebar opens nothing. `hoverDwellDelay` caps the wait for a pointer that
+    /// keeps drifting inside one row.
+    static let hoverDwellDelay: TimeInterval = 0.45
+    static let minOpenDelay: TimeInterval = 0.12
+    static let restSampleInterval: TimeInterval = 0.03
+    static let restSamples = 3
+    /// Pointer travel per sample (points) that still counts as resting.
+    static let restDistance: CGFloat = 3
+    /// Pointer travel per sample under which a row's transcript is prefetched.
+    static let prefetchDistance: CGFloat = 24
+    /// While open, the first `freeSwitches` row changes within `switchWindow` swap at once;
+    /// past that the pointer is sweeping, so the next swap waits for it to rest (at most
+    /// `sweepSwitchMaxDelay`) instead of flashing every row it crosses.
+    static let freeSwitches = 2
+    static let switchWindow: TimeInterval = 0.6
+    static let sweepSwitchMaxDelay: TimeInterval = 0.3
+    /// Pointer position in screen points; replaceable for tests.
+    var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    private var recentSwitches: [Date] = []
     private static let hoverOpenDelay: TimeInterval = 0.14
     private static let hoverCloseGrace: TimeInterval = 0.22
     /// Quiet time after the last scroll event (momentum included) before hovers count again.
@@ -729,6 +747,8 @@ final class PCodePeekController: ObservableObject {
         scrollSettleWork = nil
         isScrolling = false
         targetClosedByScroll = nil
+        pendingOpenRow = nil
+        recentSwitches.removeAll()
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
@@ -770,13 +790,25 @@ final class PCodePeekController: ObservableObject {
             if isScrolling { return }
 
             if target != nil && !pinned {
-                // Already peeking in hover mode: switch immediately as pointer scans rows.
+                // Already peeking in hover mode: the first couple of switches are instant;
+                // a longer sweep waits for the pointer to rest on a row.
                 openWork?.cancel()
                 openWork = nil
-                if target != rowTarget { show(rowTarget, pinned: false) }
+                pendingOpenRow = nil
+                guard target != rowTarget else { return }
+                if optionPressed || hasFreeSwitch() {
+                    recordSwitch()
+                    show(rowTarget, pinned: false)
+                } else {
+                    scheduleOpen(for: rowTarget, minDelay: 0, maxDelay: Self.sweepSwitchMaxDelay, countsAsSwitch: true)
+                }
             } else if !pinned || optionPressed {
                 // A pinned (menu-opened) Peek stays put unless ⌥ asks for another.
-                scheduleOpen(for: rowTarget, delay: optionPressed ? Self.hoverOpenDelay : Self.hoverDwellDelay)
+                if optionPressed {
+                    scheduleOpen(for: rowTarget, delay: Self.hoverOpenDelay)
+                } else {
+                    scheduleOpen(for: rowTarget, minDelay: Self.minOpenDelay, maxDelay: Self.hoverDwellDelay)
+                }
             }
         } else {
             if hoveredRow == rowTarget { hoveredRow = nil }
@@ -864,6 +896,9 @@ final class PCodePeekController: ObservableObject {
         pinned = false
         hoveredRow = nil
         hoveringOverlay = false
+        pendingOpenRow = nil
+        targetClosedByScroll = nil
+        recentSwitches.removeAll()
         onTargetChange?()
         return promotion
     }
@@ -881,6 +916,9 @@ final class PCodePeekController: ObservableObject {
         pinned = false
         hoveredRow = nil
         hoveringOverlay = false
+        pendingOpenRow = nil
+        targetClosedByScroll = nil
+        recentSwitches.removeAll()
         if hadTarget {
             onTargetChange?()
             if restoreFocus { onRestoreFocus?() }
@@ -964,13 +1002,7 @@ final class PCodePeekController: ObservableObject {
     private func scheduleOpen(for rowTarget: PCodePeekTarget, delay: TimeInterval) {
         openWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hoveredRow == rowTarget else { return }
-            self.pendingOpenRow = nil
-            if let window = self.windowProvider?() {
-                guard window.isKeyWindow, window.attachedSheet == nil else { return }
-            }
-            guard NSEvent.pressedMouseButtons == 0, self.canOpenOnHover?() != false else { return }
-            self.show(rowTarget, pinned: false)
+            self?.openIfStillWanted(rowTarget, countsAsSwitch: false)
         }
         openWork = work
         pendingOpenRow = rowTarget
@@ -979,6 +1011,79 @@ final class PCodePeekController: ObservableObject {
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
+    }
+
+    /// Open (or switch to) `rowTarget` once the pointer rests on it: `restSamples` samples in
+    /// a row moving under `restDistance`, no sooner than `minDelay`, and no later than
+    /// `maxDelay` however it moves. Each tick replaces `openWork`, so cancelling that (hover
+    /// exit, scroll, dismiss) stops the chain.
+    private func scheduleOpen(
+        for rowTarget: PCodePeekTarget,
+        minDelay: TimeInterval,
+        maxDelay: TimeInterval,
+        countsAsSwitch: Bool = false
+    ) {
+        openWork?.cancel()
+        pendingOpenRow = rowTarget
+        let start = Date()
+        var last = pointerLocation()
+        var still = 0
+        var prefetched = false
+        func tick() {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.hoveredRow == rowTarget else { return }
+                let now = self.pointerLocation()
+                let moved = hypot(now.x - last.x, now.y - last.y)
+                last = now
+                still = moved <= Self.restDistance ? still + 1 : 0
+                // Slowing down over a closed session: start reading its transcript now, so
+                // the card usually opens with no loading frame.
+                if !prefetched, moved <= Self.prefetchDistance {
+                    prefetched = true
+                    Self.prefetch(rowTarget)
+                }
+                let elapsed = Date().timeIntervalSince(start)
+                if (elapsed >= minDelay && still >= Self.restSamples) || elapsed >= maxDelay {
+                    self.openIfStillWanted(rowTarget, countsAsSwitch: countsAsSwitch)
+                } else {
+                    tick()
+                }
+            }
+            openWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.restSampleInterval, execute: work)
+        }
+        tick()
+    }
+
+    private func openIfStillWanted(_ rowTarget: PCodePeekTarget, countsAsSwitch: Bool) {
+        guard hoveredRow == rowTarget else { return }
+        openWork = nil
+        pendingOpenRow = nil
+        if let window = windowProvider?() {
+            guard window.isKeyWindow, window.attachedSheet == nil else { return }
+        }
+        guard NSEvent.pressedMouseButtons == 0, canOpenOnHover?() != false else { return }
+        if countsAsSwitch {
+            // The open card may have been pinned or closed while we waited.
+            guard target != nil, !pinned else { return }
+            recordSwitch()
+        }
+        show(rowTarget, pinned: false)
+    }
+
+    private func hasFreeSwitch(now: Date = Date()) -> Bool {
+        recentSwitches.removeAll { now.timeIntervalSince($0) > Self.switchWindow }
+        return recentSwitches.count < Self.freeSwitches
+    }
+
+    private func recordSwitch() {
+        recentSwitches.append(Date())
+    }
+
+    /// Warm `PCodeJournalCache` for a closed session (parsed off the main thread).
+    private static func prefetch(_ rowTarget: PCodePeekTarget) {
+        guard !rowTarget.isOpen, rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID else { return }
+        PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
     }
 
     private func scheduleClose() {

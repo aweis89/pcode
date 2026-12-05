@@ -357,6 +357,8 @@ struct PCodeTaskStoreTests {
         let targetB = PCodePeekTarget.task(taskB, projectPath: "/tmp/proj")
         let targetC = PCodePeekTarget.task(taskC, projectPath: "/tmp/proj")
         let controller = PCodePeekController()
+        // A still pointer, independent of wherever the real mouse is.
+        controller.pointerLocation = { CGPoint(x: 100, y: 100) }
 
         // A plain hover dwell opens an unpinned Peek.
         controller.rowHoverChanged(targetA, hovering: true)
@@ -376,12 +378,12 @@ struct PCodeTaskStoreTests {
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(controller.target == nil)
 
-        // Once scrolling settles, the resting row still needs a full dwell.
+        // Once scrolling settles, the resting row opens like any hover: not at once, but as
+        // soon as the pointer is seen resting.
         controller.scrollDidSettle()
         #expect(!controller.isScrolling)
-        try await Task.sleep(nanoseconds: 200_000_000)
         #expect(controller.target == nil)
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(nanoseconds: 600_000_000)
         #expect(controller.target == targetC)
 
         // A small nudge that leaves the pointer on the open row reopens it at once.
@@ -395,6 +397,56 @@ struct PCodeTaskStoreTests {
         controller.noteScroll()
         #expect(controller.target == targetA)
         controller.scrollDidSettle()
+    }
+
+    @Test @MainActor func hoverOpensOnRestAndSweepsDebounceAfterTwoFreeSwitches() async throws {
+        let targets = (0..<6).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "task\(i)aaaa", title: "T\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let controller = PCodePeekController()
+        var pointer = CGPoint(x: 100, y: 100)
+        controller.pointerLocation = { pointer }
+
+        // A pointer that keeps moving (a sweep toward some other row) opens nothing early...
+        controller.rowHoverChanged(targets[0], hovering: true)
+        for _ in 0..<8 {
+            pointer.y += 10
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        #expect(controller.target == nil)
+        // ...and once it rests, Peek opens well before the old fixed 0.45 s dwell.
+        let restStart = Date()
+        while controller.target == nil && Date().timeIntervalSince(restStart) < 1 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(controller.target == targets[0])
+        #expect(Date().timeIntervalSince(restStart) < 0.35)
+
+        // The first two switches are instant.
+        controller.rowHoverChanged(targets[0], hovering: false)
+        controller.rowHoverChanged(targets[1], hovering: true)
+        #expect(controller.target == targets[1])
+        controller.rowHoverChanged(targets[1], hovering: false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[2])
+
+        // A third in quick succession is a sweep: rows crossed without resting never show.
+        controller.rowHoverChanged(targets[2], hovering: false)
+        controller.rowHoverChanged(targets[3], hovering: true)
+        #expect(controller.target == targets[2])
+        pointer.y += 20
+        controller.rowHoverChanged(targets[3], hovering: false)
+        controller.rowHoverChanged(targets[4], hovering: true)
+        #expect(controller.target == targets[2])
+        // The row the pointer stops on swaps in once it rests.
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(controller.target == targets[4])
+
+        // A pause refills the allowance, so the next switch is instant again.
+        try await Task.sleep(nanoseconds: 700_000_000)
+        controller.rowHoverChanged(targets[4], hovering: false)
+        controller.rowHoverChanged(targets[5], hovering: true)
+        #expect(controller.target == targets[5])
     }
 
     @Test func taskPeekTargetEqualityAndControllerState() {
