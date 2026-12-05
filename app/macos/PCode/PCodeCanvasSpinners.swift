@@ -802,6 +802,7 @@ enum PCodeHarmonicMatrixSpinner {
     static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
         let t = f.t
         let s = f.s
+        guard s > 0 else { return }
         let wWait = f.w[0]
         let wThink = f.w[1]
         let wExec = f.w[2]
@@ -864,7 +865,7 @@ enum PCodeHarmonicMatrixSpinner {
             let eh = ew
             let er = 0.16
             let ea = 0.24 + 0.76 * active
-            let eMix = active > 0.45 ? 0.08 : 0.78
+            let eMix = M.lerp(0.78, 0.08, M.smooth((active - 0.20) / 0.50))
 
             // Responding: all 9 cells unfold into 9 pill-shaped equalizer bars.
             let frac = Double(i) / Double(cellCount - 1)
@@ -907,13 +908,14 @@ enum PCodeHarmonicMatrixSpinner {
                 let a = cells[u]
                 let b = cells[v]
                 let strength = a.thinkPulse * b.thinkPulse
-                guard strength >= 0.08 else { continue }
+                guard strength > 0.08 else { continue }
+                let edgeFade = M.smooth((strength - 0.08) / 0.14)
                 var path = Path()
                 path.move(to: CGPoint(x: a.sx, y: a.sy))
                 path.addLine(to: CGPoint(x: b.sx, y: b.sy))
                 gc.stroke(
                     path,
-                    with: .color(f.color(0.5 * (a.mix + b.mix), alpha: (0.14 + 0.54 * strength) * wThink)),
+                    with: .color(f.color(0.5 * (a.mix + b.mix), alpha: (0.14 + 0.54 * strength) * edgeFade * wThink)),
                     style: StrokeStyle(lineWidth: max(0.75, (0.042 + 0.038 * strength) * s), lineCap: .round)
                 )
             }
@@ -923,12 +925,13 @@ enum PCodeHarmonicMatrixSpinner {
             let litRGB = f.rgb(cell.mix, lit: 0.24 * cell.alpha)
             if !f.isLight, cell.alpha > 0.55 {
                 let glowR = min(max(cell.sw, cell.sh) * 0.85, 0.48 * s)
+                let glowAlpha = ((cell.alpha - 0.55) / 0.45) * 0.28
                 f.glow(
                     &gc,
                     CGPoint(x: cell.sx, y: cell.sy),
                     glowR,
                     litRGB,
-                    cell.alpha * 0.28
+                    glowAlpha
                 )
             }
             let rect = CGRect(
@@ -965,6 +968,7 @@ enum PCodeAstrolabeSpinner {
     static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
         let t = f.t
         let s = f.s
+        guard s > 0 else { return }
         let wWait = f.w[0]
         let wThink = f.w[1]
         let wExec = f.w[2]
@@ -1042,12 +1046,13 @@ enum PCodeAstrolabeSpinner {
 
             // When a radar wave wraps near waveFrac 0 or 1, its own alpha is 0,
             // but mid-morph the other states still make the arc visible. Hand its
-            // position smoothly back to the other states near the wrap so it
-            // never teleports across the canvas mid-transition.
-            let rest = 1.0 - wResp
-            let respPull = rest > 0.001
-                ? wResp * M.smooth(min(waveFrac, 1.0 - waveFrac) / 0.12)
-                : 1.0
+            // position smoothly back to the other states near the wrap, and fade
+            // that handback out as `rest` approaches 0 so settling into Responding
+            // never distorts or snaps arcs in the wrap zone.
+            let rest = wWait + wThink + wExec
+            let wrapSmooth = M.smooth(min(waveFrac, 1.0 - waveFrac) / 0.12)
+            let pullFactor = M.lerp(1.0, wrapSmooth, M.smooth(rest / 0.15))
+            let respPull = rest > 0.001 ? wResp * pullFactor : 1.0
             let otherScale = rest > 0.001 ? (1.0 - respPull) / rest : 0.0
 
             var path = Path()
@@ -1086,7 +1091,7 @@ enum PCodeAstrolabeSpinner {
                     style: StrokeStyle(lineWidth: max(0.9, thick * s), lineCap: .round, lineJoin: .round)
                 )
 
-                // Leading vernier jewel pip on astrolabe arcs during Thinking & Executing.
+                // Vernier jewel pip at the arc tip during Thinking & Executing.
                 let pipWeight = wThink * 0.90 + wExec * 0.65
                 if pipWeight > 0.05 {
                     let pipR = (0.075 + 0.025 * wExec) * s
