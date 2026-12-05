@@ -141,6 +141,15 @@ launch. `--json` prints the raw reply.
   `transcript.jsonl` records (`ToolStarted`, `ToolSummary`, `WorkerStatus`,
   with `parent_call_id` for nesting) that replaces the pane's sub-agents and
   commands whenever the file changes. Jobs and `/btw` need a real model.
+- **Agent browser actions without a model:** `raw '{"cmd":"browser","action":"click","params":{"ref":"@e1"}}'`
+  runs one action on the selected pane's inspector browser, as the agent's host
+  would (`navigate`, `snapshot` for refs, `type`, `scroll`, `screenshot` replies
+  with a `png_path`, `request_human` blocks until `cancel_handoff`). It only
+  works on a `GHOSTTY_DEBUG_SOCKET` launch, and it bypasses the pane's Agent
+  toggle, so the pill can read "Agent Off" while it drives.
+- **`snap` can show a blank web view.** WebKit draws in another process, and a
+  window snapshot sometimes misses it. For the page's own pixels use the
+  `screenshot` browser action above; it never includes app chrome or overlays.
 - **Shared worktrees collide.** Another session may be building and
   relaunching in the same Ghostty worktree. Commit only your own paths
   (`git commit <paths>`, never `-a`), and use your own `APP_NAME`, bundle ID

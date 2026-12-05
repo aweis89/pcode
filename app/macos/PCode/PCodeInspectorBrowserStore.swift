@@ -2230,6 +2230,29 @@ extension PCodeInspectorBrowserStore {
             text: bodyText
           };
         },
+        // For the inspector's overlay only: scrolls the target into view (as click/type would)
+        // and reports its box and label. Never reads a field's value.
+        peek: function(ref) {
+          var el = resolveRef(ref);
+          if (!el) return { ok: false };
+          try {
+            el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          } catch (_) {
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+          }
+          var r = el.getBoundingClientRect();
+          return {
+            ok: true,
+            x: r.left,
+            y: r.top,
+            width: r.width,
+            height: r.height,
+            label: labelFor(el),
+            tag: (el.tagName || '').toLowerCase(),
+            role: el.getAttribute('role') || '',
+            sensitive: isSensitive(el)
+          };
+        },
         click: function(ref) {
           var el = resolveRef(ref);
           if (!el) return { ok: false, error: 'Unknown ref ' + ref + '. Run browser_snapshot first.' };
@@ -2288,7 +2311,7 @@ extension PCodeInspectorBrowserStore {
         }
       };
       if (!isTopFrame) {
-        ['snapshot', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
+        ['snapshot', 'peek', 'click', 'type', 'scroll'].forEach(function(name) { delete window.__pcodeBrowser[name]; });
         // Register this document with Swift. The handler exists only in this content world, so a
         // page can't post to it; Swift takes the frame and its origin from WebKit, not from here.
         // Only http(s) documents: about:blank and srcdoc children inherit their parent's origin,

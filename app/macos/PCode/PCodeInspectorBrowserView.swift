@@ -102,12 +102,9 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
                 if tab.currentURLString.isEmpty && !tab.isLoading {
                     emptyStateOverlay
                 }
+
+                PCodeBrowserAgentOverlayView(control: tab.agentControl, mark: tab.agentMark)
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 0)
-                    .stroke(borderColor, lineWidth: borderWidth)
-                    .allowsHitTesting(false)
-            )
 
             if consoleOpen {
                 Divider()
@@ -122,20 +119,6 @@ private struct PCodeBrowserPageView<TrailingControls: View>: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var borderColor: Color {
-        if tab.isWaitingForHuman || tab.isPausedByUser {
-            return .orange.opacity(0.85)
-        }
-        if tab.isAgentDriving {
-            return .accentColor.opacity(0.8)
-        }
-        return .clear
-    }
-
-    private var borderWidth: CGFloat {
-        (tab.isWaitingForHuman || tab.isPausedByUser || tab.isAgentDriving) ? 2 : 0
     }
 
     private var toolbar: some View {

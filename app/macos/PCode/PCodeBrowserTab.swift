@@ -35,8 +35,17 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     /// True while an agent action runs on this tab (drives the tab/sidebar dot).
     @Published private(set) var isAgentDriving: Bool = false
     /// Per-tab human-handoff and user-pause state, isolating auth walls to this tab.
-    @Published var isWaitingForHuman: Bool = false
-    @Published var isPausedByUser: Bool = false
+    @Published var isWaitingForHuman: Bool = false {
+        didSet { if oldValue != isWaitingForHuman { refreshAgentControl() } }
+    }
+    @Published var isPausedByUser: Bool = false {
+        didSet { if oldValue != isPausedByUser { refreshAgentControl() } }
+    }
+    /// What the page overlay draws around the web view: unlike `isAgentDriving`, it stays
+    /// `.driving` for a short linger between actions, and shows a pause.
+    @Published private(set) var agentControl: PCodeBrowserAgentControl = .none
+    /// The agent's current or just-finished element/page action, for the overlay's ring and caption.
+    @Published private(set) var agentMark: PCodeBrowserAgentMark?
     @Published var humanHandoffReason: String?
     @Published private(set) var consoleEntries: [PCodeBrowserConsoleEntry] = []
     @Published var pageHasLoginForm = false
@@ -66,6 +75,10 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
     private var pauseWaiters: [(ownerID: UUID?, cont: CheckedContinuation<Bool, Never>)] = []
     private var agentActionLockHeld = false
     private var agentActionLockWaiters: [CheckedContinuation<Void, Never>] = []
+    private var agentLastActionEnd: Date?
+    private var agentControlTimer: Task<Void, Never>?
+    private var agentMarkTimer: Task<Void, Never>?
+    private var agentMarkSerial = 0
 
     /// Called on every committed main-frame document (any picker or fill status is stale),
     /// with the URL it committed at.
@@ -282,6 +295,11 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         registeredFrames.removeAll()
         activeAgentActions = 0
         isAgentDriving = false
+        agentControlTimer?.cancel()
+        agentMarkTimer?.cancel()
+        agentLastActionEnd = nil
+        agentControl = .none
+        agentMark = nil
         screenshotMaskDepth = 0
         isClosed = true
         onDocumentCommitted = nil
@@ -529,9 +547,14 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         guard !isClosed else { return Self.closedResult }
         activeAgentActions += 1
         isAgentDriving = true
+        refreshAgentControl()
+        let markSerial = await beginAgentMark(action, params: params)
         defer {
             activeAgentActions = max(0, activeAgentActions - 1)
             isAgentDriving = activeAgentActions > 0
+            agentLastActionEnd = Date()
+            refreshAgentControl()
+            endAgentMark(markSerial)
         }
 
         switch action {
@@ -588,6 +611,114 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         default:
             return ["ok": false, "error": "Unknown browser action: \(action)"]
         }
+    }
+
+    // MARK: - Agent Overlay
+
+    /// Recomputes `agentControl`, and schedules the drop of a lingering "driving" border.
+    private func refreshAgentControl() {
+        agentControlTimer?.cancel()
+        agentControlTimer = nil
+        guard !isClosed else {
+            agentControl = .none
+            return
+        }
+        if isPausedOrWaiting {
+            // The user holds the page; after they resume, the border returns with the next action.
+            agentLastActionEnd = nil
+        }
+        let now = Date()
+        let next = PCodeBrowserAgentOverlay.controlState(
+            paused: isPausedOrWaiting,
+            acting: activeAgentActions > 0,
+            lastActionEnd: agentLastActionEnd,
+            now: now
+        )
+        if agentControl != next { agentControl = next }
+        guard next == .driving, activeAgentActions == 0,
+              let remaining = PCodeBrowserAgentOverlay.lingerRemaining(lastActionEnd: agentLastActionEnd, now: now)
+        else { return }
+        agentControlTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000) + 1_000_000)
+            guard !Task.isCancelled else { return }
+            self?.refreshAgentControl()
+        }
+    }
+
+    /// The user took the page back (their own navigation): drop a lingering border at once.
+    private func endAgentControlLinger() {
+        guard activeAgentActions == 0, agentLastActionEnd != nil else { return }
+        agentLastActionEnd = nil
+        refreshAgentControl()
+    }
+
+    /// Publishes the overlay mark for an action that's starting, and returns its serial (nil when
+    /// the action shows none: reads like snapshot, or an element the page can't place).
+    private func beginAgentMark(_ action: String, params: [String: Any]) async -> Int? {
+        let kind: PCodeBrowserAgentMark.Kind
+        var caption: String
+        var rect: CGRect?
+        switch action {
+        case "navigate":
+            guard let raw = params["url"] as? String, let url = PCodeInspectorBrowserStore.normalizeURL(raw) else {
+                return nil
+            }
+            kind = .navigate
+            caption = PCodeBrowserAgentOverlay.navigateCaption(url: url)
+        case "scroll":
+            kind = .scroll
+            caption = PCodeBrowserAgentOverlay.scrollCaption(direction: (params["direction"] as? String) ?? "down")
+        case "click", "type":
+            guard let ref = params["ref"] as? String, !ref.isEmpty else { return nil }
+            kind = action == "click" ? .click : .type
+            // Brings the element into view and measures it, before the action itself runs.
+            let peek = await evalBridge(
+                "window.__pcodeBrowser && window.__pcodeBrowser.peek ? window.__pcodeBrowser.peek(ref) : {ok: false}",
+                arguments: ["ref": ref]
+            )
+            guard (peek["ok"] as? Bool) == true, !isClosed else { return nil }
+            // The bridge refuses to type into a sensitive field; don't advertise one either.
+            if kind == .type, (peek["sensitive"] as? Bool) == true { return nil }
+            caption = PCodeBrowserAgentOverlay.elementCaption(
+                kind: kind,
+                label: (peek["label"] as? String) ?? "",
+                tag: (peek["tag"] as? String) ?? "",
+                role: (peek["role"] as? String) ?? "",
+                submit: (params["submit"] as? Bool) ?? false
+            )
+            if let view = _webView {
+                rect = PCodeBrowserAgentOverlay.viewRect(
+                    cssX: Self.number(peek["x"]),
+                    cssY: Self.number(peek["y"]),
+                    width: Self.number(peek["width"]),
+                    height: Self.number(peek["height"]),
+                    zoom: Double(view.pageZoom),
+                    viewSize: view.bounds.size
+                )
+            }
+        default:
+            return nil
+        }
+        agentMarkTimer?.cancel()
+        agentMarkSerial += 1
+        agentMark = PCodeBrowserAgentMark(serial: agentMarkSerial, kind: kind, caption: caption, rect: rect, isActive: true)
+        return agentMarkSerial
+    }
+
+    /// Lets the action's mark fade a beat after the action returns (if no newer one replaced it).
+    private func endAgentMark(_ serial: Int?) {
+        guard let serial, agentMark?.serial == serial else { return }
+        agentMark?.isActive = false
+        agentMarkTimer?.cancel()
+        agentMarkTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(PCodeBrowserAgentOverlay.markHold * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.agentMark?.serial == serial else { return }
+            self.agentMark = nil
+        }
+    }
+
+    private static func number(_ value: Any?) -> Double {
+        (value as? NSNumber)?.doubleValue ?? .nan
     }
 
     func navigate(to url: URL) async -> [String: Any] {
@@ -1374,6 +1505,7 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             guard !self.isClosed else { return }
             self.syncNavigationState()
             self.recordCommittedPage(url, byAgent: byAgent)
+            if !byAgent { self.endAgentControlLinger() }
             // A new document: any picker or fill status belongs to the old page.
             self.pageHasLoginForm = false
             self.onDocumentCommitted?(url)

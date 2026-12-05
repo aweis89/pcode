@@ -200,6 +200,7 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
             finish(["visible": visible])
         case "menus":
             finish(["main": NSApp.mainMenu.map(PCodeMenu.dumpMenu) ?? []])
+        case "browser": try Self.browserCommand(args, finish)
         default: return false
         }
         return true
@@ -248,6 +249,42 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
             "session": info.id,
             "title": info.label,
         ])
+    }
+
+    /// Runs one agent browser action on the selected pane's browser, as the agent's host would,
+    /// to test the agent overlay without a model: `{"cmd": "browser", "action": "click",
+    /// "params": {"ref": "@e1"}}`, replying once the action returns. Only on a socket opened by
+    /// `GHOSTTY_DEBUG_SOCKET` (an isolated test build), never the user's Model Access socket.
+    private static func browserCommand(_ args: [String: Any], _ finish: @escaping ([String: Any]) -> Void) throws {
+        guard let path = ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"], !path.isEmpty else {
+            throw DebugCommands.Failure("browser needs a socket opened by GHOSTTY_DEBUG_SOCKET")
+        }
+        guard let action = args["action"] as? String, !action.isEmpty else {
+            throw DebugCommands.Failure("browser needs an action")
+        }
+        guard let controller = DebugCommands.terminalWindows().compactMap({ $0.windowController as? PCodeWorkspaceController }).first,
+              let pane = controller.workspace.selectedPane
+        else {
+            throw DebugCommands.Failure("no selected workspace pane")
+        }
+        let params = (args["params"] as? [String: Any]) ?? [:]
+        MainActor.assumeIsolated {
+            if ["open", "navigate", "screenshot"].contains(action) {
+                pane.inspectorState.openBrowser()
+            }
+            let store = pane.browserStore
+            Task { @MainActor in
+                var result = await store.performRPCAction(action, params: params)
+                // A screenshot goes to a file rather than down the socket.
+                if let base64 = result.removeValue(forKey: "png_base64") as? String, let png = Data(base64Encoded: base64) {
+                    let file = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("pcode-browser-\(UUID().uuidString).png")
+                    try? png.write(to: file)
+                    result["png_path"] = file.path
+                }
+                finish(result)
+            }
+        }
     }
 
     private static func sidebarCommand(_ args: [String: Any], _ finish: @escaping ([String: Any]) -> Void) throws {
