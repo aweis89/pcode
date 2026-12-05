@@ -28,7 +28,10 @@ ADVISOR_TOOLS = frozenset({"advisor"})
 # Cross-session conductor controls belong to the main conversation, and allowing
 # ask_host inside a side question would allow unbounded cross-host cycles.
 CONDUCTOR_TOOLS = frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host"})
-REFUSED_TOOLS = (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | CONDUCTOR_TOOLS
+NOTIFY_TOOLS = frozenset({"notify_user"})
+REFUSED_TOOLS = (
+    (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | CONDUCTOR_TOOLS | NOTIFY_TOOLS
+)
 
 
 class AsideGuard(AbstractCapability):

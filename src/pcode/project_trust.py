@@ -1,4 +1,4 @@
-"""Which repositories may run the code they ship: `.pcode/extensions`, `worktree-setup`, `checks`.
+"""Which repositories may run the code they ship: `.pcode/extensions` and `.pcode/worktree-setup`.
 
 Both execute at launch with the user's permissions, so a freshly cloned
 repository must not get to run them just because pcode was started inside it.
@@ -15,7 +15,6 @@ from pcode.preferences import SETTINGS, load_preferences, update_preferences
 
 EXTENSIONS_DIR = Path(".pcode") / "extensions"
 SETUP_SCRIPT = Path(".pcode") / "worktree-setup"
-CHECKS_DIR = Path(".pcode") / "checks"  # `pcode.done` runs these when the model reports done
 
 
 def trust_key(workspace: Path) -> Path:
@@ -33,9 +32,6 @@ def project_code(workspace: Path) -> list[Path]:
         found.append(EXTENSIONS_DIR)
     if (workspace / SETUP_SCRIPT).is_file():
         found.append(SETUP_SCRIPT)
-    checks = workspace / CHECKS_DIR
-    if checks.is_dir() and any(p.is_file() for p in checks.iterdir()):
-        found.append(CHECKS_DIR)
     return found
 
 

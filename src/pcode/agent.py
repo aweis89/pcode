@@ -170,12 +170,11 @@ def tool_retries() -> dict[str, int]:
     malformed call to a tool ends the whole turn with `UnexpectedModelBehavior`.
     A nested argument like `edit_file`'s `replacements` array is easy to mangle
     twice in a row, and a correction costs one round trip where the failure
-    costs the turn. Output retries stay strict, with one spare slot: the `done`
-    extension's end-of-turn nudge spends one (and only when none is spent yet),
-    so an empty response later in that turn still gets its usual retry.
+    costs the turn. Output retries keep the stricter default: a model that
+    cannot produce the final output shape twice is not going to converge.
     """
     configured = load_preferences().get("tool_retries", SETTINGS["tool_retries"].default)
-    return {"tools": int(configured), "output": 2}
+    return {"tools": int(configured)}
 
 
 class ReportExhaustedRetries(AbstractCapability):

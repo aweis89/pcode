@@ -230,58 +230,6 @@ struct PCodeTaskStoreTests {
 
         #expect(columns[.done]?.map(\.task?.id) == ["don00001"])
 
-        // A done verdict names why a card sits in Inbox; a session waiting on you still wins.
-        func verdictTask(_ id: String, _ session: String, _ verdict: String) -> PCodeTask {
-            PCodeTask(id: id, title: id, sessionID: session, extra: [
-                PCodeTaskExtraField(key: "verdict", value: verdict),
-                PCodeTaskExtraField(key: "verdict_reason", value: "why \(verdict)"),
-            ])
-        }
-        func idle(_ id: String, _ activity: PCodeSessionPane.Activity = .idle) -> PCodeBoardSessionSnapshot {
-            PCodeBoardSessionSnapshot(
-                sessionID: id, paneID: nil, title: id, activity: activity,
-                failureReason: nil, isUnread: true, isOpenPane: false, isHosted: true,
-                worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil,
-                updatedDate: now
-            )
-        }
-        var archived = verdictTask("varch001", "v-arch", "stuck")
-        archived.extra.append(PCodeTaskExtraField(key: "archived", value: "true"))
-        let verdicts = PCodeTaskBoard.buildColumns(
-            tasks: [
-                verdictTask("vpend001", "v-pend", "waiting"),
-                verdictTask("vstale01", "v-gone", "waiting"),
-                verdictTask("vstuck01", "v-stuck", "stuck"),
-                verdictTask("vblock01", "v-block", "blocked"),
-                verdictTask("vunrep01", "v-unrep", "unreported"),
-                verdictTask("vintr001", "v-intr", "interrupted"),
-                verdictTask("vwait001", "v-wait", "blocked"),
-                verdictTask("vdone001", "v-done", "done"),
-                archived,
-            ],
-            sessions: [
-                idle("v-pend"), idle("v-stuck"), idle("v-block"), idle("v-unrep"), idle("v-intr"),
-                idle("v-wait", .waiting), idle("v-done"), idle("v-arch"),
-            ]
-        )
-        // Unfinished: most urgent first, Pending last, and Pending with no live session is stale.
-        #expect(verdicts[.unfinished]?.map(\.needsYouReason) == [
-            .blocked, .stuck, .interrupted, .unreported, .stale, .pending,
-        ])
-        #expect(verdicts[.unfinished]?.first?.task?.verdictReason == "why blocked")
-        // Inbox is back to "read this" and "waiting on your input", which beats a verdict.
-        #expect(verdicts[.needsYou]?.map(\.task?.id) == ["vwait001", "vdone001"])
-        #expect(verdicts[.needsYou]?.first?.needsYouReason == .waiting)
-        // An archived task is hidden, and its session gets no ad-hoc card either.
-        #expect(verdicts.values.flatMap { $0 }.allSatisfy { $0.sessionID != "v-arch" })
-
-        // Dropping an Unfinished card to Backlog unbinds it and remembers where it came from.
-        var dropped = verdictTask("vdrop001", "v-drop", "stuck")
-        dropped.extra.append(PCodeTaskExtraField(key: "auto", value: "true"))
-        dropped.unbindToBacklog()
-        #expect(dropped.sessionID.isEmpty && !dropped.ready && dropped.verdict.isEmpty && !dropped.isAuto)
-        #expect(dropped.extra.contains(PCodeTaskExtraField(key: "unbound_from", value: "v-drop")))
-
         // Starting a Ready card moves it into Running immediately while the host boots.
         let starting = PCodeTaskBoard.buildColumns(
             tasks: [readyFree],

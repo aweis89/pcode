@@ -347,7 +347,8 @@ enum PCodeSidebarStatus {
         }
     }
 
-    /// Combine live pane/host state with on-disk `session.json` state and error acknowledgment.
+    /// Combine live pane/host state with on-disk `session.json` state, error acknowledgment,
+    /// and any persisted `notify_user` attention flag.
     static func resolve(
         paneActivity: PCodeSessionPane.Activity? = nil,
         paneFailureReason: String? = nil,
@@ -355,7 +356,8 @@ enum PCodeSidebarStatus {
         info: PCodeSessionInfo? = nil,
         isLockHeld: Bool = false,
         acknowledgedToken: String? = nil,
-        paneErrorDismissed: Bool = false
+        paneErrorDismissed: Bool = false,
+        hasAttention: Bool = false
     ) -> Resolution {
         if paneActivity == .waiting || host?.waitingForUser == true {
             return Resolution(
@@ -370,7 +372,7 @@ enum PCodeSidebarStatus {
         // Live pane connection or startup failure (host crashed/failed to boot/agent failed).
         if let paneFailureReason, !paneFailureReason.isEmpty {
             return Resolution(
-                activity: paneErrorDismissed ? .idle : .failed,
+                activity: paneErrorDismissed ? (hasAttention ? .waiting : .idle) : .failed,
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: paneErrorDismissed,
                 failureReason: paneFailureReason)
@@ -380,13 +382,18 @@ enum PCodeSidebarStatus {
             let token = failureToken(turns: info?.turns ?? 0, status: host.outcome)
             let ack = acknowledgedToken == token
             return Resolution(
-                activity: ack ? .idle : .failed,
+                activity: ack ? (hasAttention ? .waiting : .idle) : .failed,
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: ack,
                 failureReason: failureReason(for: host.outcome))
         }
         // Live host explicitly finished calmly ("done" or "cancelled"): authoritative even before history reloads.
         if let host, host.outcome == "done" || host.outcome == "cancelled" {
+            if hasAttention {
+                return Resolution(
+                    activity: .waiting, hasUnderlyingFailure: false,
+                    isFailureAcknowledged: false, failureReason: nil)
+            }
             return Resolution(
                 activity: .idle, hasUnderlyingFailure: false,
                 isFailureAcknowledged: false, failureReason: nil)
@@ -403,7 +410,7 @@ enum PCodeSidebarStatus {
                 let token = failureToken(turns: info.turns, status: info.status)
                 let ack = acknowledgedToken == token
                 return Resolution(
-                    activity: ack ? .idle : .failed,
+                    activity: ack ? (hasAttention ? .waiting : .idle) : .failed,
                     hasUnderlyingFailure: true,
                     isFailureAcknowledged: ack,
                     failureReason: failureReason(for: info.status))
@@ -412,10 +419,15 @@ enum PCodeSidebarStatus {
         // Unhosted terminal pane with an OSC error report.
         if paneActivity == .failed {
             return Resolution(
-                activity: paneErrorDismissed ? .idle : .failed,
+                activity: paneErrorDismissed ? (hasAttention ? .waiting : .idle) : .failed,
                 hasUnderlyingFailure: true,
                 isFailureAcknowledged: paneErrorDismissed,
                 failureReason: "Last turn failed")
+        }
+        if hasAttention {
+            return Resolution(
+                activity: .waiting, hasUnderlyingFailure: false,
+                isFailureAcknowledged: false, failureReason: nil)
         }
         return Resolution(
             activity: .idle, hasUnderlyingFailure: false,

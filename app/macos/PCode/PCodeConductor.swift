@@ -183,6 +183,20 @@ enum PCodeConductor {
         seed.context = ""
         return seed
     }
+
+    /// Standard Inbox triage prompt sent by "Summarize Inbox" buttons in the Board and Conductor.
+    static func summarizeInboxPrompt(projectName: String? = nil) -> String {
+        let scopePhrase: String
+        if let name = projectName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            scopePhrase = "for \(name)"
+        } else {
+            scopePhrase = "across my projects"
+        }
+        return "Summarize my Inbox \(scopePhrase) and tell me which sessions are actually done vs still need me. "
+            + "Start with `list_workspace_sessions`, inspect any explicit `attention` flags, failed turns, and unread or open idle sessions using `read_session` (use parallel read-only workers if there are more than 3; only use a read-only `ask_host` if a session's last turn is ambiguous about whether its code/git/PR work finished). "
+            + "Group the report into: (1) Needs you (questions, blockers, failures), (2) Not actually done (unfinished work or missed repo rules), and (3) Ready to mark read/done (genuinely completed). "
+            + "Keep each item to 1-2 lines and offer to mark the done ones read/done or nudge any unfinished ones."
+    }
 }
 
 // MARK: - Live Fleet Summary
@@ -192,27 +206,45 @@ struct PCodeConductorFleetSummary: Equatable {
     let unread: Int
     let running: Int
     let waiting: Int
+    let attention: Int
     let failed: Int
+    /// Unique sessions in Inbox (unread, waiting/attention, or failed) without double-counting.
+    let inboxCount: Int
     let totalProjects: Int
 
     var needsAttention: Int { waiting + failed }
 
-    static func capture(from workspace: PCodeWorkspace) -> PCodeConductorFleetSummary {
+    static func capture(
+        from workspace: PCodeWorkspace,
+        projectPath: String? = nil
+    ) -> PCodeConductorFleetSummary {
+        let filterPath = projectPath.map(PCodeWorkspace.normalizePath)
         var seen = Set<String>()
         var unread = 0
         var running = 0
         var waiting = 0
+        var attention = 0
         var failed = 0
+        var inboxCount = 0
 
         for group in workspace.projectGroups {
+            if let filterPath, !filterPath.isEmpty, group.path != filterPath {
+                continue
+            }
             for row in group.visualRows {
                 guard seen.insert(row.key).inserted else { continue }
-                if workspace.isUnread(row) { unread += 1 }
-                switch workspace.statusResolution(for: row).activity {
+                let rowUnread = workspace.isUnread(row)
+                if rowUnread { unread += 1 }
+                if workspace.attention(for: row.sessionID) != nil { attention += 1 }
+                let activity = workspace.statusResolution(for: row).activity
+                switch activity {
                 case .running: running += 1
                 case .waiting: waiting += 1
                 case .failed: failed += 1
                 case .idle: break
+                }
+                if rowUnread || activity == .waiting || activity == .failed {
+                    inboxCount += 1
                 }
             }
         }
@@ -220,7 +252,9 @@ struct PCodeConductorFleetSummary: Equatable {
             unread: unread,
             running: running,
             waiting: waiting,
+            attention: attention,
             failed: failed,
+            inboxCount: inboxCount,
             totalProjects: workspace.projectGroups.count
         )
     }
@@ -281,6 +315,7 @@ enum PCodeConductorWorkspaceRPC {
             "unread_count": fleet.unread,
             "running_count": fleet.running,
             "waiting_count": fleet.waiting,
+            "attention_count": fleet.attention,
             "failed_count": fleet.failed,
         ]
     }
@@ -750,7 +785,7 @@ enum PCodeConductorWorkspaceRPC {
             worktreeName = hosted.info.worktreeName ?? ""
         }
 
-        return [
+        var payload: [String: Any] = [
             "session_id": sid,
             "host_id": hostID,
             "project_name": group.name,
@@ -767,6 +802,10 @@ enum PCodeConductorWorkspaceRPC {
             "worktree": worktreeName,
             "tasks": linkedTasks.map { serializeTask($0, projectName: group.name, projectPath: group.path) },
         ]
+        if let attn = workspace.attention(for: sid) {
+            payload["attention"] = attn.serializedPayload()
+        }
+        return payload
     }
 
     private static func serializeTask(
@@ -783,10 +822,6 @@ enum PCodeConductorWorkspaceRPC {
             "ready": task.ready,
             "done": task.done,
             "session_id": task.sessionID,
-            "verdict": task.verdict,
-            "verdict_verified": task.verdictVerified,
-            "verdict_reason": task.verdictReason,
-            "verdict_needs": task.verdictNeeds,
         ]
     }
 }
@@ -918,6 +953,29 @@ struct PCodeConductorHeader: View {
 
             // Live fleet status strip
             fleetStrip
+
+            // One-click Inbox triage
+            Button {
+                let project = workspace.conductorScope == .currentProject ? activeProjectName : nil
+                workspace.summarizeInbox(projectName: project)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("Summarize Inbox")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isRunning)
+            .help("Check Inbox sessions and report what is done vs needs your attention")
 
             // Window / conversation actions
             HStack(spacing: 4) {
@@ -1112,22 +1170,24 @@ struct PCodeConductorEmptyView: View {
 
     private var actions: [QuickAction] {
         var list: [QuickAction] = []
-        if fleet.unread > 0 {
-            list.append(
-                QuickAction(
-                    id: "summarize-unread",
-                    icon: "tray.full",
-                    title: "Summarize unread sessions",
-                    badge: "\(fleet.unread)",
-                    tint: .accentColor
-                ) {
-                    workspace.submitConductorPrompt(
-                        "Summarize all unread sessions across projects, tell me what each finished or needs, and recommend which ones to mark read or done."
-                    )
-                }
-            )
-        }
-        if let projectName = workspace.conductorFocusedProjectName {
+        let scopedProject = workspace.conductorScope == .currentProject
+            ? workspace.conductorFocusedProjectName
+            : nil
+        let scopedFleet = workspace.conductorScope == .currentProject
+            ? PCodeConductorFleetSummary.capture(from: workspace, projectPath: workspace.conductorFocusedProjectPath)
+            : fleet
+        list.append(
+            QuickAction(
+                id: "summarize-inbox",
+                icon: "sparkles",
+                title: scopedProject.map { "Summarize Inbox for \($0)" } ?? "Summarize Inbox (check what's done)",
+                badge: scopedFleet.inboxCount > 0 ? "\(scopedFleet.inboxCount)" : nil,
+                tint: scopedFleet.needsAttention > 0 ? .orange : .accentColor
+            ) {
+                workspace.summarizeInbox(projectName: scopedProject)
+            }
+        )
+        if let projectName = workspace.conductorFocusedProjectName, scopedProject == nil {
             list.append(
                 QuickAction(
                     id: "summarize-project",
@@ -1152,7 +1212,7 @@ struct PCodeConductorEmptyView: View {
                     tint: .orange
                 ) {
                     workspace.submitConductorPrompt(
-                        "List every session that is waiting for input, blocked, or failed, and explain what each one needs from me."
+                        "List every session that has a `notify_user` attention flag, is waiting for input, or failed, and explain what each one needs from me."
                     )
                 }
             )

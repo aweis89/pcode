@@ -1,0 +1,240 @@
+"""Agent-to-user notifications and per-session attention flags.
+
+`notify_user` writes two small files so every surface sees it with zero polling
+overhead on routine turns:
+
+1. `<session_dir>/<session_id>/attention.json` — persisted flag for kinds that
+   need human attention (`question`, `blocked`, `incomplete`), cleared when the
+   user sends the next turn or dismisses it in Pcode.app.
+2. `<notification_dir>/<timestamp_ms>-<id>.json` — short-lived drop-box event
+   watched by Pcode.app to show an in-app toast (when focused) or native macOS
+   notification (when in the background).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+KINDS = ("question", "blocked", "incomplete", "info")
+ATTENTION_KINDS = frozenset({"question", "blocked", "incomplete"})
+ATTENTION_FILE = "attention.json"
+MAX_EVENT_AGE_SECONDS = 600.0
+MAX_OPTIONS = 6
+MAX_OPTION_CHARS = 120
+MAX_MESSAGE_CHARS = 300
+MAX_QUESTION_CHARS = 500
+
+
+@dataclass(frozen=True)
+class SessionNotification:
+    """One agent notification (both the live drop-box event and persisted attention state)."""
+
+    id: str
+    session_id: str
+    kind: str
+    message: str
+    question: str = ""
+    options: tuple[str, ...] = ()
+    workspace: str = ""
+    title: str = ""
+    created_at: str = ""
+
+    def to_dict(self) -> dict:
+        data = asdict(self)
+        data["options"] = list(self.options)
+        return data
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> SessionNotification | None:
+        if not isinstance(raw, dict):
+            return None
+        kind = str(raw.get("kind") or "").strip()
+        message = str(raw.get("message") or "").strip()
+        if kind not in KINDS or not message:
+            return None
+        raw_options = raw.get("options")
+        options: list[str] = []
+        if isinstance(raw_options, list):
+            for item in raw_options:
+                cleaned = " ".join(str(item).split())[:MAX_OPTION_CHARS]
+                if cleaned and cleaned not in options:
+                    options.append(cleaned)
+                    if len(options) >= MAX_OPTIONS:
+                        break
+        return cls(
+            id=str(raw.get("id") or ""),
+            session_id=str(raw.get("session_id") or ""),
+            kind=kind,
+            message=message[:MAX_MESSAGE_CHARS],
+            question=str(raw.get("question") or "").strip()[:MAX_QUESTION_CHARS],
+            options=tuple(options),
+            workspace=str(raw.get("workspace") or ""),
+            title=str(raw.get("title") or ""),
+            created_at=str(raw.get("created_at") or ""),
+        )
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def notification_dir() -> Path:
+    """Directory Pcode.app watches for live `notify_user` drop-box events."""
+    if value := os.environ.get("PCODE_NOTIFICATION_DIR"):
+        return Path(value).expanduser()
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return state / "pcode" / "notifications"
+
+
+def _safe_session_id(session_id: str) -> str | None:
+    clean = session_id.strip()
+    if (
+        not clean
+        or "\x00" in clean
+        or "/" in clean
+        or "\\" in clean
+        or clean in (".", "..")
+        or ".." in clean
+    ):
+        return None
+    return clean
+
+
+def attention_path(session_dir: Path, session_id: str) -> Path | None:
+    """Path to `<session_dir>/<session_id>/attention.json`, or None for an invalid ID."""
+    clean = _safe_session_id(session_id)
+    if not clean:
+        return None
+    directory = session_dir / clean
+    if directory.is_symlink():
+        return None
+    return directory / ATTENTION_FILE
+
+
+def _atomic_write_json(target: Path, payload: dict) -> None:
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if target.is_symlink():
+        return
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, prefix=".tmp-", delete=False
+        ) as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            temporary = Path(handle.name)
+            json.dump(payload, handle, ensure_ascii=False)
+            handle.flush()
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _clean_options(options: list[str] | tuple[str, ...] | None) -> tuple[str, ...]:
+    if not options:
+        return ()
+    cleaned: list[str] = []
+    for raw in options:
+        text = " ".join(str(raw).split())[:MAX_OPTION_CHARS]
+        if text and text not in cleaned:
+            cleaned.append(text)
+            if len(cleaned) >= MAX_OPTIONS:
+                break
+    return tuple(cleaned)
+
+
+def load_attention(session_dir: Path, session_id: str) -> SessionNotification | None:
+    """Read a session's active attention flag, or None if unset or unreadable."""
+    path = attention_path(session_dir, session_id)
+    if path is None or path.is_symlink():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    return SessionNotification.from_dict(raw)
+
+
+def clear_attention(session_dir: Path, session_id: str) -> bool:
+    """Remove a session's attention flag. Returns True if a file was removed."""
+    path = attention_path(session_dir, session_id)
+    if path is None or path.is_symlink():
+        return False
+    try:
+        path.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def prune_events(directory: Path, *, max_age: float = MAX_EVENT_AGE_SECONDS) -> None:
+    """Best-effort cleanup of old drop-box event files so the directory stays small."""
+    if directory.is_symlink():
+        return
+    cutoff = time.time() - max_age
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.suffix != ".json" or entry.is_symlink():
+            continue
+        try:
+            if entry.stat().st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def publish(
+    *,
+    session_dir: Path | None,
+    session_id: str,
+    kind: str,
+    message: str,
+    question: str = "",
+    options: list[str] | tuple[str, ...] | None = None,
+    workspace: str = "",
+    title: str = "",
+    event_dir: Path | None = None,
+) -> SessionNotification:
+    """Persist attention state (when actionable) and emit a live notification event."""
+    if kind not in KINDS:
+        raise ValueError(f"Unsupported notification kind: {kind!r}")
+    clean_message = " ".join(message.split())[:MAX_MESSAGE_CHARS]
+    if not clean_message:
+        raise ValueError("Notification message must not be empty.")
+    clean_question = " ".join(question.split())[:MAX_QUESTION_CHARS]
+    clean_options = _clean_options(options)
+
+    event = SessionNotification(
+        id=uuid4().hex[:12],
+        session_id=session_id.strip(),
+        kind=kind,
+        message=clean_message,
+        question=clean_question,
+        options=clean_options,
+        workspace=workspace,
+        title=" ".join(title.split())[:120],
+        created_at=_utc_now(),
+    )
+    payload = event.to_dict()
+
+    if kind in ATTENTION_KINDS and session_dir is not None and event.session_id:
+        target = attention_path(session_dir, event.session_id)
+        if target is not None and target.parent.is_dir():
+            _atomic_write_json(target, payload)
+
+    drop_dir = event_dir or notification_dir()
+    if not drop_dir.is_symlink():
+        stamp_ms = int(time.time() * 1000)
+        _atomic_write_json(drop_dir / f"{stamp_ms}-{event.id}.json", payload)
+        prune_events(drop_dir)
+    return event

@@ -1,0 +1,196 @@
+import Foundation
+import Testing
+
+@testable import Ghostty
+
+struct PCodeNotificationsTests {
+    @Test func attentionRoundTripAndClear() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-attn-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "sess-abc123"
+        let dir = root.appendingPathComponent(sid, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let payload: [String: Any] = [
+            "id": "n1",
+            "session_id": sid,
+            "kind": "question",
+            "message": "CI is red on master",
+            "question": "Merge anyway or hold?",
+            "options": ["Merge anyway", "Hold"],
+            "workspace": "/tmp/demo",
+            "title": "Fix bug",
+            "created_at": "2026-12-04T22:00:00Z",
+        ]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        try data.write(to: dir.appendingPathComponent(PCodeSessionAttention.attentionFilename))
+
+        let loaded = PCodeSessionAttention.load(sessionID: sid, root: root)
+        #expect(loaded?.id == "n1")
+        #expect(loaded?.kind == "question")
+        #expect(loaded?.label == "Question")
+        #expect(loaded?.options == ["Merge anyway", "Hold"])
+        #expect(loaded?.summaryLine == "CI is red on master — Merge anyway or hold?")
+
+        let batch = PCodeSessionAttention.loadBatch(sessionIDs: [sid, "missing"], root: root)
+        #expect(batch.count == 1)
+        #expect(batch[sid] == loaded)
+
+        #expect(PCodeSessionAttention.clear(sessionID: sid, root: root))
+        #expect(PCodeSessionAttention.load(sessionID: sid, root: root) == nil)
+    }
+
+    @Test func infoKindIsNotPersistedAsActionableAttention() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-attn-info-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let sid = "sess-info"
+        let dir = root.appendingPathComponent(sid, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let payload = #"{"id":"n2","session_id":"sess-info","kind":"info","message":"Deployed"}"#
+        try Data(payload.utf8).write(to: dir.appendingPathComponent(PCodeSessionAttention.attentionFilename))
+
+        #expect(PCodeSessionAttention.load(sessionID: sid, root: root) == nil)
+    }
+
+    @Test func pathTraversalAndSymlinkRejected() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-attn-sym-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        #expect(PCodeSessionAttention.attentionURL(sessionID: "../escape", root: root) == nil)
+        #expect(PCodeSessionAttention.attentionURL(sessionID: "a/b", root: root) == nil)
+        #expect(PCodeSessionAttention.attentionURL(sessionID: "bad\0id", root: root) == nil)
+
+        let target = root.appendingPathComponent("real", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let link = root.appendingPathComponent("linked-sess", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        #expect(PCodeSessionAttention.attentionURL(sessionID: "linked-sess", root: root) == nil)
+    }
+
+    @Test func acknowledgedFailureDoesNotMaskAttention() throws {
+        let json = #"{"id":"sess-1","workspace":"/tmp/demo","updated":"2026-12-04T22:00:00Z","turns":2,"status":"failed"}"#
+        let info = try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        let token = PCodeSidebarStatus.failureToken(turns: 2, status: "failed")
+        let resolved = PCodeSidebarStatus.resolve(
+            info: info,
+            acknowledgedToken: token,
+            hasAttention: true
+        )
+        #expect(resolved.activity == .waiting)
+    }
+
+    @Test func sidebarStatusAndBoardIncludeAttention() {
+        let resolved = PCodeSidebarStatus.resolve(hasAttention: true)
+        #expect(resolved.activity == .waiting)
+
+        let attn = PCodeSessionAttention(
+            id: "a1",
+            sessionID: "sess-1",
+            kind: "question",
+            message: "Need choice",
+            question: "A or B?",
+            options: ["A", "B"]
+        )
+        let snap = PCodeBoardSessionSnapshot(
+            sessionID: "sess-1",
+            paneID: nil,
+            title: "My session",
+            activity: .idle,
+            failureReason: nil,
+            isUnread: false,
+            isOpenPane: false,
+            isHosted: false,
+            worktreeName: nil,
+            planCompleted: 0,
+            planTotal: 0,
+            planHeadline: nil,
+            updatedDate: Date(),
+            attention: attn
+        )
+        let columns = PCodeTaskBoard.buildColumns(tasks: [], sessions: [snap])
+        let inbox = columns[.needsYou] ?? []
+        #expect(inbox.count == 1)
+        #expect(inbox[0].needsYouReason == .attention(kind: "question", message: "Need choice — A or B?"))
+    }
+
+    @Test @MainActor func watcherDeliversForegroundToastAndSuppressesWhenViewing() {
+        let watcher = PCodeNotificationWatcher(directory: FileManager.default.temporaryDirectory)
+        var opened: PCodeSessionAttention?
+        watcher.onEvent = { opened = $0 }
+        watcher.isViewingSession = { $0 == "viewed-sess" }
+
+        let other = PCodeSessionAttention(
+            id: "t1",
+            sessionID: "other-sess",
+            kind: "question",
+            message: "Pick a color",
+            options: ["Red", "Blue"]
+        )
+        watcher.deliver(other, isAppActive: true)
+        #expect(opened == other)
+        #expect(watcher.activeToasts.count == 1)
+        #expect(watcher.activeToasts[0].options == ["Red", "Blue"])
+
+        let viewed = PCodeSessionAttention(
+            id: "t2",
+            sessionID: "viewed-sess",
+            kind: "blocked",
+            message: "Missing key"
+        )
+        watcher.deliver(viewed, isAppActive: true)
+        #expect(opened == viewed)
+        #expect(watcher.activeToasts.count == 1) // actionable suppressed because banner is already visible
+
+        // Non-actionable `info` toast still displays on the focused session (no inline banner).
+        let viewedInfo = PCodeSessionAttention(
+            id: "t3",
+            sessionID: "viewed-sess",
+            kind: "info",
+            message: "Deploy finished"
+        )
+        watcher.deliver(viewedInfo, isAppActive: true)
+        #expect(watcher.activeToasts.count == 2)
+
+        // Replacing an existing session's toast keeps a single entry cleanly.
+        let replacement = PCodeSessionAttention(
+            id: "t4",
+            sessionID: "other-sess",
+            kind: "incomplete",
+            message: "Updated notice"
+        )
+        watcher.deliver(replacement, isAppActive: true)
+        #expect(watcher.activeToasts.count == 2)
+        #expect(watcher.activeToasts.first?.id == "t4")
+
+        watcher.dismissToast(id: "t4")
+        watcher.dismissToast(id: "t3")
+        #expect(watcher.activeToasts.isEmpty)
+    }
+
+    @Test @MainActor func watcherDeallocatesCleanlyWithoutTrapping() {
+        var watcher: PCodeNotificationWatcher? = PCodeNotificationWatcher(
+            directory: FileManager.default.temporaryDirectory
+        )
+        watcher?.deliver(
+            PCodeSessionAttention(id: "d1", sessionID: "s1", kind: "info", message: "Hi"),
+            isAppActive: true
+        )
+        watcher = nil
+        #expect(watcher == nil)
+    }
+
+    @Test func summarizeInboxPromptIncludesScopeAndGuidelines() {
+        let scoped = PCodeConductor.summarizeInboxPrompt(projectName: "pcode")
+        #expect(scoped.contains("for pcode"))
+        #expect(scoped.contains("list_workspace_sessions"))
+        #expect(scoped.contains("attention"))
+
+        let global = PCodeConductor.summarizeInboxPrompt(projectName: nil)
+        #expect(global.contains("across my projects"))
+    }
+}
