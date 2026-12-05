@@ -110,10 +110,12 @@ def until_finished(jobs, *watched):
 
 def test_job_count_includes_waited_jobs_but_not_completed_work(tmp_path):
     app, jobs = app_with_jobs()
-    live = jobs.launch(command("import time; time.sleep(60)"), cwd=tmp_path, purpose="serving")
+    live = jobs.launch(
+        command("import time; time.sleep(60)"), cwd=tmp_path, background=True, purpose="serving"
+    )
     assert app.controller.refresh_jobs() is True
     assert app.activity.job_count == 1
-    # Waiting changes the main status, but not how many jobs are running.
+    # Waiting on a background job changes the main status, not how many jobs are running.
     live.waiting = True
     assert app.controller.refresh_jobs() is False
     assert app.activity.job_count == 1
@@ -130,6 +132,67 @@ def test_job_count_includes_waited_jobs_but_not_completed_work(tmp_path):
     jobs.stop(live)
     app.controller.refresh_jobs()
     assert app.activity.job_count == 0
+
+
+def test_job_count_skips_short_foreground_waits(tmp_path):
+    from pcode.controller import FOREGROUND_JOB_COUNT_DELAY_SECONDS
+
+    app, jobs = app_with_jobs()
+    fg = jobs.launch(command("import time; time.sleep(60)"), cwd=tmp_path, background=False)
+    fg.waiting = True
+    try:
+        # A brand-new foreground wait stays out of the `N jobs` pill.
+        assert app.controller.refresh_jobs() is False
+        assert app.activity.job_count == 0
+
+        # Once it runs past the grace window, the badge counts it.
+        fg.started_at = time.time() - FOREGROUND_JOB_COUNT_DELAY_SECONDS - 0.1
+        assert app.controller.refresh_jobs() is True
+        assert app.activity.job_count == 1
+
+        # A foreground job that outlived its wait (handle handed to model) counts immediately.
+        fg.started_at = time.time()
+        jobs.mark_waited(fg)
+        assert app.controller.refresh_jobs() is False
+        assert app.activity.job_count == 1
+    finally:
+        jobs.stop(fg)
+
+    # Detached and adopted jobs count immediately even when younger than the grace window.
+    detached = jobs.launch(command("import time; time.sleep(60)"), cwd=tmp_path, background=False)
+    detached.waiting = True
+    detached.detached = True
+    adopted = jobs.launch(command("import time; time.sleep(60)"), cwd=tmp_path, background=False)
+    adopted.waiting = True
+    adopted.adopted = True
+    try:
+        assert app.controller.refresh_jobs() is True
+        assert app.activity.job_count == 2
+    finally:
+        jobs.stop(detached)
+        jobs.stop(adopted)
+
+
+def test_foreground_shell_marks_waiting_before_emitting_started_event(tmp_path):
+    """A 1s job poll waking during CommandStartedEvent must not flash `1 job`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from pcode.shell_tools import JobShell
+
+    app, jobs = app_with_jobs()
+    toolset = JobShell(workdir=tmp_path)._make_toolset()
+    toolset._jobs = jobs
+    seen_counts = []
+
+    async def fake_emit(event):
+        if type(event).__name__ == "CommandStartedEvent":
+            app.controller.refresh_jobs()
+            seen_counts.append(app.activity.job_count)
+
+    ctx = SimpleNamespace(tool_call_id="c1", emit=fake_emit, capabilities={})
+    asyncio.run(toolset.shell(ctx, command("print('hi')")))
+    assert seen_counts == [0]
 
 
 def test_job_count_excludes_older_exits(tmp_path):

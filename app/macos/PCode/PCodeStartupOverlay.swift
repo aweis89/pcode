@@ -521,6 +521,7 @@ struct PCodeStripActivityIndicator: View {
     let primary: Color
     let secondary: Color
     let isLight: Bool
+    var phaseStabilized: Bool = false
 
     @AppStorage("pcode.activitySpinnerStyle")
     private var styleRaw: String = PCodeActivitySpinnerStyle.adaptive.rawValue
@@ -552,7 +553,8 @@ struct PCodeStripActivityIndicator: View {
                     phase: phase,
                     primary: primary,
                     secondary: secondary,
-                    isLight: isLight
+                    isLight: isLight,
+                    phaseStabilized: phaseStabilized
                 )
                 // Each style keeps its own engine and integrated phases.
                 .id(style)
@@ -562,7 +564,8 @@ struct PCodeStripActivityIndicator: View {
                     phase: phase,
                     primary: primary,
                     secondary: secondary,
-                    isLight: isLight
+                    isLight: isLight,
+                    phaseStabilized: phaseStabilized
                 )
                 .frame(width: 28, height: 22)
             } else {

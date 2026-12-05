@@ -614,7 +614,7 @@ struct PCodeInAppNotificationOverlay: View {
         .padding(.bottom, 16)
         .padding(.trailing, 14)
         .animation(
-            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86),
+            PCodeMotion.panel(reduceMotion: reduceMotion),
             value: watcher.activeToasts.map(\.id)
         )
         .environment(\.colorScheme, isDark ? .dark : .light)
