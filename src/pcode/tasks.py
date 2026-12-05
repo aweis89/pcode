@@ -104,7 +104,7 @@ class Task:
 
     @property
     def archived(self) -> bool:
-        """Hidden with its archived session (`archived: true`); restoring the session restores it."""
+        """Hidden with its archived session (`archived: true`); restored with it."""
         return self._extra("archived") == "true"
 
     @property
