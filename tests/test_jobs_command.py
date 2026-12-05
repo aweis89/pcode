@@ -110,10 +110,12 @@ def until_finished(jobs, *watched):
 
 def test_job_count_includes_waited_jobs_but_not_completed_work(tmp_path):
     app, jobs = app_with_jobs()
-    live = jobs.launch(command("import time; time.sleep(60)"), cwd=tmp_path, purpose="serving")
+    live = jobs.launch(
+        command("import time; time.sleep(60)"), cwd=tmp_path, background=True, purpose="serving"
+    )
     assert app.controller.refresh_jobs() is True
     assert app.activity.job_count == 1
-    # Waiting changes the main status, but not how many jobs are running.
+    # Waiting on a background job changes the main status, not how many jobs are running.
     live.waiting = True
     assert app.controller.refresh_jobs() is False
     assert app.activity.job_count == 1
@@ -130,6 +132,31 @@ def test_job_count_includes_waited_jobs_but_not_completed_work(tmp_path):
     jobs.stop(live)
     app.controller.refresh_jobs()
     assert app.activity.job_count == 0
+
+
+def test_job_count_skips_short_foreground_waits(tmp_path):
+    from pcode.controller import FOREGROUND_JOB_COUNT_DELAY_SECONDS
+
+    app, jobs = app_with_jobs()
+    fg = jobs.launch(command("import time; time.sleep(60)"), cwd=tmp_path, background=False)
+    fg.waiting = True
+    try:
+        # A brand-new foreground wait stays out of the `N jobs` pill.
+        assert app.controller.refresh_jobs() is False
+        assert app.activity.job_count == 0
+
+        # Once it runs past the grace window, the badge counts it.
+        fg.started_at = time.time() - FOREGROUND_JOB_COUNT_DELAY_SECONDS - 0.1
+        assert app.controller.refresh_jobs() is True
+        assert app.activity.job_count == 1
+
+        # A foreground job that outlived its wait (handle handed to model) counts immediately.
+        fg.started_at = time.time()
+        jobs.mark_waited(fg)
+        assert app.controller.refresh_jobs() is False
+        assert app.activity.job_count == 1
+    finally:
+        jobs.stop(fg)
 
 
 def test_job_count_excludes_older_exits(tmp_path):

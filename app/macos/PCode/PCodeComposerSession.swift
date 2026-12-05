@@ -226,6 +226,8 @@ final class PCodeComposerSession: ObservableObject {
     let draftTitle = PCodeComposerDraftTitle()
     /// When the busy phase the strip shows began, for its elapsed clock.
     @Published private(set) var phaseStartedAt: Date?
+    /// Stabilized phase text shown by the status strip (debounced on entry, held briefly).
+    @Published private(set) var stabilizedPhase: String = ""
 
     /// The latest raw `session_state` (commands, arguments, models, skills...).
     private(set) var sessionState: [String: Any] = [:]
@@ -358,7 +360,12 @@ final class PCodeComposerSession: ObservableObject {
     private var spawnGeneration = 0
     private var stopped = false
     private var toastWork: DispatchWorkItem?
-    private var lastStatus: PCodeComposerStatus?
+    private var phaseStabilizer = PCodeStatusPhaseStabilizer()
+    private var phaseStabilizerWork: DispatchWorkItem?
+
+    deinit {
+        phaseStabilizerWork?.cancel()
+    }
 
     static let maxRelaunchAttempts = PCodeWorkspace.maxHostRelaunchAttempts
     static let sendModes = ["steering", "queue", "interrupt"]
@@ -436,6 +443,8 @@ final class PCodeComposerSession: ObservableObject {
         debugPlanTimer = nil
         awaitingConfigClearWork?.cancel()
         awaitingConfigClearWork = nil
+        phaseStabilizerWork?.cancel()
+        phaseStabilizerWork = nil
         pendingPromptAfterReset = nil
         // The pane is going: nothing it closes takes the keyboard back.
         popoverRefocuses = false
@@ -1587,7 +1596,7 @@ final class PCodeComposerSession: ObservableObject {
 
     // MARK: Status strip
 
-    var composerStatus: PCodeComposerStatus {
+    private var rawComposerStatus: PCodeComposerStatus {
         let base = state.composerStatus(sendMode: nextSendMode, sendModeOnce: sendModeOnce != nil)
         guard connection != .attached else { return base }
         // Starting or reconnecting shows nothing until a message waits on it: then it is
@@ -1613,6 +1622,12 @@ final class PCodeComposerSession: ObservableObject {
             cacheNote: "")
     }
 
+    var composerStatus: PCodeComposerStatus {
+        let raw = rawComposerStatus
+        guard (raw.busy || raw.starting), phaseStabilizer.isActive else { return raw }
+        return raw.withPhase(stabilizedPhase)
+    }
+
     static func phaseLabel(_ connection: Connection) -> String {
         switch connection {
         case .starting, .reconnecting: return PCodeComposerStatus.startupPhase
@@ -1622,15 +1637,31 @@ final class PCodeComposerSession: ObservableObject {
         }
     }
 
-    private func updatePhaseClock() {
-        let status = composerStatus
-        let wasActive = lastStatus.map { $0.busy || $0.starting } ?? false
-        if status.busy || status.starting {
-            if !wasActive || lastStatus?.phase != status.phase { phaseStartedAt = Date() }
-        } else if phaseStartedAt != nil {
-            phaseStartedAt = nil
+    private func updatePhaseClock(at now: Date = Date()) {
+        let raw = rawComposerStatus
+        let active = raw.busy || raw.starting
+        let delay = phaseStabilizer.update(active: active, phase: raw.phase, at: now)
+        applyStabilizedPhase(nextDelay: delay)
+    }
+
+    private func applyStabilizedPhase(nextDelay: TimeInterval?) {
+        if stabilizedPhase != phaseStabilizer.displayedPhase {
+            stabilizedPhase = phaseStabilizer.displayedPhase
         }
-        lastStatus = status
+        if phaseStartedAt != phaseStabilizer.phaseStartedAt {
+            phaseStartedAt = phaseStabilizer.phaseStartedAt
+        }
+        phaseStabilizerWork?.cancel()
+        phaseStabilizerWork = nil
+        guard let delay = nextDelay else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.phaseStabilizerWork = nil
+            let next = self.phaseStabilizer.tick(at: Date())
+            self.applyStabilizedPhase(nextDelay: next)
+        }
+        phaseStabilizerWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, delay), execute: work)
     }
 
     func showToast(_ text: String, seconds: TimeInterval = 3) {

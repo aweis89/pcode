@@ -299,4 +299,128 @@ struct PCodeActivitySpinnerTests {
             #expect(drawnZero.count > 0)
         }
     }
+
+    @Test func morphEngineZeroDwellCommitsImmediatelyForStabilizedPhase() {
+        var engine = PCodeActivityMorphEngine()
+        engine.step(rawTarget: .thinking, attention: false, at: 1.0, dwellSeconds: 0)
+        engine.step(rawTarget: .executing, attention: false, at: 1.033, dwellSeconds: 0)
+        #expect(engine.settledTarget == .executing)
+    }
+
+    @Test func phaseStabilizerCommitsTurnStartAndEndImmediately() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+
+        let startDelay = stabilizer.update(active: true, phase: "Thinking", at: t0)
+        #expect(startDelay == nil)
+        #expect(stabilizer.isActive)
+        #expect(stabilizer.displayedPhase == "Thinking")
+        #expect(stabilizer.phaseStartedAt == t0)
+
+        let endDelay = stabilizer.update(active: false, phase: "", at: t0.addingTimeInterval(0.05))
+        #expect(endDelay == nil)
+        #expect(!stabilizer.isActive)
+        #expect(stabilizer.displayedPhase == "")
+        #expect(stabilizer.phaseStartedAt == nil)
+    }
+
+    @Test func phaseStabilizerSuppressesFastCommandFlashAndPreservesClock() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+        stabilizer.update(active: true, phase: "Thinking", at: t0)
+
+        // Sub-debounce command starts and returns to Thinking: never flashes or resets clock.
+        let delay = stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+        #expect(delay != nil && abs(delay! - PCodeStatusPhaseStabilizer.entryDebounceSeconds) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Thinking")
+        #expect(stabilizer.phaseStartedAt == t0)
+
+        let cancelled = stabilizer.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(1.08))
+        #expect(cancelled == nil)
+        #expect(stabilizer.displayedPhase == "Thinking")
+        #expect(stabilizer.phaseStartedAt == t0)
+
+        // Fast command transitions Thinking -> Running command -> Waiting for model:
+        // Running command never appears; Waiting for model commits after its own debounce.
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(2.0))
+        let waitDelay = stabilizer.update(active: true, phase: "Waiting for model", at: t0.addingTimeInterval(2.08))
+        #expect(waitDelay != nil && abs(waitDelay! - PCodeStatusPhaseStabilizer.entryDebounceSeconds) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Thinking")
+
+        let afterTick = stabilizer.tick(at: t0.addingTimeInterval(2.30))
+        #expect(afterTick == nil)
+        #expect(stabilizer.displayedPhase == "Waiting for model")
+        #expect(stabilizer.phaseStartedAt == t0.addingTimeInterval(2.08))
+    }
+
+    @Test func phaseStabilizerHoldsCommittedPhaseForMinHold() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+        stabilizer.update(active: true, phase: "Thinking", at: t0)
+
+        // Command lasts past debounce (0.22s) and commits at t=1.22 with phaseStartedAt=1.00.
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+        let commitResult = stabilizer.tick(at: t0.addingTimeInterval(1.22))
+        #expect(commitResult == nil)
+        #expect(stabilizer.displayedPhase == "Running command")
+        #expect(stabilizer.phaseStartedAt == t0.addingTimeInterval(1.0))
+
+        // Command finishes 40ms after appearing (t=1.26). Min hold keeps it visible until 1.22 + 0.50 = 1.72.
+        let holdDelay = stabilizer.update(active: true, phase: "Waiting for model", at: t0.addingTimeInterval(1.26))
+        #expect(holdDelay != nil && abs(holdDelay! - 0.46) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Running command")
+
+        // Still held past entry debounce (t=1.55 < 1.72).
+        let stillHeld = stabilizer.tick(at: t0.addingTimeInterval(1.55))
+        #expect(stillHeld != nil && abs(stillHeld! - 0.17) < 1e-6)
+        #expect(stabilizer.displayedPhase == "Running command")
+
+        // Commits once min hold expires (t=1.72).
+        let released = stabilizer.tick(at: t0.addingTimeInterval(1.72))
+        #expect(released == nil)
+        #expect(stabilizer.displayedPhase == "Waiting for model")
+        #expect(stabilizer.phaseStartedAt == t0.addingTimeInterval(1.26))
+    }
+
+    @Test func phaseStabilizerImmediateBypassForRespondingAttentionAndLeavingStarting() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+
+        // Leaving "Starting" commits immediately without waiting for min hold or debounce.
+        stabilizer.update(active: true, phase: PCodeComposerStatus.startupPhase, at: t0)
+        #expect(stabilizer.displayedPhase == "Starting")
+        let leaveStart = stabilizer.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(0.05))
+        #expect(leaveStart == nil)
+        #expect(stabilizer.displayedPhase == "Thinking")
+
+        // Commit Running command, then interrupt its min hold with Responding.
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+        stabilizer.tick(at: t0.addingTimeInterval(1.22))
+        #expect(stabilizer.displayedPhase == "Running command")
+
+        let respDelay = stabilizer.update(active: true, phase: "Responding", at: t0.addingTimeInterval(1.25))
+        #expect(respDelay == nil)
+        #expect(stabilizer.displayedPhase == "Responding")
+
+        // Attention/retry also bypasses immediately.
+        let retryDelay = stabilizer.update(active: true, phase: "Retrying · 429", at: t0.addingTimeInterval(1.28))
+        #expect(retryDelay == nil)
+        #expect(stabilizer.displayedPhase == "Retrying · 429")
+    }
+
+    @Test func phaseStabilizerHandlesBackwardClockJump() {
+        var stabilizer = PCodeStatusPhaseStabilizer()
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+        stabilizer.update(active: true, phase: "Thinking", at: t0)
+        stabilizer.update(active: true, phase: "Running command", at: t0.addingTimeInterval(1.0))
+
+        // Wall clock jumps backwards by 10 seconds.
+        let jumped = t0.addingTimeInterval(-9.0)
+        let delay = stabilizer.update(active: true, phase: "Running command", at: jumped)
+        #expect(delay != nil && abs(delay! - PCodeStatusPhaseStabilizer.minHoldSeconds) < 1e-6)
+
+        let afterDelay = stabilizer.tick(at: jumped.addingTimeInterval(PCodeStatusPhaseStabilizer.minHoldSeconds))
+        #expect(afterDelay == nil)
+        #expect(stabilizer.displayedPhase == "Running command")
+    }
 }

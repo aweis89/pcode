@@ -1237,7 +1237,8 @@ private struct PCodeNativeActivityStrip: View {
                         phase: status.phase,
                         primary: colors.primary,
                         secondary: colors.secondary,
-                        isLight: stripColorScheme == .light
+                        isLight: stripColorScheme == .light,
+                        phaseStabilized: true
                     )
                     if let startedAt {
                         if onScreen {
