@@ -656,8 +656,7 @@ struct PCodeSidebarForkRail: View {
             } else {
                 branchStroke = baseStroke
             }
-            let verticalStyle = StrokeStyle(lineWidth: 1.0, lineCap: .butt, lineJoin: .round)
-            let branchStyle = StrokeStyle(lineWidth: 1.0, lineCap: .round, lineJoin: .round)
+            let strokeStyle = StrokeStyle(lineWidth: 1.0, lineCap: .butt, lineJoin: .round)
             let pillHeight = max(0, size.height - topInset)
             let elbowY = topInset + pillHeight * 0.5
             let radius: CGFloat = 4.0
@@ -668,7 +667,7 @@ struct PCodeSidebarForkRail: View {
                 var line = Path()
                 line.move(to: CGPoint(x: x, y: 0))
                 line.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(line, with: .color(baseStroke), style: verticalStyle)
+                context.stroke(line, with: .color(baseStroke), style: strokeStyle)
             }
 
             // Current level trunk + smooth rounded elbow pointing into this row's pill.
@@ -683,7 +682,7 @@ struct PCodeSidebarForkRail: View {
                         var trunk = Path()
                         trunk.move(to: CGPoint(x: x, y: 0))
                         trunk.addLine(to: CGPoint(x: x, y: curveStartY))
-                        context.stroke(trunk, with: .color(baseStroke), style: verticalStyle)
+                        context.stroke(trunk, with: .color(baseStroke), style: strokeStyle)
                     }
                     var elbow = Path()
                     elbow.move(to: CGPoint(x: x, y: curveStartY))
@@ -692,7 +691,7 @@ struct PCodeSidebarForkRail: View {
                         control: CGPoint(x: x, y: elbowY)
                     )
                     elbow.addLine(to: CGPoint(x: endX, y: elbowY))
-                    context.stroke(elbow, with: .color(branchStroke), style: branchStyle)
+                    context.stroke(elbow, with: .color(branchStroke), style: strokeStyle)
                 } else {
                     var path = Path()
                     path.move(to: CGPoint(x: x, y: 0))
@@ -702,13 +701,13 @@ struct PCodeSidebarForkRail: View {
                         control: CGPoint(x: x, y: elbowY)
                     )
                     path.addLine(to: CGPoint(x: endX, y: elbowY))
-                    context.stroke(path, with: .color(baseStroke), style: isFirstSibling ? branchStyle : verticalStyle)
+                    context.stroke(path, with: .color(baseStroke), style: strokeStyle)
                 }
             } else {
                 var vertical = Path()
                 vertical.move(to: CGPoint(x: x, y: 0))
                 vertical.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(vertical, with: .color(baseStroke), style: verticalStyle)
+                context.stroke(vertical, with: .color(baseStroke), style: strokeStyle)
 
                 var branch = Path()
                 branch.move(to: CGPoint(x: x, y: curveStartY))
@@ -717,7 +716,7 @@ struct PCodeSidebarForkRail: View {
                     control: CGPoint(x: x, y: elbowY)
                 )
                 branch.addLine(to: CGPoint(x: endX, y: elbowY))
-                context.stroke(branch, with: .color(branchStroke), style: branchStyle)
+                context.stroke(branch, with: .color(branchStroke), style: strokeStyle)
             }
         }
         .frame(width: totalWidth)

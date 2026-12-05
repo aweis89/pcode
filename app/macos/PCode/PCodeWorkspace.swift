@@ -8108,7 +8108,26 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             return false
         }
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(renderItems) { renderItem in
+            ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
+                let prevEndsFamily: Bool = {
+                    guard index > 0 else { return false }
+                    switch renderItems[index - 1].item {
+                    case .row(let prevEntry, _): return prevEntry.endsFamily
+                    case .quietForksToggle(let prevToggle, _): return prevToggle.endsFamily
+                    case .header: return false
+                    }
+                }()
+                let topSpacing: CGFloat = {
+                    guard index > 0 else { return 0 }
+                    switch renderItem.item {
+                    case .row(let entry, _) where entry.isNested:
+                        return 0
+                    case .quietForksToggle:
+                        return 0
+                    case .header, .row:
+                        return prevEndsFamily ? PCodeSidebarForkTree.familyBottomSpacing : 2
+                    }
+                }()
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
                     PCodeSidebarStatusSectionHeader(
@@ -8120,7 +8139,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             workspace.toggleStatusSectionCollapsed(section, projectPath: group.path)
                         }
                     )
-                    .padding(.bottom, 2)
+                    .padding(.top, topSpacing)
                     .transition(PCodeSidebarMotion.headerTransition(reduceMotion: reduceMotion))
                     .zIndex(-1)
                 case .row(let entry, let section):
@@ -8135,12 +8154,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             return { workspace.toggleActiveForksExpanded(sid) }
                         }
                     }()
-                    let rowBottomSpacing: CGFloat = {
-                        if entry.isNested {
-                            return entry.endsFamily ? PCodeSidebarForkTree.familyBottomSpacing : 0
-                        }
-                        return entry.hasVisibleChildren ? 0 : 2
-                    }()
                     PCodeSidebarRowView(
                         workspace: workspace,
                         row: entry.row,
@@ -8150,7 +8163,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
-                    .padding(.bottom, rowBottomSpacing)
+                    .padding(.top, topSpacing)
                     .matchedGeometryEffect(
                         id: PCodeSidebarBacklogSection.launchGeometryID(
                             // A duplicated row (`#dup`) must not share the id with its twin.
@@ -8171,7 +8184,6 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         toggle: toggle,
                         onExpand: { workspace.toggleActiveForksExpanded(toggle.parentSessionID) }
                     )
-                    .padding(.bottom, toggle.endsFamily ? PCodeSidebarForkTree.familyBottomSpacing : 0)
                     .transition(
                         PCodeSidebarMotion.rowTransition(
                             section: section,
@@ -8195,6 +8207,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, renderItems.isEmpty ? 0 : 2)
             }
 
             if group.openRows.isEmpty && group.hostedSessions.isEmpty && group.recentSessions.isEmpty {
