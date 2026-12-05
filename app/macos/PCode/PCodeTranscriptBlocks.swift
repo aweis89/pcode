@@ -2708,6 +2708,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     private let toggleButton = NSButton()
     private let bottomCollapseButton = NSButton()
     private let bottomDivider = CALayer()
+    let delegateAccentRail = CALayer()
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
     private var lastTheme: PCodeTranscriptTheme?
@@ -2730,6 +2731,10 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.masksToBounds = true
+        delegateAccentRail.isHidden = true
+        delegateAccentRail.zPosition = 5
+        layer?.addSublayer(delegateAccentRail)
         iconView.imageScaling = .scaleProportionallyDown
         addSubview(iconView)
         spinnerView.isHidden = true
@@ -2817,6 +2822,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         textToCopy = ""
         bottomCollapseButton.isHidden = true
         bottomDivider.isHidden = true
+        delegateAccentRail.isHidden = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -2867,10 +2873,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         return text.count > 200 ? String(text.prefix(200)) + "…" : text
     }
 
-    /// The settled row's mark: a calm neutral check, a delicate outline cross for a tool
+    /// The settled row's mark: a calm neutral check for regular tools, `person.2` for
+    /// sub-agents (matching Activity and Inspector), a delicate outline cross for a tool
     /// failure, or an outline exclamation for a command that ran and exited non-zero.
     static func settledMark(for call: PCodePeekToolCall) -> (symbol: String, label: String, pointSize: CGFloat, weight: NSFont.Weight) {
         if call.failed { return ("xmark.circle", "Failed", 10, .regular) }
+        if call.isDelegate { return ("person.2", "Sub-agent", 9.5, .medium) }
         if call.exitedNonZero { return ("exclamationmark.circle", "Exited \(call.exitCode ?? 0)", 10, .regular) }
         return ("checkmark.circle.fill", "Succeeded", 10, .medium)
     }
@@ -2897,7 +2905,16 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let displayName = (isShellPrompt && (isExpanded || (summary.isEmpty && call.asyncBadgeText == nil)))
             ? "shell"
             : rawDisplayName
-        let nameColor: NSColor = call.isRunning ? theme.accent : theme.secondaryForeground
+        let nameColor: NSColor
+        if call.isRunning {
+            nameColor = theme.accent
+        } else if call.isDelegate {
+            nameColor = call.failed
+                ? theme.toolFailureForeground
+                : theme.linkColor.withAlphaComponent(theme.isDark ? 0.92 : 0.88)
+        } else {
+            nameColor = theme.secondaryForeground
+        }
         out.append(NSAttributedString(
             string: displayName,
             attributes: [
@@ -2929,11 +2946,14 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 let sep = call.asyncBadgeText != nil ? "  " : leadSeparator
                 displaySummary = sep + (firstLine.count > 120 ? String(firstLine.prefix(120)) + "…" : firstLine)
             }
+            let summaryColor: NSColor = call.isDelegate
+                ? theme.foreground.withAlphaComponent(call.isRunning ? 0.92 : 0.84)
+                : theme.secondaryForeground.withAlphaComponent(call.isRunning ? 0.95 : 0.85)
             out.append(NSAttributedString(
                 string: displaySummary,
                 attributes: [
                     .font: typography.codeNSFont(scale: 0.84),
-                    .foregroundColor: theme.secondaryForeground.withAlphaComponent(call.isRunning ? 0.95 : 0.85),
+                    .foregroundColor: summaryColor,
                     .paragraphStyle: style,
                 ]))
         }
@@ -3087,6 +3107,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(cfg)
             if call.failed {
                 iconView.contentTintColor = theme.toolFailureForeground
+            } else if call.isDelegate {
+                iconView.contentTintColor = theme.linkColor.withAlphaComponent(theme.isDark ? 0.90 : 0.85)
             } else if call.exitedNonZero {
                 iconView.contentTintColor = theme.secondaryForeground.withAlphaComponent(0.72)
             } else {
@@ -3102,7 +3124,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let headerHeight = Self.headerHeight
 
         // Secondary controls sit left of the shared duration column (see `PCodeToolRowColumns`).
-        let leftPad: CGFloat = 26
+        // Sub-agent cards reserve room for the 2.5pt left accent rail and wider `person.2` glyph.
+        let leftPad: CGFloat = call.isDelegate ? 29 : 26
         let controlsMaxX = PCodeToolRowColumns.controlsMaxX(width: width, showsElapsed: showsElapsed)
         let inspectX = controlsMaxX - inspectWidth
         let copyX = inspectX - (showInspect ? 2 : 0) - copyWidth
@@ -3117,9 +3140,17 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         let showBottomCollapse = canExpand && isExpanded
         let contentHeight = max(26, textHeight + topPad + bottomPad)
         let totalHeight = contentHeight + (showBottomCollapse ? Self.bottomCollapseBarHeight : 0)
-        let iconFrame = CGRect(x: 9, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
-        iconView.frame = iconFrame
-        spinnerView.frame = iconFrame
+        let iconX: CGFloat = call.isDelegate ? 10 : 9
+        let iconWidth: CGFloat = call.isDelegate ? 13 : 12
+        iconView.frame = CGRect(x: iconX, y: floor((headerHeight - 12) * 0.5), width: iconWidth, height: 12)
+        spinnerView.frame = CGRect(x: iconX, y: floor((headerHeight - 12) * 0.5), width: 12, height: 12)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        delegateAccentRail.isHidden = !call.isDelegate
+        if call.isDelegate {
+            delegateAccentRail.frame = CGRect(x: 0, y: 0, width: 2.5, height: totalHeight)
+        }
+        CATransaction.commit()
 
         // Clicking anywhere on a collapsed pill (or the first header line of an expanded card)
         // toggles it; line 2+ (command & output body) stays plain text. A drag still selects.
@@ -3211,34 +3242,70 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
     private func applyLayerColors(animated: Bool = false) {
         guard let theme = lastTheme else { return }
+        let isDelegate = currentCall?.isDelegate == true
+        let isFailed = currentCall?.failed == true
+        let isRunning = currentCall?.isRunning == true
         let bgColor: NSColor?
         let borderWidth: CGFloat
         let borderColor: NSColor?
-        if lastIsExpanded {
-            bgColor = theme.toolBackground
-            borderWidth = 1
-            borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.09 : 0.08)
-        } else if lastHovered {
-            bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
-            borderWidth = 0
-            borderColor = nil
+        let railColor: NSColor?
+        if isDelegate {
+            let tintBase = isFailed ? theme.toolFailureForeground : theme.accent
+            railColor = isFailed
+                ? theme.toolFailureForeground.withAlphaComponent(0.82)
+                : theme.accent.withAlphaComponent(isRunning
+                    ? (theme.isDark ? 0.90 : 0.85)
+                    : (theme.isDark ? 0.62 : 0.56))
+            if lastIsExpanded {
+                bgColor = tintBase.withAlphaComponent(theme.isDark ? 0.08 : 0.055)
+                borderWidth = 1
+                borderColor = tintBase.withAlphaComponent(theme.isDark ? 0.22 : 0.18)
+            } else if lastHovered {
+                bgColor = tintBase.withAlphaComponent(theme.isDark ? 0.145 : 0.105)
+                borderWidth = 0
+                borderColor = nil
+            } else {
+                bgColor = tintBase.withAlphaComponent(theme.isDark ? 0.095 : 0.068)
+                borderWidth = 0
+                borderColor = nil
+            }
         } else {
-            // Collapsed tool rows (running, settled, non-zero, or failed) share the same
-            // soft borderless fill so transitioning from running to settled causes no border
-            // flash or container shift, and non-zero/failed outcomes stay calm like Activity.
-            bgColor = theme.foreground.withAlphaComponent(0.052)
-            borderWidth = 0
-            borderColor = nil
+            railColor = nil
+            if lastIsExpanded {
+                bgColor = theme.toolBackground
+                borderWidth = 1
+                borderColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.09 : 0.08)
+            } else if lastHovered {
+                bgColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.088 : 0.068)
+                borderWidth = 0
+                borderColor = nil
+            } else {
+                // Collapsed tool rows (running, settled, non-zero, or failed) share the same
+                // soft borderless fill so transitioning from running to settled causes no border
+                // flash or container shift, and non-zero/failed outcomes stay calm like Activity.
+                bgColor = theme.foreground.withAlphaComponent(0.052)
+                borderWidth = 0
+                borderColor = nil
+            }
         }
 
         // A collapsed row's whole fill already brightens on hover; an expanded card marks
         // just its clickable header line.
+        let expandedHoverTint: NSColor?
+        if lastIsExpanded && lastHovered {
+            let tintBase = isFailed ? theme.toolFailureForeground : theme.accent
+            expandedHoverTint = isDelegate
+                ? tintBase.withAlphaComponent(theme.isDark ? 0.09 : 0.065)
+                : theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04)
+        } else {
+            expandedHoverTint = nil
+        }
         headerTapButton.setHoverTint(
-            lastIsExpanded && lastHovered ? theme.foreground.withAlphaComponent(theme.isDark ? 0.05 : 0.04) : nil,
+            expandedHoverTint,
             maskedCorners: [.layerMinXMinYCorner, .layerMaxXMinYCorner],
             animated: animated)
 
-        let effectiveStack: PCodeToolStackPosition = lastIsExpanded ? .standalone : lastStackPosition
+        let effectiveStack: PCodeToolStackPosition = (lastIsExpanded || isDelegate) ? .standalone : lastStackPosition
         effectiveAppearance.performAsCurrentDrawingAppearance {
             PCodeMotion.runLayerTransaction(animated: animated) {
                 layer?.backgroundColor = bgColor?.cgColor
@@ -3246,6 +3313,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 layer?.maskedCorners = effectiveStack.maskedCorners
                 layer?.borderWidth = borderWidth
                 layer?.borderColor = borderColor?.cgColor
+                delegateAccentRail.backgroundColor = railColor?.cgColor
                 bottomDivider.backgroundColor = theme.foreground.withAlphaComponent(theme.isDark ? 0.10 : 0.12).cgColor
             }
         }
