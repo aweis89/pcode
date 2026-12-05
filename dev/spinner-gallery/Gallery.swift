@@ -38,7 +38,13 @@ private struct SpinnerCell: View {
             case .shipped:
                 PCodeMorphSpinner(phase: phase, primary: c1.color(), secondary: c2.color(), isLight: isLight)
             case let .custom(draw):
-                MorphSpinnerView(draw: draw, phase: phase, c1: c1, c2: c2, isLight: isLight)
+                PCodeCanvasMorphSpinner(
+                    draw: draw,
+                    phase: phase,
+                    primary: c1.color(),
+                    secondary: c2.color(),
+                    isLight: isLight
+                )
             }
         }
         .frame(width: slot.width * zoom, height: slot.height * zoom)
