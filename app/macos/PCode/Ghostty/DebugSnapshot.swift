@@ -110,9 +110,24 @@ enum DebugSnapshot {
             ctx.clip()
         }
         if let mask = layer.mask {
-            let radius = mask.cornerRadius
-            ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            ctx.clip()
+            if let image = maskImage(mask, flipped: flipped) {
+                // The image's first row is the mask's visual top; in y-down space
+                // that edge is the rect's minY, so flip around the clip.
+                let frame = mask.frame
+                if flipped {
+                    ctx.translateBy(x: 0, y: frame.minY + frame.maxY)
+                    ctx.scaleBy(x: 1, y: -1)
+                }
+                ctx.clip(to: frame, mask: image)
+                if flipped {
+                    ctx.scaleBy(x: 1, y: -1)
+                    ctx.translateBy(x: 0, y: -(frame.minY + frame.maxY))
+                }
+            } else {
+                let radius = mask.cornerRadius
+                ctx.addPath(CGPath(roundedRect: mask.frame, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                ctx.clip()
+            }
         }
         var childFlipped = flipped
         if layer.isGeometryFlipped {
@@ -138,6 +153,37 @@ enum DebugSnapshot {
             draw(sub, in: ctx, flipped: childFlipped, terminals: &terminals)
             ctx.restoreGState()
         }
+    }
+
+    /// `mask` drawn as a grayscale clip mask (its alpha as gray, first row at the
+    /// visual top), so gradient masks such as SwiftUI's `.mask` fades show.
+    static func maskImage(_ mask: CALayer, flipped: Bool) -> CGImage? {
+        let scale: CGFloat = 2
+        let bounds = mask.bounds
+        let width = Int((bounds.width * scale).rounded()), height = Int((bounds.height * scale).rounded())
+        guard width > 0, height > 0, let rgba = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        else { return nil }
+        rgba.scaleBy(x: scale, y: scale)
+        if flipped {
+            rgba.translateBy(x: 0, y: bounds.height)
+            rgba.scaleBy(x: 1, y: -1)
+        }
+        rgba.translateBy(x: -bounds.minX, y: -bounds.minY)
+        var ignored = 0
+        draw(mask, in: rgba, flipped: flipped, terminals: &ignored)
+        guard let pixels = rgba.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        // Little-endian premultipliedFirst is BGRA in memory: alpha is every fourth byte.
+        var alpha = [UInt8](repeating: 0, count: width * height)
+        for i in 0..<(width * height) { alpha[i] = pixels[i * 4 + 3] }
+        // A mask that drew nothing here (content render(in:) can't draw) would
+        // blank its layer; fall back to the rounded-rect clip instead.
+        guard alpha.contains(where: { $0 != 0 }), let provider = CGDataProvider(data: Data(alpha) as CFData) else { return nil }
+        return CGImage(
+            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     /// Writes `data` to `path` with `O_NOFOLLOW | O_CLOEXEC` and `0o600` permissions,

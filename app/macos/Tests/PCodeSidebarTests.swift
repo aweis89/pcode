@@ -547,6 +547,23 @@ struct PCodeSidebarTests {
         #expect(PCodeSidebarLayout.clampedFolderHeight(.nan) == PCodeSidebarLayout.minFolderHeight)
     }
 
+    @Test func scrolledFolderFadesOnlyEdgesWithRowsPastThem() {
+        func fades(minY: CGFloat, height: CGFloat, viewport: CGFloat = 200) -> PCodeSidebarLayout.EdgeFades {
+            PCodeSidebarLayout.edgeFades(
+                contentFrame: CGRect(x: 0, y: minY, width: 200, height: height), viewportHeight: viewport)
+        }
+        // At the top with more below: only the bottom fades.
+        #expect(fades(minY: 0, height: 400) == .init(top: false, bottom: true))
+        // Mid-scroll: both.
+        #expect(fades(minY: -100, height: 400) == .init(top: true, bottom: true))
+        // Scrolled to the end: only the top.
+        #expect(fades(minY: -200, height: 400) == .init(top: true, bottom: false))
+        // Everything fits: neither.
+        #expect(fades(minY: 0, height: 150) == .init(top: false, bottom: false))
+        // Same rows, section dragged taller until they fit: the bottom fade goes.
+        #expect(fades(minY: 0, height: 400, viewport: 420) == .init(top: false, bottom: false))
+    }
+
     @Test func sessionSubtitleOmitsWorktreeAndCombinesFolderAndRelativeTime() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let fourHoursAgo = now.addingTimeInterval(-4 * 3600)
@@ -1105,9 +1122,20 @@ struct PCodeSidebarTests {
                 kind: kind, showHeaders: showHeaders, collapsedKinds: collapsed,
                 activeCount: 1, rowCount: 3)
         }
+        // Inbox and Running rows speak through their status marks: no header, and no
+        // collapse, so state saved from when they had headers can't strand their rows.
         #expect(state(.running, showHeaders: true, collapsed: [])
-            == .init(showsHeader: true, isCollapsed: false, count: 1))
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+        #expect(state(.needsYou, showHeaders: true, collapsed: [])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
         #expect(state(.running, showHeaders: true, collapsed: [.running])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+        #expect(state(.needsYou, showHeaders: false, collapsed: [.needsYou])
+            == .init(showsHeader: false, isCollapsed: false, count: 1))
+        // Idle is the one divider, under a folder's active rows.
+        #expect(state(.inactive, showHeaders: true, collapsed: [])
+            == .init(showsHeader: true, isCollapsed: false, count: 1))
+        #expect(state(.inactive, showHeaders: true, collapsed: [.inactive])
             == .init(showsHeader: true, isCollapsed: true, count: 3))
         // A quiet folder shows no headers, except for a section whose rows are hidden.
         #expect(state(.inactive, showHeaders: false, collapsed: [])
@@ -1117,6 +1145,40 @@ struct PCodeSidebarTests {
         // Drafts have no header, so they can never be collapsed out of reach.
         #expect(state(.drafts, showHeaders: true, collapsed: [.drafts])
             == .init(showsHeader: false, isCollapsed: false, count: 1))
+    }
+
+    @Test func idleRowsWithoutChangeStatsFitOnOneLine() {
+        func single(
+            _ section: PCodeSidebarSectionKind?,
+            activity: PCodeSessionPane.Activity? = .idle,
+            stats: Bool = false
+        ) -> Bool {
+            PCodeSidebarRowLayout.isSingleLine(section: section, activity: activity, hasChangeStats: stats)
+        }
+        #expect(single(.inactive))
+        #expect(single(.inactive, activity: nil))
+        #expect(single(.drafts))
+        // Change stats need their own line.
+        #expect(!single(.inactive, stats: true))
+        // Inbox (and the unread list, which passes it) and Running stay two-line, even
+        // for a selected row pinned in Inbox after reading.
+        #expect(!single(.needsYou))
+        #expect(!single(.running, activity: .running))
+        // Classic order goes by activity, not unread, so reading a row keeps its height.
+        #expect(single(nil))
+        #expect(!single(nil, activity: .running))
+        #expect(!single(nil, activity: .waiting))
+        #expect(!single(nil, activity: .failed))
+        #expect(!single(nil, stats: true))
+    }
+
+    @Test func unreadDotYieldsTheStatusSlotToActivity() {
+        #expect(PCodeSidebarRowLayout.showsUnreadDot(activity: .idle, unread: true))
+        #expect(PCodeSidebarRowLayout.showsUnreadDot(activity: nil, unread: true))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .idle, unread: false))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .running, unread: true))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .waiting, unread: true))
+        #expect(!PCodeSidebarRowLayout.showsUnreadDot(activity: .failed, unread: true))
     }
 
     @Test func activityTrackerKeepsStartOrderAcrossHeartbeatsWaitingAndRemap() {
@@ -1700,5 +1762,63 @@ struct PCodeSidebarTests {
         #expect(afterMove[2].id == "quiet-forks-dup-1#1")
         #expect(afterMove[2].arrivalDirection == .fromBelow)
         #expect(afterMove[3].id == "s:other-2#0")
+    }
+}
+
+// Inactive folder list (`PCodeInactiveFolders`).
+extension PCodeSidebarTests {
+    private static let inactiveTags = [
+        "/p/api": "work",
+        "/p/infra": "work",
+        "/p/site": "Acme",
+        "/p/blank": "",
+    ]
+
+    @Test func groupsUntaggedFirstThenTagsByName() {
+        let groups = PCodeInactiveFolders.grouped(
+            ["/p/api", "/p/dotfiles", "/p/site", "/p/infra", "/p/blank"]
+        ) { Self.inactiveTags[$0] }
+        #expect(groups == [
+            .init(tag: nil, paths: ["/p/dotfiles", "/p/blank"]),
+            .init(tag: "Acme", paths: ["/p/site"]),
+            .init(tag: "work", paths: ["/p/api", "/p/infra"]),
+        ])
+    }
+
+    @Test func groupingKeepsSidebarOrderWithinATag() {
+        let groups = PCodeInactiveFolders.grouped(["/p/infra", "/p/api"]) { Self.inactiveTags[$0] }
+        #expect(groups == [.init(tag: "work", paths: ["/p/infra", "/p/api"])])
+        #expect(PCodeInactiveFolders.grouped([]) { Self.inactiveTags[$0] }.isEmpty)
+    }
+
+    @Test func collapsesOnlyUnderActiveFolders() {
+        #expect(PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 5))
+        #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 0, inactiveCount: 5))
+        #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 0))
+    }
+
+    @Test func foldedSectionHidesFoldersOnlyUnderActiveOnes() {
+        let paths = ["/p/a", "/p/b", "/p/c"]
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false).isEmpty)
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: true) == paths)
+        // No active folders: no fold, everything shows.
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: false, expanded: false) == paths)
+    }
+
+    @Test func headerButtonLabelsDropTheShortcut() {
+        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Global Browser (⌥⌘G)") == "Global Browser")
+        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Open or add project… (⌘⇧N)") == "Open or add project…")
+        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Search") == "Search")
+    }
+
+    @Test func expandedStatePersistsAndDefaultsToFolded() throws {
+        let suite = "pcode-inactive-folders-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
+        PCodeInactiveFolders.setExpanded(true, in: defaults)
+        #expect(PCodeInactiveFolders.isExpanded(in: defaults))
+        PCodeInactiveFolders.setExpanded(false, in: defaults)
+        #expect(!PCodeInactiveFolders.isExpanded(in: defaults))
     }
 }

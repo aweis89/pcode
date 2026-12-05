@@ -1069,9 +1069,15 @@ struct PCodeSidebarSessionChangeStats: View {
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Whether the chip draws at all (the session has edits to show).
+    static func isVisible(_ changesStore: PCodeSessionChangesStore) -> Bool {
+        let stats = changesStore.sessionStats
+        return !changesStore.sessionFiles.isEmpty && (stats.added > 0 || stats.removed > 0)
+    }
+
     var body: some View {
         let stats = changesStore.sessionStats
-        if !changesStore.sessionFiles.isEmpty && (stats.added > 0 || stats.removed > 0) {
+        if Self.isVisible(changesStore) {
             Button {
                 action?()
             } label: {

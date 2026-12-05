@@ -310,9 +310,17 @@ struct PCodeUnreadCountPill: View {
 
 /// The sidebar's `Unread` filter toggle with its count.
 struct PCodeUnreadFilterToggle: View {
+    /// `full` names the filter ("Unread 4"); `compact`, for narrow sidebars, is the
+    /// filter icon and the count.
+    enum Style {
+        case full
+        case compact
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let count: Int
     let isOn: Bool
+    var style: Style = .full
     let action: () -> Void
     @State private var hovering = false
 
@@ -322,16 +330,20 @@ struct PCodeUnreadFilterToggle: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: isOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    .font(.system(size: 11, weight: .medium))
-                Text("Unread")
-                    .font(.system(size: 11, weight: .medium))
-                    .fixedSize()
+                switch style {
+                case .full:
+                    Text("Unread")
+                        .font(.system(size: 11, weight: .medium))
+                        .fixedSize()
+                case .compact:
+                    Image(systemName: isOn ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 11, weight: .medium))
+                }
                 PCodeUnreadCountPill(count: count, prominent: isOn)
             }
             .foregroundStyle(isOn ? Color.white : (enabled ? Color.primary.opacity(0.88) : Color.secondary.opacity(0.85)))
-            .padding(.leading, 7)
-            .padding(.trailing, count > 0 ? 4 : 8)
+            .padding(.leading, style == .full ? 8 : 6)
+            .padding(.trailing, count > 0 ? 4 : (style == .full ? 8 : 6))
             .frame(height: 22)
             .fixedSize()
             .background(

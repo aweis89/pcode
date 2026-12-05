@@ -706,24 +706,27 @@ struct PCodeSidebarBacklogSection: View {
             let tasksByID = Dictionary(allTasks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
             VStack(alignment: .leading, spacing: 2) {
+                // A quiet footer line at the row title inset, not a section header:
+                // "Backlog 8" toggles the task list, with add and board buttons trailing.
                 HStack(spacing: 5) {
                     Button {
                         workspace.toggleBacklogCollapsed(projectPath)
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.tertiary)
-                                .frame(width: 10)
                             Text("Backlog")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("\(pendingTasks.count)")
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                                .font(.system(size: 7, weight: .semibold))
                                 .foregroundStyle(.tertiary)
                             if readyCount > 0 {
                                 Text("\(readyCount) ready")
                                     .font(.system(size: 9.5, weight: .medium))
+                                    .lineLimit(1)
+                                    .fixedSize()
                                     .foregroundStyle(.green)
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 1)
@@ -755,7 +758,7 @@ struct PCodeSidebarBacklogSection: View {
                     .buttonStyle(.plain)
                     .help("Open project task board (⌥⌘B)")
                 }
-                .padding(.leading, PCodeSidebarLayout.rowTitleInset - 14)
+                .padding(.leading, PCodeSidebarLayout.rowTitleInset)
                 .padding(.trailing, 8)
                 .padding(.top, 4)
                 .padding(.bottom, 2)

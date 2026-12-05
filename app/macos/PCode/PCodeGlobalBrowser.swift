@@ -189,7 +189,8 @@ struct PCodeGlobalBrowserView: View {
 /// Title bar content shown when viewing the Global Browser full-width in the main window.
 struct PCodeGlobalBrowserTitleContent: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
-    var leadingClearance: CGFloat
+    let leadingClearance: CGFloat
+    let trailingClearance: CGFloat
 
     private var title: String {
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -210,7 +211,7 @@ struct PCodeGlobalBrowserTitleContent: View {
                 .truncationMode(.tail)
         }
         .padding(.leading, leadingClearance)
-        .padding(.trailing, 12)
+        .padding(.trailing, trailingClearance)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 }
