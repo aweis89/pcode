@@ -1797,13 +1797,18 @@ extension PCodeSidebarTests {
         #expect(!PCodeInactiveFolders.isCollapsible(activeCount: 2, inactiveCount: 0))
     }
 
-    @Test func foldedSectionStillShowsPinnedFolders() {
+    @Test func foldedSectionHidesFoldersOnlyUnderActiveOnes() {
         let paths = ["/p/a", "/p/b", "/p/c"]
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false, pinned: []).isEmpty)
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false, pinned: ["/p/b", "/p/x"]) == ["/p/b"])
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: true, pinned: []) == paths)
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: false).isEmpty)
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: true, expanded: true) == paths)
         // No active folders: no fold, everything shows.
-        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: false, expanded: false, pinned: []) == paths)
+        #expect(PCodeInactiveFolders.visiblePaths(paths, collapsible: false, expanded: false) == paths)
+    }
+
+    @Test func headerButtonLabelsDropTheShortcut() {
+        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Global Browser (⌥⌘G)") == "Global Browser")
+        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Open or add project… (⌘⇧N)") == "Open or add project…")
+        #expect(PCodeWorkspaceView.accessibilityLabel(fromHelp: "Search") == "Search")
     }
 
     @Test func expandedStatePersistsAndDefaultsToFolded() throws {

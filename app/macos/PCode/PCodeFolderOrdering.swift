@@ -234,17 +234,11 @@ enum PCodeInactiveFolders {
         activeCount > 0 && inactiveCount > 0
     }
 
-    /// The inactive folders to draw: all of them unless the section is collapsed, and then
-    /// only the `pinned` ones (the selected session's folder), so what the user is looking
-    /// at never disappears behind the fold.
-    static func visiblePaths(
-        _ paths: [String],
-        collapsible: Bool,
-        expanded: Bool,
-        pinned: Set<String>
-    ) -> [String] {
-        guard collapsible, !expanded else { return paths }
-        return paths.filter(pinned.contains)
+    /// The inactive folders to draw: all of them unless the section is folded. Nothing the
+    /// user is viewing can hide here: a selected or new session has an open pane, which
+    /// makes its folder active.
+    static func visiblePaths(_ paths: [String], collapsible: Bool, expanded: Bool) -> [String] {
+        collapsible && !expanded ? [] : paths
     }
 }
 

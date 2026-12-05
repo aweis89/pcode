@@ -189,8 +189,8 @@ struct PCodeGlobalBrowserView: View {
 /// Title bar content shown when viewing the Global Browser full-width in the main window.
 struct PCodeGlobalBrowserTitleContent: View {
     @ObservedObject var store: PCodeInspectorBrowserStore
-    var leadingClearance: CGFloat
-    var trailingClearance: CGFloat = 12
+    let leadingClearance: CGFloat
+    let trailingClearance: CGFloat
 
     private var title: String {
         let pageTitle = store.pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)

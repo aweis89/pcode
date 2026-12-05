@@ -7291,6 +7291,12 @@ struct PCodeWorkspaceView: View {
         }
     }
 
+    /// A help string without its trailing shortcut, e.g. "Global Browser (⌥⌘G)" -> "Global Browser".
+    static func accessibilityLabel(fromHelp help: String) -> String {
+        guard help.hasSuffix(")"), let open = help.lastIndex(of: "(") else { return help }
+        return help[..<open].trimmingCharacters(in: .whitespaces)
+    }
+
     private var globalBrowserShowing: Bool {
         workspace.showingGlobalBrowser || workspace.isGlobalBrowserPoppedOut
     }
@@ -7309,6 +7315,7 @@ struct PCodeWorkspaceView: View {
         }
         .buttonStyle(.borderless)
         .help(help)
+        .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
     }
 
     private var sidebarHeaderDivider: some View {
@@ -7336,6 +7343,7 @@ struct PCodeWorkspaceView: View {
         .frame(width: 24, height: 22)
         .fixedSize()
         .help("Shell, Task Board and Global Browser")
+        .accessibilityLabel("Views")
     }
 
     private var sidebar: some View {
@@ -7436,7 +7444,6 @@ struct PCodeWorkspaceView: View {
                                         activeCount: layout.activeGroups.count,
                                         inactiveCount: layout.inactiveGroups.count),
                                     expanded: workspace.inactiveFoldersExpanded,
-                                    pinned: Set(workspace.selectedPane.map { [PCodeWorkspace.normalizePath($0.projectPath)] } ?? []),
                                     onToggle: { workspace.toggleInactiveFolders() }
                                 ) { group, sectionPaths in
                                     folderSection(
@@ -8454,8 +8461,6 @@ struct PCodeResizeHandle: NSViewRepresentable {
     }
 }
 
-/// A project folder header in the sidebar: disclosure chevron, name, live status dots,
-/// unread count, and hover + button.
 /// The inactive folders under the active ones: a quiet `Inactive · N ›` line that
 /// unfolds them, grouped by profile tag (untagged first, then each tag named once).
 /// With no active folders there's no line; the folders show directly.
@@ -8464,15 +8469,13 @@ private struct PCodeInactiveFolderList<Folder: View>: View {
     let groups: [PCodeProjectGroup]
     let collapsible: Bool
     let expanded: Bool
-    /// Folders that stay drawn while folded (the selected session's).
-    let pinned: Set<String>
     let onToggle: () -> Void
     /// A folder section, given the paths it may be reordered among (its tag group).
     @ViewBuilder var folder: (PCodeProjectGroup, [String]) -> Folder
 
     var body: some View {
         let visible = Set(PCodeInactiveFolders.visiblePaths(
-            groups.map(\.path), collapsible: collapsible, expanded: expanded, pinned: pinned))
+            groups.map(\.path), collapsible: collapsible, expanded: expanded))
         let byPath = Dictionary(groups.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
         let tagGroups = PCodeInactiveFolders.grouped(groups.map(\.path)) { profileStore.tag(forProject: $0) }
 
@@ -8539,6 +8542,8 @@ private struct PCodeInactiveFoldersLine: View {
     }
 }
 
+/// A project folder header in the sidebar: disclosure chevron, name, live status dots,
+/// unread count, and hover + button.
 private struct PCodeFolderHeader: View {
     @ObservedObject private var profileStore = PCodeProfileStore.shared
     let group: PCodeProjectGroup
@@ -9933,7 +9938,9 @@ private struct PCodeWindowTitleBar: View {
                 titleBarToggle("sidebar.right", help: "Toggle Session Inspector (⌘I)") {
                     workspace.toggleInspector()
                 }
-                .disabled(workspace.selectedPane == nil && !showingGlobalBrowserTitle)
+                // Mirrors `toggleInspector`: with no pane it only dismisses an in-window browser.
+                .disabled(workspace.selectedPane == nil
+                    && !(workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut))
                 .padding(.trailing, Self.trailingInset - 4)
             }
             .opacity(controlActiveState == .inactive ? 0.55 : 1)
@@ -9963,6 +9970,7 @@ private struct PCodeWindowTitleBar: View {
         }
         .buttonStyle(.borderless)
         .help(help)
+        .accessibilityLabel(PCodeWorkspaceView.accessibilityLabel(fromHelp: help))
     }
 }
 
