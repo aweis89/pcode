@@ -95,6 +95,14 @@ def _in_worker(ctx: RunContext) -> bool:
     )
 
 
+def _is_aside(ctx: RunContext) -> bool:
+    """Side questions (`/btw`) must not receive `<conductor-context>` after the question."""
+    from pcode.aside_guard import AsideGuard
+
+    capabilities = getattr(ctx, "capabilities", None) or {}
+    return any(isinstance(c, AsideGuard) for c in capabilities.values())
+
+
 def _format_conductor_context(context: dict[str, Any] | None) -> str:
     if not isinstance(context, dict) or not context:
         return ""
@@ -241,6 +249,8 @@ def _fallback_tasks(project: str | None = None, include_done: bool = False) -> d
 
 class WorkspaceControlCapability(Capability):
     """Pcode.app workspace state inspection & mutations for Conductor."""
+
+    bridge_to_acp: bool = True
 
     def __init__(
         self,
@@ -517,10 +527,16 @@ class WorkspaceControlCapability(Capability):
             Tool(open_session, takes_ctx=True),
             Tool(update_task, takes_ctx=True),
         ]
+
+        def _instructions(ctx: RunContext) -> str | None:
+            if is_worker or _in_worker(ctx):
+                return WORKER_INSTRUCTIONS
+            return None
+
         super().__init__(
             id="conductor_workspace",
             tools=read_tools if is_worker else parent_tools,
-            instructions=(WORKER_INSTRUCTIONS if is_worker else None),
+            instructions=_instructions,
         )
 
     async def prepare_tools(
@@ -533,15 +549,37 @@ class WorkspaceControlCapability(Capability):
         return tool_defs
 
     async def before_model_request(self, ctx: RunContext, request_context):
-        if self._is_worker or _in_worker(ctx) or self._context_provider is None:
+        if self._is_worker or _in_worker(ctx) or _is_aside(ctx) or self._context_provider is None:
             return request_context
         run_id = getattr(ctx, "run_id", None) or ""
         if run_id and self._reminded.get(run_id):
             return request_context
         req = run_request(ctx, request_context)
-        if any(isinstance(part, ToolReturnPart) for part in req.parts):
+        from pcode.antigravity import PROVIDER_CONTINUATION_PROMPT
+        from pcode.live import CANCELLED_MARKER, UNANSWERED_MARKER
+
+        markers = (CANCELLED_MARKER, UNANSWERED_MARKER)
+        marker = max(
+            (
+                i
+                for i, part in enumerate(req.parts)
+                if isinstance(part, UserPromptPart) and part.content in markers
+            ),
+            default=-1,
+        )
+        tail = req.parts[marker + 1 :]
+        if any(isinstance(part, ToolReturnPart) for part in tail):
             return request_context
-        if not any(isinstance(part, UserPromptPart) for part in req.parts):
+        real_prompts = [
+            part
+            for part in tail
+            if isinstance(part, UserPromptPart)
+            and not (
+                isinstance(part.content, str)
+                and part.content.strip() == PROVIDER_CONTINUATION_PROMPT
+            )
+        ]
+        if not real_prompts:
             return request_context
         note = _format_conductor_context(self._context_provider())
         if not note:
@@ -550,7 +588,7 @@ class WorkspaceControlCapability(Capability):
             isinstance(part, UserPromptPart)
             and isinstance(part.content, str)
             and "<conductor-context>" in part.content
-            for part in req.parts
+            for part in tail
         )
         if not already:
             req.parts = [*req.parts, UserPromptPart(content=note)]
