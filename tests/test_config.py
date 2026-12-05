@@ -140,6 +140,9 @@ def test_defaults_and_path_do_not_create_files():
         "tool_output_retention_hours": "0",
         "effort": "default",
         "model": None,
+        "conductor_model": "",
+        "conductor_effort": "default",
+        "conductor_profile": "",
     }
     assert configure(["get", "model"]) == "null"
     assert not preferences_path().parent.exists()

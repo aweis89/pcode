@@ -1404,6 +1404,10 @@ private struct PCodeConductorEscapeMonitor: NSViewRepresentable {
         view.onEscape = onEscape
     }
 
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) {
+        view.teardown()
+    }
+
     final class MonitorView: NSView {
         var shouldDismiss: ((NSWindow?) -> Bool)?
         var onEscape: (() -> Void)?
@@ -1423,14 +1427,20 @@ private struct PCodeConductorEscapeMonitor: NSViewRepresentable {
                     self.onEscape?()
                     return nil
                 }
-            } else if window == nil, let monitor {
+            } else if window == nil {
+                teardown()
+            }
+        }
+
+        func teardown() {
+            if let monitor {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
             }
         }
 
         deinit {
-            if let monitor { NSEvent.removeMonitor(monitor) }
+            teardown()
         }
     }
 }

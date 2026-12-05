@@ -298,44 +298,49 @@ async def test_list_hosts_excludes_conductor_host(
 def test_app_spawn_conductor_uses_conductor_model_and_skips_worktree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import tempfile
+
     from pcode import app_spawn
 
-    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    save_preferences(
-        model="anthropic:claude-sonnet-4-6", conductor_model="antigravity:gemini-4-neon"
-    )
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="pcode-h-") as short_hosts:
+        monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        save_preferences(
+            model="anthropic:claude-sonnet-4-6",
+            conductor_model="antigravity:gemini-4-neon",
+        )
 
-    captured: dict = {}
+        captured: dict = {}
 
-    def fake_spawn_host(**kwargs):
-        captured.update(kwargs)
-        return ("abcd1234", SimpleNamespace(pid=4242), tmp_path / "abcd1234.log")
+        def fake_spawn_host(**kwargs):
+            captured.update(kwargs)
+            return ("abcd1234", SimpleNamespace(pid=4242), tmp_path / "abcd1234.log")
 
-    monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
 
-    args = argparse.Namespace(
-        spawn_only="ask",
-        workspace=None,
-        resume=None,
-        fork=False,
-        fork_turn=None,
-        session_dir=None,
-        no_save=False,
-        worktree=None,
-        no_worktree=False,
-        sandbox=False,
-        no_sandbox=False,
-        model=None,
-        task=None,
-        conductor=True,
-    )
-    out = app_spawn.spawn_for_app(args)
-    assert out["id"] == "abcd1234"
-    assert captured["conductor"] is True
-    assert captured["model"] == "antigravity:gemini-4-neon"
-    assert captured["no_worktree"] is True
-    assert captured["sandbox"] is False
+        args = argparse.Namespace(
+            spawn_only="ask",
+            workspace=None,
+            resume=None,
+            fork=False,
+            fork_turn=None,
+            session_dir=None,
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            model=None,
+            task=None,
+            conductor=True,
+        )
+        out = app_spawn.spawn_for_app(args)
+        assert out["id"] == "abcd1234"
+        assert captured["conductor"] is True
+        assert captured["model"] == "antigravity:gemini-4-neon"
+        assert captured["no_worktree"] is True
+        assert captured["sandbox"] is False
 
 
 def test_format_conductor_context_empty() -> None:
@@ -346,42 +351,46 @@ def test_format_conductor_context_empty() -> None:
 def test_app_spawn_conductor_applies_selected_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import tempfile
+
     from pcode import app_spawn
 
-    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    save_preferences(conductor_profile="work-profile-id", model="antigravity:gemini-4-neon")
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="pcode-h-") as short_hosts:
+        monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        save_preferences(conductor_profile="work-profile-id", model="antigravity:gemini-4-neon")
 
-    applied_profiles: list[str | None] = []
+        applied_profiles: list[str | None] = []
 
-    def fake_apply_profile_env(workspace=None, *, profile_id=None, **kwargs):
-        applied_profiles.append(profile_id)
+        def fake_apply_profile_env(workspace=None, *, profile_id=None, **kwargs):
+            applied_profiles.append(profile_id)
 
-    monkeypatch.setattr("pcode.profiles.apply_profile_env", fake_apply_profile_env)
-    monkeypatch.setattr(
-        "pcode.remote.spawn_host",
-        lambda **kwargs: ("beef1234", SimpleNamespace(pid=4243), tmp_path / "beef1234.log"),
-    )
+        monkeypatch.setattr("pcode.profiles.apply_profile_env", fake_apply_profile_env)
+        monkeypatch.setattr(
+            "pcode.remote.spawn_host",
+            lambda **kwargs: ("beef1234", SimpleNamespace(pid=4243), tmp_path / "beef1234.log"),
+        )
 
-    args = argparse.Namespace(
-        spawn_only="ask",
-        workspace=None,
-        resume=None,
-        fork=False,
-        fork_turn=None,
-        session_dir=None,
-        no_save=False,
-        worktree=None,
-        no_worktree=False,
-        sandbox=False,
-        no_sandbox=False,
-        model=None,
-        task=None,
-        conductor=True,
-    )
-    out = app_spawn.spawn_for_app(args)
-    assert out["id"] == "beef1234"
-    assert applied_profiles == ["work-profile-id"]
+        args = argparse.Namespace(
+            spawn_only="ask",
+            workspace=None,
+            resume=None,
+            fork=False,
+            fork_turn=None,
+            session_dir=None,
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            model=None,
+            task=None,
+            conductor=True,
+        )
+        out = app_spawn.spawn_for_app(args)
+        assert out["id"] == "beef1234"
+        assert applied_profiles == ["work-profile-id"]
 
 
 def test_host_client_set_conductor_context_and_isolation(
