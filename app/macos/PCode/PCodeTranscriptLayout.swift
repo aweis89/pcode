@@ -257,6 +257,13 @@ struct PCodeTranscriptLayoutEngine {
             scrollOriginDelta: scrollDelta)
     }
 
+    /// Mark one entry unmeasured (its content changed while no view was showing it).
+    mutating func markUnmeasured(at index: Int) {
+        guard entries.indices.contains(index) else { return }
+        entries[index].isMeasured = false
+        mayHaveUnmeasured = true
+    }
+
     /// Mark all entries unmeasured (e.g. after width or typography change).
     mutating func invalidateAllMeasurements() {
         for i in entries.indices {

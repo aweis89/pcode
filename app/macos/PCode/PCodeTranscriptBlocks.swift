@@ -2089,6 +2089,8 @@ final class PCodeCodeBlockView: NSView, PCodeTranscriptRowHosting {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                     guard !Task.isCancelled else { return }
                 }
+                // Off-screen measuring configures and resets at once; don't tokenize for it.
+                guard !Task.isCancelled else { return }
                 let tokens = await highlighter.tokenize(code: code, language: language)
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in

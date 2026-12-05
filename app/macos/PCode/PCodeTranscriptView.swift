@@ -1873,6 +1873,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     revision: max(item.revision, existing.revision &+ 1),
                     depth: item.depth)
                 layoutEngine.updateSpacingAfter(at: existingIdx, spacingAfter: item.spacingAfter)
+                if mountedViews[item.id] == nil { layoutEngine.markUnmeasured(at: existingIdx) }
             } else {
                 if let oldView = mountedViews.removeValue(forKey: item.id) {
                     oldView.resetForTranscriptReuse()
@@ -2117,6 +2118,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                         depth: newItem.depth,
                         turnID: newItem.turnID)
                     layoutEngine.updateSpacingAfter(at: idx, spacingAfter: newItem.spacingAfter)
+                    if mountedViews[newItem.id] == nil { layoutEngine.markUnmeasured(at: idx) }
                 } else {
                     items[idx] = newItem
                     layoutEngine.replaceEntry(at: idx, id: newItem.id, spacingAfter: newItem.spacingAfter)
@@ -3799,6 +3801,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     /// One unmounted row view per kind, used only to lay out rows nobody can see yet.
     private var measuringViews: [PCodeTranscriptItem.Kind: any PCodeTranscriptRowHosting] = [:]
     private var isOffscreenMeasuringScheduled = false
+    /// Set while `measureOffscreenRows` configures rows, so it doesn't churn the attributed cache.
+    private var isMeasuringOffscreen = false
     /// Main-thread time one idle slice may spend measuring.
     static let offscreenMeasureBudget: TimeInterval = 0.004
 
@@ -3811,17 +3815,20 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
             self.isOffscreenMeasuringScheduled = false
-            guard self.window != nil else { return }
+            // Hidden panes measure once shown (mounting schedules again).
+            guard self.window != nil, !self.isHiddenOrHasHiddenAncestor else { return }
             // Stay out of the way of frames that are animating; rows near the viewport are
             // measured by mounting anyway.
             if self.stickyBottom.isLiveScrolling || self.inLiveResize || self.isReloadingHistory
-                || self.isSettlingBottom || self.smoothGlide.isActive || !self.revealQueue.isEmpty
+                || self.isSettlingBottom || self.smoothGlide.isActive || self.displayLink != nil
             {
                 self.scheduleOffscreenMeasuring(after: 0.15)
                 return
             }
-            self.measureOffscreenRows(budget: Self.offscreenMeasureBudget)
-            self.scheduleOffscreenMeasuring(after: 0)
+            let measured = self.measureOffscreenRows(budget: Self.offscreenMeasureBudget)
+            // Leave the run loop room between slices; back off when nothing could be measured
+            // (e.g. a pane too narrow to lay out), or this would spin the main thread.
+            self.scheduleOffscreenMeasuring(after: measured > 0 ? 0.012 : 0.5)
         }
     }
 
@@ -3845,6 +3852,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         var pinnedShiftAbove: CGFloat = 0
         var measuredCount = 0
         var exhausted = true
+        // Paused-away slack is consumed by any growth, so growth above the viewport would
+        // pull the clip back and move the rows on screen. Leave those rows to mounting then.
+        let skipAbove = bottomSlack > 0
+            && (stickyBottom.mode == .pausedAway || stickyBottom.mode == .resumingDwell)
+        isMeasuringOffscreen = true
         while above >= 0 || below < items.count {
             if measuredCount > 0 && Date() >= deadline {
                 exhausted = false
@@ -3859,9 +3871,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 below += 1
             }
             let item = items[idx]
-            guard !layoutEngine.entries[idx].isMeasured, mountedViews[item.id] == nil,
-                  revealQueue.state(for: item.id) == nil
-            else { continue }
+            guard !layoutEngine.entries[idx].isMeasured else { continue }
+            // Mounted and revealing rows are measured by mounting; they still count as pending.
+            if mountedViews[item.id] != nil || revealQueue.state(for: item.id) != nil
+                || (skipAbove && idx < visible.lowerBound)
+            {
+                exhausted = false
+                continue
+            }
 
             let view = measuringView(for: item.kind)
             let span = rowHorizontalSpan(for: item, column: column, availableWidth: availableWidth)
@@ -3886,6 +3903,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             }
             measuredCount += 1
         }
+        isMeasuringOffscreen = false
         if exhausted { layoutEngine.mayHaveUnmeasured = false }
         guard measuredCount > 0 else { return 0 }
 
@@ -5390,6 +5408,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     // MARK: - Attributed String Cache & Height Estimates
 
     private func storeAttributedCache(_ value: NSAttributedString, for id: String) {
+        // A sweep over the whole transcript would evict the rows near the viewport.
+        if isMeasuringOffscreen && attributedCache[id] == nil { return }
         if attributedCache[id] == nil {
             attributedCacheOrder.append(id)
         }
