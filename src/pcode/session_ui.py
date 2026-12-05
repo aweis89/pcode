@@ -239,7 +239,8 @@ class SessionBrowser:
             self.status = ""
             self.search(keep_selection=False)
 
-        @shortcuts.add("u", "Restore", filter=Condition(lambda: self.archived))
+        # Not `u`: Ctrl+U half-pages the list.
+        @shortcuts.add("t", "Restore", filter=Condition(lambda: self.archived))
         def restore(event):
             self.restore_selected()
 

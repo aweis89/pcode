@@ -163,14 +163,16 @@ struct PCodeSidebarTests {
         func write(
             _ id: String, workspace: String = "/tmp/proj", turns: Int = 1,
             created: String? = nil, updated: String = "2026-11-26T01:00:00+00:00",
-            title: String? = nil, status: String? = nil
+            title: String? = nil, status: String? = nil, archivedAt: String? = nil
         ) throws {
             let dir = url.appendingPathComponent(id)
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let createdField = created.map { #""created":"\#($0)","# } ?? ""
             let statusField = status.map { #","status":"\#($0)""# } ?? ""
+            // pcode writes `null` once a session is restored.
+            let archivedField = #","archived_at":"# + (archivedAt.map { #""\#($0)""# } ?? "null")
             let json = """
-            {"id":"\(id)","workspace":"\(workspace)",\(createdField)"updated":"\(updated)","title":"\(title ?? id)","turns":\(turns)\(statusField)}
+            {"id":"\(id)","workspace":"\(workspace)",\(createdField)"updated":"\(updated)","title":"\(title ?? id)","turns":\(turns)\(statusField)\(archivedField)}
             """
             try Data(json.utf8).write(to: dir.appendingPathComponent("session.json"))
         }
@@ -193,6 +195,72 @@ struct PCodeSidebarTests {
         // Every session with a turn, a live host, or an unfinished/failed turn 1, newest first; no cap.
         #expect(loaded.map(\.id) == ["completed-new", "failed-turn-1", "crashed-turn-1", "live-zero-turns", "live-old"])
         #expect(loaded.first(where: { $0.id == "failed-turn-1" })?.status == "failed")
+    }
+
+    @Test func sessionLoadLeavesArchivedSessionsToTheArchive() throws {
+        let root = try SessionRoot("archive-test")
+        defer { root.remove() }
+        try root.write("listed", turns: 1, updated: "2026-11-26T03:00:00+00:00")
+        try root.write(
+            "archived-new", turns: 0, updated: "2026-11-26T02:00:00+00:00",
+            archivedAt: "2026-11-27T00:00:00.123456+00:00")
+        try root.write(
+            "archived-hosted", turns: 4, updated: "2026-11-26T01:00:00+00:00",
+            archivedAt: "2026-11-27T00:00:00+00:00")
+        let cache = PCodeSessionInfo.LoadCache()
+
+        let split = PCodeSessionInfo.loadSplit(root: root.url, hosted: ["archived-hosted"], cache: cache)
+
+        // Archived ones never reach the sidebar, even with a host or no turns;
+        // the archive lists every one of them, newest first.
+        #expect(split.listed.map(\.id) == ["listed"])
+        #expect(split.archived.map(\.id) == ["archived-new", "archived-hosted"])
+        #expect(split.archived.allSatisfy(\.isArchived))
+        #expect(!split.listed[0].isArchived)
+        #expect(PCodeSessionInfo.load(root: root.url, hosted: [], cache: cache).map(\.id) == ["listed"])
+
+        // Restoring rewrites session.json, so the cache notices.
+        try root.write("archived-new", turns: 0, updated: "2026-11-26T02:00:00+00:00", status: "running")
+        #expect(PCodeSessionInfo.load(root: root.url, hosted: [], cache: cache).map(\.id) == ["listed", "archived-new"])
+    }
+
+    @Test func persistedSessionIndexKeepsArchivedState() throws {
+        let root = try SessionRoot("archive-index-test")
+        defer { root.remove() }
+        let index = root.fm.temporaryDirectory.appendingPathComponent("pcode-index-\(UUID().uuidString).json")
+        defer { try? root.fm.removeItem(at: index) }
+        try root.write("a", archivedAt: "2026-11-27T00:00:00+00:00")
+        try root.write("b")
+        let first = PCodeSessionInfo.LoadCache(indexURL: index, persistingFor: root.url)
+        _ = first.infos(root: root.url)
+        first.flush()
+
+        let reread = PCodeSessionInfo.LoadCache(indexURL: index, persistingFor: root.url)
+        let infos = reread.infos(root: root.url)
+        #expect(reread.decodes == 0)
+        #expect(infos.first { $0.id == "a" }?.archivedAt == "2026-11-27T00:00:00+00:00")
+        #expect(infos.first { $0.id == "b" }?.isArchived == false)
+    }
+
+    @Test func archivedSessionsFilterAndSubtitle() throws {
+        let root = try SessionRoot("archive-sheet-test")
+        defer { root.remove() }
+        try root.write("abc123", workspace: "/tmp/alpha", title: "Fix login bug", archivedAt: "2026-11-27T00:00:00+00:00")
+        try root.write("def456", workspace: "/tmp/beta", title: "Add theme", archivedAt: "2026-11-27T03:00:00+00:00")
+        let archived = PCodeSessionInfo.loadSplit(root: root.url, hosted: [], cache: PCodeSessionInfo.LoadCache()).archived
+
+        #expect(PCodeArchivedSessions.matching(archived, query: "").count == 2)
+        #expect(PCodeArchivedSessions.matching(archived, query: "login FIX").map(\.id) == ["abc123"])
+        #expect(PCodeArchivedSessions.matching(archived, query: "beta").map(\.id) == ["def456"])
+        #expect(PCodeArchivedSessions.matching(archived, query: "def4").map(\.id) == ["def456"])
+        #expect(PCodeArchivedSessions.matching(archived, query: "nothing").isEmpty)
+
+        let now = PCodeWorkspace.parseISO8601("2026-11-27T05:00:00+00:00")!
+        let alpha = try #require(archived.first { $0.id == "abc123" })
+        #expect(PCodeArchivedSessions.subtitle(alpha, now: now) == "alpha · archived 5h ago")
+        #expect(PCodeSessionCommand.archive.flag == "--archive-session")
+        #expect(PCodeSessionCommand.unarchive.flag == "--unarchive-session")
+        #expect(PCodeSessionCommand.delete.flag == "--delete-session")
     }
 
     @Test func lockProbeDetectsExclusiveFlock() throws {

@@ -345,6 +345,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let project: String?
     /// The session this one was forked from (`/fork`, `--fork`), if any.
     let forkedFrom: String?
+    /// When the session was archived (`pcode --archive-session`); nil while it is listed.
+    let archivedAt: String?
     /// Precomputed at decode time off the main thread.
     let normalizedProjectPath: String
     let worktreeName: String?
@@ -354,6 +356,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, model, context, status, project
         case forkedFrom = "forked_from"
+        case archivedAt = "archived_at"
     }
 
     init(from decoder: Decoder) throws {
@@ -372,6 +375,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
         project = try c.decodeIfPresent(String.self, forKey: .project)
         forkedFrom = (try c.decodeIfPresent(String.self, forKey: .forkedFrom))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        archivedAt = (try c.decodeIfPresent(String.self, forKey: .archivedAt))
             .flatMap { $0.isEmpty ? nil : $0 }
         let rawProject = project.flatMap { $0.isEmpty ? nil : $0 } ?? workspace
         normalizedProjectPath = PCodeWorkspace.normalizePath(rawProject)
@@ -398,6 +403,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         status = row.status
         project = row.project
         forkedFrom = row.forkedFrom
+        archivedAt = row.archivedAt
         normalizedProjectPath = row.normalizedProjectPath
         worktreeName = row.worktreeName
         createdDate = row.createdReference.map(Date.init(timeIntervalSinceReferenceDate:))
@@ -406,6 +412,10 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     /// What the sidebar groups by (main checkout for worktrees, else workspace).
     var projectPath: String { project.flatMap { $0.isEmpty ? nil : $0 } ?? workspace }
+
+    /// Archived sessions are left out of the sidebar, recents and the board; the
+    /// Archived Sessions sheet lists them.
+    var isArchived: Bool { archivedAt != nil }
 
     /// Whether a pcode process holds this session now: pcode keeps an
     /// exclusive `flock` on its `.lock` while it is open (`sessions.is_open`).
@@ -649,15 +659,39 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     /// Saved sessions with at least one turn (or a live host, or an unfinished/failed turn 1),
     /// newest first by `updated`: every one, for the sidebar to slice per project.
+    /// Archived sessions are left out (see `loadSplit`).
     static func load(
         root: URL = root,
         hosted: Set<String> = hosted(),
         cache: LoadCache = .shared
     ) -> [PCodeSessionInfo] {
-        cache.infos(root: root).filter {
-            $0.turns > 0 || hosted.contains($0.id)
-                || $0.status == "running" || $0.status == "failed" || $0.status == "interrupted"
+        loadSplit(root: root, hosted: hosted, cache: cache).listed
+    }
+
+    /// `load`'s sessions, plus the archived ones (any turn count), newest first, from one scan.
+    static func loadSplit(
+        root: URL = root,
+        hosted: Set<String> = hosted(),
+        cache: LoadCache = .shared
+    ) -> (listed: [PCodeSessionInfo], archived: [PCodeSessionInfo]) {
+        split(cache.infos(root: root), hosted: hosted)
+    }
+
+    /// Sort sessions into the sidebar's and the archive's, keeping their order.
+    static func split(
+        _ infos: [PCodeSessionInfo], hosted: Set<String>
+    ) -> (listed: [PCodeSessionInfo], archived: [PCodeSessionInfo]) {
+        var listed: [PCodeSessionInfo] = []
+        var archived: [PCodeSessionInfo] = []
+        for info in infos {
+            if info.isArchived {
+                archived.append(info)
+            } else if info.turns > 0 || hosted.contains(info.id)
+                || info.status == "running" || info.status == "failed" || info.status == "interrupted" {
+                listed.append(info)
+            }
         }
+        return (listed, archived)
     }
 
     /// An index of every saved session's summary, keyed by directory name and
@@ -668,7 +702,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 5
+        static let indexVersion = 6
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -697,6 +731,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             let status: String
             let project: String?
             let forkedFrom: String?
+            let archivedAt: String?
             let normalizedProjectPath: String
             let worktreeName: String?
             let createdReference: Double?
@@ -715,6 +750,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                 status = info.status
                 project = info.project
                 forkedFrom = info.forkedFrom
+                archivedAt = info.archivedAt
                 normalizedProjectPath = info.normalizedProjectPath
                 worktreeName = info.worktreeName
                 createdReference = info.createdDate?.timeIntervalSinceReferenceDate
@@ -1861,6 +1897,11 @@ final class PCodeWorkspace: ObservableObject {
             historyByID = Dictionary(allHistory.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         }
     }
+    /// Archived sessions (`archived_at` in `session.json`), newest first: the
+    /// Archived Sessions sheet lists them; nothing else in the app does.
+    @Published private(set) var archivedHistory: [PCodeSessionInfo] = []
+    /// Whether the Archived Sessions sheet is up.
+    @Published var showingArchivedSessions = false
     /// Sessions a live host held at the last history load.
     private var hostedAtLastLoad: Set<String> = []
     /// Live background hosts not currently open in a pane, published only when the detached subset changes.
@@ -2895,7 +2936,7 @@ final class PCodeWorkspace: ObservableObject {
             .union(stoppedUnseenAbsorbed.keys)
         DispatchQueue.global(qos: .userInitiated).async {
             let hosted = PCodeSessionInfo.hosted()
-            let all = PCodeSessionInfo.load(hosted: hosted)
+            let (all, archived) = PCodeSessionInfo.loadSplit(hosted: hosted)
             // Probe `.lock` only for the handful of sessions whose `session.json` says "running"
             // without a live host (e.g. a plain CLI `pcode` in a terminal vs. a crashed process).
             let lockedRunning = Set(
@@ -2912,6 +2953,7 @@ final class PCodeWorkspace: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self, generation == self.historyGeneration else { return }
                 if all != self.allHistory { self.allHistory = all }
+                if archived != self.archivedHistory { self.archivedHistory = archived }
                 self.hostedAtLastLoad = hosted
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
@@ -5002,14 +5044,45 @@ final class PCodeWorkspace: ObservableObject {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    /// Delete a session for good, after asking (the Archived Sessions sheet offers it).
     func confirmDelete(info: PCodeSessionInfo) {
-        confirm("Delete “\(info.label)”?") { [weak self] in
+        confirm("Delete “\(info.label)” permanently?") { [weak self] in
             guard let self else { return }
             let wasDormant = self.dormant.contains { $0.id == info.id }
             if wasDormant { self.closeDormant(info.id) }
             // A hibernating host may still be letting go of it.
-            self.delete(id: info.id, retries: wasDormant ? 10 : 0)
+            self.runSessionCommand(.delete, id: info.id, retries: wasDormant ? 10 : 0)
         }
+    }
+
+    /// Archive a closed (recent or dormant) session at once: it is reversible
+    /// from the Archived Sessions sheet, so nothing asks first.
+    func archive(info: PCodeSessionInfo) {
+        let wasDormant = dormant.contains { $0.id == info.id }
+        if wasDormant { closeDormant(info.id) }
+        // A hibernating host may still be letting go of it.
+        runSessionCommand(.archive, id: info.id, retries: wasDormant ? 10 : 0)
+    }
+
+    /// Close an open pane, ending pcode in it, then archive its session.
+    func archive(pane: PCodeSessionPane) {
+        guard let id = pane.sessionID else { return }
+        close(pane)
+        // pcode lets go of the session a moment after its terminal closes.
+        runSessionCommand(.archive, id: id, retries: 10)
+    }
+
+    /// Put an archived session back in the sidebar.
+    func restore(info: PCodeSessionInfo) {
+        runSessionCommand(.unarchive, id: info.id)
+    }
+
+    /// Show the Archived Sessions sheet.
+    func presentArchivedSessions() {
+        peek.dismiss(restoreFocus: false)
+        showingDirectoryPicker = false
+        showingArchivedSessions = true
+        reloadHistory()
     }
 
     // MARK: Dormant sessions (lazy restore, hibernation)
@@ -5063,17 +5136,6 @@ final class PCodeWorkspace: ObservableObject {
         reloadHistory()
     }
 
-    func confirmDelete(pane: PCodeSessionPane) {
-        guard let id = pane.sessionID else { return }
-        let title = displayTitle(for: pane)
-        confirm("Delete “\(title)”?", detail: "It is closed first, ending pcode in it.") { [weak self, weak pane] in
-            guard let self, let pane else { return }
-            self.close(pane)
-            // pcode lets go of the session a moment after its terminal closes.
-            self.delete(id: id, retries: 10)
-        }
-    }
-
     private func confirm(_ message: String, detail: String? = nil, then action: @escaping () -> Void) {
         let alert = NSAlert()
         alert.messageText = message
@@ -5082,15 +5144,20 @@ final class PCodeWorkspace: ObservableObject {
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Delete").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
-        guard let window else { return }
+        guard let window = alertWindow else { return }
         alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
     }
 
-    /// `pcode --delete-session <id>`, which refuses a session still open in
-    /// a process: retried while one is letting go of it.
-    private func delete(id: String, retries: Int = 0) {
+    /// Where an alert goes: over a sheet that is up (the Archived Sessions
+    /// sheet), else the workspace window.
+    private var alertWindow: NSWindow? { window?.attachedSheet ?? window }
+
+    /// `pcode --delete-session`/`--archive-session`/`--unarchive-session <id>`,
+    /// each refusing a session still open in a process: retried while one is
+    /// letting go of it.
+    private func runSessionCommand(_ action: PCodeSessionCommand, id: String, retries: Int = 0) {
         guard PCode.valid(id, length: 1...64) else { return }
-        let command = "\(PCodeWorkspaceMode.command) --delete-session \(PCode.shellQuoted(id))"
+        let command = "\(PCodeWorkspaceMode.command) \(action.flag) \(PCode.shellQuoted(id))"
         let shell = PCodeWorkspaceMode.loginShell
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let process = Process()
@@ -5109,20 +5176,23 @@ final class PCodeWorkspace: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if status != 0, retries > 0, message.contains("open in another process") {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.delete(id: id, retries: retries - 1) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        self.runSessionCommand(action, id: id, retries: retries - 1)
+                    }
                     return
                 }
-                if status == 0 {
+                if status == 0, action != .unarchive {
                     self.unseenIDs.remove(id)
-                    self.starredSessionIDs.remove(id)
+                    // An archived session keeps its star for when it is restored.
+                    if action == .delete { self.starredSessionIDs.remove(id) }
                     self.peek.clearHover(sessionID: id)
                 }
                 self.reloadHistory()
                 guard status != 0 else { return }
                 let alert = NSAlert()
-                alert.messageText = "Couldn't delete the session"
+                alert.messageText = action.failureTitle
                 alert.informativeText = message.isEmpty ? "pcode exited with status \(status)." : message
-                if let window = self.window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+                if let window = self.alertWindow { alert.beginSheetModal(for: window) } else { alert.runModal() }
             }
         }
     }
@@ -7092,6 +7162,9 @@ struct PCodeWorkspaceView: View {
             )
             .environmentObject(ghostty)
         }
+        .sheet(isPresented: $workspace.showingArchivedSessions) {
+            PCodeArchivedSessionsSheet(workspace: workspace)
+        }
     }
 
     private var detailPane: some View {
@@ -7355,6 +7428,11 @@ struct PCodeWorkspaceView: View {
                 PCodeSessionSearchPanel(workspace: workspace, search: workspace.sessionSearch)
             } else {
                 sessionList
+                if !workspace.archivedHistory.isEmpty {
+                    PCodeArchivedSessionsFooter(count: workspace.archivedHistory.count) {
+                        workspace.presentArchivedSessions()
+                    }
+                }
             }
         }
         .overlay(
@@ -7628,7 +7706,9 @@ struct PCodeWorkspaceView: View {
         Divider()
         Button("Close Session") { workspace.requestClose(pane) }
         if pane.sessionID != nil {
-            Button("Delete Session…", role: .destructive) { workspace.confirmDelete(pane: pane) }
+            Button { workspace.archive(pane: pane) } label: {
+                Label("Archive Session", systemImage: "archivebox")
+            }
         }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(pane.directory) }
@@ -7659,7 +7739,9 @@ struct PCodeWorkspaceView: View {
         }
         Divider()
         Button("Close Session") { workspace.closeDormant(info.id) }
-        Button("Delete Session…", role: .destructive) { workspace.confirmDelete(info: info) }
+        Button { workspace.archive(info: info) } label: {
+            Label("Archive Session", systemImage: "archivebox")
+        }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
@@ -7712,7 +7794,9 @@ struct PCodeWorkspaceView: View {
         } label: {
             Label("Fork Session…", systemImage: "arrow.triangle.branch")
         }
-        Button("Delete Session…", role: .destructive) { workspace.confirmDelete(info: info) }
+        Button { workspace.archive(info: info) } label: {
+            Label("Archive Session", systemImage: "archivebox")
+        }
         Divider()
         Button("Reveal Directory in Finder") { PCodeWorkspace.reveal(info.workspace) }
         Button("Copy Session ID") { PCodeWorkspace.copy(info.id) }
@@ -7791,6 +7875,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onToggleForkCollapse: onToggleForkCollapse,
             onShowChanges: { workspace.openInspectorChanges(in: pane) },
             onOpenBrowser: { workspace.openBrowser(for: pane) },
+            onArchive: sessionID.map { _ in { workspace.archive(pane: pane) } },
             onHoverChange: { hovering in
                 guard pane.id != workspace.selected else { return }
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: pane), hovering: hovering)
@@ -7817,6 +7902,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onSelect: { workspace.wake(info.id) },
             onToggleStar: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
             }
@@ -7863,6 +7949,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             onSelect: { workspace.open(info) },
             onToggleStar: { workspace.toggleStar(info.id) },
             onToggleForkCollapse: onToggleForkCollapse,
+            onArchive: { workspace.archive(info: info) },
             onHoverChange: { hovering in
                 workspace.peek.rowHoverChanged(workspace.peekTarget(for: info), hovering: hovering)
             }
@@ -8828,6 +8915,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var onToggleForkCollapse: (() -> Void)? = nil
     var onShowChanges: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
 
@@ -8868,6 +8956,7 @@ private struct PCodePaneRow<Actions: View>: View {
             onToggleForkCollapse: onToggleForkCollapse,
             onShowChanges: onShowChanges,
             onOpenBrowser: onOpenBrowser,
+            onArchive: onArchive,
             onHoverChange: onHoverChange,
             actions: actions)
     }
@@ -8948,6 +9037,8 @@ private struct PCodeSessionRow<Actions: View>: View {
     var onToggleForkCollapse: (() -> Void)? = nil
     var onShowChanges: (() -> Void)? = nil
     var onOpenBrowser: (() -> Void)? = nil
+    /// Shown on hover beside the … button: one click archives the session.
+    var onArchive: (() -> Void)? = nil
     var onHoverChange: ((Bool) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var hovering = false
@@ -9151,17 +9242,31 @@ private struct PCodeSessionRow<Actions: View>: View {
                     .opacity(hovering ? 0 : 1)
                     .accessibilityHidden(true)
             }
-            Menu {
-                actions()
-            } label: {
-                Image(systemName: "ellipsis.circle")
+            HStack(spacing: 4) {
+                if let onArchive {
+                    Button(action: onArchive) {
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.secondary)
+                            .frame(width: 16, height: 15)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Archive session")
+                    .accessibilityLabel("Archive session")
+                }
+                Menu {
+                    actions()
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Session actions")
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
             .opacity(hovering ? 1 : 0)
             .allowsHitTesting(hovering)
-            .help("Session actions")
         }
         // Hidden and click-through at rest, so an unclipped zero-width frame is fine;
         // the negative padding cancels the HStack spacing it would otherwise leave.
