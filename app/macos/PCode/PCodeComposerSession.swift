@@ -362,6 +362,7 @@ final class PCodeComposerSession: ObservableObject {
     private var toastWork: DispatchWorkItem?
     private var phaseStabilizer = PCodeStatusPhaseStabilizer()
     private var phaseStabilizerWork: DispatchWorkItem?
+    private var phaseStabilizerDeadline: Date?
 
     deinit {
         phaseStabilizerWork?.cancel()
@@ -445,6 +446,7 @@ final class PCodeComposerSession: ObservableObject {
         awaitingConfigClearWork = nil
         phaseStabilizerWork?.cancel()
         phaseStabilizerWork = nil
+        phaseStabilizerDeadline = nil
         pendingPromptAfterReset = nil
         // The pane is going: nothing it closes takes the keyboard back.
         popoverRefocuses = false
@@ -1651,17 +1653,29 @@ final class PCodeComposerSession: ObservableObject {
         if phaseStartedAt != phaseStabilizer.phaseStartedAt {
             phaseStartedAt = phaseStabilizer.phaseStartedAt
         }
+        guard !stopped, let delay = nextDelay, let deadline = phaseStabilizer.nextCommitDeadline else {
+            phaseStabilizerWork?.cancel()
+            phaseStabilizerWork = nil
+            phaseStabilizerDeadline = nil
+            return
+        }
+        // Keep the existing timer if the pending transition's deadline did not change.
+        if phaseStabilizerWork != nil,
+           let scheduled = phaseStabilizerDeadline,
+           abs(scheduled.timeIntervalSince(deadline)) < 1e-6 {
+            return
+        }
         phaseStabilizerWork?.cancel()
-        phaseStabilizerWork = nil
-        guard let delay = nextDelay else { return }
+        phaseStabilizerDeadline = deadline
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, !self.stopped else { return }
             self.phaseStabilizerWork = nil
+            self.phaseStabilizerDeadline = nil
             let next = self.phaseStabilizer.tick(at: Date())
             self.applyStabilizedPhase(nextDelay: next)
         }
         phaseStabilizerWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, delay), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
     }
 
     func showToast(_ text: String, seconds: TimeInterval = 3) {

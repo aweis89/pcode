@@ -298,6 +298,30 @@ struct PCodeStatusPhaseStabilizer: Equatable, Sendable {
             || PCodeActivityState.isAttention(phase)
     }
 
+    /// Startup labels that should yield immediately once real turn work begins.
+    /// Excludes `"Starting command"`, which classifies as `.executing`.
+    static func isStartup(_ phase: String) -> Bool {
+        if phase == PCodeComposerStatus.startupPhase { return true }
+        guard PCodeActivityState.classify(phase) == .waiting else { return false }
+        let lower = phase.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasPrefix("starting ") || lower.hasPrefix("resuming ")
+    }
+
+    /// Displayed phases that should clear immediately when a new phase arrives.
+    static func shouldLeaveImmediately(_ phase: String) -> Bool {
+        phase.isEmpty || isStartup(phase) || PCodeActivityState.isAttention(phase)
+    }
+
+    /// The exact wall-clock deadline for the currently pending transition, if any.
+    var nextCommitDeadline: Date? {
+        guard isActive, pendingPhase != nil, let since = pendingSince else { return nil }
+        let committed = committedAt ?? since
+        return max(
+            since.addingTimeInterval(entryDebounceSeconds),
+            committed.addingTimeInterval(minHoldSeconds)
+        )
+    }
+
     /// Feed the latest raw status into the stabilizer. Returns the delay until the
     /// next pending commit should be checked with `tick(at:)`, or `nil` when settled.
     @discardableResult
@@ -339,9 +363,7 @@ struct PCodeStatusPhaseStabilizer: Equatable, Sendable {
             return nil
         }
 
-        let immediate = Self.isImmediate(rawPhase)
-            || displayedPhase == PCodeComposerStatus.startupPhase
-            || displayedPhase.isEmpty
+        let immediate = Self.isImmediate(rawPhase) || Self.shouldLeaveImmediately(displayedPhase)
         if immediate {
             displayedPhase = rawPhase
             phaseStartedAt = now

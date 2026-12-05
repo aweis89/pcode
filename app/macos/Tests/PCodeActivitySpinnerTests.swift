@@ -302,9 +302,13 @@ struct PCodeActivitySpinnerTests {
 
     @Test func morphEngineZeroDwellCommitsImmediatelyForStabilizedPhase() {
         var engine = PCodeActivityMorphEngine()
-        engine.step(rawTarget: .thinking, attention: false, at: 1.0, dwellSeconds: 0)
-        engine.step(rawTarget: .executing, attention: false, at: 1.033, dwellSeconds: 0)
+        engine.step(rawTarget: .thinking, attention: false, at: 1.0)
+        // Start a pending transition under normal dwell, then commit immediately with dwellSeconds: 0.
+        engine.step(rawTarget: .executing, attention: false, at: 1.033)
+        #expect(engine.settledTarget == .thinking)
+        engine.step(rawTarget: .executing, attention: false, at: 1.066, dwellSeconds: 0)
         #expect(engine.settledTarget == .executing)
+        #expect(engine.pendingTarget == nil)
     }
 
     @Test func phaseStabilizerCommitsTurnStartAndEndImmediately() {
@@ -422,5 +426,40 @@ struct PCodeActivitySpinnerTests {
         let afterDelay = stabilizer.tick(at: jumped.addingTimeInterval(PCodeStatusPhaseStabilizer.minHoldSeconds))
         #expect(afterDelay == nil)
         #expect(stabilizer.displayedPhase == "Running command")
+    }
+
+    @Test func phaseStabilizerLeavesStartupAttentionAndEmptyImmediatelyButHoldsStartingCommand() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000.0)
+
+        // Docked startup labels yield immediately to real work, whereas "Starting command" is executing.
+        for label in ["Starting pcode", "Starting session", "Starting agent", "Resuming session"] {
+            var s = PCodeStatusPhaseStabilizer()
+            s.update(active: true, phase: label, at: t0)
+            let delay = s.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(0.05))
+            #expect(delay == nil, "Expected \(label) to yield immediately")
+            #expect(s.displayedPhase == "Thinking")
+        }
+
+        var exec = PCodeStatusPhaseStabilizer()
+        exec.update(active: true, phase: "Starting command", at: t0)
+        let holdExec = exec.update(active: true, phase: "Waiting for model", at: t0.addingTimeInterval(0.05))
+        #expect(holdExec != nil)
+        #expect(exec.displayedPhase == "Starting command")
+
+        // Leaving attention states ("Waiting for trust", "Session host failed", "Retrying · ...") clears immediately.
+        for attention in ["Waiting for trust", "Session host failed", "Retrying · 429"] {
+            var s = PCodeStatusPhaseStabilizer()
+            s.update(active: true, phase: attention, at: t0)
+            let delay = s.update(active: true, phase: "Starting", at: t0.addingTimeInterval(0.05))
+            #expect(delay == nil, "Expected \(attention) to clear immediately")
+            #expect(s.displayedPhase == "Starting")
+        }
+
+        // Empty active phase recovers immediately.
+        var empty = PCodeStatusPhaseStabilizer()
+        empty.update(active: true, phase: "", at: t0)
+        let recover = empty.update(active: true, phase: "Thinking", at: t0.addingTimeInterval(0.02))
+        #expect(recover == nil)
+        #expect(empty.displayedPhase == "Thinking")
     }
 }

@@ -102,6 +102,7 @@ final class PCodeDock: NSObject, ObservableObject {
     @Published private(set) var phaseStartedAt: Date?
     private var phaseStabilizer = PCodeStatusPhaseStabilizer()
     private var phaseStabilizerWork: DispatchWorkItem?
+    private var phaseStabilizerDeadline: Date?
     private var latestRawComposerStatus: PCodeComposerStatus?
 
     var showsStatusStrip: Bool { ready && composerStatus != nil }
@@ -338,17 +339,28 @@ final class PCodeDock: NSObject, ObservableObject {
         if composerStatus != stabilized {
             composerStatus = stabilized
         }
+        guard let delay = nextDelay, let deadline = phaseStabilizer.nextCommitDeadline else {
+            phaseStabilizerWork?.cancel()
+            phaseStabilizerWork = nil
+            phaseStabilizerDeadline = nil
+            return
+        }
+        if phaseStabilizerWork != nil,
+           let scheduled = phaseStabilizerDeadline,
+           abs(scheduled.timeIntervalSince(deadline)) < 1e-6 {
+            return
+        }
         phaseStabilizerWork?.cancel()
-        phaseStabilizerWork = nil
-        guard let delay = nextDelay else { return }
+        phaseStabilizerDeadline = deadline
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.phaseStabilizerWork = nil
+            self.phaseStabilizerDeadline = nil
             let next = self.phaseStabilizer.tick(at: Date())
             self.applyStabilizedComposerStatus(nextDelay: next)
         }
         phaseStabilizerWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, delay), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.001, delay), execute: work)
     }
 }
 
