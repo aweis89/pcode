@@ -3608,10 +3608,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     private func mountingRect(including rect: NSRect) -> NSRect {
         let visible = visibleRect
         guard visible.height > 0 else { return rect }
-        let overscan = Self.mountingOverscan(forViewportHeight: visible.height)
+        // Live resize remeasures every mounted row per frame, so keep the band tight then.
+        let overscan = inLiveResize ? 0 : Self.mountingOverscan(forViewportHeight: visible.height)
         var band = visible.insetBy(dx: 0, dy: -overscan).union(rect)
-        let prepared = preparedContentRect
-        if prepared.intersects(visible) {
+        // AppKit's prepared rect is only refreshed by `prepareContent` and can be large or stale
+        // after programmatic scrolls, so cap how far beyond the viewport it can reach.
+        let prepared = preparedContentRect.intersection(
+            visible.insetBy(dx: 0, dy: -max(overscan, visible.height)))
+        if !inLiveResize, !prepared.isEmpty {
             band = band.union(prepared)
         }
         return band.intersection(bounds)
