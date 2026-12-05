@@ -3743,9 +3743,13 @@ class PreviewApp:
             controller = self.controller
             replayed = self.resuming and self._saved_session is not None
             if replayed:
-                self.replay(self._saved_session)
+                resumed = self._saved_session
+                # Offered once; the replay's note mentions it only if it went in.
+                if not self.offer_fork_draft(resumed.fork_draft):
+                    resumed.fork_draft = ""
+                self.replay(resumed)
+                resumed.fork_draft = ""
                 controller.conversation_shown = True
-                self.offer_fork_draft(self._saved_session.fork_draft)
             try:
                 await self._initialize_runtime()
                 controller.show_startup_context()

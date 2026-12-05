@@ -1199,6 +1199,16 @@ class SessionHost:
         self.update(attached=len(self.terminals()), unseen=False, touch=False)
         self._state = self.controller.session_state()
         session = getattr(self.controller.runtime, "session", None)
+        # The prompt a fork left unanswered, for this terminal's editor. Read from
+        # the session being resumed while the agent is still starting (never
+        # later: `/new` leaves that one behind). Offered once, so a reconnect
+        # does not put back what the user deleted.
+        holder = session
+        if holder is None and self.controller.startup_pending:
+            holder = getattr(self.controller, "_saved_session", None)
+        draft = getattr(holder, "fork_draft", "")
+        if draft:
+            holder.fork_draft = ""
         return {
             "id": self.entry.id,
             "pid": os.getpid(),
@@ -1208,11 +1218,7 @@ class SessionHost:
             "settled_end": self.settled_end,
             "forked_from": getattr(session, "forked_from", None) or "",
             "fork_requested": getattr(session, "fork_requested", False),
-            # The prompt a fork left unanswered, for the terminal's editor. Read
-            # from the session being resumed while the agent is still starting.
-            "draft": getattr(
-                session or getattr(self.controller, "_saved_session", None), "fork_draft", ""
-            ),
+            "draft": draft,
             "plan": self.plan,
             # Already encoded: a buffered call's arguments are whatever the view got.
             "calls": [

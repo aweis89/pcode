@@ -363,7 +363,8 @@ A turn still running in the original is copied the way a crash would leave it:
 the copy picks up from that turn's last settled step (or from the turn before,
 if it has not settled one yet). `/continue` carries the turn on from there, a new
 message starts from the same point, and `/tree` can go back to the last
-finished turn instead.
+finished turn instead. A copy you ask for with `/fork` treats a running turn
+[differently](#forking-a-session-on-purpose).
 
 The copy works in the same directory as the original, so if both edit files
 their changes land in one checkout. Quitting either one does not remove or
@@ -396,10 +397,12 @@ Forking while a turn is running does not start a second agent on the same
 question. A bare `/fork` (or `--fork` with no prompt) leaves the copy idle just
 before that turn, with the turn's prompt in the editor: send it as it is, edit
 it first, or pick another model with `/model` to see how that one answers. The
-steps the turn had taken so far are kept on their own branch in the copy's
-[`/tree`](conversation-tree.md). `/fork PROMPT` keeps the turn instead, from
-its last settled step, so the new prompt can refer to what was underway;
-`--fork-keep-turn` asks for the same from the command line.
+steps the turn had taken so far, and anything you steered into it, are kept on
+their own branch in the copy's [`/tree`](conversation-tree.md). `/fork PROMPT`
+keeps the turn instead, from its last settled step, so the new prompt can refer
+to what was underway; `--fork-keep-turn` asks for the same from the command
+line. A turn that a crash cut short, with no session still running it, is also
+kept, so `/continue` carries it on in the copy.
 
 The fork's worktree merges into the mainline like any session's. Its branch
 starts with every commit this session had made when you forked, so merging the

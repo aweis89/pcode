@@ -4347,7 +4347,8 @@ final class PCodeWorkspace: ObservableObject {
             sourceSessionID: info.id,
             sourceTitle: title,
             directory: directory,
-            projectPath: info.normalizedProjectPath
+            projectPath: info.normalizedProjectPath,
+            sourceIsWorking: host?.isWorking == true
         )
     }
 
@@ -4371,7 +4372,8 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: base.projectPath,
             turnID: turnID,
             turnNumber: turnNumber,
-            turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt))
+            turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt,
+            sourceIsWorking: base.sourceIsWorking))
     }
 
     /// Build a fork target for an open pane (optionally pinned to a specific turn ID from `/tree`).
@@ -4395,7 +4397,8 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: project,
             turnID: turnID,
             turnNumber: turnNumber,
-            turnPromptExcerpt: turnPromptExcerpt
+            turnPromptExcerpt: turnPromptExcerpt,
+            sourceIsWorking: hostStatus(forSession: sessionID)?.isWorking == true
         )
     }
 

@@ -965,7 +965,9 @@ class SavedSession(SessionJournal):
 
         With `edit_running` the copy rests before that turn instead, as `/tree`
         does for a prompt picked to edit, and `fork_draft` holds its prompt. The
-        turn's steps so far stay in the copy's tree, off the active branch.
+        turn's steps so far stay in the copy's tree, off the active branch. Only
+        a source some process holds open counts as running: a turn a crash left
+        unfinished stays the copy's tip for `/continue`, as it always has.
 
         Either way the copy is not running anything, so it never keeps the
         source's `running` status.
@@ -974,6 +976,7 @@ class SavedSession(SessionJournal):
             if (source / name).is_symlink() or not (source / name).is_file():
                 raise SessionError("The session to copy is missing or symlinked.")
         info = read_info(source)
+        live = edit_running and is_open(source)
         identity = str(uuid4())
         directory = source.parent / identity
         directory.mkdir(mode=0o700)
@@ -1022,7 +1025,7 @@ class SavedSession(SessionJournal):
                         f"Unknown turn {turn_id!r} in session {source.name}."
                     ) from error
                 session.append("tree_selected", node_id=turn_id, sync=True)
-            elif edit_running and (running := session._unanswered_prompt()) is not None:
+            elif live and (running := session._unanswered_prompt()) is not None:
                 session.append("tree_selected", node_id=running.parent, sync=True)
                 session.fork_draft = running.prompt
                 session.info.context = None  # The source's label counted that turn.
@@ -1053,7 +1056,9 @@ class SavedSession(SessionJournal):
         node = self.tree.nodes.get(self.tree.active) if self.tree.active else None
         if node is None:
             return "new"
-        return "complete" if node.status == "completed" else node.status
+        # A turn the copy cut short did not fail here, so it rests as a cancelled
+        # one does: lists that mark `interrupted` as failed stay quiet about it.
+        return {"completed": "complete", "interrupted": "cancelled"}.get(node.status, node.status)
 
     def abandon(self) -> None:
         """Close after a resume that did not go ahead; a copy made for it is removed."""

@@ -581,8 +581,9 @@ def test_a_fork_given_a_prompt_keeps_the_running_turn_under_it(tmp_path):
     try:
         assert copy.fork_draft == ""
         assert copy.tree.active == "t2"
-        # Copied the way a crash leaves a turn, and marked that way, not as running.
-        assert read_info(copy.directory).status == "interrupted"
+        # Copied the way a crash leaves a turn, but nothing failed here: no list
+        # shows the copy as running or as failed.
+        assert read_info(copy.directory).status == "cancelled"
         assert read_info(copy.directory).context == "88k/200k"
     finally:
         copy.close()
@@ -594,7 +595,7 @@ def test_a_copy_of_a_session_open_elsewhere_is_never_marked_running(tmp_path):
     copy = SavedSession.open(saved.info.id, root, fork_if_open=True)
     try:
         assert copy.fork_draft == "" and copy.tree.active == "t2"
-        assert read_info(copy.directory).status == "interrupted"
+        assert read_info(copy.directory).status == "cancelled"
     finally:
         copy.close()
         saved.close()
@@ -613,10 +614,21 @@ def test_a_fork_made_while_a_turn_is_being_continued_keeps_it(tmp_path, running)
     copy = SavedSession.open(saved.info.id, root, fork=True)
     try:
         assert copy.fork_draft == "" and copy.tree.active == "t2"
-        assert read_info(copy.directory).status == "interrupted"
+        assert read_info(copy.directory).status == "cancelled"
     finally:
         copy.close()
         saved.close()
+
+
+def test_a_fork_of_a_session_a_crash_left_mid_turn_keeps_the_turn_to_continue(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    saved.close()  # Nothing holds it: the turn is not running anywhere.
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        assert copy.fork_draft == "" and copy.tree.active == "t2"
+        assert read_info(copy.directory).status == "cancelled"
+    finally:
+        copy.close()
 
 
 def test_a_fork_of_an_idle_session_has_nothing_to_hand_back(tmp_path):

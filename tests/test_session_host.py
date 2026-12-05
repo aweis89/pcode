@@ -608,13 +608,14 @@ def test_a_fork_made_mid_turn_hands_the_running_prompt_back_until_it_runs_a_turn
             # Idle, with the prompt the original is still answering to edit and send.
             assert welcome["draft"] == "hang here"
             assert not terminal.activity.busy
+            # Offered once: a reconnect does not put back what was deleted.
+            _, _, again = await attach(fork)
+            assert again["draft"] == ""
             assert read_info(copy.directory).status == "complete"
             terminal.submit("something else", "queue")
             await until(lambda: view.count("after_turn"))
             # Asked from before that turn: its prompt is not in what the model saw.
             assert user_texts(script.requests[-1]) == ["settled turn", "something else"]
-            _, _, later = await attach(fork)
-            assert later["draft"] == ""
             script.release("hang here")
             await until(lambda: first_view.count("after_turn") == 2)
         finally:
@@ -4192,3 +4193,36 @@ def test_shutdown_cancel_records_interrupted_while_user_cancel_records_cancelled
     assert asyncio.run(run_case(shutdown=True)) == "interrupted"
     assert asyncio.run(run_case(shutdown=False)) == "cancelled"
     assert asyncio.run(run_case(shutdown=False, stale_flag=True)) == "cancelled"
+
+
+def test_a_forks_draft_is_read_from_the_resumed_session_only_while_starting():
+    """After `/new` the runtime has no session, and the one resumed is left behind."""
+    from types import SimpleNamespace
+
+    saved = SimpleNamespace(fork_draft="hang here", forked_from="s-orig", fork_requested=True)
+    controller = SimpleNamespace(
+        runtime=SimpleNamespace(session=None),
+        _saved_session=saved,
+        startup_pending=False,
+        session_state=lambda: {},
+        asides=SimpleNamespace(items=[]),
+    )
+    host = SimpleNamespace(
+        controller=controller,
+        entry=SimpleNamespace(id="aaaa1111", unseen=False),
+        clients={},
+        _latest=None,
+        terminals=lambda: [],
+        update=lambda **changes: None,
+        activity=SimpleNamespace(session_fields=lambda: {}),
+        aside_state=lambda aside: {},
+        settled_end=0,
+        plan=[],
+        buffer=[],
+    )
+    client = SimpleNamespace(number=1)
+    assert SessionHost.attach(host, client)["draft"] == ""
+    assert saved.fork_draft == "hang here"
+    controller.startup_pending = True
+    assert SessionHost.attach(host, client)["draft"] == "hang here"
+    assert SessionHost.attach(host, client)["draft"] == ""

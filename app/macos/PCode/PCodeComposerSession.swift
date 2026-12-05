@@ -821,11 +821,7 @@ final class PCodeComposerSession: ObservableObject {
         guard Self.offersForkDraft(
             draft, typed: editor.textView.string, waiting: !outbox.isEmpty, busy: state.busy
         ) else { return }
-        let textView = editor.textView
-        textView.string = draft
-        textView.didChangeText()
-        textView.setSelectedRange(NSRange(location: (draft as NSString).length, length: 0))
-        editor.reportHeight()
+        replaceText(with: draft)  // Without opening completion for a draft that names a path.
         showToast("Forked mid-turn: its prompt is here to edit, switch model, or send.", seconds: 6)
     }
 

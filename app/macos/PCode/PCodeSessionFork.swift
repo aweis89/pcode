@@ -16,6 +16,8 @@ struct PCodeForkTarget: Equatable {
     let turnNumber: Int?
     /// Optional short excerpt of the target turn's prompt for display in the Fork sheet.
     let turnPromptExcerpt: String?
+    /// The source's host is mid-turn, so a fork of its tip hands that turn's prompt back.
+    let sourceIsWorking: Bool
 
     init(
         sourceSessionID: String,
@@ -24,8 +26,10 @@ struct PCodeForkTarget: Equatable {
         projectPath: String,
         turnID: String? = nil,
         turnNumber: Int? = nil,
-        turnPromptExcerpt: String? = nil
+        turnPromptExcerpt: String? = nil,
+        sourceIsWorking: Bool = false
     ) {
+        self.sourceIsWorking = sourceIsWorking
         self.sourceSessionID = sourceSessionID
         self.sourceTitle = sourceTitle
         self.directory = directory
@@ -698,8 +702,11 @@ struct PCodeForkPointOption: Identifiable, Equatable {
 
     /// What the row says under its title. A tip the source is still answering (a prompt of
     /// the user's with no ending yet, not a `/continue`) is forked as a draft, so say that.
-    static func subtitle(for node: PCodeConversationTurnNode, isLatest: Bool) -> String {
-        let unanswered = isLatest && node.kind == .turn && !node.continuation
+    /// A tip a crash left unfinished is not: its source is not working.
+    static func subtitle(
+        for node: PCodeConversationTurnNode, isLatest: Bool, sourceIsWorking: Bool
+    ) -> String {
+        let unanswered = isLatest && sourceIsWorking && node.kind == .turn && !node.continuation
             && (node.status == .interrupted || node.status == .running)
         return unanswered ? unansweredHint : node.responseExcerpt
     }
@@ -782,7 +789,8 @@ enum PCodeForkTurnList {
         from tree: PCodeConversationTree,
         includeInactiveBranches: Bool = false,
         pinnedNodeID: String? = nil,
-        query: String = ""
+        query: String = "",
+        sourceIsWorking: Bool = false
     ) -> Snapshot {
         let rows = tree.flattenedRows(
             includeAsides: pinnedNodeID != nil,
@@ -828,7 +836,8 @@ enum PCodeForkTurnList {
                 turnID: isLatest ? nil : node.id,
                 turnNumber: node.kind == .turn ? row.turnNumber : nil,
                 title: title,
-                subtitle: PCodeForkPointOption.subtitle(for: node, isLatest: isLatest),
+                subtitle: PCodeForkPointOption.subtitle(
+                    for: node, isLatest: isLatest, sourceIsWorking: sourceIsWorking),
                 isLatest: isLatest,
                 isActiveBranch: row.isOnActivePath,
                 kind: node.kind,
@@ -1017,7 +1026,8 @@ struct PCodeForkSheetView: View {
             from: tree,
             includeInactiveBranches: includeInactiveBranches,
             pinnedNodeID: target.turnID,
-            query: query
+            query: query,
+            sourceIsWorking: target.sourceIsWorking
         )
         if snap.options.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             cachedSnapshot = PCodeForkTurnList.Snapshot(
@@ -1363,7 +1373,8 @@ struct PCodeForkSheetView: View {
             projectPath: target.projectPath,
             turnID: option.turnID,
             turnNumber: option.turnNumber,
-            turnPromptExcerpt: option.title
+            turnPromptExcerpt: option.title,
+            sourceIsWorking: target.sourceIsWorking
         )
         onSubmit(PCodeForkRequest(
             target: resolvedTarget,

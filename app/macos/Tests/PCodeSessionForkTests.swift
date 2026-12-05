@@ -414,15 +414,19 @@ struct PCodeSessionForkTests {
             ["kind": "turn_started", "run_id": "t2", "parent_id": "t1", "prompt": "Add sqlite cache"],
             ["kind": "Message", "run_id": "t2", "markdown": "Looking at the store"],
         ])
-        let options = PCodeForkTurnList.snapshot(from: running).options
+        let options = PCodeForkTurnList.snapshot(from: running, sourceIsWorking: true).options
         #expect(options.map(\.id) == ["t2", "t1"])
         #expect(options[0].subtitle == PCodeForkPointOption.unansweredHint)
         #expect(options[1].subtitle == "Set up project")
 
+        // A tip a crash left unfinished is forked as it is, for /continue.
+        #expect(PCodeForkTurnList.snapshot(from: running).options[0].subtitle == "Looking at the store")
+
         // Once it has ended, the tip is an answer like any other.
         var ended = running
         ended.consume(record: ["kind": "turn_completed", "run_id": "t2"])
-        #expect(PCodeForkTurnList.snapshot(from: ended).options[0].subtitle == "Looking at the store")
+        let settled = PCodeForkTurnList.snapshot(from: ended, sourceIsWorking: true).options
+        #expect(settled[0].subtitle == "Looking at the store")
     }
 
     // MARK: - Decoding `forked_from`
