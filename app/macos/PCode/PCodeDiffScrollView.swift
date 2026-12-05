@@ -2001,7 +2001,7 @@ final class PCodeDiffDocumentView: NSView {
     /// Responsive-scrolling hook: AppKit passes the visible rect plus its own overscan band.
     override func prepareContent(in rect: NSRect) {
         super.prepareContent(in: rect)
-        mountViews(in: rect)
+        mountViews(in: rect.isEmpty ? viewportRect : rect.union(viewportRect))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -2109,7 +2109,7 @@ final class PCodeDiffDocumentView: NSView {
 
         // Reconcile mounted views in-place instead of wholesale unmount/remount,
         // preserving hover state and CoreAnimation pulsing dots across updates.
-        mountViews(in: visibleRect, reconfigureExisting: true)
+        mountViews(in: viewportRect, reconfigureExisting: true)
         (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader(forceReconfigure: true)
     }
 
@@ -2146,7 +2146,7 @@ final class PCodeDiffDocumentView: NSView {
             resetToStreamingGlide()
             stopDisplayLink()
             setClipOriginY(maxOriginY, in: scrollView)
-            mountViews(in: visibleRect)
+            mountViews(in: viewportRect)
             (scrollView as? PCodeDiffScrollView)?.updateStickyHeader()
         }
     }
@@ -2177,7 +2177,7 @@ final class PCodeDiffDocumentView: NSView {
                     }
                     guard let sv = self.enclosingScrollView else { return }
                     sv.reflectScrolledClipView(sv.contentView)
-                    self.mountViews(in: self.visibleRect)
+                    self.mountViews(in: self.viewportRect)
                     (sv as? PCodeDiffScrollView)?.updateStickyHeader()
                 }
             }
@@ -2185,7 +2185,7 @@ final class PCodeDiffDocumentView: NSView {
             scrollAnimationGeneration += 1
             isAnimatingScrollToFile = false
             setClipOriginY(clampedY, in: scrollView)
-            mountViews(in: visibleRect)
+            mountViews(in: viewportRect)
             (scrollView as? PCodeDiffScrollView)?.updateStickyHeader()
         }
         return true
@@ -2257,7 +2257,7 @@ final class PCodeDiffDocumentView: NSView {
 
     func handleClipBoundsDidChange() {
         guard programmaticScrollDepth == 0 else { return }
-        mountViews(in: visibleRect)
+        mountViews(in: viewportRect)
         (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
 
         guard !isAnimatingScrollToFile else { return }
@@ -2281,6 +2281,12 @@ final class PCodeDiffDocumentView: NSView {
         let targetH = max(snapshot.totalHeight, newSize.height)
         let widthChanged = newWidth > 1 && abs(frame.width - newWidth) > 0.5
         let heightChanged = abs(frame.height - targetH) > 0.5
+        defer {
+            // Always reconcile, even when the document frame is unchanged: the clip view may
+            // have just gained its height without posting a bounds change.
+            mountViews(in: viewportRect)
+            (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
+        }
         guard widthChanged || heightChanged else { return }
 
         let resolvedW = newWidth > 1 ? newWidth : frame.width
@@ -2297,8 +2303,6 @@ final class PCodeDiffDocumentView: NSView {
             }
             pushHorizontalOffsetsToMountedRows()
         }
-        mountViews(in: visibleRect)
-        (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
     }
 
     private func ensureDisplayLinkRunning() {
@@ -2334,7 +2338,7 @@ final class PCodeDiffDocumentView: NSView {
         let targetY = max(0, min(maxOriginY, round((maxOriginY - remaining) * scale) / scale))
 
         setClipOriginY(targetY, in: scrollView)
-        mountViews(in: visibleRect)
+        mountViews(in: viewportRect)
         (scrollView as? PCodeDiffScrollView)?.updateStickyHeader()
 
         if !smoothGlide.isActive {
@@ -2353,6 +2357,15 @@ final class PCodeDiffDocumentView: NSView {
     }
 
     // MARK: - View Mounting & Pooling
+
+    /// The clip view's viewport in document coordinates. Unlike `visibleRect`, this ignores
+    /// clipping by ancestors: while the Inspector slides in (a `.move(edge:)` transition inside
+    /// a `.clipped()` container) `visibleRect` is empty even though the scroll view already has
+    /// its final size, so mounting from it left the diff blank until the user scrolled.
+    var viewportRect: CGRect {
+        guard let clipView = enclosingScrollView?.contentView else { return visibleRect }
+        return convert(clipView.bounds, from: clipView).intersection(bounds)
+    }
 
     func mountViews(in rect: CGRect, reconfigureExisting: Bool = false) {
         let range = snapshot.visibleRange(in: rect)
