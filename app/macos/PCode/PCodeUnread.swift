@@ -154,6 +154,72 @@ enum PCodeUnread {
         var stoppedAbsorbed: [String: Double]
     }
 
+    /// Whether a live host's `unseen` flag still stands (not already dismissed by Mark as Read
+    /// for the same completed turn count).
+    static func hostReportsUnseen(
+        _ host: PCodeHostStatus,
+        dismissedHostTurns: [String: Int]
+    ) -> Bool {
+        host.unseen && dismissedHostTurns[host.sessionID] != host.turns
+    }
+
+    /// Drop dismissed-host entries once a live host either cleared `unseen` (a client attached)
+    /// or moved to a different turn count. Entries whose host is absent from `liveStatuses`
+    /// stay until deleted or superseded so startup's initial empty snapshot and host idle-stop
+    /// transitions never resurrect a dismissed unread badge.
+    static func pruneDismissedHosts(
+        _ dismissed: [String: Int],
+        liveStatuses: [String: PCodeHostStatus]
+    ) -> [String: Int] {
+        dismissed.filter { id, turns in
+            guard let host = liveStatuses[id] else { return true }
+            return host.unseen && host.turns == turns
+        }
+    }
+
+    /// Highest known completed turn count for a session when marking it read, combining disk
+    /// history, live host metadata, row snapshot turns, and any prior `lastSeenTurns`.
+    static func knownTurnCount(
+        savedTurns: Int?,
+        hostTurns: Int?,
+        rowTurns: Int = 0,
+        lastSeenTurns: Int?
+    ) -> Int {
+        max(savedTurns ?? 0, hostTurns ?? 0, rowTurns, lastSeenTurns ?? 0)
+    }
+
+    /// Record that a session was marked read, keeping `unseenIDs`, `lastSeenTurns`, and
+    /// `dismissedHostTurns` consistent across live hosts, idle-stopped hosts, and disk history.
+    static func applyMarkRead(
+        sessionID: String,
+        savedTurns: Int?,
+        liveHost: PCodeHostStatus?,
+        rowTurns: Int = 0,
+        unseenIDs: inout Set<String>,
+        lastSeenTurns: inout [String: Int],
+        dismissedHostTurns: inout [String: Int]
+    ) {
+        let knownTurns = knownTurnCount(
+            savedTurns: savedTurns,
+            hostTurns: liveHost?.turns,
+            rowTurns: rowTurns,
+            lastSeenTurns: lastSeenTurns[sessionID]
+        )
+        if let host = liveHost {
+            if host.unseen {
+                dismissedHostTurns[sessionID] = host.turns
+            } else {
+                dismissedHostTurns[sessionID] = nil
+            }
+        } else if knownTurns > 0 {
+            // Also remember the dismissed turn count when no live host is present so a
+            // newly written `hosts/stopped/<id>.json` at the same turn cannot resurrect unread.
+            dismissedHostTurns[sessionID] = max(dismissedHostTurns[sessionID] ?? 0, knownTurns)
+        }
+        lastSeenTurns[sessionID] = knownTurns
+        unseenIDs.remove(sessionID)
+    }
+
     /// Compare loaded saved sessions against `lastSeenTurns` and remembered stopped hosts so
     /// turns that finish while Pcode.app is down (or across restarts) reliably mark unread.
     static func reconcileTurnCounts(
@@ -163,7 +229,9 @@ enum PCodeUnread {
         currentUnseen: Set<String>,
         viewedSessionID: String?,
         stoppedUnseen: [String: Double] = [:],
-        stoppedAbsorbed: [String: Double] = [:]
+        stoppedAbsorbed: [String: Double] = [:],
+        stoppedUnseenTurns: [String: Int] = [:],
+        dismissedHostTurns: [String: Int] = [:]
     ) -> TurnReconciliation {
         var updatedTurns = lastSeenTurns
         var newlyUnseen: Set<String> = []
@@ -211,6 +279,11 @@ enum PCodeUnread {
         for (id, updated) in stoppedUnseen {
             guard updatedStopped[id] != updated else { continue }
             updatedStopped[id] = updated
+            if let stoppedTurns = stoppedUnseenTurns[id],
+               let dismissed = dismissedHostTurns[id],
+               dismissed == stoppedTurns {
+                continue
+            }
             if id != viewedSessionID {
                 newlyUnseen.insert(id)
             }

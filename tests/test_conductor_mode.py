@@ -210,6 +210,60 @@ async def test_workspace_control_routes_actions_to_callback() -> None:
     )
 
 
+@pytest.mark.anyio
+async def test_mark_sessions_done_clears_unread_across_subsequent_list_reads() -> None:
+    """mark_sessions_done(done=True, mark_read=True) clears unread for unlinked sessions too."""
+    sessions = {
+        "sess-unlinked": {"session_id": "sess-unlinked", "unread": True, "tasks": []},
+        "sess-still-unread": {"session_id": "sess-still-unread", "unread": True, "tasks": []},
+    }
+
+    async def stateful_action(action: str, params: dict | None = None) -> dict:
+        p = params or {}
+        if action == "list_sessions":
+            rows = list(sessions.values())
+            if p.get("unread_only"):
+                rows = [r for r in rows if r["unread"]]
+            return {"ok": True, "count": len(rows), "sessions": rows}
+        if action == "mark_done":
+            marked_read: list[str] = []
+            no_linked_task: list[str] = []
+            for sid in p.get("session_ids", []):
+                row = sessions[sid]
+                if not row["tasks"]:
+                    no_linked_task.append(sid)
+                if p.get("done", True) and p.get("mark_read", True):
+                    if row["unread"]:
+                        marked_read.append(sid)
+                    row["unread"] = False
+            return {
+                "ok": True,
+                "updated_tasks": [],
+                "marked_read": marked_read,
+                "closed_panes": [],
+                "no_linked_task": no_linked_task,
+                "not_found": [],
+            }
+        raise AssertionError(f"Unexpected action: {action}")
+
+    cap = WorkspaceControlCapability(workspace_action=stateful_action)
+    toolset = cap.get_toolset()
+    ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+
+    before = await toolset.tools["list_workspace_sessions"].function(ctx, unread_only=True)
+    assert [s["session_id"] for s in before["sessions"]] == ["sess-unlinked", "sess-still-unread"]
+
+    done_res = await toolset.tools["mark_sessions_done"].function(
+        ctx, session_ids=["sess-unlinked"], done=True, mark_read=True
+    )
+    assert done_res["ok"] is True
+    assert done_res["marked_read"] == ["sess-unlinked"]
+    assert done_res["no_linked_task"] == ["sess-unlinked"]
+
+    after = await toolset.tools["list_workspace_sessions"].function(ctx, unread_only=True)
+    assert [s["session_id"] for s in after["sessions"]] == ["sess-still-unread"]
+
+
 def test_conductor_model_and_effort_preferences_stay_independent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

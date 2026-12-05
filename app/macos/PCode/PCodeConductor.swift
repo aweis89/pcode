@@ -386,6 +386,26 @@ struct PCodeConductorFleetSummary: Equatable {
 
 // MARK: - Workspace Control RPC Bridge
 
+/// Narrow workspace surface used by Conductor session RPC actions (`list_sessions`,
+/// `mark_read`, `mark_done`), enabling direct regression tests without a full `Ghostty.App`.
+@MainActor
+protocol PCodeConductorSessionStore: AnyObject {
+    var conductorProjectGroups: [PCodeProjectGroup] { get }
+    var unseenIDs: Set<String> { get }
+    func isUnread(_ row: PCodeSidebarRow) -> Bool
+    func setUnread(_ unread: Bool, row: PCodeSidebarRow)
+    func tasks(for projectPath: String) -> [PCodeTask]
+    func setTaskDone(_ done: Bool, id: String, projectPath: String)
+    func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution
+    func close(_ pane: PCodeSessionPane, stopHost: Bool)
+    func info(for pane: PCodeSessionPane) -> PCodeSessionInfo?
+    func displayTitle(for pane: PCodeSessionPane) -> String
+    func isStarred(_ sessionID: String?) -> Bool
+    func attention(for sessionID: String?) -> PCodeSessionAttention?
+}
+
+extension PCodeWorkspace: PCodeConductorSessionStore {}
+
 /// Handles `workspace_action` requests sent by the Conductor host over `PCodeHostRPCClient`.
 ///
 /// Only Conductor's own `PCodeComposerSession` wires `onWorkspaceAction`, so coding sessions
@@ -482,9 +502,9 @@ enum PCodeConductorWorkspaceRPC {
     }
 
     @MainActor
-    private static func listSessions(
+    static func listSessions(
         params: [String: Any],
-        workspace: PCodeWorkspace
+        workspace: any PCodeConductorSessionStore
     ) -> [String: Any] {
         let exactProjectPath = ((params["project_path"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -576,9 +596,9 @@ enum PCodeConductorWorkspaceRPC {
     }
 
     @MainActor
-    private static func markRead(
+    static func markRead(
         params: [String: Any],
-        workspace: PCodeWorkspace
+        workspace: any PCodeConductorSessionStore
     ) -> [String: Any] {
         let selectors = (params["session_ids"] as? [String]) ?? []
         let applyAll = (params["all"] as? Bool) ?? false
@@ -640,9 +660,9 @@ enum PCodeConductorWorkspaceRPC {
     }
 
     @MainActor
-    private static func markDone(
+    static func markDone(
         params: [String: Any],
-        workspace: PCodeWorkspace
+        workspace: any PCodeConductorSessionStore
     ) -> [String: Any] {
         let selectors = (params["session_ids"] as? [String]) ?? []
         let done = (params["done"] as? Bool) ?? true
@@ -665,7 +685,7 @@ enum PCodeConductorWorkspaceRPC {
             let sid = match.row.sessionID ?? ""
             var linkedCount = 0
             if !sid.isEmpty {
-                let tasks = workspace.tasks(for: match.group.path).filter { $0.sessionID == sid }
+                let tasks = workspace.tasks(for: match.group.path).filter { !$0.archived && $0.sessionID == sid }
                 for task in tasks {
                     workspace.setTaskDone(done, id: task.id, projectPath: match.group.path)
                     updatedTasks.append([
@@ -681,9 +701,12 @@ enum PCodeConductorWorkspaceRPC {
                     noLinkedTask.append(sid)
                 }
             }
-            if done && markRead && workspace.isUnread(match.row) {
+            if done && markRead {
+                let wasUnread = workspace.isUnread(match.row) || (!sid.isEmpty && workspace.unseenIDs.contains(sid))
                 workspace.setUnread(false, row: match.row)
-                markedRead.append(sid.isEmpty ? match.row.key : sid)
+                if wasUnread {
+                    markedRead.append(sid.isEmpty ? match.row.key : sid)
+                }
             }
             if closePane, case .pane(let pane) = match.row {
                 let isIdle = workspace.statusResolution(for: .pane(pane)).activity == .idle
@@ -916,7 +939,7 @@ enum PCodeConductorWorkspaceRPC {
     @MainActor
     private static func resolveRow(
         selector: String,
-        in workspace: PCodeWorkspace
+        in workspace: any PCodeConductorSessionStore
     ) -> (row: PCodeSidebarRow, group: PCodeProjectGroup)? {
         var prefixMatches: [(PCodeSidebarRow, PCodeProjectGroup)] = []
         for group in workspace.conductorProjectGroups {
@@ -1073,7 +1096,7 @@ enum PCodeConductorWorkspaceRPC {
         resolution: PCodeSidebarStatus.Resolution,
         unread: Bool,
         linkedTasks: [PCodeTask],
-        workspace: PCodeWorkspace
+        workspace: any PCodeConductorSessionStore
     ) -> [String: Any] {
         let sid = row.sessionID ?? ""
         let title: String

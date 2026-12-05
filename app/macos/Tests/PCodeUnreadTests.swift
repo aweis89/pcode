@@ -182,4 +182,93 @@ struct PCodeUnreadTests {
         #expect(viewed.newlyUnseen.isEmpty)
         #expect(viewed.lastSeenTurns["s1"] == 4)
     }
+
+    @Test func dismissedHostsSurviveEmptyStartupScanAndIdleStop() {
+        let hostAtTurn3 = PCodeHostStatus(
+            hostID: "aaaa1111", pid: 42, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 3, unseen: true, updated: 100)
+        let hostAttached = PCodeHostStatus(
+            hostID: "aaaa1111", pid: 42, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 3, unseen: false, updated: 105)
+        let hostAtTurn4 = PCodeHostStatus(
+            hostID: "aaaa1111", pid: 42, sessionID: "s1",
+            state: "idle", title: "T", outcome: "done",
+            turns: 4, unseen: true, updated: 110)
+
+        let dismissed = ["s1": 3]
+
+        // Startup emits an empty status map before the first disk scan: persisted dismissals survive.
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: [:]) == dismissed)
+        // Same host still reporting unseen at turn 3 stays suppressed and retained.
+        #expect(!PCodeUnread.hostReportsUnseen(hostAtTurn3, dismissedHostTurns: dismissed))
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostAtTurn3]) == dismissed)
+        // A client attaching clears host.unseen -> drop the dismissal entry.
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostAttached]).isEmpty)
+        // A newer turn reports unseen again and drops the stale turn-3 dismissal.
+        #expect(PCodeUnread.hostReportsUnseen(hostAtTurn4, dismissedHostTurns: dismissed))
+        #expect(PCodeUnread.pruneDismissedHosts(dismissed, liveStatuses: ["s1": hostAtTurn4]).isEmpty)
+
+        // When a dismissed host later idle-stops at the same turn count, its stopped file is
+        // absorbed without resurrecting the unread badge.
+        let afterIdleStop = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 3)],
+            lastSeenTurns: ["s1": 3],
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s1": 300.0],
+            stoppedAbsorbed: [:],
+            stoppedUnseenTurns: ["s1": 3],
+            dismissedHostTurns: dismissed)
+        #expect(afterIdleStop.newlyUnseen.isEmpty)
+        #expect(afterIdleStop.stoppedAbsorbed["s1"] == 300.0)
+
+        // If a new unseen turn finished before the host idle-stopped, it still flags unread.
+        let afterNewTurnIdleStop = PCodeUnread.reconcileTurnCounts(
+            sessions: [("s1", 4)],
+            lastSeenTurns: ["s1": 3],
+            seeded: true,
+            currentUnseen: [],
+            viewedSessionID: nil,
+            stoppedUnseen: ["s1": 400.0],
+            stoppedAbsorbed: ["s1": 300.0],
+            stoppedUnseenTurns: ["s1": 4],
+            dismissedHostTurns: dismissed)
+        #expect(afterNewTurnIdleStop.newlyUnseen == ["s1"])
+        #expect(afterNewTurnIdleStop.stoppedAbsorbed["s1"] == 400.0)
+
+        // Marking read records the highest known turn count across stale history, host, and row.
+        #expect(PCodeUnread.knownTurnCount(savedTurns: 2, hostTurns: 3, rowTurns: 2, lastSeenTurns: 1) == 3)
+        #expect(PCodeUnread.knownTurnCount(savedTurns: nil, hostTurns: nil, rowTurns: 4, lastSeenTurns: nil) == 4)
+
+        // applyMarkRead handles unseen live host, attached live host, and already-stopped recent row.
+        var unseen: Set<String> = ["s1", "s2", "s3"]
+        var seenTurns: [String: Int] = ["s1": 2, "s2": 2, "s3": 1]
+        var dismissedMap: [String: Int] = ["s2": 3]
+        PCodeUnread.applyMarkRead(
+            sessionID: "s1", savedTurns: 2, liveHost: hostAtTurn3, rowTurns: 2,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns, dismissedHostTurns: &dismissedMap
+        )
+        #expect(!unseen.contains("s1"))
+        #expect(seenTurns["s1"] == 3)
+        #expect(dismissedMap["s1"] == 3)
+
+        PCodeUnread.applyMarkRead(
+            sessionID: "s2", savedTurns: 3, liveHost: hostAttached, rowTurns: 3,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns, dismissedHostTurns: &dismissedMap
+        )
+        #expect(!unseen.contains("s2"))
+        #expect(seenTurns["s2"] == 3)
+        #expect(dismissedMap["s2"] == nil)
+
+        PCodeUnread.applyMarkRead(
+            sessionID: "s3", savedTurns: 2, liveHost: nil, rowTurns: 2,
+            unseenIDs: &unseen, lastSeenTurns: &seenTurns, dismissedHostTurns: &dismissedMap
+        )
+        #expect(!unseen.contains("s3"))
+        #expect(seenTurns["s3"] == 2)
+        #expect(dismissedMap["s3"] == 2)
+    }
 }

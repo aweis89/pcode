@@ -78,16 +78,31 @@ struct PCodeHostStatus: Equatable {
             forkedFrom: obj["forked_from"] as? String)
     }
 
+    /// Remembered idle-stopped host metadata (`hosts/stopped/<session_id>.json`) for a host
+    /// whose last turn finished unseen while no client was attached.
+    struct StoppedUnseenEntry: Equatable {
+        let updated: Double
+        let turns: Int
+    }
+
     /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) whose last turn
     /// finished unseen while no client was attached.
     static func stoppedUnseen(in directory: URL = PCodeSessionInfo.hostRoot) -> [String: Double] {
+        stoppedUnseenEntries(in: directory).mapValues(\.updated)
+    }
+
+    /// Remembered idle-stopped hosts (`hosts/stopped/<session_id>.json`) with both their
+    /// `updated` timestamp and completed `turns` count, so already-dismissed turns stay read.
+    static func stoppedUnseenEntries(
+        in directory: URL = PCodeSessionInfo.hostRoot
+    ) -> [String: StoppedUnseenEntry] {
         let stoppedDir = directory.appendingPathComponent("stopped", isDirectory: true)
         let fm = FileManager.default
         guard let files = try? fm.contentsOfDirectory(at: stoppedDir, includingPropertiesForKeys: nil) else {
             return [:]
         }
         let uid = Darwin.getuid()
-        var result: [String: Double] = [:]
+        var result: [String: StoppedUnseenEntry] = [:]
         for file in files where file.pathExtension == "json" {
             var st = stat()
             guard Darwin.lstat(file.path, &st) == 0,
@@ -103,7 +118,9 @@ struct PCodeHostStatus: Equatable {
                   sessionID == file.deletingPathExtension().lastPathComponent
             else { continue }
             let updated = (obj["updated"] as? NSNumber)?.doubleValue ?? 0
-            result[sessionID] = max(result[sessionID] ?? -.infinity, updated)
+            let turns = (obj["turns"] as? NSNumber)?.intValue ?? 0
+            if let existing = result[sessionID], existing.updated >= updated { continue }
+            result[sessionID] = StoppedUnseenEntry(updated: updated, turns: turns)
         }
         return result
     }

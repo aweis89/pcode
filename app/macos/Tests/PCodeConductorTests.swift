@@ -492,4 +492,259 @@ struct PCodeConductorTests {
             ) == nil
         )
     }
+
+    @Test @MainActor
+    func markDoneClearsUnreadAndPersistsAcrossSubsequentReadsAndRestart() throws {
+        let suiteName = "com.pcode.tests.conductor.markdone.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Could not create scratch UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let projectPath = PCodeWorkspace.normalizePath("/tmp/pcode-markdone-proj")
+        func makeInfo(id: String, title: String, turns: Int) throws -> PCodeSessionInfo {
+            let json = """
+            {"id":"\(id)","workspace":"\(projectPath)","project":"\(projectPath)","updated":"2026-12-05T19:40:00+00:00","turns":\(turns),"status":"complete","title":"\(title)"}
+            """
+            return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
+        }
+
+        // Mirrors PCodeWorkspace's unread persistence keys & reconciliation against an isolated UserDefaults suite.
+        @MainActor
+        final class FakeSessionStore: PCodeConductorSessionStore {
+            let defaults: UserDefaults
+            let projectPath: String
+            var recentInfos: [PCodeSessionInfo]
+            var hostedSessions: [PCodeHostedSession]
+            var tasksByProject: [String: [PCodeTask]]
+            var unseenIDs: Set<String>
+            var lastSeenTurns: [String: Int]
+            var hostUnseenDismissed: [String: Int]
+            var stoppedUnseenAbsorbed: [String: Double]
+            var historyByID: [String: PCodeSessionInfo]
+            var allHostStatuses: [String: PCodeHostStatus]
+
+            init(
+                defaults: UserDefaults,
+                projectPath: String,
+                recentInfos: [PCodeSessionInfo],
+                hostedSessions: [PCodeHostedSession] = [],
+                tasks: [PCodeTask] = [],
+                historyByID: [String: PCodeSessionInfo]? = nil
+            ) {
+                self.defaults = defaults
+                self.projectPath = projectPath
+                self.recentInfos = recentInfos
+                self.hostedSessions = hostedSessions
+                self.tasksByProject = [projectPath: tasks]
+                self.unseenIDs = Set(defaults.stringArray(forKey: "unseen") ?? [])
+                self.lastSeenTurns = (defaults.dictionary(forKey: "lastSeenTurns") as? [String: Int]) ?? [:]
+                self.hostUnseenDismissed = (defaults.dictionary(forKey: "hostUnseenDismissed") as? [String: Int]) ?? [:]
+                self.stoppedUnseenAbsorbed = (defaults.dictionary(forKey: "stoppedUnseenAbsorbed") as? [String: Double]) ?? [:]
+                self.historyByID = historyByID ?? Dictionary(
+                    uniqueKeysWithValues: (recentInfos + hostedSessions.map(\.info)).map { ($0.id, $0) }
+                )
+                self.allHostStatuses = Dictionary(
+                    uniqueKeysWithValues: hostedSessions.map { ($0.id, $0.host) }
+                )
+            }
+
+            private func persist() {
+                defaults.set(Array(unseenIDs), forKey: "unseen")
+                defaults.set(lastSeenTurns, forKey: "lastSeenTurns")
+                defaults.set(hostUnseenDismissed, forKey: "hostUnseenDismissed")
+                defaults.set(stoppedUnseenAbsorbed, forKey: "stoppedUnseenAbsorbed")
+            }
+
+            var conductorProjectGroups: [PCodeProjectGroup] {
+                PCodeWorkspace.buildProjectGroups(
+                    panes: [],
+                    projectPathForPane: { _ in projectPath },
+                    history: recentInfos + hostedSessions.map(\.info),
+                    detachedHostStatuses: allHostStatuses,
+                    pinnedFolders: [projectPath],
+                    hiddenFolders: []
+                )
+            }
+
+            func isUnread(_ row: PCodeSidebarRow) -> Bool {
+                PCodeProjectGroup.isUnread(row, unseenIDs: unseenIDs)
+            }
+
+            func setUnread(_ unread: Bool, row: PCodeSidebarRow) {
+                guard let id = row.sessionID else { return }
+                if unread {
+                    hostUnseenDismissed[id] = nil
+                    unseenIDs.insert(id)
+                } else {
+                    let rowTurns: Int
+                    let liveHost: PCodeHostStatus?
+                    switch row {
+                    case .dormant(let info), .recent(let info):
+                        rowTurns = info.turns
+                        liveHost = allHostStatuses[id]
+                    case .hosted(let hosted):
+                        rowTurns = max(hosted.info.turns, hosted.host.turns)
+                        liveHost = allHostStatuses[id] ?? hosted.host
+                    case .pane:
+                        rowTurns = 0
+                        liveHost = allHostStatuses[id]
+                    }
+                    PCodeUnread.applyMarkRead(
+                        sessionID: id,
+                        savedTurns: historyByID[id]?.turns,
+                        liveHost: liveHost,
+                        rowTurns: rowTurns,
+                        unseenIDs: &unseenIDs,
+                        lastSeenTurns: &lastSeenTurns,
+                        dismissedHostTurns: &hostUnseenDismissed
+                    )
+                }
+                persist()
+            }
+
+            func tasks(for projectPath: String) -> [PCodeTask] {
+                tasksByProject[PCodeWorkspace.normalizePath(projectPath)] ?? []
+            }
+
+            func setTaskDone(_ done: Bool, id: String, projectPath: String) {
+                let key = PCodeWorkspace.normalizePath(projectPath)
+                guard var list = tasksByProject[key],
+                      let idx = list.firstIndex(where: { $0.id == id })
+                else { return }
+                list[idx].done = done
+                tasksByProject[key] = list
+            }
+
+            func statusResolution(for row: PCodeSidebarRow) -> PCodeSidebarStatus.Resolution {
+                PCodeSidebarStatus.Resolution(
+                    activity: .idle,
+                    hasUnderlyingFailure: false,
+                    isFailureAcknowledged: false,
+                    failureReason: nil
+                )
+            }
+
+            func close(_ pane: PCodeSessionPane, stopHost: Bool) {}
+            func info(for pane: PCodeSessionPane) -> PCodeSessionInfo? { nil }
+            func displayTitle(for pane: PCodeSessionPane) -> String { "" }
+            func isStarred(_ sessionID: String?) -> Bool { false }
+            func attention(for sessionID: String?) -> PCodeSessionAttention? { nil }
+
+            func simulateHostUpdate(_ statuses: [String: PCodeHostStatus]) {
+                allHostStatuses = statuses
+                for (id, host) in statuses
+                where PCodeUnread.hostReportsUnseen(host, dismissedHostTurns: hostUnseenDismissed)
+                    && !unseenIDs.contains(id)
+                {
+                    unseenIDs.insert(id)
+                }
+                hostUnseenDismissed = PCodeUnread.pruneDismissedHosts(
+                    hostUnseenDismissed, liveStatuses: statuses
+                )
+                persist()
+            }
+
+            func simulateHistoryReload(
+                diskSessions: [(id: String, turns: Int)],
+                stoppedEntries: [String: PCodeHostStatus.StoppedUnseenEntry] = [:]
+            ) {
+                let reconciled = PCodeUnread.reconcileTurnCounts(
+                    sessions: diskSessions,
+                    lastSeenTurns: lastSeenTurns,
+                    seeded: true,
+                    currentUnseen: unseenIDs,
+                    viewedSessionID: nil,
+                    stoppedUnseen: stoppedEntries.mapValues(\.updated),
+                    stoppedAbsorbed: stoppedUnseenAbsorbed,
+                    stoppedUnseenTurns: stoppedEntries.mapValues(\.turns),
+                    dismissedHostTurns: hostUnseenDismissed
+                )
+                lastSeenTurns = reconciled.lastSeenTurns
+                stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
+                for id in reconciled.newlyUnseen {
+                    unseenIDs.insert(id)
+                }
+                persist()
+            }
+        }
+
+        let recentA = try makeInfo(id: "31c0689b-0000-0000-0000-000000000001", title: "Session A", turns: 3)
+        let recentB = try makeInfo(id: "1d9dd8af-0000-0000-0000-000000000002", title: "Session B", turns: 2)
+        // Hosted session whose cached disk info (turns: 2) lags behind its live host (turns: 3, unseen: true).
+        let hostedStaleInfo = try makeInfo(id: "74fdbfe9-0000-0000-0000-000000000003", title: "Hosted C", turns: 2)
+        let hostedStatus = PCodeHostStatus(
+            hostID: "cafe1234", pid: 99, sessionID: hostedStaleInfo.id,
+            state: "idle", title: "Hosted C", outcome: "done",
+            turns: 3, unseen: true, updated: 500
+        )
+        let hostedRow = PCodeHostedSession(info: hostedStaleInfo, host: hostedStatus)
+
+        defaults.set([recentA.id, recentB.id, hostedStaleInfo.id], forKey: "unseen")
+        defaults.set([recentA.id: 2, recentB.id: 1, hostedStaleInfo.id: 2], forKey: "lastSeenTurns")
+
+        let store = FakeSessionStore(
+            defaults: defaults,
+            projectPath: projectPath,
+            recentInfos: [recentA, recentB],
+            hostedSessions: [hostedRow]
+        )
+
+        // Before mark_done: all 3 show up in list_sessions(unread_only: true).
+        let before = PCodeConductorWorkspaceRPC.listSessions(
+            params: ["unread_only": true],
+            workspace: store
+        )
+        #expect((before["count"] as? Int) == 3)
+
+        // Call mark_done on sessions with no linked board tasks.
+        let doneRes = PCodeConductorWorkspaceRPC.markDone(
+            params: [
+                "session_ids": [recentA.id, recentB.id, hostedStaleInfo.id],
+                "done": true,
+                "mark_read": true,
+            ],
+            workspace: store
+        )
+        #expect((doneRes["ok"] as? Bool) == true)
+        #expect((doneRes["marked_read"] as? [String]) == [recentA.id, recentB.id, hostedStaleInfo.id])
+        #expect((doneRes["no_linked_task"] as? [String]) == [recentA.id, recentB.id, hostedStaleInfo.id])
+
+        // Immediately after mark_done: unread_only is empty.
+        let after = PCodeConductorWorkspaceRPC.listSessions(
+            params: ["unread_only": true],
+            workspace: store
+        )
+        #expect((after["count"] as? Int) == 0)
+
+        // Simulate app restart reading back from the same persisted UserDefaults, including:
+        // 1) Startup empty host snapshot before PCodeHostWatcher's first scan finishes
+        // 2) Live host still advertising unseen: true at turn 3
+        // 3) History reload once disk session.json catches up to turn 3 AND host idle-stops
+        let hostedUpdatedInfo = try makeInfo(id: hostedStaleInfo.id, title: "Hosted C", turns: 3)
+        let restarted = FakeSessionStore(
+            defaults: defaults,
+            projectPath: projectPath,
+            recentInfos: [recentA, recentB],
+            hostedSessions: [PCodeHostedSession(info: hostedUpdatedInfo, host: hostedStatus)]
+        )
+        restarted.simulateHostUpdate([:])
+        restarted.simulateHostUpdate([hostedStaleInfo.id: hostedStatus])
+        restarted.simulateHistoryReload(
+            diskSessions: [(recentA.id, 3), (recentB.id, 2), (hostedStaleInfo.id, 3)],
+            stoppedEntries: [
+                recentA.id: PCodeHostStatus.StoppedUnseenEntry(updated: 550, turns: 3),
+                hostedStaleInfo.id: PCodeHostStatus.StoppedUnseenEntry(updated: 600, turns: 3),
+            ]
+        )
+
+        let afterRestart = PCodeConductorWorkspaceRPC.listSessions(
+            params: ["unread_only": true],
+            workspace: restarted
+        )
+        #expect((afterRestart["count"] as? Int) == 0)
+        #expect(restarted.unseenIDs.isEmpty)
+        #expect(restarted.lastSeenTurns[hostedStaleInfo.id] == 3)
+    }
 }

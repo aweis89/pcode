@@ -190,15 +190,17 @@ struct PCodePaneStateTests {
         try FileManager.default.createDirectory(at: stopped, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        try Data(#"{"id":"h1","pid":1,"session_id":"s1","state":"stopped","unseen":true,"updated":42.5}"#.utf8)
+        try Data(#"{"id":"h1","pid":1,"session_id":"s1","state":"stopped","unseen":true,"turns":3,"updated":42.5}"#.utf8)
             .write(to: stopped.appendingPathComponent("s1.json"))
-        try Data(#"{"id":"h2","pid":2,"session_id":"s2","state":"stopped","unseen":false,"updated":10.0}"#.utf8)
+        try Data(#"{"id":"h2","pid":2,"session_id":"s2","state":"stopped","unseen":false,"turns":1,"updated":10.0}"#.utf8)
             .write(to: stopped.appendingPathComponent("s2.json"))
-        try Data(#"{"id":"h3","pid":3,"session_id":"other","state":"stopped","unseen":true,"updated":99.0}"#.utf8)
+        try Data(#"{"id":"h3","pid":3,"session_id":"other","state":"stopped","unseen":true,"turns":2,"updated":99.0}"#.utf8)
             .write(to: stopped.appendingPathComponent("s3.json"))
 
         let result = PCodeHostStatus.stoppedUnseen(in: dir)
         #expect(result == ["s1": 42.5])
+        let entries = PCodeHostStatus.stoppedUnseenEntries(in: dir)
+        #expect(entries == ["s1": PCodeHostStatus.StoppedUnseenEntry(updated: 42.5, turns: 3)])
     }
 
     @Test func sidebarStatusResolvesDiskLiveAndAcknowledgedStates() throws {

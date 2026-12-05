@@ -2019,6 +2019,7 @@ final class PCodeWorkspace: ObservableObject {
     private static let lastSeenTurnsKey = "PCodeWorkspaceLastSeenTurns"
     private static let lastSeenTurnsSeededKey = "PCodeWorkspaceLastSeenTurnsSeeded"
     private static let stoppedUnseenAbsorbedKey = "PCodeWorkspaceStoppedUnseenAbsorbed"
+    private static let hostUnseenDismissedKey = "PCodeWorkspaceHostUnseenDismissed"
     private static let acknowledgedFailuresKey = "PCodeWorkspaceAcknowledgedFailures"
     private static let failuresSeededKey = "PCodeWorkspaceFailuresSeeded"
 
@@ -2131,8 +2132,16 @@ final class PCodeWorkspace: ObservableObject {
     private var viewedSince: Date?
     private var dwellWork: DispatchWorkItem?
     /// Hosts whose `unseen` flag the user answered with Mark as Read, by the turn
-    /// count it was raised for: the flag stays up until someone attaches.
-    private var hostUnseenDismissed: [String: Int] = [:]
+    /// count it was raised for: the flag stays up until someone attaches, so persist
+    /// dismissals across app restarts and host idle-stops.
+    private var hostUnseenDismissed: [String: Int] =
+        (UserDefaults.standard.dictionary(forKey: PCodeWorkspace.hostUnseenDismissedKey) as? [String: Int]) ?? [:] {
+        didSet {
+            if hostUnseenDismissed != oldValue {
+                UserDefaults.standard.set(hostUnseenDismissed, forKey: Self.hostUnseenDismissedKey)
+            }
+        }
+    }
     private var badgeSubscription: AnyCancellable?
 
     init(ghostty: Ghostty.App) {
@@ -2581,7 +2590,7 @@ final class PCodeWorkspace: ObservableObject {
                 sessionAttention.removeValue(forKey: id)
             }
         }
-        hostUnseenDismissed = hostUnseenDismissed.filter { statuses[$0.key]?.turns == $0.value }
+        hostUnseenDismissed = PCodeUnread.pruneDismissedHosts(hostUnseenDismissed, liveStatuses: statuses)
         if dormantIDs.contains(where: { previous[$0] != statuses[$0] }) {
             objectWillChange.send()
         }
@@ -3637,6 +3646,7 @@ final class PCodeWorkspace: ObservableObject {
             .union(acknowledgedFailures.keys)
             .union(lastSeenTurns.keys)
             .union(stoppedUnseenAbsorbed.keys)
+            .union(hostUnseenDismissed.keys)
         DispatchQueue.global(qos: .userInitiated).async {
             let hosted = PCodeSessionInfo.hosted()
             let split = PCodeSessionInfo.loadSplit(hosted: hosted)
@@ -3650,7 +3660,7 @@ final class PCodeWorkspace: ObservableObject {
                     .filter { PCodeSessionInfo.isOpen($0.id) }
                     .map(\.id)
             )
-            let stoppedUnseen = PCodeHostStatus.stoppedUnseen()
+            let stoppedEntries = PCodeHostStatus.stoppedUnseenEntries()
             let attentionMap = PCodeSessionAttention.loadBatch(sessionIDs: all.map(\.id))
             // Sessions deleted outside the app (no directory left at all).
             let gone = tracked.filter {
@@ -3689,6 +3699,7 @@ final class PCodeWorkspace: ObservableObject {
                     self.lastSeenPositions = self.lastSeenPositions.filter { !gone.contains($0.key) }
                     self.lastSeenTurns = self.lastSeenTurns.filter { !gone.contains($0.key) }
                     self.stoppedUnseenAbsorbed = self.stoppedUnseenAbsorbed.filter { !gone.contains($0.key) }
+                    self.hostUnseenDismissed = self.hostUnseenDismissed.filter { !gone.contains($0.key) }
                     self.acknowledgedFailures = self.acknowledgedFailures.filter { !gone.contains($0.key) }
                     self.starredSessionIDs.subtract(gone)
                     if self.dormant.contains(where: { gone.contains($0.id) }) {
@@ -3720,8 +3731,10 @@ final class PCodeWorkspace: ObservableObject {
                     seeded: self.lastSeenTurnsSeeded,
                     currentUnseen: self.unseenIDs,
                     viewedSessionID: viewedID,
-                    stoppedUnseen: stoppedUnseen,
-                    stoppedAbsorbed: self.stoppedUnseenAbsorbed)
+                    stoppedUnseen: stoppedEntries.mapValues(\.updated),
+                    stoppedAbsorbed: self.stoppedUnseenAbsorbed,
+                    stoppedUnseenTurns: stoppedEntries.mapValues(\.turns),
+                    dismissedHostTurns: self.hostUnseenDismissed)
                 self.lastSeenTurns = reconciled.lastSeenTurns
                 self.stoppedUnseenAbsorbed = reconciled.stoppedAbsorbed
                 if !self.lastSeenTurnsSeeded { self.lastSeenTurnsSeeded = true }
@@ -6210,7 +6223,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Whether a host's `unseen` flag still stands (not answered with Mark as Read).
     private func hostReportsUnseen(_ host: PCodeHostStatus) -> Bool {
-        host.unseen && hostUnseenDismissed[host.sessionID] != host.turns
+        PCodeUnread.hostReportsUnseen(host, dismissedHostTurns: hostUnseenDismissed)
     }
 
     private func markUnseen(_ pane: PCodeSessionPane) {
@@ -6218,7 +6231,10 @@ final class PCodeWorkspace: ObservableObject {
             pane.unseen = true
             objectWillChange.send()  // collapsed folder headers
         }
-        if let id = pane.sessionID, !unseenIDs.contains(id) { unseenIDs.insert(id) }
+        if let id = pane.sessionID {
+            hostUnseenDismissed[id] = nil
+            if !unseenIDs.contains(id) { unseenIDs.insert(id) }
+        }
     }
 
     private func markSeen(_ pane: PCodeSessionPane) {
@@ -6227,10 +6243,15 @@ final class PCodeWorkspace: ObservableObject {
             objectWillChange.send()
         }
         if let id = pane.sessionID {
-            if unseenIDs.contains(id) { unseenIDs.remove(id) }
-            if let host = allHostStatuses[id], host.unseen { hostUnseenDismissed[id] = host.turns }
-            let savedTurns = historyByID[id]?.turns ?? 0
-            lastSeenTurns[id] = max(savedTurns, lastSeenTurns[id] ?? 0)
+            let liveHost = allHostStatuses[id] ?? pane.hostStatus
+            PCodeUnread.applyMarkRead(
+                sessionID: id,
+                savedTurns: historyByID[id]?.turns,
+                liveHost: liveHost,
+                unseenIDs: &unseenIDs,
+                lastSeenTurns: &lastSeenTurns,
+                dismissedHostTurns: &hostUnseenDismissed
+            )
         }
     }
 
@@ -6380,10 +6401,28 @@ final class PCodeWorkspace: ObservableObject {
             hostUnseenDismissed[id] = nil
             unseenIDs.insert(id)
         } else {
-            if let host = allHostStatuses[id], host.unseen { hostUnseenDismissed[id] = host.turns }
-            let savedTurns = historyByID[id]?.turns ?? 0
-            lastSeenTurns[id] = max(savedTurns, lastSeenTurns[id] ?? 0)
-            unseenIDs.remove(id)
+            let rowTurns: Int
+            let liveHost: PCodeHostStatus?
+            switch row {
+            case .dormant(let info), .recent(let info):
+                rowTurns = info.turns
+                liveHost = allHostStatuses[id]
+            case .hosted(let hosted):
+                rowTurns = max(hosted.info.turns, hosted.host.turns)
+                liveHost = allHostStatuses[id] ?? hosted.host
+            case .pane:
+                rowTurns = 0
+                liveHost = allHostStatuses[id]
+            }
+            PCodeUnread.applyMarkRead(
+                sessionID: id,
+                savedTurns: historyByID[id]?.turns,
+                liveHost: liveHost,
+                rowTurns: rowTurns,
+                unseenIDs: &unseenIDs,
+                lastSeenTurns: &lastSeenTurns,
+                dismissedHostTurns: &hostUnseenDismissed
+            )
             pruneExpandedActiveForkParents()
         }
     }
