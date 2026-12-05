@@ -249,10 +249,10 @@ struct PCodeToolGroupPayload: Equatable {
     let isExpanded: Bool
     /// Incremented when a newly finished tool folds into this group live, driving the absorb pulse.
     let absorbPulse: UInt64
-    /// Set for a nested-call window (a sub-agent's or workflow's calls under their parent):
-    /// collapsed, it shows its newest calls in at most this many one-line rows below the
-    /// summary. Entries are only ever added, so its height grows to the cap and then holds,
-    /// and rows below it never get pulled back up.
+    /// Set for a nested-call group (a sub-agent's or workflow's calls under their parent):
+    /// `1` while the parent or a nested call is active so the newest active call shows on a
+    /// single steady line below the summary without bouncing rows underneath; `0` once settled
+    /// so it collapses cleanly to a single-line group pill in scrollback.
     let windowRows: Int?
 
     init(entries: [PCodeToolGroupEntry], isExpanded: Bool, absorbPulse: UInt64 = 0, windowRows: Int? = nil) {
@@ -262,16 +262,23 @@ struct PCodeToolGroupPayload: Equatable {
         self.windowRows = windowRows
     }
 
+    var isNestedGroup: Bool { windowRows != nil }
+
     var totalCount: Int { entries.count }
 
     var runningCount: Int {
         entries.reduce(0) { $0 + ($1.isRunning ? 1 : 0) }
     }
 
-    /// The newest entries a collapsed window shows, oldest first; empty for other groups.
-    var windowEntries: ArraySlice<PCodeToolGroupEntry> {
-        guard let rows = windowRows, !isExpanded else { return [] }
-        return entries.suffix(rows)
+    /// The newest entries a collapsed nested group shows; empty when settled or expanded.
+    /// When capped to 1 row, prefers the newest running call so parallel finished siblings
+    /// never hide active work, falling back to the latest entry while the parent is running.
+    var windowEntries: [PCodeToolGroupEntry] {
+        guard let rows = windowRows, rows > 0, !isExpanded else { return [] }
+        if rows == 1, let active = entries.last(where: \.isRunning) {
+            return [active]
+        }
+        return Array(entries.suffix(rows))
     }
 
     var failedCount: Int {
@@ -366,9 +373,14 @@ enum PCodeToolGrouper {
         let groupIDByRawItemID: [String: String]
     }
 
-    /// Rows a collapsed nested-call window shows (the terminal's tool panel gives a
-    /// delegate a similarly small fixed window).
-    static let nestedWindowRows = 4
+    /// Active live rows a collapsed nested-call group shows while its parent is running.
+    /// Collapses to 0 once the parent and nested calls settle so scrollback stays compact.
+    static let nestedWindowRows = 1
+
+    /// Spacing between a parent heading nested calls and its indented child group.
+    static func parentSpacingAfter(isExpanded: Bool) -> CGFloat {
+        isExpanded ? 4 : 2
+    }
 
     static func isDelegateTool(_ name: String) -> Bool {
         switch name.lowercased() {
@@ -482,12 +494,18 @@ enum PCodeToolGrouper {
         var i = 0
         while i < rawItems.count {
             let item = rawItems[i]
-            // A parent's nested calls (a sub-agent's, a workflow's) stream into one fixed
-            // window below it. Folding them like a top-level run would add a card as each
-            // call starts and drop it as the call settles; this high in the transcript
-            // that bounces everything below up and down while the sub-agent works.
+            // A parent's nested calls (a sub-agent's, a workflow's) stream into one indented
+            // group below it: 1 steady active line while working so rows underneath never
+            // bounce per tool, collapsing to a single summary pill once the parent settles.
             if i + 1 < rawItems.count && rawItems[i + 1].depth > item.depth {
-                out.append(item)
+                let parentIsExpanded: Bool = {
+                    if case .tool(_, let expanded) = item.payload { return expanded }
+                    return false
+                }()
+                // Tuck a collapsed parent's nested group tightly underneath it so the pair
+                // reads as one unit, separate from following siblings.
+                out.append(item.withSpacingAfter(Self.parentSpacingAfter(isExpanded: parentIsExpanded)))
+                let parentIsActive = isActive(item)
                 i += 1
                 let childStart = i
                 while i < rawItems.count && rawItems[i].depth > item.depth {
@@ -496,6 +514,7 @@ enum PCodeToolGrouper {
                 appendNestedWindow(
                     children: rawItems[childStart..<i],
                     depth: item.depth + 1,
+                    parentIsActive: parentIsActive,
                     expandedGroupIDs: expandedGroupIDs,
                     into: &out,
                     groupMap: &groupMap)
@@ -606,11 +625,13 @@ enum PCodeToolGrouper {
         return Projection(items: out, groupIDByRawItemID: groupMap)
     }
 
-    /// Emit one window group for a parent's nested `children`, followed by the children
+    /// Emit one nested group for a parent's `children`, showing 1 live preview line while
+    /// active and collapsing to a single summary line once settled, followed by the children
     /// themselves while the user has it expanded.
     private static func appendNestedWindow(
         children: ArraySlice<PCodeTranscriptItem>,
         depth: Int,
+        parentIsActive: Bool,
         expandedGroupIDs: Set<String>,
         into out: inout [PCodeTranscriptItem],
         groupMap: inout [String: String]
@@ -633,15 +654,16 @@ enum PCodeToolGrouper {
             }
             groupMap[child.id] = groupID
         }
-        let trailingSpacing = children.last?.spacingAfter ?? 5
+        let trailingSpacing = max(children.last?.spacingAfter ?? 6, 6)
         let isExpanded = expandedGroupIDs.contains(groupID)
+        let activeWindowRows = (parentIsActive || entries.contains(where: \.isRunning)) ? nestedWindowRows : 0
         if !entries.isEmpty {
             out.append(PCodeTranscriptItem(
                 id: groupID,
                 payload: .toolGroup(PCodeToolGroupPayload(
                     entries: entries,
                     isExpanded: isExpanded,
-                    windowRows: nestedWindowRows)),
+                    windowRows: activeWindowRows)),
                 spacingAfter: isExpanded ? 4 : trailingSpacing,
                 revision: 0,
                 depth: depth))

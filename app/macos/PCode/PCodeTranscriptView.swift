@@ -1785,12 +1785,30 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             return max(0, items.count - 1)
         }
 
+        // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
+        // spacing and whether its nested group shows a live preview line, so any grouped
+        // update must re-project instead of taking the direct in-place fast path.
+        let hasRawNestedChildren: Bool = {
+            guard groupTools else { return false }
+            let parentDepth = rawItems[finalRawIdx].depth
+            var next = finalRawIdx + 1
+            while next < rawItems.count {
+                let candidate = rawItems[next]
+                if !showThinking && candidate.kind == .thinking {
+                    next += 1
+                    continue
+                }
+                return candidate.depth > parentDepth
+            }
+            return false
+        }()
+
         // Fast path: ungrouped mode, OR non-groupable item appended at tail / updated in place.
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
         // Anything folded into a group (a window's nested delegate, say) re-projects, so the
         // group's summary sees the change even while its own row is shown expanded.
         if (!groupTools && (insertAt == nil || showThinking))
-            || (!isGroupableItem && groupIDByRawItemID[item.id] == nil
+            || (!isGroupableItem && !hasRawNestedChildren && groupIDByRawItemID[item.id] == nil
                 && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil)) {
             let updatedItem = rawItems[finalRawIdx]
             return upsertDisplayItemDirectly(updatedItem, insertAt: groupTools ? nil : insertAt, reveal: reveal)
@@ -1801,11 +1819,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
             ? item.id
             : nil
+        let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
+        // If a parent settled before its last running nested child, animate the shift when
+        // that child settles and collapses the nested group's 1-line preview.
+        let nestedSettledLive = reveal && isNested && wasActiveBefore && !isActiveAfter
         syncProjectedItems(
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: settlesLive && !settlesInExpandedGroup)
+            animateShift: (settlesLive && !settlesInExpandedGroup) || parentSettledWithChildren || nestedSettledLive)
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
@@ -4028,8 +4050,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
 
     private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
-        case .tool(_, let isExpanded):
-            return !isExpanded
+        case .tool(let call, let isExpanded):
+            // Sub-agent cards stand on their own rounded silhouette instead of fusing
+            // flat against neighboring regular tool pills.
+            return !isExpanded && !call.isDelegate
         case .diff(_, let isExpanded):
             return !isExpanded
         case .toolGroup(let payload):
@@ -4054,13 +4078,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private func baseSpacingAfter(for item: PCodeTranscriptItem) -> CGFloat {
+    private func baseSpacingAfter(for item: PCodeTranscriptItem, at index: Int) -> CGFloat {
+        if groupTools, (index + 1) < items.count, items[index + 1].depth > item.depth {
+            switch item.payload {
+            case .tool(_, let isExpanded):
+                return PCodeToolGrouper.parentSpacingAfter(isExpanded: isExpanded)
+            case .toolGroup(let payload) where payload.isExpanded:
+                return 4
+            default:
+                break
+            }
+        }
         if let rawIdx = rawItemIndexByID[item.id], rawItems.indices.contains(rawIdx) {
             return rawItems[rawIdx].spacingAfter
         }
         switch item.payload {
         case .tool: return 4
-        case .toolGroup: return 6
+        case .toolGroup(let payload): return payload.isExpanded ? 4 : 6
         default: return item.spacingAfter
         }
     }
@@ -4077,7 +4111,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 && Self.isStackableTool(item)
                 && Self.isStackableTool(items[i + 1])
                 && item.depth == items[i + 1].depth
-            let desired: CGFloat = joinsNext ? 0 : baseSpacingAfter(for: item)
+            let desired: CGFloat = joinsNext ? 0 : baseSpacingAfter(for: item, at: i)
             if abs(item.spacingAfter - desired) > 0.001 {
                 items[i] = item.withSpacingAfter(desired)
                 layoutEngine.updateSpacingAfter(at: i, spacingAfter: desired)
@@ -4221,8 +4255,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             let localSel = selection?.localRange(forItem: index, utf16Length: attr.length)
             var groupInspectAction: (() -> Void)? = nil
             var groupInspectTooltip: String? = nil
-            var groupInspectAlwaysVisible = false
-            if payload.windowRows != nil, let onInspectAgent {
+            if payload.isNestedGroup, let onInspectAgent {
                 var parentCallID: String?
                 var scan = index - 1
                 while scan >= 0 {
@@ -4240,7 +4273,6 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 if let parentCallID, !parentCallID.isEmpty {
                     groupInspectAction = { onInspectAgent(parentCallID) }
                     groupInspectTooltip = "Open agent in Activity"
-                    groupInspectAlwaysVisible = true
                 }
             } else if let onInspectCommand {
                 let targetEntry = payload.entries.last(where: { entry in
@@ -4275,8 +4307,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                     self?.toggleToolGroupExpansion(id: item.id)
                 },
                 onInspect: groupInspectAction,
-                inspectTooltip: groupInspectTooltip,
-                inspectAlwaysVisible: groupInspectAlwaysVisible)
+                inspectTooltip: groupInspectTooltip)
 
         case (let view as PCodeDiffCardView, .diff(let payload, let isExpanded)):
             let attr = isExpanded
