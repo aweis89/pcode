@@ -1065,6 +1065,7 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
 /// opens the session's changes in the inspector.
 struct PCodeSidebarSessionChangeStats: View {
     @ObservedObject var changesStore: PCodeSessionChangesStore
+    var compact: Bool = false
     var action: (() -> Void)? = nil
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1081,7 +1082,7 @@ struct PCodeSidebarSessionChangeStats: View {
             Button {
                 action?()
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: compact ? 2 : 3) {
                     if stats.added > 0 {
                         Text("+\(stats.added)")
                             .foregroundStyle(Color.green.opacity(0.85))
@@ -1091,9 +1092,9 @@ struct PCodeSidebarSessionChangeStats: View {
                             .foregroundStyle(Color.red.opacity(0.85))
                     }
                 }
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
+                .font(.system(size: compact ? 9 : 10, weight: .medium, design: .monospaced))
+                .padding(.horizontal, compact ? 2.5 : 4)
+                .padding(.vertical, compact ? 0.5 : 1)
                 .background(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                         .fill(Color.primary.opacity(hovering ? 0.12 : 0))
