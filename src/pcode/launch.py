@@ -81,17 +81,24 @@ def workspaces(
 
     A session in a linked worktree counts toward its repository, since the
     worktree is usually gone and a new session there starts from the project.
-    Sessions that never had a turn, directories that no longer exist, and
-    anything under a `temporary` root are dropped. `cwd` leads so the screen
-    also works as "start here", except at `home`, which is listed only for the
-    sessions it has.
+    Unused sessions (no turns, non-new status, or name/title), directories that
+    no longer exist, and anything under a `temporary` root are dropped. `cwd`
+    leads so the screen also works as "start here", except at `home`, which is
+    listed only for the sessions it has.
     """
     found: dict[Path, Workspace] = {}
     project_of: dict[str, Path] = {}
     for info in sessions:  # newest first, so a row's first session is its latest
         path = Path(info.project or info.workspace)
         project_of[info.id] = path
-        if not info.turns and getattr(info, "status", "new") == "new":
+        has_activity = getattr(info, "has_activity", None)
+        if has_activity is None:
+            has_activity = (
+                bool(info.turns)
+                or getattr(info, "status", "new") != "new"
+                or bool(getattr(info, "name", None) or getattr(info, "title", None))
+            )
+        if not has_activity:
             continue
         seen = found.get(path, Workspace(path))
         found[path] = Workspace(

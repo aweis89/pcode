@@ -1112,4 +1112,31 @@ struct PCodeComposerTests {
                 relaunchAttempts: 2, maxAttempts: 2, isManual: true
             ) == .relaunched(attempt: 1, maxAttempts: 2))
     }
+
+    @Test func stoppedSessionRefusesRelaunchAndManualReopenRoutesThroughTranscript() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "test-relaunch-guard",
+            seed: PCodeSessionSeed())
+
+        // While still starting, an automatic relaunch check waits without spawning.
+        #expect(session.requestRelaunch(isManual: false) == .keepWaiting)
+
+        // Manual reopen routes through `transcript.reopenHost()` when wired so the
+        // transcript enters `.relaunching` before spawning.
+        var transcriptReopened = false
+        session.transcript.onRequestRelaunch = { isManual, _ in
+            transcriptReopened = isManual
+            return .relaunched(attempt: 1, maxAttempts: 2)
+        }
+        session.triggerManualReopen()
+        #expect(transcriptReopened)
+        #expect(session.transcript.connectionState == .relaunching(attempt: 1, maxAttempts: 2))
+
+        // After stop(), delayed relaunch ticks must return `.failed` instead of spawning.
+        session.stop()
+        #expect(session.requestRelaunch(isManual: false) == .failed("The pane closed."))
+        #expect(session.requestRelaunch(isManual: true) == .failed("The pane closed."))
+    }
 }

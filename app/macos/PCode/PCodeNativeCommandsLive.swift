@@ -150,7 +150,7 @@ extension PCodeNativeCommands {
                 switchToFork: text.isEmpty
             ))
         case .restartHost:
-            _ = session.requestRelaunch(isManual: true)
+            session.triggerManualReopen()
         case .btw(let thread):
             session.openBtw(thread: thread)
         case .usage:

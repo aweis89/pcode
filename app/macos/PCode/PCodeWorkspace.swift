@@ -677,6 +677,14 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         split(cache.infos(root: root), hosted: hosted)
     }
 
+    /// Whether this session has ever started a turn or been named/titled.
+    var hasActivity: Bool {
+        turns > 0
+            || status == "running" || status == "failed"
+            || status == "interrupted" || status == "cancelled" || status == "complete"
+            || (name?.isEmpty == false) || (title?.isEmpty == false)
+    }
+
     /// Sort sessions into the sidebar's and the archive's, keeping their order.
     static func split(
         _ infos: [PCodeSessionInfo], hosted: Set<String>
@@ -686,9 +694,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         for info in infos {
             if info.isArchived {
                 archived.append(info)
-            } else if info.turns > 0 || hosted.contains(info.id)
-                || info.status == "running" || info.status == "failed"
-                || info.status == "interrupted" || info.status == "cancelled" {
+            } else if info.hasActivity || hosted.contains(info.id) {
                 listed.append(info)
             }
         }

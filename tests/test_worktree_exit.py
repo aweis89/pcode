@@ -117,7 +117,6 @@ def test_untouched_worktree_with_unfinished_first_turn_keeps_session(repo, tmp_p
     when its worktree is untouched (e.g. its branch was already merged into mainline)."""
     created, session, app = make(repo, tmp_path, turns=0)
     session.info.status = status
-    session.info.title = "In-progress work"
     session.save_info()
     leave(app)
     assert not created.path.exists()
@@ -129,6 +128,19 @@ def test_untouched_worktree_with_unfinished_first_turn_keeps_session(repo, tmp_p
     assert reopened.info.workspace == str(repo)
     assert reopened.info.status == status
     reopened.close()
+
+
+@pytest.mark.parametrize("field", ["name", "title"])
+def test_untouched_worktree_with_name_or_title_keeps_session(repo, tmp_path, field):
+    """A session with a name or title set is kept even if `status == 'new'` and `turns == 0`."""
+    created, session, app = make(repo, tmp_path, turns=0)
+    setattr(session.info, field, "Saved label")
+    session.save_info()
+    leave(app)
+    assert not created.path.exists()
+    assert session.directory.exists()
+    assert session.info.workspace == str(repo)
+    session.close()
 
 
 def test_untouched_worktree_with_transcript_activity_keeps_session(repo, tmp_path):
@@ -149,6 +161,19 @@ def test_worktree_is_kept_for_closed_session_with_unfinished_first_turn(repo, tm
     other = SavedSession.create("test:local", created.path, tmp_path / "sessions")
     other.info.status = "cancelled"
     other.save_info()
+    other.close()
+    out = leave(app)
+    assert f"session {other.info.id} still works in" in out
+    assert created.path.exists()
+    session.close()
+
+
+def test_worktree_is_kept_for_closed_session_with_transcript_only(repo, tmp_path):
+    """A closed fork of Turn 1 (`status == 'new'`, `turns == 0`, non-empty transcript)
+    still protects the shared worktree."""
+    created, session, app = make(repo, tmp_path)
+    other = SavedSession.create("test:local", created.path, tmp_path / "sessions")
+    other.append("turn_started", prompt="in-flight turn 1", run_id="r1")
     other.close()
     out = leave(app)
     assert f"session {other.info.id} still works in" in out

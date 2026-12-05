@@ -1524,6 +1524,12 @@ struct PCodeMainWindowTranscriptView: View {
     private var showsConnectionCard: Bool {
         let state = controller.connectionState
         if state == .connected { return false }
+        if let composer = nativePane?.composer {
+            // The native composer renders its own host-failure notice (with Reopen + Dismiss)
+            // when `composer.connection` is `.failed`; avoid stacking a second error card.
+            if case .failed = composer.connection { return false }
+            return state.showsAction
+        }
         if nativePane != nil { return state.showsAction }
         return !(booting && state == .starting)
     }

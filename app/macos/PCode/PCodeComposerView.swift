@@ -1194,7 +1194,7 @@ struct PCodeNativeSessionPaneContent: View {
                 title: "Session host stopped",
                 detail: message,
                 isError: true,
-                actions: [("Reopen", { _ = session.requestRelaunch(isManual: true) })] + dismissAction)
+                actions: [("Reopen", { session.triggerManualReopen() })] + dismissAction)
         default:
             if !session.state.startupError.isEmpty {
                 let dismissAction: [(String, () -> Void)] = (interactive && workspace != nil && !pane.paneErrorDismissed)

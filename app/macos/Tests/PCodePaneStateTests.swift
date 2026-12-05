@@ -331,21 +331,26 @@ struct PCodePaneStateTests {
     }
 
     @Test func sessionSplitKeepsCancelledFirstTurnAndDropsUnusedNewSession() throws {
-        func makeInfo(_ id: String, status: String, turns: Int) throws -> PCodeSessionInfo {
+        func makeInfo(_ id: String, status: String, turns: Int, title: String? = nil) throws -> PCodeSessionInfo {
+            let titlePart = title.map { #","title":"\#($0)""# } ?? ""
             let json = """
-            {"id":"\(id)","workspace":"/tmp/p","updated":"2026-12-05T21:15:00+00:00","turns":\(turns),"status":"\(status)"}
+            {"id":"\(id)","workspace":"/tmp/p","updated":"2026-12-05T21:15:00+00:00","turns":\(turns),"status":"\(status)"\(titlePart)}
             """
             return try JSONDecoder().decode(PCodeSessionInfo.self, from: Data(json.utf8))
         }
 
         let infos = try [
             makeInfo("cancelled-t1", status: "cancelled", turns: 0),
+            makeInfo("titled-t0", status: "new", turns: 0, title: "Draft label"),
             makeInfo("unused-new", status: "new", turns: 0),
             makeInfo("hosted-new", status: "new", turns: 0),
             makeInfo("completed", status: "complete", turns: 1),
         ]
         let (listed, archived) = PCodeSessionInfo.split(infos, hosted: ["hosted-new"])
         #expect(archived.isEmpty)
-        #expect(listed.map(\.id) == ["cancelled-t1", "hosted-new", "completed"])
+        #expect(listed.map(\.id) == ["cancelled-t1", "titled-t0", "hosted-new", "completed"])
+
+        let recents = PCodeBlankPane.recentSessions(infos, project: "/tmp/p", openIDs: [])
+        #expect(recents.map(\.id) == ["cancelled-t1", "titled-t0", "completed"])
     }
 }

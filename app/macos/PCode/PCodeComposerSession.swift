@@ -509,6 +509,7 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The transcript's host never showed up, or the user pressed Reopen.
     func requestRelaunch(isManual: Bool) -> PCodeLiveTranscriptController.RelaunchOutcome {
+        guard !stopped else { return .failed(Self.closedMessage) }
         let outcome = Self.relaunchDecision(
             connection: connection,
             relaunchAttempts: relaunchAttempts,
@@ -517,9 +518,28 @@ final class PCodeComposerSession: ObservableObject {
         guard case .relaunched(let attempt, _) = outcome else {
             return outcome
         }
-        relaunchAttempts = isManual ? max(relaunchAttempts, Self.maxRelaunchAttempts) : attempt
+        if isManual {
+            // Preserve automatic retries after an early manual reopen or `/restart`,
+            // while avoiding extra automatic retries when reopening after exhaustion.
+            relaunchAttempts = relaunchAttempts >= Self.maxRelaunchAttempts
+                ? Self.maxRelaunchAttempts
+                : 1
+        } else {
+            relaunchAttempts = attempt
+        }
         relaunch()
         return outcome
+    }
+
+    /// Manual reopen triggered by the composer notice or `/restart`: routes through the
+    /// transcript controller when wired so `connectionState` enters `.relaunching` before
+    /// `spawn` updates `hostID`, preserving rendered transcript rows without flashing.
+    func triggerManualReopen() {
+        if transcript.onRequestRelaunch != nil {
+            transcript.reopenHost()
+        } else {
+            _ = requestRelaunch(isManual: true)
+        }
     }
 
     private func relaunch() {

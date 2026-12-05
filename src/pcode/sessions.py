@@ -167,6 +167,14 @@ def is_open(directory: Path) -> bool:
     return False
 
 
+def _has_transcript(directory: Path) -> bool:
+    """Whether `directory/transcript.jsonl` exists and has any recorded bytes."""
+    try:
+        return (directory / "transcript.jsonl").stat().st_size > 0
+    except OSError:
+        return False
+
+
 def sharing(
     workspace: Path, root: Path | None = None, exclude: str | None = None
 ) -> list[tuple[str, bool]]:
@@ -174,7 +182,8 @@ def sharing(
 
     A copied session (`--fork`, or one whose original was busy) shares that
     original's directory, so tidying a worktree on the way out has to ask this
-    first. One counts while it is open or has a finished turn to resume.
+    first. One counts while it is open or has activity (a turn, name/title, or
+    recorded transcript) to resume.
     """
     root = root or session_root()
     home = str(workspace.resolve())
@@ -182,8 +191,9 @@ def sharing(
     for info in list_sessions(root, include_archived=True):
         if info.workspace != home or info.id == exclude:
             continue
-        running = is_open(root / info.id)
-        if running or info.has_activity:
+        directory = root / info.id
+        running = is_open(directory)
+        if running or info.has_activity or _has_transcript(directory):
             found.append((info.id, running))
     return found
 
@@ -1299,12 +1309,11 @@ class SavedSession(SessionJournal):
 
     def is_empty(self) -> bool:
         """Whether this session has never had a turn, title, or transcript event."""
-        if self.info.has_activity or self.tree.nodes:
-            return False
-        try:
-            return (self.directory / "transcript.jsonl").stat().st_size == 0
-        except OSError:
-            return True
+        return (
+            not self.info.has_activity
+            and not self.tree.nodes
+            and not _has_transcript(self.directory)
+        )
 
     def close(self) -> None:
         self.lock.release()

@@ -1056,7 +1056,8 @@ def leave_worktree(
     """Tidy a session worktree on the way out of it, never losing work.
 
     Untouched (clean, nothing unmerged): removed with its branch, no question;
-    a session that never had a turn is deleted too, and True is returned.
+    an unused session with no turn, title, or transcript activity is deleted
+    too, and True is returned.
     Unmerged commits: per `worktree_exit`, ask (default yes), merge silently,
     or keep. Uncommitted changes, refusals, and hand-made worktrees (no
     `pcode-` prefix): kept, with a note on how to resume. `ask=None` means
