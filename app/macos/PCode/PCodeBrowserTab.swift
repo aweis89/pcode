@@ -191,6 +191,8 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = dataStore
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        // Video players' fullscreen button and the Fullscreen API (`requestFullscreen`).
+        config.preferences.isElementFullscreenEnabled = true
 
         let controller = WKUserContentController()
         let proxy = ScriptMessageProxy { [weak self] message in
@@ -244,6 +246,9 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
+        view.allowsMagnification = true
+        // "Inspect Element" in the context menu and Safari's Develop menu.
+        view.isInspectable = true
         titleObservation = view.observe(\.title, options: [.new]) { [weak self] _, _ in
             Task { @MainActor [weak self] in self?.titleDidChange() }
         }
@@ -1589,6 +1594,8 @@ extension PCodeBrowserTab: WKUIDelegate {
                 configuration: configuration
             )
             popupWebView.uiDelegate = self
+            popupWebView.allowsMagnification = true
+            popupWebView.isInspectable = true
             // Popups (OAuth, window.open) navigate for this tab: a page the agent drives can't
             // reach an untrusted site by opening one and steering it there.
             let gate = PopupNavigationGate(tab: self)
@@ -1630,6 +1637,110 @@ extension PCodeBrowserTab: WKUIDelegate {
                 window.close()
             }
         }
+    }
+
+    // MARK: JavaScript dialogs and file uploads
+    //
+    // WKWebView drops these unless the UI delegate implements them. They show as sheets on the
+    // web view's window for the human; while the agent is acting they're answered at once (as
+    // WebKit's default would) so a page can't stall an agent action behind a modal.
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        runJavaScriptAlertPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable () -> Void
+    ) {
+        MainActor.assumeIsolated {
+            let alert = self.dialog(message: message, frame: frame)
+            alert.addButton(withTitle: "OK")
+            if !self.presentDialog(alert, in: webView, completion: { _ in completionHandler() }) {
+                completionHandler()
+            }
+        }
+    }
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        runJavaScriptConfirmPanelWithMessage message: String,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            let alert = self.dialog(message: message, frame: frame)
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel")
+            if !self.presentDialog(alert, in: webView, completion: { completionHandler($0 == .alertFirstButtonReturn) }) {
+                completionHandler(false)
+            }
+        }
+    }
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        runJavaScriptTextInputPanelWithPrompt prompt: String,
+        defaultText: String?,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable (String?) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            let alert = self.dialog(message: prompt, frame: frame)
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Cancel")
+            let field = NSTextField(string: defaultText ?? "")
+            field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+            let shown = self.presentDialog(alert, in: webView) { response in
+                completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
+            }
+            if !shown {
+                completionHandler(nil)
+            }
+        }
+    }
+
+    nonisolated func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
+    ) {
+        MainActor.assumeIsolated {
+            guard !self.agentIsActing, let window = webView.window else {
+                completionHandler(nil)
+                return
+            }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = parameters.allowsDirectories
+            panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            panel.beginSheetModal(for: window) { response in
+                completionHandler(response == .OK ? panel.urls : nil)
+            }
+        }
+    }
+
+    private func dialog(message: String, frame: WKFrameInfo) -> NSAlert {
+        let alert = NSAlert()
+        let host = frame.securityOrigin.host
+        alert.messageText = host.isEmpty ? "This page says:" : "\(host) says:"
+        alert.informativeText = message
+        return alert
+    }
+
+    /// Show `alert` as a sheet, or return false (without calling `completion`) when the agent is
+    /// acting or the web view isn't in a window.
+    private func presentDialog(
+        _ alert: NSAlert,
+        in webView: WKWebView,
+        completion: @escaping @MainActor (NSApplication.ModalResponse) -> Void
+    ) -> Bool {
+        guard !agentIsActing, let window = webView.window else { return false }
+        alert.beginSheetModal(for: window) { response in
+            MainActor.assumeIsolated { completion(response) }
+        }
+        return true
     }
 
     private func removePopupWindow(_ window: NSWindow) {
