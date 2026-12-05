@@ -58,54 +58,99 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
     from pcode.tasks import TaskStore
 
     mode = args.spawn_only or "ask"
-    workspace = (args.workspace or Path.cwd()).resolve()
+    conductor = bool(getattr(args, "conductor", False))
+    desired_profile_id = ""
+    if conductor:
+        from pcode.conductor_tools import conductor_state_dir
+        from pcode.profiles import DEFAULT_PROFILE_ID
+
+        workspace = (args.workspace or conductor_state_dir()).resolve()
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
+        resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
+        desired_profile_id = getattr(getattr(resolved_profile, "profile", None), "id", "") or (
+            chosen_profile or DEFAULT_PROFILE_ID
+        )
+    else:
+        workspace = (args.workspace or Path.cwd()).resolve()
     resume, saved_model = None, None
     if getattr(args, "task", None) and (args.resume or args.fork):
         raise ValueError("--task cannot be combined with --continue or --fork.")
     if args.resume:
         if not args.fork:
-            running = _running_host(args.resume, args.session_dir, workspace)
+            running = _running_host(
+                args.resume, args.session_dir, workspace, include_conductor=conductor
+            )
             if running is not None:
-                return {
-                    "id": running.id,
-                    "socket": str(socket_path(running.id)),
-                    "log": running.log or "",
-                    "pid": running.pid,
-                    "existing": True,
-                }
-        path = resolve_session(args.resume, args.session_dir, workspace)
-        info = read_info(path)
-        workspace = _resumed_workspace(info, args.workspace).resolve()
-        resume, saved_model = path.name, info.model
+                # For Conductor, never reuse a running host from a different account profile.
+                profile_mismatch = (
+                    conductor
+                    and desired_profile_id
+                    and (running.profile_id or "").upper() != desired_profile_id.upper()
+                )
+                if profile_mismatch:
+                    import asyncio
+
+                    from pcode.remote import HostError, stop_entry
+                    from pcode.rpc import RemoteError
+
+                    try:
+                        asyncio.run(stop_entry(running, keep_worktree=True))
+                    except HostError, RemoteError, OSError:
+                        pass
+                else:
+                    return {
+                        "id": running.id,
+                        "socket": str(socket_path(running.id)),
+                        "log": running.log or "",
+                        "pid": running.pid,
+                        "existing": True,
+                    }
+        try:
+            path = resolve_session(args.resume, args.session_dir, workspace)
+        except SessionError:
+            if not conductor:
+                raise
+            # A deleted Conductor session should start fresh rather than wedging the overlay.
+            path = None
+        if path is not None:
+            info = read_info(path)
+            workspace = _resumed_workspace(info, args.workspace).resolve()
+            resume, saved_model = path.name, info.model
     if not workspace.is_dir():
         raise SessionError(f"Workspace {workspace} is not an existing directory.")
-    set_project_root(workspace)
-    apply_profile_env(workspace)
-    if rejected := rejected_project_keys():
-        print(
-            f"pcode: ignoring user-only settings in .pcode/preferences.json: "
-            f"{', '.join(rejected)} (set them with `pcode config set`)",
-            file=sys.stderr,
-        )
-    code = project_code(workspace)
-    if code and not is_trusted(workspace):
-        if mode == "ask":
-            return {"trust": {"key": str(trust_key(workspace)), "code": [str(p) for p in code]}}
-        if mode == "trust":
-            trust(workspace)
-        else:
-            prompt_trust(workspace, ask=None)  # Notes on stderr that the code is skipped.
+    if not conductor:
+        set_project_root(workspace)
+        apply_profile_env(workspace)
+        if rejected := rejected_project_keys():
+            print(
+                f"pcode: ignoring user-only settings in .pcode/preferences.json: "
+                f"{', '.join(rejected)} (set them with `pcode config set`)",
+                file=sys.stderr,
+            )
+        code = project_code(workspace)
+        if code and not is_trusted(workspace):
+            if mode == "ask":
+                return {"trust": {"key": str(trust_key(workspace)), "code": [str(p) for p in code]}}
+            if mode == "trust":
+                trust(workspace)
+            else:
+                prompt_trust(workspace, ask=None)  # Notes on stderr that the code is skipped.
     claimed_task = None
     task_store = None
-    worktree_arg = args.worktree
-    if getattr(args, "task", None):
+    worktree_arg = None if conductor else args.worktree
+    if not conductor and getattr(args, "task", None):
         task_store = TaskStore(workspace)
         claimed_task = task_store.claim(args.task)
         if not args.model and claimed_task.model:
             args.model = claimed_task.model
         if worktree_arg is None and not args.no_worktree and worktree.main_checkout(workspace):
             worktree_arg = True
-    model = saved_model or args.model or load_preferences().get("model")
+    prefs = load_preferences()
+    if conductor:
+        model = saved_model or args.model or prefs.get("conductor_model") or prefs.get("model")
+    else:
+        model = saved_model or args.model or prefs.get("model")
     try:
         spawn_kwargs = {
             "identity": app_host_id(),
@@ -115,11 +160,16 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             "session_dir": args.session_dir,
             "no_save": args.no_save,
             "worktree": worktree_arg,
-            "no_worktree": args.no_worktree,
-            "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
+            "no_worktree": True if conductor else args.no_worktree,
+            "sandbox": (
+                False
+                if conductor
+                else (True if args.sandbox else (False if args.no_sandbox else None))
+            ),
             "fork": args.fork,
             "fork_turn": args.fork_turn,
-            "fork_keep_turn": args.fork_keep_turn,
+            "fork_keep_turn": getattr(args, "fork_keep_turn", False),
+            "conductor": conductor,
         }
         if claimed_task is not None:
             spawn_kwargs["task_id"] = claimed_task.id

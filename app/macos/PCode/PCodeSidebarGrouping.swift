@@ -51,17 +51,21 @@ enum PCodeSidebarSectionKind: String, Equatable, Hashable, CaseIterable {
 
 /// How a session row lays out its lines.
 enum PCodeSidebarRowLayout {
-    /// Whether a row fits on one line, its age right-aligned on the title line. Idle rows
-    /// with nothing else to say do; rows with change stats keep a second line for the
-    /// chip, and Inbox and Running rows stay two-line so they read as the active group
-    /// (the unread list passes `.needsYou`: it is an inbox, and names each row's folder).
-    /// In classic order (no section) a busy row keeps two lines. Unread doesn't count
-    /// there, so reading a row doesn't shrink it under the cursor; its dot says unread.
+    /// Whether a row fits on one line, its age right-aligned on the title line. Nested
+    /// forked rows are attached sub-items so they always stay on a single compact line.
+    /// Root idle rows with nothing else to say fit on one line too; root rows with change
+    /// stats keep a second line for the chip, and Inbox and Running root rows stay two-line
+    /// so they read as the active group (the unread list passes `.needsYou`: it is an inbox,
+    /// and names each row's folder). In classic order (no section) a busy root row keeps
+    /// two lines. Unread doesn't count there, so reading a row doesn't shrink it under the
+    /// cursor; its dot says unread.
     static func isSingleLine(
         section: PCodeSidebarSectionKind?,
         activity: PCodeSessionPane.Activity?,
-        hasChangeStats: Bool
+        hasChangeStats: Bool,
+        isNested: Bool = false
     ) -> Bool {
+        if isNested { return true }
         if hasChangeStats { return false }
         switch section {
         case .needsYou?, .running?:
@@ -71,6 +75,19 @@ enum PCodeSidebarRowLayout {
         case nil:
             return activity == nil || activity == .idle
         }
+    }
+
+    /// Trailing age text shown inline on a single-line row. Nested rows with visible
+    /// change stats drop the age at rest so the diff chip doesn't crowd the indented title.
+    static func inlineAge(
+        subtitle: String,
+        singleLine: Bool,
+        isNested: Bool,
+        hasChangeStats: Bool
+    ) -> String {
+        guard singleLine, !subtitle.isEmpty else { return "" }
+        if isNested && hasChangeStats { return "" }
+        return subtitle
     }
 
     /// The left status slot is the row's one status mark: a running, waiting or failed

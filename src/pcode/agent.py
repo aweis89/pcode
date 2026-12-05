@@ -1002,16 +1002,115 @@ def with_effort(name: str, model, settings: dict | None, effort: str | None) -> 
     return holder.model_settings
 
 
+def _create_conductor_worker(
+    capabilities: Sequence,
+    extensions: Sequence,
+) -> Agent:
+    return Agent(
+        name="worker",
+        retries=tool_retries(),
+        description=(
+            "Read-only triage worker for inspecting session hosts, saved transcripts, "
+            "and workspace/task state in parallel without mutating any sessions or files"
+        ),
+        capabilities=[*capabilities, *extensions],
+    )
+
+
+def create_conductor_capabilities(
+    workspace: Path,
+    extensions: Sequence = (),
+    *,
+    delegation: bool = True,
+) -> CombinedCapability:
+    """Compose the global Conductor agent: no coding/shell/filesystem tools, only
+    session/workspace management and read-only fan-out workers."""
+    workspace = workspace.resolve()
+    output_limits = create_tool_output_limits()
+    capabilities: list = [
+        ProviderCacheSettings(),
+        output_limits,
+        IdentifiedPlanning(),
+        DelegationReporting(),
+        ModelOutputLimits(),
+        FirstEventTimeout(),
+        ImageGate(),
+        StringifiedArgs(),
+        *turn_limits(),
+    ]
+    if strict_tools := create_strict_tools():
+        capabilities.append(strict_tools)
+    if cache_notices := _cache_notices():
+        capabilities.append(cache_notices)
+
+    worker_capabilities = _worker_capabilities(capabilities)
+    if not delegation:
+        return CombinedCapability(worker_capabilities)
+
+    models = subagent_menu(subagent_models())[0]
+    from pcode.models import offered_models
+
+    suggested_models = () if models else tuple(offered_models())
+    worker = _create_conductor_worker(worker_capabilities, extensions)
+    shared = _conductor_delegation(
+        workspace,
+        worker,
+        output_limits,
+        cache_notices,
+        models=models,
+        suggested_models=suggested_models,
+    )
+    return CombinedCapability([*capabilities, shared, BackgroundDelegation()])
+
+
+def _conductor_delegation(
+    workspace: Path,
+    worker: Agent,
+    output_limits,
+    cache_notices,
+    *,
+    models: dict[str, ModelOption],
+    suggested_models: tuple[str, ...],
+) -> WorkspaceSubAgents:
+    """Read-only shared-mode delegation for Conductor fan-out triage."""
+    return WorkspaceSubAgents(
+        workspace=workspace,
+        worker_factory=None,
+        nested=False,
+        agents=[SubAgent(worker, usage_limits=SUBAGENT_USAGE_LIMITS)],
+        agent_folders=None,
+        models=models,
+        suggested_models=suggested_models,
+        event_stream_handler=stream_child_activity,
+        contain_errors=True,
+        shared_capabilities=[
+            ModelOutputLimits(),
+            FirstEventTimeout(),
+            ImageGate(),
+            StringifiedArgs(),
+            *([replace(cache_notices)] if cache_notices else []),
+            ProviderCacheSettings(),
+            replace(output_limits),
+            *turn_limits(),
+            ChildChannel(),
+        ],
+    )
+
+
 def create_agent(
     model: str,
     workspace: Path,
     extensions: Sequence = (),
     subagents: Sequence = (),
     advisor: AdvisorChoice | None = None,
+    *,
+    conductor_mode: bool = False,
 ) -> Agent:
     """Build the terminal's agent; `extensions` and `subagents` come from `pcode.ext`.
 
     `advisor` is the session's /advisor choice, read at each turn.
+    When `conductor_mode=True`, builds the global Conductor without coding,
+    shell, filesystem, or MCP tools.
     """
     resolved = resolve_model(model)
     extras = []
@@ -1021,6 +1120,22 @@ def create_agent(
         extras.append(advisor_capability(advisor))
     # Allow the terminal to open so /login is reachable without credentials.
     defer_model_check = model.startswith("anthropic:") and isinstance(resolved, str)
+    if conductor_mode:
+        from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS
+
+        return Agent(
+            resolved,
+            defer_model_check=defer_model_check,
+            model_settings=model_settings(model),
+            name="pcode-conductor",
+            retries=tool_retries(),
+            instructions=CONDUCTOR_INSTRUCTIONS,
+            capabilities=[
+                create_conductor_capabilities(workspace, extensions),
+                *extensions,
+                *extras,
+            ],
+        )
     return Agent(
         resolved,
         defer_model_check=defer_model_check,

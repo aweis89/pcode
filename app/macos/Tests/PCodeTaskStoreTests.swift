@@ -244,17 +244,42 @@ struct PCodeTaskStoreTests {
                 updatedDate: now
             )
         }
+        var archived = verdictTask("varch001", "v-arch", "stuck")
+        archived.extra.append(PCodeTaskExtraField(key: "archived", value: "true"))
         let verdicts = PCodeTaskBoard.buildColumns(
             tasks: [
                 verdictTask("vpend001", "v-pend", "waiting"),
+                verdictTask("vstale01", "v-gone", "waiting"),
                 verdictTask("vstuck01", "v-stuck", "stuck"),
                 verdictTask("vblock01", "v-block", "blocked"),
+                verdictTask("vunrep01", "v-unrep", "unreported"),
+                verdictTask("vintr001", "v-intr", "interrupted"),
                 verdictTask("vwait001", "v-wait", "blocked"),
+                verdictTask("vdone001", "v-done", "done"),
+                archived,
             ],
-            sessions: [idle("v-pend"), idle("v-stuck"), idle("v-block"), idle("v-wait", .waiting)]
+            sessions: [
+                idle("v-pend"), idle("v-stuck"), idle("v-block"), idle("v-unrep"), idle("v-intr"),
+                idle("v-wait", .waiting), idle("v-done"), idle("v-arch"),
+            ]
         )
-        #expect(verdicts[.needsYou]?.map(\.needsYouReason) == [.waiting, .blocked, .stuck, .pending])
-        #expect(verdicts[.needsYou]?[1].task?.verdictReason == "why blocked")
+        // Unfinished: most urgent first, Pending last, and Pending with no live session is stale.
+        #expect(verdicts[.unfinished]?.map(\.needsYouReason) == [
+            .blocked, .stuck, .interrupted, .unreported, .stale, .pending,
+        ])
+        #expect(verdicts[.unfinished]?.first?.task?.verdictReason == "why blocked")
+        // Inbox is back to "read this" and "waiting on your input", which beats a verdict.
+        #expect(verdicts[.needsYou]?.map(\.task?.id) == ["vwait001", "vdone001"])
+        #expect(verdicts[.needsYou]?.first?.needsYouReason == .waiting)
+        // An archived task is hidden, and its session gets no ad-hoc card either.
+        #expect(verdicts.values.flatMap { $0 }.allSatisfy { $0.sessionID != "v-arch" })
+
+        // Dropping an Unfinished card to Backlog unbinds it and remembers where it came from.
+        var dropped = verdictTask("vdrop001", "v-drop", "stuck")
+        dropped.extra.append(PCodeTaskExtraField(key: "auto", value: "true"))
+        dropped.unbindToBacklog()
+        #expect(dropped.sessionID.isEmpty && !dropped.ready && dropped.verdict.isEmpty && !dropped.isAuto)
+        #expect(dropped.extra.contains(PCodeTaskExtraField(key: "unbound_from", value: "v-drop")))
 
         // Starting a Ready card moves it into Running immediately while the host boots.
         let starting = PCodeTaskBoard.buildColumns(
@@ -357,6 +382,8 @@ struct PCodeTaskStoreTests {
         let targetB = PCodePeekTarget.task(taskB, projectPath: "/tmp/proj")
         let targetC = PCodePeekTarget.task(taskC, projectPath: "/tmp/proj")
         let controller = PCodePeekController()
+        // A still pointer, independent of wherever the real mouse is.
+        controller.pointerLocation = { CGPoint(x: 100, y: 100) }
 
         // A plain hover dwell opens an unpinned Peek.
         controller.rowHoverChanged(targetA, hovering: true)
@@ -376,12 +403,12 @@ struct PCodeTaskStoreTests {
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(controller.target == nil)
 
-        // Once scrolling settles, the resting row still needs a full dwell.
+        // Once scrolling settles, the resting row opens like any hover: not at once, but as
+        // soon as the pointer is seen resting.
         controller.scrollDidSettle()
         #expect(!controller.isScrolling)
-        try await Task.sleep(nanoseconds: 200_000_000)
         #expect(controller.target == nil)
-        try await Task.sleep(nanoseconds: 500_000_000)
+        try await Task.sleep(nanoseconds: 600_000_000)
         #expect(controller.target == targetC)
 
         // A small nudge that leaves the pointer on the open row reopens it at once.
@@ -395,6 +422,56 @@ struct PCodeTaskStoreTests {
         controller.noteScroll()
         #expect(controller.target == targetA)
         controller.scrollDidSettle()
+    }
+
+    @Test @MainActor func hoverOpensOnRestAndSweepsDebounceAfterTwoFreeSwitches() async throws {
+        let targets = (0..<6).map { i in
+            PCodePeekTarget.task(PCodeTask(id: "task\(i)aaaa", title: "T\(i)", body: ""), projectPath: "/tmp/proj")
+        }
+        let controller = PCodePeekController()
+        var pointer = CGPoint(x: 100, y: 100)
+        controller.pointerLocation = { pointer }
+
+        // A pointer that keeps moving (a sweep toward some other row) opens nothing early...
+        controller.rowHoverChanged(targets[0], hovering: true)
+        for _ in 0..<8 {
+            pointer.y += 10
+            try await Task.sleep(nanoseconds: 30_000_000)
+        }
+        #expect(controller.target == nil)
+        // ...and once it rests, Peek opens well before the old fixed 0.45 s dwell.
+        let restStart = Date()
+        while controller.target == nil && Date().timeIntervalSince(restStart) < 1 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(controller.target == targets[0])
+        #expect(Date().timeIntervalSince(restStart) < 0.35)
+
+        // The first two switches are instant.
+        controller.rowHoverChanged(targets[0], hovering: false)
+        controller.rowHoverChanged(targets[1], hovering: true)
+        #expect(controller.target == targets[1])
+        controller.rowHoverChanged(targets[1], hovering: false)
+        controller.rowHoverChanged(targets[2], hovering: true)
+        #expect(controller.target == targets[2])
+
+        // A third in quick succession is a sweep: rows crossed without resting never show.
+        controller.rowHoverChanged(targets[2], hovering: false)
+        controller.rowHoverChanged(targets[3], hovering: true)
+        #expect(controller.target == targets[2])
+        pointer.y += 20
+        controller.rowHoverChanged(targets[3], hovering: false)
+        controller.rowHoverChanged(targets[4], hovering: true)
+        #expect(controller.target == targets[2])
+        // The row the pointer stops on swaps in once it rests.
+        try await Task.sleep(nanoseconds: 250_000_000)
+        #expect(controller.target == targets[4])
+
+        // A pause refills the allowance, so the next switch is instant again.
+        try await Task.sleep(nanoseconds: 700_000_000)
+        controller.rowHoverChanged(targets[4], hovering: false)
+        controller.rowHoverChanged(targets[5], hovering: true)
+        #expect(controller.target == targets[5])
     }
 
     @Test func taskPeekTargetEqualityAndControllerState() {

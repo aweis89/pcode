@@ -1,0 +1,470 @@
+"""Tests for global Conductor mode, independent model/effort prefs, and workspace tools."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.tools import ToolDefinition
+
+from pcode.agent import create_agent
+from pcode.conductor_tools import (
+    PARENT_ONLY_TOOLS,
+    WorkspaceControlCapability,
+    _format_conductor_context,
+    load_conductor_extensions,
+)
+from pcode.controller import SessionController
+from pcode.ext import ExtensionUI
+from pcode.host_protocol import HostEntry, write_entry
+from pcode.preferences import (
+    load_preferences,
+    save_model_effort,
+    save_preferences,
+)
+from pcode.ui import Activity
+
+
+class _DummyView:
+    def __init__(self) -> None:
+        self.notes: list[str] = []
+        self.warnings: list[str] = []
+        self.flashes: list[str] = []
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+
+    def warning(self, text: str) -> None:
+        self.warnings.append(text)
+
+    def flash(self, text: str) -> None:
+        self.flashes.append(text)
+
+    def __getattr__(self, name: str):
+        return lambda *args, **kwargs: None
+
+
+def _tool_names(agent) -> set[str]:
+    names: set[str] = set()
+    for toolset in agent.toolsets:
+        _collect_toolset_names(toolset, names)
+    return names
+
+
+def _collect_toolset_names(toolset, out: set[str]) -> None:
+    if hasattr(toolset, "tools") and isinstance(toolset.tools, dict):
+        out.update(toolset.tools.keys())
+    if hasattr(toolset, "toolsets"):
+        for child in toolset.toolsets:
+            _collect_toolset_names(child, out)
+    if hasattr(toolset, "wrapped"):
+        _collect_toolset_names(toolset.wrapped, out)
+
+
+def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_path: Path) -> None:
+    ui = ExtensionUI(workspace_action=None)
+    loaded = load_conductor_extensions(tmp_path, ui, session_dir=tmp_path)
+    agent = create_agent(
+        "test",
+        tmp_path,
+        loaded.capabilities,
+        loaded.subagents,
+        conductor_mode=True,
+    )
+    names = _tool_names(agent)
+
+    # Coding, shell, filesystem, and MCP tools must NOT exist in Conductor mode.
+    for forbidden in (
+        "read_file",
+        "edit_file",
+        "write_file",
+        "shell",
+        "run_command",
+        "search_files",
+        "mcp_search",
+        "mcp_call",
+        "task_worktree",
+    ):
+        assert forbidden not in names
+
+    # Conductor, history, workspace control, and read-only delegation MUST exist.
+    for required in (
+        "list_hosts",
+        "inspect_host",
+        "ask_host",
+        "send_to_host",
+        "wait_for_hosts",
+        "stop_host",
+        "search_sessions",
+        "read_session",
+        "list_workspace_sessions",
+        "get_workspace_context",
+        "list_tasks",
+        "mark_sessions_read",
+        "mark_sessions_done",
+        "star_sessions",
+        "close_workspace_panes",
+        "open_session",
+        "update_task",
+        "delegate_task",
+    ):
+        assert required in names
+
+
+@pytest.mark.anyio
+async def test_workspace_control_hides_mutating_tools_in_workers() -> None:
+    cap = WorkspaceControlCapability()
+    all_defs = [ToolDefinition(name=n, description="") for n in (*PARENT_ONLY_TOOLS, "list_tasks")]
+
+    parent_ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+    parent_result = await cap.prepare_tools(parent_ctx, all_defs)
+    assert {td.name for td in parent_result} == {td.name for td in all_defs}
+
+    worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"))
+    worker_result = await cap.prepare_tools(worker_ctx, all_defs)
+    assert {td.name for td in worker_result} == {"list_tasks"}
+
+
+@pytest.mark.anyio
+async def test_conductor_context_injected_once_per_user_turn() -> None:
+    state = {
+        "scope": "project",
+        "project_name": "pcode",
+        "project_path": "/tmp/pcode",
+        "selected_session_id": "abc12345",
+        "selected_session_title": "Fix bug",
+        "unread_count": 3,
+        "running_count": 1,
+    }
+    cap = WorkspaceControlCapability(context_provider=lambda: state)
+    msg = ModelRequest(parts=[UserPromptPart(content="Summarize this project")])
+    ctx = SimpleNamespace(
+        run_id="run-1",
+        agent=SimpleNamespace(name="pcode-conductor"),
+        messages=[msg],
+    )
+    req = SimpleNamespace(messages=[msg])
+
+    out1 = await cap.before_model_request(ctx, req)
+    joined = "\n".join(str(p.content) for p in out1.messages[0].parts)
+    assert "<conductor-context>" in joined
+    assert "Active scope: project pcode (/tmp/pcode)" in joined
+    assert "Selected session: abc12345 (Fix bug)" in joined
+    assert "3 unread, 1 running" in joined
+
+    # Second request in the same run (e.g. after a tool call) must NOT duplicate or re-inject.
+    tool_msg = ModelRequest(
+        parts=[ToolReturnPart(tool_name="list_tasks", content="{}", tool_call_id="1")]
+    )
+    ctx2 = SimpleNamespace(
+        run_id="run-1",
+        agent=SimpleNamespace(name="pcode-conductor"),
+        messages=[msg, tool_msg],
+    )
+    tool_req = SimpleNamespace(messages=[msg, tool_msg])
+    out2 = await cap.before_model_request(ctx2, tool_req)
+    assert len(out2.messages) == 2
+    assert sum(1 for p in msg.parts if "<conductor-context>" in str(p.content)) == 1
+
+
+@pytest.mark.anyio
+async def test_workspace_control_routes_actions_to_callback() -> None:
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_action(action: str, params: dict | None = None) -> dict:
+        calls.append((action, dict(params or {})))
+        return {"ok": True, "action": action, "params": params or {}}
+
+    cap = WorkspaceControlCapability(workspace_action=fake_action)
+    toolset = cap.get_toolset()
+    ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+
+    res1 = await toolset.tools["list_workspace_sessions"].function(
+        ctx, project="pcode", unread_only=True
+    )
+    assert res1["ok"] is True
+    assert calls[-1] == (
+        "list_sessions",
+        {"project": "pcode", "unread_only": True, "state": "all", "include_recent": True},
+    )
+
+    res2 = await toolset.tools["mark_sessions_read"].function(ctx, all=True, project="pcode")
+    assert res2["ok"] is True
+    assert calls[-1] == (
+        "mark_read",
+        {"session_ids": [], "all": True, "project": "pcode", "unread": False},
+    )
+
+    res3 = await toolset.tools["mark_sessions_done"].function(
+        ctx, session_ids=["sess-1"], done=True, mark_read=True, close_pane=True
+    )
+    assert res3["ok"] is True
+    assert calls[-1] == (
+        "mark_done",
+        {"session_ids": ["sess-1"], "done": True, "mark_read": True, "close_pane": True},
+    )
+
+
+def test_conductor_model_and_effort_preferences_stay_independent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    save_preferences(model="anthropic:claude-sonnet-4-6", effort="low")
+    save_model_effort("anthropic:claude-sonnet-4-6", "low")
+
+    view = _DummyView()
+    controller = SessionController(view, Activity())
+    controller.conductor_mode = True
+    controller.model = "antigravity:gemini-4-neon"
+    controller.runtime = SimpleNamespace(
+        agent=SimpleNamespace(model=TestModel(), model_settings={}),
+    )
+
+    # Saving model in Conductor writes conductor_model, never overwriting regular model.
+    assert controller.persist_defaults(model="antigravity:gemini-4-neon") is True
+    prefs = load_preferences()
+    assert prefs["model"] == "anthropic:claude-sonnet-4-6"
+    assert prefs["conductor_model"] == "antigravity:gemini-4-neon"
+
+    # Saving effort in Conductor writes conductor_effort, never overwriting regular effort.
+    monkeypatch.setattr(
+        "pcode.controller.effort_setting",
+        lambda model, resolved=None: "antigravity_effort",
+    )
+    monkeypatch.setattr(
+        "pcode.preferences.effort_setting",
+        lambda model, resolved=None: "antigravity_effort",
+    )
+    controller.effort("high")
+    prefs_after = load_preferences()
+    assert prefs_after["effort"] == "low"
+    assert prefs_after["conductor_effort"] == "high"
+    assert controller.effort_for("antigravity:gemini-4-neon") == "high"
+
+
+@pytest.mark.anyio
+async def test_list_hosts_excludes_conductor_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    monkeypatch.setenv("PCODE_HOST_DIR", str(tmp_path))
+    write_entry(
+        HostEntry(
+            id="aaaa1111",
+            pid=os.getpid(),
+            model="test",
+            workspace="/tmp/proj-a",
+            session_id="sess-a",
+            state="idle",
+            conductor=False,
+        ),
+        tmp_path,
+    )
+    write_entry(
+        HostEntry(
+            id="bbbb2222",
+            pid=os.getpid(),
+            model="test",
+            workspace="/tmp/conductor",
+            session_id="sess-cond",
+            state="idle",
+            conductor=True,
+        ),
+        tmp_path,
+    )
+
+    ui = ExtensionUI()
+    loaded = load_conductor_extensions(tmp_path, ui, session_dir=tmp_path)
+    list_hosts_fn = None
+    for cap in loaded.capabilities:
+        ts = cap.get_toolset()
+        if ts is not None and hasattr(ts, "tools") and "list_hosts" in ts.tools:
+            list_hosts_fn = ts.tools["list_hosts"].function
+            break
+    assert list_hosts_fn is not None
+
+    ctx = SimpleNamespace(conversation_id="other-session", agent=SimpleNamespace(name="pcode"))
+    result = await list_hosts_fn(ctx)
+    host_ids = [h["host_id"] for h in result["hosts"]]
+    assert "aaaa1111" in host_ids
+    assert "bbbb2222" not in host_ids
+
+
+def test_app_spawn_conductor_uses_conductor_model_and_skips_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pcode import app_spawn
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    save_preferences(
+        model="anthropic:claude-sonnet-4-6", conductor_model="antigravity:gemini-4-neon"
+    )
+
+    captured: dict = {}
+
+    def fake_spawn_host(**kwargs):
+        captured.update(kwargs)
+        return ("abcd1234", SimpleNamespace(pid=4242), tmp_path / "abcd1234.log")
+
+    monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+
+    args = argparse.Namespace(
+        spawn_only="ask",
+        workspace=None,
+        resume=None,
+        fork=False,
+        fork_turn=None,
+        session_dir=None,
+        no_save=False,
+        worktree=None,
+        no_worktree=False,
+        sandbox=False,
+        no_sandbox=False,
+        model=None,
+        task=None,
+        conductor=True,
+    )
+    out = app_spawn.spawn_for_app(args)
+    assert out["id"] == "abcd1234"
+    assert captured["conductor"] is True
+    assert captured["model"] == "antigravity:gemini-4-neon"
+    assert captured["no_worktree"] is True
+    assert captured["sandbox"] is False
+
+
+def test_format_conductor_context_empty() -> None:
+    assert _format_conductor_context(None) == ""
+    assert _format_conductor_context({}) == ""
+
+
+def test_app_spawn_conductor_applies_selected_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pcode import app_spawn
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    save_preferences(conductor_profile="work-profile-id", model="antigravity:gemini-4-neon")
+
+    applied_profiles: list[str | None] = []
+
+    def fake_apply_profile_env(workspace=None, *, profile_id=None, **kwargs):
+        applied_profiles.append(profile_id)
+
+    monkeypatch.setattr("pcode.profiles.apply_profile_env", fake_apply_profile_env)
+    monkeypatch.setattr(
+        "pcode.remote.spawn_host",
+        lambda **kwargs: ("beef1234", SimpleNamespace(pid=4243), tmp_path / "beef1234.log"),
+    )
+
+    args = argparse.Namespace(
+        spawn_only="ask",
+        workspace=None,
+        resume=None,
+        fork=False,
+        fork_turn=None,
+        session_dir=None,
+        no_save=False,
+        worktree=None,
+        no_worktree=False,
+        sandbox=False,
+        no_sandbox=False,
+        model=None,
+        task=None,
+        conductor=True,
+    )
+    out = app_spawn.spawn_for_app(args)
+    assert out["id"] == "beef1234"
+    assert applied_profiles == ["work-profile-id"]
+
+
+def test_host_client_set_conductor_context_and_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    from pcode.extensions.conductor import _find_running
+    from pcode.host import SessionHost, _Client
+    from pcode.host_protocol import list_hosts as proto_list_hosts
+
+    monkeypatch.setenv("PCODE_HOST_DIR", str(tmp_path))
+    cond_entry = HostEntry(
+        id="cccc3333",
+        pid=os.getpid(),
+        model="test",
+        workspace=str(tmp_path / "conductor"),
+        session_id="sess-cond-3",
+        state="idle",
+        conductor=True,
+    )
+    write_entry(cond_entry, tmp_path)
+
+    # Hidden from default list_hosts and _find_running, visible with include_conductor=True.
+    assert [e.id for e in proto_list_hosts(tmp_path)] == []
+    assert [e.id for e in proto_list_hosts(tmp_path, include_conductor=True)] == ["cccc3333"]
+    assert _find_running("cccc3333", tmp_path) is None
+
+    host = SessionHost(cond_entry, directory=tmp_path)
+    client = _Client(host, 1)
+    # Ignored when conductor_mode is False.
+    client.set_conductor_context({"scope": "project", "project_name": "pcode"})
+    assert host.controller.conductor_context is None
+
+    # Forwarded when conductor_mode is True.
+    host.controller.conductor_mode = True
+    client.set_conductor_context({"scope": "project", "project_name": "pcode"})
+    assert host.controller.conductor_context == {"scope": "project", "project_name": "pcode"}
+
+    # start_mcp_defaults is a no-op in conductor_mode.
+    host.controller.mcp_defaults_requested = True
+    host.controller.start_mcp_defaults()
+    assert host.controller.mcp_defaults_requested is False
+
+
+def test_app_spawn_conductor_recovers_from_deleted_saved_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import tempfile
+
+    from pcode import app_spawn
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="pcode-h-") as short_hosts:
+        monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.setenv("PCODE_HOST_DIR", short_hosts)
+        save_preferences(model="antigravity:gemini-4-neon")
+
+        captured: dict = {}
+
+        def fake_spawn_host(**kwargs):
+            captured.update(kwargs)
+            return ("cafe1234", SimpleNamespace(pid=4244), tmp_path / "cafe1234.log")
+
+        monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
+
+        args = argparse.Namespace(
+            spawn_only="ask",
+            workspace=None,
+            resume="deleted-session-id-does-not-exist",
+            fork=False,
+            fork_turn=None,
+            session_dir=tmp_path / "sessions",
+            no_save=False,
+            worktree=None,
+            no_worktree=False,
+            sandbox=False,
+            no_sandbox=False,
+            model=None,
+            task=None,
+            conductor=True,
+        )
+        out = app_spawn.spawn_for_app(args)
+        assert out["id"] == "cafe1234"
+        assert captured["resume"] is None
+        assert captured["conductor"] is True

@@ -980,6 +980,9 @@ class PreviewApp:
     async def browser_action(self, action: str, params: dict | None = None) -> dict:
         return {"ok": False, "error": "The side-pane browser requires Pcode.app."}
 
+    async def workspace_action(self, action: str, params: dict | None = None) -> dict:
+        return {"ok": False, "detached": True, "error": "Workspace control requires Pcode.app."}
+
     def prompt_bindings(self):
         bindings = getattr(self.prompt_session, "command_bindings", None)
         if bindings is None:
@@ -4471,6 +4474,8 @@ def main() -> None:
     parser.add_argument(
         "--spawn-only", nargs="?", const="ask", choices=SPAWN_MODES, help=argparse.SUPPRESS
     )
+    # Global Conductor host (no coding/shell/file tools; workspace control RPCs).
+    parser.add_argument("--conductor", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--hosts", action="store_true", help="List running session hosts and exit")
     parser.add_argument(
         "--launch",
@@ -4897,7 +4902,13 @@ def _pick_host(selector: str, workspace: Path):
     return (here or entries)[0]
 
 
-def _running_host(selector: str, session_dir: Path | None, workspace: Path):
+def _running_host(
+    selector: str,
+    session_dir: Path | None,
+    workspace: Path,
+    *,
+    include_conductor: bool = False,
+):
     """The host already running this session, if any.
 
     Continuing a session that is open elsewhere makes a copy of it, which is
@@ -4906,7 +4917,7 @@ def _running_host(selector: str, session_dir: Path | None, workspace: Path):
     """
     from pcode.host_protocol import list_hosts
 
-    hosts = list_hosts()
+    hosts = list_hosts(include_conductor=include_conductor)
     # A full ID, as an app pane passes, names its host outright (in the default
     # store; another `--session-dir` resolves it there first).
     running = next((entry for entry in hosts if entry.session_id == selector), None)

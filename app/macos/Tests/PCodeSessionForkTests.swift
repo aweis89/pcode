@@ -130,6 +130,66 @@ struct PCodeSessionForkTests {
         #expect(tailClamp.map(\.id) == ["root", "c1", "g1", "gg1"])
         #expect(!tailClamp[2].isLastSibling)
         #expect(tailClamp[3].isLastSibling)
+        #expect(tailClamp[0].hasVisibleChildren && !tailClamp[0].endsFamily)
+        #expect(tailClamp[1].hasVisibleChildren && !tailClamp[1].endsFamily)
+        #expect(tailClamp[2].hasVisibleChildren && !tailClamp[2].endsFamily)
+        #expect(!tailClamp[3].hasVisibleChildren && tailClamp[3].endsFamily)
+
+        // Only the final trailing member of a multi-branch family ends the family (no broken ancestor rails).
+        #expect(out.map(\.endsFamily) == [false, false, false, false, false, true])
+    }
+
+    @Test func familySpacingTracksCollapsedParentsAndQuietForkToggles() {
+        let collapsed = PCodeSidebarForkTree.layout(
+            items: [
+                Self.item("root"),
+                Self.item("c1", forkedFrom: "root"),
+            ],
+            collapsedParents: ["root"]
+        )
+        #expect(collapsed.count == 1)
+        #expect(!collapsed[0].hasVisibleChildren)
+        #expect(!collapsed[0].endsFamily)
+
+        // Mixed active + quiet children: the trailing quiet-forks toggle ends the family.
+        let mixedNodes = PCodeSidebarForkTree.layoutNodes(
+            items: [
+                Self.item("p", isActive: false),
+                Self.item("c1", forkedFrom: "p", tier: 0, isActive: true),
+                Self.item("c2", forkedFrom: "p", tier: 4, isActive: false),
+            ],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        #expect(mixedNodes.count == 3)
+        if case .item(let p) = mixedNodes[0],
+           case .item(let c1) = mixedNodes[1],
+           case .quietToggle(let toggle) = mixedNodes[2] {
+            #expect(p.hasVisibleChildren)
+            #expect(!c1.endsFamily)
+            #expect(toggle.endsFamily)
+        } else {
+            Issue.record("Expected [parent, active child, quiet toggle]")
+        }
+
+        // Nested quiet toggle beneath a sibling with more level-0 siblings below does NOT end the family.
+        let nestedQuiet = PCodeSidebarForkTree.layoutNodes(
+            items: [
+                Self.item("root", isActive: false),
+                Self.item("c1", forkedFrom: "root", tier: 0, isActive: true),
+                Self.item("g1", forkedFrom: "c1", tier: 0, isActive: true),
+                Self.item("g2", forkedFrom: "c1", tier: 4, isActive: false),
+                Self.item("c2", forkedFrom: "root", tier: 0, isActive: true),
+            ],
+            foldQuietBranches: true,
+            preserveRootOrder: true
+        )
+        let toggle = nestedQuiet.compactMap { node -> PCodeSidebarForkTree.QuietToggle? in
+            if case .quietToggle(let t) = node { return t }
+            return nil
+        }.first
+        #expect(toggle != nil)
+        #expect(toggle?.endsFamily == false)
     }
 
     @Test func collapsingParentHidesDescendantsAndCountsThem() {

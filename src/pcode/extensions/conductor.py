@@ -136,7 +136,8 @@ def _match_entries(entries: list[HostEntry], selector: str) -> list[HostEntry]:
 
 
 def _find_running(selector: str, directory: Path | None = None) -> HostEntry | None:
-    matches = _match_entries(discover_hosts(directory), selector)
+    entries = [e for e in discover_hosts(directory) if not e.conductor]
+    matches = _match_entries(entries, selector)
     if len(matches) > 1:
         ids = ", ".join(f"{e.id} ({e.session_id or 'unsaved'})" for e in matches[:6])
         raise ModelRetry(f"Selector {selector!r} matches multiple running hosts: {ids}.")
@@ -144,7 +145,8 @@ def _find_running(selector: str, directory: Path | None = None) -> HostEntry | N
 
 
 def _find_stopped(selector: str, directory: Path | None = None) -> HostEntry | None:
-    matches = _match_entries(list_stopped(directory), selector)
+    entries = [e for e in list_stopped(directory) if not e.conductor]
+    matches = _match_entries(entries, selector)
     if len(matches) > 1:
         ids = ", ".join(e.session_id or e.id for e in matches[:6])
         raise ModelRetry(f"Selector {selector!r} matches multiple stopped sessions: {ids}.")
@@ -200,6 +202,16 @@ async def _resume_session_host(
 
     if my_session and info.id == my_session:
         raise ModelRetry("Cannot target the current session.")
+
+    from pcode.conductor_tools import conductor_state_dir
+
+    try:
+        cond_dir = conductor_state_dir().resolve()
+        sess_ws = Path(info.workspace).resolve()
+        if sess_ws == cond_dir or cond_dir in sess_ws.parents:
+            raise ModelRetry("Cannot target the global Conductor session.")
+    except OSError:
+        pass
 
     async with _resume_lock(info.id):
         # Re-check running hosts under the per-session lock so concurrent calls
@@ -346,6 +358,8 @@ def setup(pcode) -> None:
         needle = workspace.strip().lower()
         items = []
         for entry in entries:
+            if entry.conductor:
+                continue
             if state != "all" and entry.state != state:
                 continue
             if needle and needle not in entry.workspace.lower():

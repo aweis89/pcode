@@ -565,9 +565,15 @@ struct PCodeNativeSessionPaneContent: View {
                     // An empty state, not transcript content: it fades as the pane
                     // stops being blank and never scrolls into history.
                     if interactive, pane.isBlank, let workspace {
-                        PCodeEmptyPaneView(
-                            workspace: workspace, pane: pane, transcript: session.transcript, theme: theme)
-                            .transition(.opacity)
+                        if session.isConductor {
+                            PCodeConductorEmptyView(
+                                workspace: workspace, transcript: session.transcript, theme: theme)
+                                .transition(.opacity)
+                        } else {
+                            PCodeEmptyPaneView(
+                                workspace: workspace, pane: pane, transcript: session.transcript, theme: theme)
+                                .transition(.opacity)
+                        }
                     }
                 }
                 .animation(
@@ -714,9 +720,17 @@ struct PCodeNativeSessionPaneContent: View {
                         accent: theme.accent,
                         contentHeight: $contentHeight,
                         isFocused: $isFocused)
+                        .onAppear {
+                            if session.isConductor {
+                                session.editor.textView.placeholder = "Ask about your sessions… (⇧↩ for newline)"
+                            }
+                        }
                 } else {
                     let draft = session.textView?.string ?? ""
-                    Text(draft.isEmpty ? "Message pcode… (⇧↩ for newline)" : draft)
+                    let placeholder = session.isConductor
+                        ? "Ask about your sessions… (⇧↩ for newline)"
+                        : "Message pcode… (⇧↩ for newline)"
+                    Text(draft.isEmpty ? placeholder : draft)
                         .font(Font(PCodeTypography.shared.snapshot.proseNSFont()))
                         .foregroundStyle(
                             draft.isEmpty
@@ -756,7 +770,7 @@ struct PCodeNativeSessionPaneContent: View {
         let contextRatio = PCodeSessionMetadataDisplay.contextFillRatio(activeContext)
 
         return HStack(spacing: 6) {
-            if interactive {
+            if interactive, !session.isConductor {
                 Button { session.openFilePicker() } label: {
                     HStack(spacing: 3.5) {
                         Image(systemName: "at")
@@ -866,8 +880,10 @@ struct PCodeNativeSessionPaneContent: View {
                     .layoutPriority(1)
             }
 
-            sandboxButton
-                .layoutPriority(1)
+            if !session.isConductor {
+                sandboxButton
+                    .layoutPriority(1)
+            }
 
             sendModeButton(status: status)
                 .layoutPriority(1)
