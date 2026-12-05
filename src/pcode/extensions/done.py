@@ -21,7 +21,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
-from dataclasses import asdict, dataclass
+import threading
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
 from pydantic_ai import ModelRetry, Tool
@@ -40,6 +41,13 @@ RECHECK_LIMIT_SECONDS = 6 * 3600.0
 # Runs tracked at once; a failed or interrupted run never reaches `after_run`.
 MAX_RUNS = 16
 MUTATING_TOOLS = frozenset({"write_file", "edit_file"})
+# Tools whose effects only show in git (`sed -i`, a worker): the checkout is compared
+# before and after each call, so another session writing meanwhile rarely counts.
+ACTING_TOOLS = frozenset({"shell", "run_unsandboxed", "delegate_task", "task_worktree"})
+TITLE_LIMIT = 80
+# How long a failed or interrupted run waits for pcode's own retry, failover or
+# interrupt-resend to pick the turn back up before it is filed as broken off.
+FOLLOW_UP_SECONDS = 30.0
 MUTATING_SHELL = re.compile(r"\bgit\s+(commit|push|merge)\b|\bgh\s+pr\s+(create|merge)\b")
 
 GUIDANCE = """\
@@ -80,6 +88,8 @@ class RunState:
     reported: bool = False
     nudged: bool = False
     failures: int = 0
+    # `git status` and HEAD before each running acting tool, by tool call id.
+    before: dict[str, tuple[str, str] | None] = field(default_factory=dict)
 
 
 def setup(pcode) -> None:
@@ -96,6 +106,8 @@ def setup(pcode) -> None:
     announce: set[str] = set()
     announced: set[str] = set()
     recheck: dict[str, asyncio.Task] = {}
+    # `/done track` from the terminal can race a turn's end on a worker thread.
+    track_lock = threading.Lock()
 
     def known(name: str) -> bool:
         return d.resolve_check(name, workspace) is not None
@@ -141,6 +153,11 @@ def setup(pcode) -> None:
                 overrides[session_id] = overrides.pop("")
                 d.update_state(session_dir, session_id, override=overrides[session_id])
                 announce.add(session_id)
+            # A resumed session left waiting on checks: pick the re-check back up.
+            verdict = d.load_verdict(session_dir, session_id)
+            if verdict is not None and verdict.status == "waiting" and session_id not in recheck:
+                with contextlib.suppress(RuntimeError):
+                    start_recheck(session_id, verdict)
         return session_id
 
     def record(session_id: str, verdict: d.Verdict | None, *, checked: bool = False) -> None:
@@ -148,7 +165,7 @@ def setup(pcode) -> None:
         from pcode.tasks import TaskError, TaskStore
 
         previous = d.load_verdict(session_dir, session_id)
-        d.update_state(session_dir, session_id, verdict=verdict)
+        d.update_state(session_dir, session_id, verdict=verdict, outcome=None)
         done = None
         if verdict is not None and verdict.status == "done" and (verdict.verified or not checked):
             done = True
@@ -350,15 +367,27 @@ def setup(pcode) -> None:
             parts.append(UserPromptPart(note))
         return request_context
 
+    @pcode.hooks.on.before_tool_execute
+    async def snapshot_before(ctx, *, call, tool_def, args):
+        if tool_def.name in ACTING_TOOLS and not is_side(ctx):
+            state = run_state(ctx)
+            if not state.mutated:
+                snapshot = await asyncio.to_thread(d.git_snapshot, workspace)
+                state.before[call.tool_call_id] = snapshot
+        return args
+
     @pcode.hooks.on.after_tool_execute
     async def track_changes(ctx, *, call, tool_def, args, result):
         if is_side(ctx):
             return result
         name = tool_def.name
-        mutating = name in MUTATING_TOOLS or (
-            name == "shell" and MUTATING_SHELL.search(str(args.get("command", "")))
-        )
         state = run_state(ctx)
+        mutating = name in MUTATING_TOOLS or (
+            name == "shell" and bool(MUTATING_SHELL.search(str(args.get("command", ""))))
+        )
+        before = state.before.pop(getattr(call, "tool_call_id", None), None)
+        if not mutating and before is not None and not state.mutated:
+            mutating = await asyncio.to_thread(d.git_snapshot, workspace) not in (None, before)
         if mutating and not state.mutated:
             state.mutated = True
             session_id = remember_session(ctx)
@@ -367,18 +396,23 @@ def setup(pcode) -> None:
                 await save(session_id, None)
         return result
 
+    def changed(state: RunState) -> bool:
+        return state.mutated
+
     @pcode.hooks.on.after_model_request
     async def require_verdict(ctx, *, request_context, response):
         if is_side(ctx):
             return response
         state = runs.get(ctx.run_id or "")
-        if state is None or not state.mutated or state.reported or state.nudged:
+        if state is None or state.reported or state.nudged:
             return response
         if response.tool_calls or response.finish_reason not in (None, "stop"):
             return response
         # A nudge spends an output retry, and running out ends the turn with its work
         # done: only nudge with the whole budget still there, leaving one spare.
         if ctx.retry > 0 or ctx.max_retries < 2:
+            return response
+        if not changed(state):
             return response
         session_id = remember_session(ctx)
         bound = await asyncio.to_thread(tasks, session_id)
@@ -387,9 +421,137 @@ def setup(pcode) -> None:
         state.nudged = True
         raise ModelRetry(NUDGE)
 
-    @pcode.hooks.on.after_run
-    async def forget_run(ctx, *, result):
-        runs.pop(ctx.run_id or "", None)
+    def session_title(session_id: str, prompt: str) -> str:
+        from pcode.sessions import SessionError, first_prompt, read_info
+
+        title = ""
+        try:
+            info = read_info(session_dir / session_id)
+            title = info.name or info.title or first_prompt(info, session_dir)
+        except SessionError, OSError, ValueError:
+            pass
+        title = " ".join((title or prompt or "Unfinished session").split())
+        return title if len(title) <= TITLE_LIMIT else title[: TITLE_LIMIT - 1].rstrip() + "…"
+
+    def track(session_id: str, fields: dict[str, str], *, prompt: str = "", force: bool = False):
+        """Bind one auto-created task to the session, or update the one it has.
+
+        Never a second card: any task already bound (open, done, or archived) is
+        reused, and a card the user dropped to Backlog (`unbound_from`) or a
+        `/done untrack` stops new ones unless `force` (`/done track`).
+        """
+        from pcode.tasks import TaskError, TaskStore
+
+        store = TaskStore(workspace)
+        try:
+            with track_lock:
+                return _track(store, session_id, fields, prompt, force)
+        except OSError, TaskError:
+            return None
+
+    def _track(store, session_id: str, fields: dict[str, str], prompt: str, force: bool):
+        if store.tasks_for_session(session_id):
+            updated = store.set_session_fields(session_id, fields, done=False)
+            return updated[0] if updated else None
+        dropped = [
+            t
+            for t in store.list(include_done=True)
+            if dict(t.extra).get("unbound_from") == session_id
+        ]
+        if not force:
+            if dropped or d.load_state(session_dir, session_id).get("untracked"):
+                return None
+        elif dropped:  # `/done track` after a drop to Backlog: rebind that card.
+            task = dropped[0]
+            extra = tuple((k, v) for k, v in task.extra if k != "unbound_from")
+            store.save(replace(task, extra=extra, session_id=session_id, done=False))
+            return store.set_session_fields(session_id, fields)[0]
+        task = store.create(
+            session_title(session_id, prompt), body=fields.get("verdict_reason", "")
+        )
+        store.bind_session(task.id, session_id)
+        return store.set_session_fields(session_id, {"auto": "true", **fields})[0]
+
+    def finish_turn(ctx, state: RunState, outcome: str | None, error: BaseException | None):
+        """At the end of a turn: file one that changed things but isn't done."""
+        session_id = remember_session(ctx)
+        if not session_id or not changed(state):
+            return
+        prompt = ctx.prompt if isinstance(getattr(ctx, "prompt", None), str) else ""
+        verdict = d.load_verdict(session_dir, session_id) if state.reported else None
+        if verdict is not None and verdict.status == "done":
+            return  # Done closed its card in `record`; a late failure doesn't undo that.
+        bound = tasks(session_id)
+        # Only where verdicts are asked for: a definition of done or a board task.
+        if not bound and definition(session_id, bound).empty:
+            return
+        if verdict is not None and outcome is None:
+            track(session_id, d.task_fields(verdict), prompt=prompt)
+            return
+        if verdict is not None:
+            return  # A verdict filed this turn stands over a later failure.
+        outcome = outcome or "unreported"
+        reason = d.OUTCOMES[outcome]
+        if error is not None:
+            reason = " ".join(f"{reason}: {type(error).__name__}: {error}".split())[:200]
+        fields = d.outcome_fields(outcome, reason)
+        d.update_state(session_dir, session_id, outcome=fields)
+        track(session_id, fields, prompt=prompt)
+
+    # A run that failed or was cancelled, waiting to see whether pcode re-runs the turn.
+    broken: dict[str, tuple[RunState, asyncio.Task, tuple]] = {}
+
+    def file_later(ctx, state: RunState, outcome: str, error: BaseException | None) -> None:
+        session_id = remember_session(ctx)
+        if not session_id:
+            return
+
+        async def later() -> None:
+            await asyncio.sleep(FOLLOW_UP_SECONDS)
+            broken.pop(session_id, None)
+            try:
+                await asyncio.to_thread(finish_turn, ctx, state, outcome, error)
+            except Exception as failure:  # noqa: BLE001 - never surface from a timer
+                pcode.ui.notify(f"Could not file the turn on the board: {failure}", "warning")
+
+        if session_id in broken:
+            broken.pop(session_id)[1].cancel()
+        timer = asyncio.get_running_loop().create_task(later())
+        broken[session_id] = (state, timer, (ctx, state, outcome, error))
+
+    def resume_broken(ctx, state: RunState) -> None:
+        """A retry, failover or resend of a broken run: carry its changes into this one."""
+        session_id = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+        if (entry := broken.pop(session_id, None)) is None:
+            return
+        previous, timer, _ = entry
+        timer.cancel()
+        state.mutated = state.mutated or previous.mutated
+        state.reported = state.reported or previous.reported
+        state.failures = max(state.failures, previous.failures)
+
+    @pcode.hooks.on.run
+    async def track_turn(ctx, *, handler):
+        if is_side(ctx):
+            return await handler()
+        state = run_state(ctx)
+        resume_broken(ctx, state)
+        try:
+            result = await handler()
+        except BaseException as error:
+            # No I/O here (the task may be cancelled): file it later unless pcode re-runs.
+            with contextlib.suppress(Exception):
+                if isinstance(error, asyncio.CancelledError):
+                    file_later(ctx, state, "interrupted", None)
+                elif isinstance(error, Exception):
+                    file_later(ctx, state, "failed", error)
+            raise
+        finally:
+            runs.pop(ctx.run_id or "", None)
+        try:
+            await asyncio.to_thread(finish_turn, ctx, state, None, None)
+        except Exception as error:  # noqa: BLE001 - never fail a finished turn over this
+            pcode.ui.notify(f"Could not file the turn on the board: {error}", "warning")
         return result
 
     def describe(session_id: str) -> str:
@@ -407,7 +569,50 @@ def setup(pcode) -> None:
             if verdict.checks:
                 line += "\n" + d.summarize([d.CheckResult(**c) for c in verdict.checks])
             lines.append(line)
+        elif session_id and (outcome := d.load_state(session_dir, session_id).get("outcome")):
+            lines.append(f"Last turn: {outcome.get('verdict')}: {outcome.get('verdict_reason')}")
+        if session_id:
+            bound = tasks(session_id)
+            if bound:
+                lines.append("Board task: " + ", ".join(f"{t.id} {t.title}" for t in bound))
+            elif d.load_state(session_dir, session_id).get("untracked"):
+                lines.append("Not tracked on the board (/done track to add it).")
         return "\n\n".join(lines)
+
+    def track_command(session_id: str, on: bool) -> None:
+        from pcode.tasks import TaskError, TaskStore
+
+        if not session_id:
+            pcode.ui.notify("Send a message first: this session has no id yet.", "warning")
+            return
+        if on:
+            d.update_state(session_dir, session_id, untracked=None)
+            state = d.load_state(session_dir, session_id)
+            verdict = d.load_verdict(session_dir, session_id)
+            if verdict is not None:
+                fields = d.task_fields(verdict)
+            else:
+                fields = state.get("outcome") or d.outcome_fields(
+                    "unreported", "Tracked with /done track"
+                )
+            task = track(session_id, fields, force=True)
+            if task is not None and verdict is not None and verdict.status == "done":
+                TaskStore(workspace).set_session_fields(session_id, {}, done=True)
+            pcode.ui.notify(f"Tracked on the board as {task.id}." if task else "Could not add it.")
+            return
+        d.update_state(session_dir, session_id, untracked=True)
+        store = TaskStore(workspace)
+        kept = []
+        for task in store.tasks_for_session(session_id):
+            if dict(task.extra).get("auto") == "true":
+                with contextlib.suppress(OSError, TaskError):
+                    store.delete(task.id)
+            else:
+                kept.append(task.id)
+        note = "No longer tracked: unfinished turns won't add a card."
+        if kept:
+            note += f" Your own card {', '.join(kept)} stays; move or archive it on the board."
+        pcode.ui.notify(note)
 
     def done_command(argument: str) -> None:
         argument = argument.strip()
@@ -417,6 +622,9 @@ def setup(pcode) -> None:
             return
         if argument == "checks":
             pcode.ui.notify("Checks: " + ", ".join(d.available_checks(workspace)))
+            return
+        if argument in ("track", "untrack"):
+            track_command(session_id, argument == "track")
             return
         if argument == "reset":
             parsed = None
@@ -435,17 +643,25 @@ def setup(pcode) -> None:
         "/done",
         "Show or change what done means for this session",
         done_command,
-        arguments=("show", "checks", "reset"),
+        arguments=("show", "checks", "reset", "track", "untrack"),
         free_arguments=True,  # `+ TEXT` adds to the default, `= TEXT` replaces it
         argument_descriptions={
             "show": "The definition of done and the last verdict",
             "checks": "List the named checks available here",
             "reset": "Drop this session's override",
+            "track": "Keep this session on the board as a task until it's done",
+            "untrack": "Stop filing this session's unfinished turns as a task",
         },
     )
 
     @pcode.on_close
     async def stop_rechecks() -> None:
+        # Closing before a broken turn's timer fires: file it now rather than lose it.
+        for _, timer, filing in list(broken.values()):
+            timer.cancel()
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(finish_turn, *filing)
+        broken.clear()
         tasks_ = list(recheck.values())
         for task in tasks_:
             task.cancel()
