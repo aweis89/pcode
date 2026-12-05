@@ -1485,12 +1485,15 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
 ///   work; everything else in the pane is shielded. A terminal pane fills the detail area
 ///   instead, since a smaller card would resize its PTY and reflow the hidden session; for
-///   the same reason it has no header row, and its name floats beside the buttons.
+///   the same reason it has no header row, and its name floats centered at the top.
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
-    /// Widest the name and buttons floating over a terminal Peek get, to cover little of it.
-    static let terminalTitleClusterMaxWidth: CGFloat = 300
+    /// Widest the name floating over a terminal Peek gets, to cover little of it.
+    static let terminalTitleMaxWidth: CGFloat = 300
+    /// Space kept clear on each side of a centered Peek title: the open and close buttons
+    /// (two 26pt buttons 6pt apart) plus a gap.
+    static let peekButtonsClearance: CGFloat = 70
 
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -1667,15 +1670,15 @@ struct PCodePeekOverlay: View {
                 }
             } else {
                 // A header row would shrink the terminal and reflow its PTY, so the name floats
-                // over it beside the buttons. The scroll shield keeps clicks from sending raw
-                // terminal input.
-                ZStack(alignment: .topTrailing) {
+                // over it, centered at the top, with the buttons at the trailing edge. The scroll
+                // shield keeps clicks from sending raw terminal input.
+                ZStack(alignment: .top) {
                     paneView
 
                     PCodePeekScrollShield(pane: pane)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    HStack(spacing: 6) {
+                    ZStack(alignment: .trailing) {
                         PCodeLivePeekTitle(pane: pane, workspace: workspace)
                             .padding(.horizontal, 9)
                             .frame(height: 26)
@@ -1687,12 +1690,12 @@ struct PCodePeekOverlay: View {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
                             )
+                            // Cut off past this width, or sooner in a narrow detail area.
+                            .frame(maxWidth: Self.terminalTitleMaxWidth)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, Self.peekButtonsClearance)
                         peekActionButtons(target: target)
-                            .fixedSize()
                     }
-                    // The name gives way first: it is cut off past this width, or sooner in a
-                    // narrow detail area, and the buttons keep their size.
-                    .frame(maxWidth: Self.terminalTitleClusterMaxWidth, alignment: .trailing)
                     .environment(\.colorScheme, transcriptColorScheme)
                     .padding(.top, 12)
                     .padding(.horizontal, 16)
@@ -1708,13 +1711,15 @@ struct PCodePeekOverlay: View {
     ) -> some View {
         let isDark = transcriptColorScheme == .dark
         return VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            // Centered like the window's title. Both sides keep the buttons' width clear, so the
+            // name stays centered on the card and is cut off before it reaches them.
+            ZStack(alignment: .trailing) {
                 title()
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, Self.peekButtonsClearance)
                 peekActionButtons(target: target)
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 12)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
 
