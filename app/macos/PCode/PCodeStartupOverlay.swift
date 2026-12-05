@@ -598,8 +598,15 @@ struct PCodePhaseText: View {
     let isLight: Bool
     var attention: Bool = false
     @Environment(\.pcodeWindowOnScreen) private var onScreen
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let period: Double = 2.1
+
+    private var attentionTextColor: Color {
+        isLight
+            ? Color(.sRGB, red: 0.68, green: 0.35, blue: 0.02, opacity: 1.0)
+            : Color.orange
+    }
 
     private var baseText: some View {
         Text(text)
@@ -609,7 +616,7 @@ struct PCodePhaseText: View {
     }
 
     var body: some View {
-        if shimmer {
+        if shimmer && !reduceMotion {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
                 let t = context.date.timeIntervalSinceReferenceDate
                 let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
@@ -617,10 +624,12 @@ struct PCodePhaseText: View {
                 let center = -0.35 + frac * 1.7
                 let band = 0.24
                 let baseColor = attention
-                    ? Color.orange.opacity(isLight ? 0.72 : 0.68)
+                    ? attentionTextColor.opacity(isLight ? 0.80 : 0.70)
                     : Color.primary.opacity(0.52)
                 let highlightColor = attention
-                    ? (isLight ? Color.orange : Color(red: 1.0, green: 0.88, blue: 0.56)).opacity(0.98)
+                    ? (isLight
+                        ? Color(.sRGB, red: 0.48, green: 0.22, blue: 0.0, opacity: 1.0)
+                        : Color(red: 1.0, green: 0.88, blue: 0.56).opacity(0.98))
                     : (isLight ? primary : Color.white).opacity(0.95)
 
                 baseText
@@ -638,7 +647,7 @@ struct PCodePhaseText: View {
             }
         } else {
             baseText
-                .foregroundStyle(attention ? Color.orange.opacity(0.92) : Color.primary.opacity(0.82))
+                .foregroundStyle(attention ? attentionTextColor.opacity(0.94) : Color.primary.opacity(0.82))
         }
     }
 }
@@ -711,6 +720,7 @@ struct PCodeStripActivityIndicator: View {
         .onTapGesture {
             styleRaw = style.next().rawValue
         }
+        .accessibilityAddTraits(.isButton)
         .help(helpText)
     }
 }

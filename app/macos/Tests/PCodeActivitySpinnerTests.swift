@@ -6,6 +6,8 @@ struct PCodeActivitySpinnerTests {
     @Test func classifiesPhasesIntoFourStates() {
         #expect(PCodeActivityState.classify("Waiting for model") == .waiting)
         #expect(PCodeActivityState.classify("Starting") == .waiting)
+        #expect(PCodeActivityState.classify("Resuming session") == .waiting)
+        #expect(PCodeActivityState.classify("Signing out of MCP 'github'") == .waiting)
         #expect(PCodeActivityState.classify("Waiting for 3 agents") == .waiting)
         #expect(PCodeActivityState.classify("Retrying · rate limit") == .waiting)
         #expect(PCodeActivityState.classify("Reconnecting") == .waiting)
@@ -17,6 +19,15 @@ struct PCodeActivitySpinnerTests {
         #expect(PCodeActivityState.classify("") == .thinking)
         #expect(PCodeActivityState.classify("Analyzing diff") == .thinking)
 
+        #expect(PCodeActivityState.classify("Starting command") == .executing)
+        #expect(PCodeActivityState.classify("Checking command") == .executing)
+        #expect(PCodeActivityState.classify("Stopping command") == .executing)
+        #expect(PCodeActivityState.classify("Delegating") == .executing)
+        #expect(PCodeActivityState.classify("Checking usage") == .executing)
+        #expect(PCodeActivityState.classify("Cleaning worktrees") == .executing)
+        #expect(PCodeActivityState.classify("Merging worktree") == .executing)
+        #expect(PCodeActivityState.classify("Removing worktree") == .executing)
+        #expect(PCodeActivityState.classify("Finishing worktree") == .executing)
         #expect(PCodeActivityState.classify("Running command") == .executing)
         #expect(PCodeActivityState.classify("Running 2 tools") == .executing)
         #expect(PCodeActivityState.classify("Reading") == .executing)
@@ -125,6 +136,43 @@ struct PCodeActivitySpinnerTests {
         #expect(engine.settledTarget == .waiting)
         #expect(engine.weight(for: .waiting) == 1.0)
         #expect(engine.attentionWeight == 1.0)
+    }
+
+    @Test func midMorphReversalAttentionCooldownAndDuplicateTimestampStayValid() {
+        var engine = PCodeActivityMorphEngine()
+        engine.step(rawTarget: .thinking, attention: false, at: 0.0)
+
+        // Duplicate timestamp (dt == 0) is a safe no-op on weights.
+        engine.step(rawTarget: .thinking, attention: false, at: 0.0)
+        #expect(engine.weight(for: .thinking) == 1.0)
+
+        // Enter executing past dwell, then interrupt mid-morph with responding + attention cooldown.
+        var t = 0.0
+        for _ in 0..<12 {
+            t += 1.0 / 30.0
+            engine.step(rawTarget: .executing, attention: true, at: t)
+        }
+        #expect(engine.attentionWeight > 0.5)
+
+        for _ in 0..<45 {
+            t += 1.0 / 30.0
+            engine.step(rawTarget: .responding, attention: false, at: t)
+            for w in engine.weights {
+                #expect(w.isFinite && w >= 0.0)
+            }
+            #expect(abs(engine.weights.reduce(0, +) - 1.0) < 1e-6)
+        }
+        #expect(engine.settledTarget == .responding)
+        #expect(engine.weight(for: .responding) > 0.98)
+        #expect(engine.attentionWeight < 0.02)
+    }
+
+    @Test func reduceMotionCommitsImmediatelyWithoutDwell() {
+        var engine = PCodeActivityMorphEngine()
+        engine.step(rawTarget: .thinking, attention: false, at: 1.0, reduceMotion: true)
+        engine.step(rawTarget: .executing, attention: false, at: 1.033, reduceMotion: true)
+        #expect(engine.settledTarget == .executing)
+        #expect(engine.weight(for: .executing) > 0.1)
     }
 
     @Test func spinnerStyleCyclesThroughAdaptiveAndStandaloneStyles() {

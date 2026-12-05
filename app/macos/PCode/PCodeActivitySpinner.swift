@@ -28,21 +28,12 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             return .responding
         }
 
-        if phase.hasPrefix("waiting")
-            || phase.hasPrefix("starting")
-            || phase.hasPrefix("reconnect")
-            || phase.hasPrefix("retrying")
-            || phase.hasPrefix("recreating")
-            || phase.hasPrefix("connecting")
-            || phase.hasPrefix("initializing")
-            || phase.hasPrefix("loading")
-            || phase.hasPrefix("enabling")
-            || phase.hasPrefix("session host")
-        {
-            return .waiting
-        }
-
-        if phase.hasPrefix("running")
+        // Check command-execution phrases before `.waiting`'s generic `"starting"` prefix.
+        if phase.hasPrefix("starting command")
+            || phase.hasPrefix("running")
+            || phase.hasPrefix("checking")
+            || phase.hasPrefix("stopping command")
+            || phase.hasPrefix("delegating")
             || phase.hasPrefix("reading")
             || phase.hasPrefix("writing")
             || phase.hasPrefix("editing")
@@ -53,8 +44,28 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             || phase.hasPrefix("building")
             || phase.hasPrefix("testing")
             || phase.hasPrefix("preparing")
+            || phase.hasPrefix("cleaning")
+            || phase.hasPrefix("merging")
+            || phase.hasPrefix("removing")
+            || phase.hasPrefix("finishing")
         {
             return .executing
+        }
+
+        if phase.hasPrefix("waiting")
+            || phase.hasPrefix("starting")
+            || phase.hasPrefix("resuming")
+            || phase.hasPrefix("reconnect")
+            || phase.hasPrefix("retrying")
+            || phase.hasPrefix("recreating")
+            || phase.hasPrefix("connecting")
+            || phase.hasPrefix("initializing")
+            || phase.hasPrefix("loading")
+            || phase.hasPrefix("enabling")
+            || phase.hasPrefix("signing")
+            || phase.hasPrefix("session host")
+        {
+            return .waiting
         }
 
         return .thinking
@@ -306,9 +317,11 @@ struct PCodeMorphSpinner: View {
         let rawTarget = PCodeActivityState.classify(phase)
         let attention = PCodeActivityState.isAttention(phase)
 
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen || reduceMotion)) { context in
             let now = context.date.timeIntervalSinceReferenceDate
-            let t = reduceMotion ? now * 0.25 : now
+            // Under Reduce Motion, render a crisp static 3D pose for the active
+            // state rather than driving a continuous 30fps spin.
+            let t = reduceMotion ? 0.65 : now
 
             Canvas { gc, size in
                 engineBox.engine.step(
@@ -316,7 +329,7 @@ struct PCodeMorphSpinner: View {
                     attention: attention,
                     at: now,
                     reduceMotion: reduceMotion,
-                    paused: !onScreen
+                    paused: !onScreen || reduceMotion
                 )
 
                 let wWait = engineBox.engine.weight(for: .waiting)
@@ -581,6 +594,7 @@ struct PCodeMorphSpinner: View {
                 }
             }
         }
+        .accessibilityHidden(true)
     }
 
     // MARK: - 3D Formations
@@ -614,11 +628,13 @@ struct PCodeMorphSpinner: View {
         return (x3, y3, z2 / max(radius, 1e-6))
     }
 
-    /// Calm breathing orbital constellation (10 particles: 2 twin-core + 8 orbital pearls).
+    /// Calm breathing orbital constellation (10 particles: 2 concentric core + 8 orbital pearls).
     private static func waitingParticles(t: Double, attention: Double) -> [Particle3D] {
         let slow = (t.truncatingRemainder(dividingBy: 4.6) / 4.6) * (2.0 * .pi)
-        let breathPeriod = 2.8 - 0.7 * attention
-        let breath = 0.5 + 0.5 * sin((t.truncatingRemainder(dividingBy: breathPeriod) / breathPeriod) * (2.0 * .pi))
+        // Keep a fixed 2.8s breath period shared with the orbital halo track so
+        // attention transitions never divide epoch time by a shifting period or
+        // drift the pearls off the track.
+        let breath = 0.5 + 0.5 * sin((t.truncatingRemainder(dividingBy: 2.8) / 2.8) * (2.0 * .pi))
         let r = 0.56 + 0.05 * breath
         let tiltX = 0.78
         let roll = 0.26 * sin(slow)
@@ -779,8 +795,9 @@ struct PCodeMorphSpinner: View {
         }
 
         // Tight counter-spinning luminous heart inside the crystal -> particles 0, 1, 8, 9.
+        // Use an integer harmonic of `ay` so the 2.5s period wraps seamlessly.
         let innerIndices = [0, 1, 8, 9]
-        let innerYaw = -ay * 2.2
+        let innerYaw = -ay * 2.0
         for (k, slot) in innerIndices.enumerated() {
             let theta = innerYaw + (Double(k) / 4.0) * (2.0 * .pi)
             let pt = orbitPoint(theta: theta, radius: 0.12, yaw: -ay, tiltX: 0.85, roll: 0.52)
