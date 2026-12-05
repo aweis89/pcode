@@ -1061,19 +1061,40 @@ struct PCodeInspectorEscapeMonitor: NSViewRepresentable {
     }
 }
 
-/// Compact `+N −M` chip on an open session's sidebar row when it has edits; clicking it
-/// opens the session's changes in the inspector.
-struct PCodeSidebarSessionChangeStats: View {
+/// Compact `+N −M` pill in the window titlebar when the active session has edits;
+/// clicking it opens the session's changes in the inspector.
+struct PCodeSessionChangeStatsChip: View {
     @ObservedObject var changesStore: PCodeSessionChangesStore
-    var compact: Bool = false
     var action: (() -> Void)? = nil
     @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Whether the chip draws at all (the session has edits to show).
+    /// Whether the pill draws at all (the session has edits to show).
     static func isVisible(_ changesStore: PCodeSessionChangesStore) -> Bool {
         let stats = changesStore.sessionStats
         return !changesStore.sessionFiles.isEmpty && (stats.added > 0 || stats.removed > 0)
+    }
+
+    /// Compact line count: exact under 1,000, then `1.2k` / `12k` / `1.2m`.
+    static func compactCount(_ count: Int) -> String {
+        guard count >= 0 else { return "0" }
+        if count < 1_000 { return "\(count)" }
+        if count < 9_950 {
+            let tenths = (count + 50) / 100
+            let whole = tenths / 10
+            let frac = tenths % 10
+            return frac == 0 ? "\(whole)k" : "\(whole).\(frac)k"
+        }
+        if count < 999_500 {
+            return "\((count + 500) / 1_000)k"
+        }
+        if count < 9_950_000 {
+            let tenths = (count + 50_000) / 100_000
+            let whole = tenths / 10
+            let frac = tenths % 10
+            return frac == 0 ? "\(whole)m" : "\(whole).\(frac)m"
+        }
+        return "\((count + 500_000) / 1_000_000)m"
     }
 
     var body: some View {
@@ -1082,27 +1103,28 @@ struct PCodeSidebarSessionChangeStats: View {
             Button {
                 action?()
             } label: {
-                HStack(spacing: compact ? 2 : 3) {
+                HStack(spacing: 4) {
                     if stats.added > 0 {
-                        Text("+\(stats.added)")
-                            .foregroundStyle(Color.green.opacity(0.85))
+                        Text("+\(Self.compactCount(stats.added))")
+                            .foregroundStyle(Color.green.opacity(0.88))
                     }
                     if stats.removed > 0 {
-                        Text("\u{2212}\(stats.removed)")
-                            .foregroundStyle(Color.red.opacity(0.85))
+                        Text("\u{2212}\(Self.compactCount(stats.removed))")
+                            .foregroundStyle(Color.red.opacity(0.88))
                     }
                 }
-                .font(.system(size: compact ? 9 : 10, weight: .medium, design: .monospaced))
-                .padding(.horizontal, compact ? 2.5 : 4)
-                .padding(.vertical, compact ? 0.5 : 1)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .frame(height: 14)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
                 .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color.primary.opacity(hovering ? 0.12 : 0))
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(hovering ? 0.11 : 0.06))
                 )
-                .contentShape(Rectangle())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .fixedSize()
+            .fixedSize(horizontal: true, vertical: false)
             .onHover { hovering = $0 }
             .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: hovering)
             .help(Self.summary(added: stats.added, removed: stats.removed, files: changesStore.sessionFiles.count))
@@ -1111,7 +1133,7 @@ struct PCodeSidebarSessionChangeStats: View {
         }
     }
 
-    /// The chip's tooltip and accessibility label.
+    /// The chip's tooltip and accessibility label (exact counts).
     static func summary(added: Int, removed: Int, files: Int) -> String {
         let fileText = files == 1 ? "1 file" : "\(files) files"
         return "Show changes: \(fileText), \(added) added, \(removed) removed"
