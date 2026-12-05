@@ -82,6 +82,13 @@ enum PCodeActivityState: Int, CaseIterable, Equatable {
             || phase.hasPrefix("session host failed")
             || phase.contains("failed")
     }
+
+    /// The amber pair a morphing spinner's palette shifts to while `isAttention`.
+    static func attentionColors(isLight: Bool) -> (primary: PCodeGyroSpinner.RGB, secondary: PCodeGyroSpinner.RGB) {
+        isLight
+            ? (PCodeGyroSpinner.RGB(r: 0.84, g: 0.46, b: 0.04), PCodeGyroSpinner.RGB(r: 0.92, g: 0.62, b: 0.12))
+            : (PCodeGyroSpinner.RGB(r: 0.98, g: 0.67, b: 0.18), PCodeGyroSpinner.RGB(r: 0.99, g: 0.85, b: 0.44))
+    }
 }
 
 /// Critically-damped state blender with transition dwell debounce so rapid tool
@@ -307,12 +314,7 @@ struct PCodeMorphSpinner: View {
     var body: some View {
         let baseC1 = PCodeGyroSpinner.RGB(primary, isLight: isLight)
         let baseC2 = PCodeGyroSpinner.RGB(secondary, isLight: isLight)
-        let attnC1 = isLight
-            ? PCodeGyroSpinner.RGB(r: 0.84, g: 0.46, b: 0.04)
-            : PCodeGyroSpinner.RGB(r: 0.98, g: 0.67, b: 0.18)
-        let attnC2 = isLight
-            ? PCodeGyroSpinner.RGB(r: 0.92, g: 0.62, b: 0.12)
-            : PCodeGyroSpinner.RGB(r: 0.99, g: 0.85, b: 0.44)
+        let (attnC1, attnC2) = PCodeActivityState.attentionColors(isLight: isLight)
 
         let rawTarget = PCodeActivityState.classify(phase)
         let attention = PCodeActivityState.isAttention(phase)

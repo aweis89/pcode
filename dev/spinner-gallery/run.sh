@@ -1,10 +1,11 @@
 #!/bin/sh
-# Build and open the activity-indicator gallery: the shipped Adaptive 3D
-# spinner next to candidate replacements, all on the production morph engine.
+# Build and open the activity-indicator gallery: the status strip's morphing
+# spinner styles, compiled from the app's own sources, next to a few candidates
+# that only exist here.
 #
 #   dev/spinner-gallery/run.sh                 open the gallery window
 #   dev/spinner-gallery/run.sh --sheet DIR     write contact-sheet PNGs instead
-#                              [--light] [--t SECONDS]
+#                              [--light] [--t SECONDS | --still]
 #   dev/spinner-gallery/run.sh --snapshot PNG  write a picture of the window and quit
 set -eu
 
@@ -18,6 +19,7 @@ mkdir -p "$out"
 swiftc -O -swift-version 5 -parse-as-library \
     -framework AppKit -framework SwiftUI \
     "$repo/app/macos/PCode/PCodeActivitySpinner.swift" \
+    "$repo/app/macos/PCode/PCodeCanvasSpinners.swift" \
     "$here"/*.swift \
     -o "$out/spinner-gallery"
 

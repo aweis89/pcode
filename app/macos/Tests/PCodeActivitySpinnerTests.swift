@@ -1,6 +1,11 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Ghostty
+
+private final class DrawCount {
+    var count = 0
+}
 
 struct PCodeActivitySpinnerTests {
     @Test func classifiesPhasesIntoFourStates() {
@@ -184,5 +189,62 @@ struct PCodeActivitySpinnerTests {
         }
         #expect(seen == PCodeActivitySpinnerStyle.allCases)
         #expect(current == .adaptive)
+    }
+
+    @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
+        #expect(PCodeActivitySpinnerStyle.allCases == [.adaptive, .nebula, .filament, .mercury, .glyphs, .shimmerArc])
+        #expect(PCodeActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.shimmerArc])
+        // Canvas-drawn styles are exactly the four new ones.
+        #expect(PCodeActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [.nebula, .filament, .mercury, .glyphs])
+    }
+
+    @Test func retiredSpinnerStylesResolveToTheDefault() {
+        for raw in ["gyro", "helix", "shimmer+dot", ""] {
+            #expect(PCodeActivitySpinnerStyle.resolve(raw) == .adaptive)
+        }
+        for style in PCodeActivitySpinnerStyle.allCases {
+            #expect(PCodeActivitySpinnerStyle.resolve(style.rawValue) == style)
+        }
+    }
+
+    /// Smoke test: runs every canvas design's drawing code at each settled state
+    /// and half-way through each transition, in both appearances, still and
+    /// moving. It catches a trap (a bad index, say), not a design that merely
+    /// looks wrong.
+    @MainActor @Test func canvasSpinnersDrawEveryStateAndTransition() {
+        let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)
+        let c2 = PCodeGyroSpinner.RGB(r: 0.76, g: 0.56, b: 0.98)
+        var mixes: [[Double]] = []
+        for a in 0..<4 {
+            var settled = [0.0, 0.0, 0.0, 0.0]
+            settled[a] = 1.0
+            mixes.append(settled)
+            for b in (a + 1)..<4 {
+                var half = [0.0, 0.0, 0.0, 0.0]
+                half[a] = 0.5
+                half[b] = 0.5
+                mixes.append(half)
+            }
+        }
+        for style in PCodeActivitySpinnerStyle.allCases {
+            guard let draw = style.canvasDraw else { continue }
+            for isLight in [false, true] {
+                for (i, w) in mixes.enumerated() {
+                    let t = 3.7 + Double(i) * 0.61
+                    let drawn = DrawCount()
+                    let view = Canvas { gc, size in
+                        let frame = PCodeSpinFrame(
+                            size: size, t: t, dt: 1.0 / 30.0, w: w, c1: c1, c2: c2,
+                            isLight: isLight, isStill: i % 2 == 0
+                        )
+                        draw(&gc, frame, PCodeSpinScratch())
+                        drawn.count += 1
+                    }
+                    .frame(width: 28, height: 22)
+                    #expect(ImageRenderer(content: view).cgImage != nil)
+                    #expect(drawn.count > 0, "\(style.label) was never drawn at weights \(w)")
+                }
+            }
+        }
     }
 }
