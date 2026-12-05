@@ -1039,6 +1039,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 ensureDisplayLinkRunning()
             }
             syncLiveRunningTimer()
+            // History loaded before joining a window (e.g. a Peek card) never got to schedule.
+            scheduleOffscreenMeasuring()
         }
     }
 
