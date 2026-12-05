@@ -6676,7 +6676,11 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Remove `pane` and end its terminals (and its session host, unless quitting to restart).
     /// Not from inside one of their callbacks.
-    func close(_ pane: PCodeSessionPane, stopHost: Bool = true) {
+    func close(_ pane: PCodeSessionPane) {
+        close(pane, stopHost: true)
+    }
+
+    func close(_ pane: PCodeSessionPane, stopHost: Bool) {
         peek.clearHover(paneID: pane.id)
         pendingTakenTasks.removeValue(forKey: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
