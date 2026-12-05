@@ -346,6 +346,8 @@ def setup(pcode) -> None:
         needle = workspace.strip().lower()
         items = []
         for entry in entries:
+            if entry.conductor:
+                continue
             if state != "all" and entry.state != state:
                 continue
             if needle and needle not in entry.workspace.lower():

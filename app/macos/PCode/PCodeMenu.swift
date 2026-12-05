@@ -93,6 +93,7 @@ enum PCodeMenu {
                 removeItems(in: viewMenu, actions: viewWorkspaceRemovedActions)
                 PCodeBoardMenu.shared.installInViewMenu(viewMenu)
                 PCodeGlobalBrowserMenu.shared.installInViewMenu(viewMenu)
+                PCodeConductorMenu.shared.installInViewMenu(viewMenu)
                 PCodeSidebarSortMenu.shared.install(in: viewMenu)
             }
 

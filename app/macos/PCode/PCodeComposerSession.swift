@@ -257,6 +257,10 @@ final class PCodeComposerSession: ObservableObject {
     let directory: String
     /// Where to spawn the host when `directory` is gone: the project's main checkout.
     let projectPath: String?
+    /// True when this session hosts Pcode.app's global Conductor agent (no coding tools).
+    let isConductor: Bool
+    /// Explicit account profile ID for global Conductor sessions (nil falls back to project resolution).
+    let conductorProfileID: UUID?
 
     // Input (`PCodeComposerSession+Input.swift`)
 
@@ -314,6 +318,10 @@ final class PCodeComposerSession: ObservableObject {
     private var filePopoverDismissedAt = Date.distantPast
     /// Handles `browser_action` requests from the session host using the pane's embedded `WKWebView`.
     var onBrowserAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
+    /// Handles `workspace_action` requests from the global Conductor host.
+    var onWorkspaceAction: ((_ action: String, _ params: [String: Any], _ completion: @escaping ([String: Any]) -> Void) -> Void)?
+    /// Supplies ephemeral active-scope/selection metadata pushed right ahead of each Conductor submit.
+    var conductorContextProvider: (() -> [String: Any])?
     /// When busy was set before the host confirmed it; cleared by the host's own `busy`.
     private var optimisticBusySince: Date?
     /// How long a stopped host (or its `/restart` successor) gets to come back.
@@ -356,10 +364,14 @@ final class PCodeComposerSession: ObservableObject {
         projectPath: String? = nil,
         seed: PCodeSessionSeed? = nil,
         catalogStore: PCodeCatalogStore = PCodeCatalogStore(),
-        history: PCodePromptHistory? = nil
+        history: PCodePromptHistory? = nil,
+        isConductor: Bool = false,
+        conductorProfileID: UUID? = nil
     ) {
         self.directory = directory
         self.projectPath = projectPath
+        self.isConductor = isConductor
+        self.conductorProfileID = conductorProfileID
         self.resumeSessionID = resumeSessionID
         self.pendingFork = fork
         self.pendingTaskID = taskID
@@ -522,9 +534,16 @@ final class PCodeComposerSession: ObservableObject {
 
     /// The `pcode` arguments for spawning this pane's host.
     static func spawnArguments(
-        resume: String?, trust: String?, fork: PCodeForkSpawnOptions? = nil, taskID: String? = nil
+        resume: String?,
+        trust: String?,
+        fork: PCodeForkSpawnOptions? = nil,
+        taskID: String? = nil,
+        isConductor: Bool = false
     ) -> [String] {
         var args = ["--host", trust.map { "--spawn-only=\($0)" } ?? "--spawn-only"]
+        if isConductor {
+            args.append("--conductor")
+        }
         if let fork {
             args += ["-c", fork.sourceSessionID, "--fork"]
             if fork.worktree { args.append("--worktree") }
@@ -548,18 +567,23 @@ final class PCodeComposerSession: ObservableObject {
         self.hostID = hostID
         onSessionReported?(resumeSessionID, hostID)
         let args = Self.spawnArguments(
-            resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID
+            resume: resumeSessionID, trust: trust, fork: pendingFork, taskID: pendingTaskID,
+            isConductor: isConductor
         )
         let directory = Self.spawnDirectory(self.directory, projectPath: projectPath)
-        // The profile follows the pane's own path, even gone: a fallback to home could pick another account.
+        // The profile follows the pane's own path, or Conductor's explicit profile ID.
         let profilePath = self.directory
+        let isConductorSession = self.isConductor
+        let conductorProfile = self.conductorProfileID
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if let stopping { Self.stopHost(id: stopping.id, pid: stopping.pid, wait: 5) }
             // Panes made right after launch take the direct command, not a login shell each.
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 3)
             let launch = PCodeWorkspaceMode.launchConfig(args, directory: directory)
             var mergedEnv = launch.env.filter { !PCodeProfileStore.credentialEnvKeys.contains($0.key) }
-            let profileEnv = PCodeProfileStore.resolvedEnvironment(forProject: profilePath)
+            let profileEnv = isConductorSession
+                ? PCodeProfileStore.resolvedEnvironment(forProfileID: conductorProfile)
+                : PCodeProfileStore.resolvedEnvironment(forProject: profilePath)
             mergedEnv.merge(profileEnv) { _, new in new }
             let result = Self.runSpawn(command: launch.command, env: mergedEnv, directory: directory, hostID: hostID)
             DispatchQueue.main.async {
@@ -875,6 +899,9 @@ final class PCodeComposerSession: ObservableObject {
     private func deliver(_ item: Outgoing, to client: PCodeHostRPCClient) {
         switch item {
         case .submit(let text, let mode):
+            if isConductor, let context = conductorContextProvider?() {
+                client.notify("set_conductor_context", [context])
+            }
             client.notify("submit", [text, mode])
             // Set now so Ctrl+C right after Enter cancels it rather than clearing the draft.
             markBusyOptimistically()
@@ -1157,6 +1184,7 @@ final class PCodeComposerSession: ObservableObject {
 
     /// How a prompt names this pane: its session's title, else its folder.
     var paneLabel: String {
+        if isConductor { return "Conductor" }
         let folder = (directory as NSString).lastPathComponent
         return state.sessionTitle.isEmpty ? "the session in \(folder)" : "“\(state.sessionTitle)” (\(folder))"
     }
@@ -1254,11 +1282,17 @@ final class PCodeComposerSession: ObservableObject {
         guard choice != state.model || !state.startupError.isEmpty else { return }
         var next = state
         next.model = choice
-        next.effort = PCodeSessionSeed.effort(
-            forModel: choice,
-            workspace: directory,
-            projectPath: projectPath
-        )
+        if isConductor {
+            let ownEffort = PCodeConductor.loadEffort()
+            next.effort = PCodeSessionSeed.supportsEffort(model: choice) ? ownEffort : "n/a"
+            PCodeConductor.saveModel(choice)
+        } else {
+            next.effort = PCodeSessionSeed.effort(
+                forModel: choice,
+                workspace: directory,
+                projectPath: projectPath
+            )
+        }
         pendingEffort = nil
         awaitingConfigEffort = nil
         setState(next)
@@ -1319,6 +1353,9 @@ final class PCodeComposerSession: ObservableObject {
     func setEffort(_ level: String) {
         let normalized = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard Self.effortLevels.contains(normalized) else { return }
+        if isConductor {
+            PCodeConductor.saveEffort(normalized)
+        }
         if let client, connection == .attached, !state.startupPending {
             pendingEffort = nil
             awaitingConfigEffort = nil

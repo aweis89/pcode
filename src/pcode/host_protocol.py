@@ -176,6 +176,8 @@ class HostEntry:
     # The host's current `show_thinking` mode ("off", "activity-panel", "scrollback"),
     # so Pcode.app preloads transcripts with the right visibility before connecting.
     show_thinking: str = ""
+    # True for Pcode.app's global Conductor host (hidden from project folders & list_hosts).
+    conductor: bool = False
 
     @property
     def socket(self) -> Path:

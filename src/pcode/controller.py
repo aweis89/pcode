@@ -180,6 +180,7 @@ INTENTS = frozenset(
         "watch_job",
         "cancel_asides",
         "bind_task",
+        "set_conductor_context",
     }
 )
 QUERIES = frozenset(
@@ -545,6 +546,9 @@ class SessionView(Protocol):
     # Side-pane WKWebView browser actions handled by Pcode.app.
     async def browser_action(self, action: str, params: dict | None = None) -> dict | None: ...
 
+    # Global Conductor workspace state queries & mutations handled by Pcode.app.
+    async def workspace_action(self, action: str, params: dict | None = None) -> dict | None: ...
+
 
 # What a host may call on an attached terminal: its view, and the mirrors of
 # the live panel (`state`), the session (`session_state`), and side questions.
@@ -651,6 +655,10 @@ class SessionController:
         # A started task's own effort (`effort:`): this session only, never saved,
         # and dropped by /effort or a switch to another model.
         self.session_effort: str | None = None
+        # True for the global Conductor host: no coding/shell/file tools, independent
+        # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
+        self.conductor_mode = False
+        self.conductor_context: dict[str, object] | None = None
         self._saved_session = None
         self.resuming = False
         # Whether the resumed conversation is on screen already (a terminal
@@ -1302,12 +1310,14 @@ class SessionController:
             self.advisor.name = saved_advisor()
             self.advisor._native.clear()
         loaded = self._load_extensions()
+        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         agent = create_agent(
             self.model,
             self.workspace,
             loaded.capabilities,
             loaded.subagents,
             self.advisor,
+            **agent_kwargs,
         )
         apply_effort(agent, self.model, self.effort_for(self.model))
         apply_thinking(agent, self.model, self.activity.thinking_mode)
@@ -3489,13 +3499,20 @@ class SessionController:
 
     # --- Preferences the session saves (model, effort, autocompact) ---
 
+    def set_conductor_context(self, context: dict | None = None) -> None:
+        """Record the active UI scope/selection pushed by Pcode.app's Conductor overlay."""
+        self.conductor_context = dict(context) if isinstance(context, dict) else None
+
     def persist_defaults(self, **updates: str | None) -> bool:
+        if self.conductor_mode and "model" in updates:
+            updates = dict(updates)
+            updates["conductor_model"] = updates.pop("model")
         try:
             save_preferences(**updates)
         except OSError, ValueError:
             self.view.warning("Could not save defaults; this selection applies only here.")
             return False
-        if model := updates.get("model"):
+        if model := (updates.get("model") or updates.get("conductor_model")):
             from pcode.preferences import record_recent_provider
 
             # Best effort: it only orders the /model list, recently used first.
@@ -3977,14 +3994,25 @@ class SessionController:
     def _load_extensions(self, workspace: Path | None = None):
         from pcode.ext import ExtensionUI, load_extensions
 
+        ui = ExtensionUI(
+            self._extension_notice,
+            self.request_extension_reload,
+            browser_action=getattr(self.view, "browser_action", None),
+            confirm=getattr(self.view, "confirm", None),
+            workspace_action=getattr(self.view, "workspace_action", None),
+        )
+        if self.conductor_mode:
+            from pcode.conductor_tools import load_conductor_extensions
+
+            return load_conductor_extensions(
+                workspace or self.workspace,
+                ui,
+                session_dir=self.session_dir,
+                context_provider=lambda: self.conductor_context,
+            )
         return load_extensions(
             workspace or self.workspace,
-            ExtensionUI(
-                self._extension_notice,
-                self.request_extension_reload,
-                browser_action=getattr(self.view, "browser_action", None),
-                confirm=getattr(self.view, "confirm", None),
-            ),
+            ui,
             session_dir=self.session_dir,
         )
 
@@ -3999,6 +4027,7 @@ class SessionController:
         # Off the loop: an /advisor typed while this runs is newer and wins.
         if self._saved_session is not None and not self.advisor.chosen:
             adopt_advisor(self.advisor, self._saved_session.info)
+        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         return AgentRuntime(
             create_agent(
                 self.model,
@@ -4006,6 +4035,7 @@ class SessionController:
                 self.extensions.capabilities,
                 self.extensions.subagents,
                 self.advisor,
+                **agent_kwargs,
             ),
             self._saved_session,
             session_factory=self._create_session if self.save_sessions else None,
@@ -4110,8 +4140,15 @@ class SessionController:
         # Construct first: a missing provider/login must leave the old session intact.
         capabilities = self.extensions.capabilities if self.extensions else ()
         subagents = self.extensions.subagents if self.extensions else ()
+        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
         agent = await asyncio.to_thread(
-            create_agent, model, self.workspace, capabilities, subagents, self.advisor
+            create_agent,
+            model,
+            self.workspace,
+            capabilities,
+            subagents,
+            self.advisor,
+            **agent_kwargs,
         )
         apply_effort(agent, model, self.effort_for(model))
         apply_thinking(agent, model, self.activity.thinking_mode)
@@ -4143,7 +4180,7 @@ class SessionController:
         self._persist_session_context()
         self.persist_defaults(model=model)
         self.save_sessions = save
-        if starting:
+        if starting and not self.conductor_mode:
             self.mcp_defaults_requested = True
         if recovering:
             self.startup_error = None
@@ -4162,6 +4199,8 @@ class SessionController:
         """The effort to build `model`'s agent with: this session's own, else the saved one."""
         if self.session_effort and (self.model is None or model == self.model):
             return self.session_effort
+        if self.conductor_mode:
+            return load_preferences().get("conductor_effort") or "default"
         return effort_for(model)
 
     def current_effort(self) -> str:
@@ -4203,8 +4242,12 @@ class SessionController:
         apply_thinking(agent, self.model, self.activity.thinking_mode)
         self.persist_defaults(model=self.model)
         # Per model: raising effort on one model must not raise it on the next.
+        # In Conductor mode, keep effort independent of project session defaults.
         try:
-            save_model_effort(self.model, value)
+            if self.conductor_mode:
+                save_preferences(conductor_effort=value)
+            else:
+                save_model_effort(self.model, value)
         except OSError, ValueError:
             self.view.warning("Could not save defaults; this selection applies only here.")
         if gated:

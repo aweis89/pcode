@@ -58,7 +58,14 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
     from pcode.tasks import TaskStore
 
     mode = args.spawn_only or "ask"
-    workspace = (args.workspace or Path.cwd()).resolve()
+    conductor = bool(getattr(args, "conductor", False))
+    if conductor:
+        from pcode.conductor_tools import conductor_state_dir
+
+        workspace = (args.workspace or conductor_state_dir()).resolve()
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+    else:
+        workspace = (args.workspace or Path.cwd()).resolve()
     resume, saved_model = None, None
     if getattr(args, "task", None) and (args.resume or args.fork):
         raise ValueError("--task cannot be combined with --continue or --fork.")
@@ -79,33 +86,43 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
         resume, saved_model = path.name, info.model
     if not workspace.is_dir():
         raise SessionError(f"Workspace {workspace} is not an existing directory.")
-    set_project_root(workspace)
-    apply_profile_env(workspace)
-    if rejected := rejected_project_keys():
-        print(
-            f"pcode: ignoring user-only settings in .pcode/preferences.json: "
-            f"{', '.join(rejected)} (set them with `pcode config set`)",
-            file=sys.stderr,
-        )
-    code = project_code(workspace)
-    if code and not is_trusted(workspace):
-        if mode == "ask":
-            return {"trust": {"key": str(trust_key(workspace)), "code": [str(p) for p in code]}}
-        if mode == "trust":
-            trust(workspace)
-        else:
-            prompt_trust(workspace, ask=None)  # Notes on stderr that the code is skipped.
+    if conductor:
+        from pcode.profiles import DEFAULT_PROFILE_ID
+
+        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
+        apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
+    else:
+        set_project_root(workspace)
+        apply_profile_env(workspace)
+        if rejected := rejected_project_keys():
+            print(
+                f"pcode: ignoring user-only settings in .pcode/preferences.json: "
+                f"{', '.join(rejected)} (set them with `pcode config set`)",
+                file=sys.stderr,
+            )
+        code = project_code(workspace)
+        if code and not is_trusted(workspace):
+            if mode == "ask":
+                return {"trust": {"key": str(trust_key(workspace)), "code": [str(p) for p in code]}}
+            if mode == "trust":
+                trust(workspace)
+            else:
+                prompt_trust(workspace, ask=None)  # Notes on stderr that the code is skipped.
     claimed_task = None
     task_store = None
-    worktree_arg = args.worktree
-    if getattr(args, "task", None):
+    worktree_arg = None if conductor else args.worktree
+    if not conductor and getattr(args, "task", None):
         task_store = TaskStore(workspace)
         claimed_task = task_store.claim(args.task)
         if not args.model and claimed_task.model:
             args.model = claimed_task.model
         if worktree_arg is None and not args.no_worktree and worktree.main_checkout(workspace):
             worktree_arg = True
-    model = saved_model or args.model or load_preferences().get("model")
+    prefs = load_preferences()
+    if conductor:
+        model = saved_model or args.model or prefs.get("conductor_model") or prefs.get("model")
+    else:
+        model = saved_model or args.model or prefs.get("model")
     try:
         spawn_kwargs = {
             "identity": app_host_id(),
@@ -115,10 +132,15 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             "session_dir": args.session_dir,
             "no_save": args.no_save,
             "worktree": worktree_arg,
-            "no_worktree": args.no_worktree,
-            "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
+            "no_worktree": True if conductor else args.no_worktree,
+            "sandbox": (
+                False
+                if conductor
+                else (True if args.sandbox else (False if args.no_sandbox else None))
+            ),
             "fork": args.fork,
             "fork_turn": args.fork_turn,
+            "conductor": conductor,
         }
         if claimed_task is not None:
             spawn_kwargs["task_id"] = claimed_task.id

@@ -63,7 +63,7 @@ struct PCodeHostStatus: Equatable {
               let sessionID = obj["session_id"] as? String, !sessionID.isEmpty
         else { return nil }
         let state = (obj["state"] as? String) ?? ""
-        guard state != "stopped" else { return nil }
+        guard state != "stopped", (obj["conductor"] as? Bool) != true else { return nil }
         return PCodeHostStatus(
             hostID: hostID,
             pid: pid,
@@ -97,6 +97,7 @@ struct PCodeHostStatus: Equatable {
                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   (obj["state"] as? String) == "stopped",
                   (obj["unseen"] as? Bool) == true,
+                  (obj["conductor"] as? Bool) != true,
                   let sessionID = obj["session_id"] as? String,
                   !sessionID.isEmpty,
                   sessionID == file.deletingPathExtension().lastPathComponent

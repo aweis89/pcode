@@ -825,6 +825,34 @@ class HostView:
                 return result
         return {"ok": False, "error": last_error}
 
+    async def workspace_action(self, action: str, params: dict | None = None) -> dict | None:
+        from pcode.rpc import RemoteError
+
+        candidates: list[_Client] = []
+        for client in (
+            self._host.running_command,
+            self._host.latest_client(),
+            *self._host.clients.values(),
+        ):
+            if client is not None and not client.headless and client not in candidates:
+                candidates.append(client)
+        if not candidates:
+            return {
+                "ok": False,
+                "detached": True,
+                "error": "Workspace control requires an attached Pcode.app window.",
+            }
+        last_error = "Workspace control requires Pcode.app."
+        for client in candidates:
+            try:
+                result = await client.peer.request("workspace_action", action, params or {})
+            except (ConnectionError, RemoteError) as error:
+                last_error = str(error)
+                continue
+            if isinstance(result, dict):
+                return result
+        return {"ok": False, "error": last_error}
+
 
 class SessionHost:
     """Serves one controller to the terminals attached to it."""
@@ -958,7 +986,11 @@ class SessionHost:
             self.tasks.append(asyncio.create_task(self._refresh_context()))
             self.tasks.append(asyncio.create_task(controller.warn_outdated()))
             profile = remote_profile.active()
-            if controller.model and (profile is None or profile.mcp):
+            if (
+                controller.model
+                and not controller.conductor_mode
+                and (profile is None or profile.mcp)
+            ):
                 controller.start_mcp_defaults()
         if self.carried is not None:
             # Before the loops start: the continued turn goes ahead of anything
@@ -1854,7 +1886,12 @@ class SessionHost:
         if controller.extensions is not None:
             await controller.extensions.close()
         remove_entry(self.entry.id, self.directory)
-        if self.idle_stopped and self.entry.unseen and self.successor is None:
+        if (
+            self.idle_stopped
+            and self.entry.unseen
+            and self.successor is None
+            and not self.entry.conductor
+        ):
             # After the entry goes, so /attach never sees both. Only a saved
             # session has an ID, so only one /resume could reopen.
             remember_stopped(self.entry, self.directory)
@@ -1882,6 +1919,8 @@ def _parser() -> argparse.ArgumentParser:
     # Local task ID claimed by the starter (`pcode --task ID`); bound once the
     # session is created, and released if the host exits before creating one.
     parser.add_argument("--task")
+    # Global Conductor host (no coding/shell/file tools; workspace control RPCs).
+    parser.add_argument("--conductor", action="store_true")
     return parser
 
 
@@ -2009,9 +2048,16 @@ async def _serve(args: argparse.Namespace) -> dict | None:
             sandbox.set_session_enabled(True)
         elif args.no_sandbox:
             sandbox.set_session_enabled(False)
-    workspace = args.workspace.resolve()
+    conductor_mode = bool(getattr(args, "conductor", False))
+    if conductor_mode:
+        from pcode.conductor_tools import conductor_state_dir
+
+        workspace = args.workspace.resolve() if args.workspace else conductor_state_dir()
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
+    else:
+        workspace = args.workspace.resolve()
     task_project = workspace
-    pending_task_id: str | None = getattr(args, "task", None) or None
+    pending_task_id: str | None = None if conductor_mode else (getattr(args, "task", None) or None)
     entry = HostEntry(
         id=args.id,
         pid=os.getpid(),
@@ -2020,16 +2066,23 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         log=os.environ.get("PCODE_HOST_LOG", ""),
         code=code_fingerprint(),
         python=sys.executable,
+        conductor=conductor_mode,
     )
     write_entry(entry)
-    set_project_root(workspace)
-    from pcode.profiles import apply_profile_env
+    if conductor_mode:
+        from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
 
-    # Apply the initial workspace's profile before worktree setup scripts run so
-    # a host spawned from another profile does not leak the parent's env.
-    apply_profile_env(workspace)
-    # The terminal that started this host asked already; nobody is here to ask.
-    prompt_trust(workspace, ask=None)
+        chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
+        apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
+    else:
+        set_project_root(workspace)
+        from pcode.profiles import apply_profile_env
+
+        # Apply the initial workspace's profile before worktree setup scripts run so
+        # a host spawned from another profile does not leak the parent's env.
+        apply_profile_env(workspace)
+        # The terminal that started this host asked already; nobody is here to ask.
+        prompt_trust(workspace, ask=None)
     saved = None
     session_id = None
     controller = None
@@ -2065,7 +2118,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 workspace, args.worktree or True, always=True, base=profile.base
             )
             workspace = workspace.resolve()
-        elif not args.no_worktree:
+        elif not conductor_mode and not args.no_worktree:
             worktree_req = args.worktree
             if worktree_req is None and pending_task_id:
                 from pcode import worktree as _wt
@@ -2077,13 +2130,15 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         entry.workspace = str(workspace)
         write_entry(entry, touch=saved is None)
         move_into(workspace)
-        apply_profile_env(workspace)
+        if not conductor_mode:
+            apply_profile_env(workspace)
 
         host = SessionHost(entry)
         host.carried = read_carry(args.carry)
         # An unattended session's worktree is left for its owner to inspect.
-        host.keep_worktree = profile is not None
+        host.keep_worktree = profile is not None or conductor_mode
         controller = host.controller
+        controller.conductor_mode = conductor_mode
         plan_startup(controller, args.model or None, saved)
         controller.workspace = workspace
         controller.session_dir = saved.directory.parent if saved is not None else args.session_dir
@@ -2101,7 +2156,8 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 effort = TaskStore(task_project).get(pending_task_id).effort
                 controller.session_effort = effort or None
         controller.activity.thinking_mode = thinking_mode_preference()
-        controller.register_skills()
+        if not conductor_mode:
+            controller.register_skills()
         await host.serve()
     except BaseException:
         if pending_task_id and (controller is None or controller.task_id == pending_task_id):
@@ -2178,7 +2234,9 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "workspace": controller.workspace,
         "resume": entry.session_id,
         "session_dir": controller.session_dir,
-        "sandbox": None if profile is not None else sandbox.is_enabled(),
+        "sandbox": None if (profile is not None or conductor_mode) else sandbox.is_enabled(),
+        "no_worktree": True if conductor_mode else False,
+        "conductor": conductor_mode,
         "profile": profile,
         "carry": (
             {**(host.carry or {}), "effort": controller.session_effort}
