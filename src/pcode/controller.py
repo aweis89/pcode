@@ -830,16 +830,17 @@ class SessionController:
             ),
             Command(
                 "/chain",
-                "Manage model fallback chains: list / add NAME MODEL1 MODEL2 ... / "
-                "show NAME / remove NAME",
+                "Manage model fallback chains and rate-limit backups: list / add NAME MODEL1 ... / "
+                "show NAME / remove NAME / backup [set MODEL1 ... | clear]",
                 self.manage_chains,
-                ("list", "add", "show", "remove"),
+                ("list", "add", "show", "remove", "backup"),
                 free_arguments=True,
                 argument_descriptions={
-                    "list": "List configured fallback chains",
+                    "list": "List configured fallback chains and profile rate-limit backups",
                     "add": "Create or update a fallback chain",
                     "show": "Show a chain's models and expanded failover order",
                     "remove": "Delete a fallback chain",
+                    "backup": "Show, set, or clear this profile's rate-limit backup models",
                 },
                 argument_completer=self.chain_completions,
                 group="Model",
@@ -4866,6 +4867,13 @@ class SessionController:
             remove_chain,
             save_chain,
         )
+        from pcode.profiles import (
+            DEFAULT_PROFILE_NAME,
+            active_profile_fallback_models,
+            active_profile_id,
+            active_profile_name,
+            set_profile_fallback_models,
+        )
 
         tokens = argument.split()
         action = tokens[0].lower() if tokens else "list"
@@ -4873,21 +4881,59 @@ class SessionController:
             if len(tokens) > 1:
                 raise ValueError("Usage: /chain list")
             chains = list_chains()
-            if not chains:
+            backups = active_profile_fallback_models()
+            profile_label = active_profile_name() or DEFAULT_PROFILE_NAME
+            if not chains and not backups:
                 self.view.note(
                     "No fallback chains configured. "
                     "Add one with `/chain add NAME MODEL1 MODEL2 ...`, "
-                    "then select it with `/model chain:NAME` or `$chain:NAME`."
+                    "then select it with `/model chain:NAME` or `$chain:NAME`, "
+                    "or set rate-limit backups with `/chain backup set MODEL1 MODEL2 ...`."
                 )
                 return
-            lines = [
-                "Fallback chains (use with /model chain:NAME, -m chain:NAME, or $chain:NAME):",
-                *(
+            lines: list[str] = []
+            if chains:
+                lines.append(
+                    "Fallback chains (use with /model chain:NAME, -m chain:NAME, or $chain:NAME):"
+                )
+                lines.extend(
                     f"  {CHAIN_PREFIX}{name}: {' -> '.join(members)}"
                     for name, members in chains.items()
-                ),
-            ]
+                )
+            if backups:
+                if lines:
+                    lines.append("")
+                lines.append(f"Rate-limit backups ({profile_label}): {' -> '.join(backups)}")
             self.view.note("\n".join(lines))
+            return
+        if action in ("backup", "backups"):
+            profile_id = active_profile_id()
+            profile_label = active_profile_name() or DEFAULT_PROFILE_NAME
+            if len(tokens) == 1:
+                backups = active_profile_fallback_models()
+                if not backups:
+                    self.view.note(
+                        f"No rate-limit backups configured for profile {profile_label}. "
+                        "Set them with `/chain backup set MODEL1 [MODEL2 ...]` "
+                        "or in Settings > Profiles."
+                    )
+                    return
+                self.view.note(f"Rate-limit backups ({profile_label}): {' -> '.join(backups)}")
+                return
+            sub = tokens[1].lower()
+            if sub == "clear":
+                if len(tokens) != 2:
+                    raise ValueError("Usage: /chain backup clear")
+                set_profile_fallback_models(profile_id, [])
+                self.view.note(f"Cleared rate-limit backups for profile {profile_label}.")
+                return
+            models = tokens[2:] if sub == "set" else tokens[1:]
+            if not models:
+                raise ValueError("Usage: /chain backup [set MODEL1 [MODEL2 ...] | clear]")
+            saved = set_profile_fallback_models(profile_id, models)
+            self.view.note(
+                f"Saved rate-limit backups for profile {profile_label}: {' -> '.join(saved)}."
+            )
             return
         if action == "add":
             if len(tokens) < 3:
@@ -4929,7 +4975,8 @@ class SessionController:
                 self.view.note(f"No fallback chain named {CHAIN_PREFIX}{name}.")
             return
         raise ValueError(
-            "Usage: /chain [list | add NAME MODEL1 MODEL2 ... | show NAME | remove NAME]"
+            "Usage: /chain [list | add NAME MODEL1 MODEL2 ... | show NAME | remove NAME | "
+            "backup [set MODEL1 ... | clear]]"
         )
 
     def chain_completions(self, argument: str):
@@ -4959,6 +5006,35 @@ class SessionController:
                         start_position=-len(fragment),
                         display_meta=" -> ".join(members),
                     )
+            return
+        if action in ("backup", "backups"):
+            if not completed:
+                needle = fragment.casefold()
+                for sub, desc in (
+                    ("set", "Set ordered rate-limit backup models or chains"),
+                    ("clear", "Clear this profile's rate-limit backups"),
+                ):
+                    if needle in sub:
+                        yield Completion(sub, start_position=-len(fragment), display_meta=desc)
+            if completed and completed[0].lower() == "clear":
+                return
+            used = set(completed[1:] if completed and completed[0].lower() == "set" else completed)
+            needle = fragment.casefold()
+            for name, members in list_chains().items():
+                entry = f"{CHAIN_PREFIX}{name}"
+                if entry not in used and needle in entry.casefold():
+                    yield Completion(
+                        entry,
+                        start_position=-len(fragment),
+                        display_meta=" -> ".join(members),
+                    )
+            for model in latest_models(self.model_suggestions(), keep=self.model):
+                if (
+                    not model.startswith(CHAIN_PREFIX)
+                    and model not in used
+                    and needle in model.casefold()
+                ):
+                    yield Completion(model, start_position=-len(fragment))
             return
         if action == "add":
             if not completed:

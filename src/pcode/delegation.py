@@ -168,7 +168,41 @@ class ResumableAgent(WrapperAgent):
         super().__init__(wrapped)
         self.override_model = model
 
+    def _model_spec(self, model) -> str:
+        if model is None:
+            return ""
+        if isinstance(model, str):
+            return model
+        tagged = getattr(model, "_pcode_model_spec", None)
+        if isinstance(tagged, str) and tagged:
+            return tagged
+        spec = getattr(model, "spec", None)
+        if isinstance(spec, str) and spec:
+            return spec
+        return str(getattr(model, "model_id", "") or getattr(model, "model_name", "") or "")
+
+    def _resolve_backup(self, spec: str):
+        from pcode.agent import resolve_candidate_model, with_effort
+        from pcode.cache_settings import model_settings
+        from pcode.preferences import effort_for
+
+        if spec.startswith("antigravity:"):
+            from pcode.antigravity import antigravity_model
+            from pcode.openai_region import track
+
+            candidate_model = track(antigravity_model(spec, worker=True))
+        else:
+            candidate_model = resolve_candidate_model(spec, side=False)
+        settings = with_effort(spec, candidate_model, model_settings(spec), effort_for(spec))
+        return candidate_model, settings
+
     async def run(self, user_prompt=None, *, message_history=None, capabilities=None, **kwargs):
+        from pcode.fallback_chains import (
+            expand_profile_fallbacks,
+            is_rate_limit_error,
+            should_failover_chain,
+        )
+
         if self.override_model is not None:
             kwargs["model"] = self.override_model
         attempts = int(load_preferences().get("retry_attempts", SETTINGS["retry_attempts"].default))
@@ -190,74 +224,116 @@ class ResumableAgent(WrapperAgent):
         # run's own compaction drops before it ends still go uncounted.)
         seen = {m.run_id for m in message_history or () if isinstance(m, ModelResponse)}
         spent = 0
-        while True:
-            checkpoint = RequestCheckpoint()
-            with capture_run_messages() as captured:
-                try:
-                    result = await self.wrapped.run(
-                        user_prompt,
-                        message_history=message_history,
-                        capabilities=[*(capabilities or ()), checkpoint],
-                        **kwargs,
-                    )
-                except BaseException as error:
-                    failure = error
-                else:
-                    failure = None
-                finally:
-                    # Exact, from the responses themselves: the live count misses
-                    # the final response and cannot read a shared usage counter.
-                    added = [
-                        m for m in captured if isinstance(m, ModelResponse) and m.run_id not in seen
-                    ]
-                    spent += sum(m.usage.total_tokens for m in added)
-                    seen.update(m.run_id for m in added)
+        backup_candidates: list = []
+        backup_index = -1
+        backups_loaded = False
+        ephemeral_models: list = []
+        try:
+            while True:
+                checkpoint = RequestCheckpoint()
+                with capture_run_messages() as captured:
+                    try:
+                        result = await self.wrapped.run(
+                            user_prompt,
+                            message_history=message_history,
+                            capabilities=[*(capabilities or ()), checkpoint],
+                            **kwargs,
+                        )
+                    except BaseException as error:
+                        failure = error
+                    else:
+                        failure = None
+                    finally:
+                        # Exact, from the responses themselves: the live count misses
+                        # the final response and cannot read a shared usage counter.
+                        added = [
+                            m
+                            for m in captured
+                            if isinstance(m, ModelResponse) and m.run_id not in seen
+                        ]
+                        spent += sum(m.usage.total_tokens for m in added)
+                        seen.update(m.run_id for m in added)
+                        if handle is not None:
+                            handle.tokens = earlier + spent
+                        if outer is not None:
+                            # For Harness's `keep_partial_output` on a timeout or stop.
+                            outer.messages[:] = captured
+                if failure is None:
                     if handle is not None:
-                        handle.tokens = earlier + spent
-                    if outer is not None:
-                        # For Harness's `keep_partial_output` on a timeout or stop.
-                        outer.messages[:] = captured
-            if failure is None:
+                        handle.messages = result.all_messages()
+                    return result
+                if any(m.state not in ("incomplete", "interrupted") for m in added):
+                    # Progress was made before this failure: give subsequent transient
+                    # errors fresh retry and rate-limit backoff budgets.
+                    attempt = waits = 0
+                error = failure
+                delay = None
+                if isinstance(error, Exception) and checkpoint.messages is not None:
+                    if attempt < attempts and transient(error):
+                        attempt += 1
+                        delay = retries.RETRY_DELAY
+                        activity = f"Reconnecting {attempt}/{attempts}"
+                    elif (wait := rate_limit_wait(error, waits)) is not None:
+                        waits += 1
+                        delay = wait
+                        activity = f"Rate limited; retrying in {round(wait)}s"
+                    elif is_rate_limit_error(error) or (
+                        backup_index >= 0 and should_failover_chain(error)
+                    ):
+                        if not backups_loaded:
+                            backups_loaded = True
+                            from pcode.profiles import active_profile_fallback_models
+
+                            entries = active_profile_fallback_models()
+                            if entries:
+                                active = kwargs.get("model") or getattr(self.wrapped, "model", None)
+                                current_spec = self._model_spec(active)
+                                backup_candidates = expand_profile_fallbacks(
+                                    entries,
+                                    exclude_specs=[current_spec] if current_spec else (),
+                                )
+                        while backup_index + 1 < len(backup_candidates):
+                            backup_index += 1
+                            cand = backup_candidates[backup_index]
+                            try:
+                                backup_model, backup_settings = self._resolve_backup(cand.spec)
+                            except Exception:
+                                continue
+                            ephemeral_models.append(backup_model)
+                            kwargs["model"] = backup_model
+                            kwargs["model_settings"] = backup_settings
+                            attempt = waits = 0
+                            delay = 0.0
+                            activity = f"Rate limited; falling back to {cand.spec}"
+                            break
+                if delay is None:
+                    if handle is not None:
+                        # Kept so `continue_worker` picks up here rather than from
+                        # nothing: the request as sent if one was refused, otherwise
+                        # all the run got to (a stop mid-tool), else its last history.
+                        kept = checkpoint.messages or repair_messages(captured)
+                        if kept:
+                            handle.messages = kept
+                    raise error
+                user_prompt, message_history = None, checkpoint.messages
                 if handle is not None:
-                    handle.messages = result.all_messages()
-                return result
-            if any(m.state not in ("incomplete", "interrupted") for m in added):
-                # Progress was made before this failure: give subsequent transient
-                # errors fresh retry and rate-limit backoff budgets.
-                attempt = waits = 0
-            error = failure
-            delay = None
-            if isinstance(error, Exception) and checkpoint.messages is not None:
-                if attempt < attempts and transient(error):
-                    attempt += 1
-                    delay = retries.RETRY_DELAY
-                    activity = f"Reconnecting {attempt}/{attempts}"
-                elif (wait := rate_limit_wait(error, waits)) is not None:
-                    waits += 1
-                    delay = wait
-                    activity = f"Rate limited; retrying in {round(wait)}s"
-            if delay is None:
+                    # A stop or timeout during the wait below must not lose this run.
+                    handle.messages = message_history
+                # The panel shows the retry; a warning would print over it.
+                logger.debug("Sub-agent %r: %s %s", self.name, error_message(error), activity)
                 if handle is not None:
-                    # Kept so `continue_worker` picks up here rather than from
-                    # nothing: the request as sent if one was refused, otherwise
-                    # all the run got to (a stop mid-tool), else its last history.
-                    kept = checkpoint.messages or repair_messages(captured)
-                    if kept:
-                        handle.messages = kept
-                raise error
-            user_prompt, message_history = None, checkpoint.messages
-            if handle is not None:
-                # A stop or timeout during the wait below must not lose this run.
-                handle.messages = message_history
-            # The panel shows the retry; a warning would print over it.
-            logger.debug("Sub-agent %r: %s %s", self.name, error_message(error), activity)
-            if handle is not None:
-                handle.activity = activity
-                handle.running_tools = []  # The resent request starts over.
-                handle.mark_progress()
-            if (parent := _parent.get()) is not None:
-                await parent.emit(ChildActivity(activity=activity))
-            await asyncio.sleep(delay)
+                    handle.activity = activity
+                    handle.running_tools = []  # The resent request starts over.
+                    handle.mark_progress()
+                if (parent := _parent.get()) is not None:
+                    await parent.emit(ChildActivity(activity=activity))
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        finally:
+            for ephemeral in ephemeral_models:
+                retire = getattr(ephemeral, "retire", None)
+                if callable(retire):
+                    retire()
 
 
 async def stream_child_activity(_ctx, events):

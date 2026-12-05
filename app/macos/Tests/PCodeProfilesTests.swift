@@ -264,6 +264,99 @@ struct PCodeProfilesTests {
         #expect(browserDeleted == [work.id])
         #expect(browserStore.defaultProfile(forProject: repo.path).isDefault)
     }
+
+    @Test func fallbackModelsPersistReorderValidateAndLoadCatalog() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-fallbacks-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("profiles.json")
+        let cli = FakeProfileCLI()
+        let store = PCodeProfileStore(
+            fileURL: fileURL,
+            configDirURL: dir,
+            cliRunner: cli.run,
+            onDelete: { _ in }
+        )
+
+        // Validation rules match Python.
+        #expect(PCodeProfileStore.isValidFallbackSpec("claude:claude-opus-4-6"))
+        #expect(PCodeProfileStore.isValidFallbackSpec("antigravity:gemini-4-neon"))
+        #expect(PCodeProfileStore.isValidFallbackSpec("openai-codex:gpt-5.4"))
+        #expect(PCodeProfileStore.isValidFallbackSpec("openai-codex@work:gpt-5.4"))
+        #expect(PCodeProfileStore.isValidFallbackSpec("openai-codex@*:gpt-5.4"))
+        #expect(PCodeProfileStore.isValidFallbackSpec("chain:work-backup"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec(""))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("not-a-model"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("claude:"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("chain:"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("claude:opus 4"))
+
+        let work = store.addProfile(name: "Work")
+        store.addFallbackModel("claude:claude-opus-4-6", to: work.id)
+        store.addFallbackModel("antigravity:gemini-4-neon", to: work.id)
+        store.addFallbackModel("openai-codex:gpt-5.4", to: work.id)
+        // Duplicates and invalid specs are ignored.
+        store.addFallbackModel("claude:claude-opus-4-6", to: work.id)
+        store.addFallbackModel("invalid", to: work.id)
+        #expect(store.profile(id: work.id)?.fallbackModels == [
+            "claude:claude-opus-4-6",
+            "antigravity:gemini-4-neon",
+            "openai-codex:gpt-5.4",
+        ])
+
+        // Move up & down.
+        store.moveFallbackModel(at: 2, by: -1, in: work.id)
+        #expect(store.profile(id: work.id)?.fallbackModels == [
+            "claude:claude-opus-4-6",
+            "openai-codex:gpt-5.4",
+            "antigravity:gemini-4-neon",
+        ])
+        // Out-of-bounds move is a no-op.
+        store.moveFallbackModel(at: 0, by: -1, in: work.id)
+        #expect(store.profile(id: work.id)?.fallbackModels.first == "claude:claude-opus-4-6")
+
+        // Round-trip through profiles.json.
+        let reloaded = PCodeProfileStore(fileURL: fileURL, configDirURL: dir, onDelete: { _ in })
+        #expect(reloaded.profile(id: work.id)?.fallbackModels == [
+            "claude:claude-opus-4-6",
+            "openai-codex:gpt-5.4",
+            "antigravity:gemini-4-neon",
+        ])
+
+        // Remove entry.
+        store.removeFallbackModel("openai-codex:gpt-5.4", from: work.id)
+        #expect(store.profile(id: work.id)?.fallbackModels == [
+            "claude:claude-opus-4-6",
+            "antigravity:gemini-4-neon",
+        ])
+
+        // Refresh fallback catalog via `--profile-auth fallback-catalog`.
+        cli.respond(
+            to: "fallback-catalog",
+            stdout: #"{"profile_id":"x","profile_name":"Work","chains":[{"name":"fast","members":["claude:claude-opus-4-6","antigravity:gemini-4-neon"]}],"models":["claude:claude-opus-4-6","antigravity:gemini-4-neon","openai-codex:gpt-5.4"],"providers":{"claude":"Claude Code","antigravity":"Antigravity","openai-codex":"OpenAI Codex"}}"#
+        )
+        await store.refreshFallbackCatalog(for: work.id).value
+        let catalog = try #require(store.fallbackCatalogByProfile[work.id])
+        #expect(catalog.chains.map(\.spec) == ["chain:fast"])
+        #expect(catalog.models == [
+            "claude:claude-opus-4-6",
+            "antigravity:gemini-4-neon",
+            "openai-codex:gpt-5.4",
+        ])
+        #expect(cli.calls.last?.args == ["--profile-auth", "fallback-catalog", "--profile", work.id.uuidString])
+
+        let chainDisplay = PCodeProfileStore.formatFallbackDisplay("chain:fast", catalog: catalog)
+        #expect(chainDisplay.isChain)
+        #expect(chainDisplay.title == "chain:fast")
+        #expect(chainDisplay.subtitle == "claude:claude-opus-4-6 → antigravity:gemini-4-neon")
+
+        let modelDisplay = PCodeProfileStore.formatFallbackDisplay("antigravity:gemini-4-neon", catalog: catalog)
+        #expect(!modelDisplay.isChain)
+        #expect(modelDisplay.title == "gemini-4-neon")
+        #expect(modelDisplay.subtitle == "Antigravity")
+    }
 }
 
 /// Records `pcode` CLI calls and answers them by action name (args[1]).

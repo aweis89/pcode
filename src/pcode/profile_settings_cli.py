@@ -199,6 +199,30 @@ def env_list(resolved: ResolvedProfile) -> int:
     )
 
 
+def fallback_catalog(resolved: ResolvedProfile) -> int:
+    """Available models and `/chain`s for `resolved`, for Pcode.app's backup picker."""
+    from pcode.fallback_chains import list_chains
+    from pcode.models import PROVIDERS, active_providers, latest_models, model_catalog
+
+    providers = active_providers(None)
+    catalog = model_catalog(providers, None)
+    # Put the newest version of each family first while still letting search
+    # match older snapshots or aliases.
+    latest = latest_models(catalog)
+    latest_set = set(latest)
+    ordered = [*latest, *(m for m in catalog if m not in latest_set)]
+    chains = [{"name": name, "members": members} for name, members in list_chains().items()]
+    return _print(
+        {
+            "profile_id": resolved.profile.id,
+            "profile_name": resolved.profile.name,
+            "chains": chains,
+            "models": ordered,
+            "providers": dict(PROVIDERS),
+        }
+    )
+
+
 def run(resolved: ResolvedProfile, action: str, args: list[str]) -> int | None:
     """Handle `action`, or return None when it isn't one of these."""
     from pcode import profile_secrets
@@ -235,10 +259,12 @@ def run(resolved: ResolvedProfile, action: str, args: list[str]) -> int | None:
             case "env-shell", [name, ("on" | "off") as value]:
                 profile_secrets.set_shell(profile_id, name, value == "on")
                 return 0
+            case "fallback-catalog", []:
+                return fallback_catalog(resolved)
     except ValueError as error:
         return _fail(str(error))
     except KeyboardInterrupt:
         return _fail("Cancelled.", 130)
-    if action.startswith(("mcp-", "env-")):
+    if action.startswith(("mcp-", "env-", "fallback-")):
         return _fail(f"Invalid arguments for {action}.", 2)
     return None

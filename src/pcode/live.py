@@ -1206,8 +1206,11 @@ class AgentRuntime:
                 self.history = self.history[:-1]
                 send = CONTINUE
         from pcode.fallback_chains import (
+            FailoverCandidate,
             FailoverModel,
+            expand_profile_fallbacks,
             failover_notice,
+            is_rate_limit_error,
             next_failover_index,
         )
 
@@ -1235,196 +1238,294 @@ class AgentRuntime:
             failover_conversation_id = self.conversation_id
         elif model is not None or settings is not None:
             chosen = TurnModel(model, settings, self._model_conversation(model, "turn"))
+            if model is not None:
+                failover_borrowed = True
+                failover_effort = model.effort
+                failover_conversation_id = self._model_conversation(model, "turn")
+        candidates: list[FailoverCandidate] = (
+            list(failover.candidates) if failover is not None else []
+        )
+        prebound: dict[int, object] = dict(failover.prebound_models) if failover is not None else {}
+        cand_settings: dict[int, dict | None] = (
+            dict(failover.candidate_settings) if failover is not None else {}
+        )
+        using_candidates = failover is not None
+        profile_backups_loaded = False
+        ephemeral_models: list[object] = []
         candidate_index = 0
-        while True:
-            if failover is not None:
+        try:
+            while True:
+                if using_candidates:
+                    try:
+                        chosen = self._failover_turn_model(
+                            candidates,
+                            candidate_index,
+                            failover=failover,
+                            prebound=prebound,
+                            candidate_settings_map=cand_settings,
+                            ephemeral_models=ephemeral_models,
+                            borrowed=failover_borrowed,
+                            effort_override=failover_effort,
+                            settings_override=(
+                                None
+                                if candidates[candidate_index].is_profile_backup
+                                else failover_settings_override
+                            ),
+                            conversation_id=failover_conversation_id,
+                        )
+                    except Exception as resolve_error:
+                        if (
+                            not provider_continuation
+                            and (
+                                nxt := next_failover_index(
+                                    candidates, candidate_index, resolve_error, resolving=True
+                                )
+                            )
+                            is not None
+                        ):
+                            next_idx, kind = nxt
+                            self.retry_notice(
+                                failover_notice(
+                                    candidates[candidate_index].spec,
+                                    candidates[next_idx].spec,
+                                    resolve_error,
+                                    kind=kind,
+                                )
+                            )
+                            candidate_index = next_idx
+                            attempt = 0
+                            continue
+                        raise
+                turn_had_events = False
                 try:
-                    chosen = self._failover_turn_model(
-                        failover,
-                        candidate_index,
-                        borrowed=failover_borrowed,
-                        effort_override=failover_effort,
-                        settings_override=failover_settings_override,
-                        conversation_id=failover_conversation_id,
-                    )
-                except Exception as resolve_error:
+                    with profiled_activity("turn"):
+                        async with aclosing(
+                            self._turn(
+                                send,
+                                chosen,
+                                request,
+                                provider_continuation=provider_continuation,
+                                continue_kind=continue_kind,
+                            )
+                        ) as turn:
+                            async for event in turn:
+                                turn_had_events = True
+                                yield event
+                except Exception as error:
+                    if provider_continuation:
+                        raise
+                    # Deferred MCP schemas are this request's shape, not its history:
+                    # a provider that rejects them rejects the next turn too, and the
+                    # session is stuck until they are sent in full. Repairing before
+                    # the checkpoint guard is what keeps a failed *first* request
+                    # recoverable, since there is no history to continue from yet.
                     if (
-                        not provider_continuation
-                        and (
-                            nxt := next_failover_index(
-                                failover.candidates, candidate_index, resolve_error, resolving=True
-                            )
-                        )
-                        is not None
+                        not undeferred
+                        and not self.recovery_blocked
+                        and deferred_schemas_rejected(error)
                     ):
-                        next_idx, kind = nxt
-                        self.retry_notice(
-                            failover_notice(
-                                failover.candidates[candidate_index].spec,
-                                failover.candidates[next_idx].spec,
-                                resolve_error,
-                                kind=kind,
+                        if servers := self.mcp.undefer():
+                            undeferred = True
+                            if self.context.checkpoint.messages is not None:
+                                send = None
+                            continue_kind = "checkpoint" if send is None else "retry"
+                            listed = ", ".join(servers)
+                            self.retry_notice(
+                                "This model rejected hidden MCP tool schemas, so "
+                                f"{listed} now {'sends' if len(servers) == 1 else 'send'} "
+                                "every tool up front. Retrying…"
                             )
-                        )
-                        candidate_index = next_idx
-                        attempt = 0
-                        continue
-                    raise
-            turn_had_events = False
-            try:
-                with profiled_activity("turn"):
-                    async with aclosing(
-                        self._turn(
-                            send,
-                            chosen,
-                            request,
-                            provider_continuation=provider_continuation,
-                            continue_kind=continue_kind,
-                        )
-                    ) as turn:
-                        async for event in turn:
-                            turn_had_events = True
-                            yield event
-            except Exception as error:
-                if provider_continuation:
-                    raise
-                # Deferred MCP schemas are this request's shape, not its history:
-                # a provider that rejects them rejects the next turn too, and the
-                # session is stuck until they are sent in full. Repairing before
-                # the checkpoint guard is what keeps a failed *first* request
-                # recoverable, since there is no history to continue from yet.
-                if (
-                    not undeferred
-                    and not self.recovery_blocked
-                    and deferred_schemas_rejected(error)
-                ):
-                    if servers := self.mcp.undefer():
-                        undeferred = True
+                            continue
+                    # A data-residency project rejects the default host on every
+                    # request, the first included, so this also runs before the
+                    # checkpoint guard. See `openai_region`.
+                    if (
+                        not rehosted
+                        and not self.recovery_blocked
+                        and (host := self._follow_region(error, chosen))
+                    ):
+                        rehosted = True
                         if self.context.checkpoint.messages is not None:
                             send = None
                         continue_kind = "checkpoint" if send is None else "retry"
-                        listed = ", ".join(servers)
                         self.retry_notice(
-                            "This model rejected hidden MCP tool schemas, so "
-                            f"{listed} now {'sends' if len(servers) == 1 else 'send'} "
-                            "every tool up front. Retrying…"
+                            f"This OpenAI project only accepts requests at {host}, so pcode "
+                            "now sends them there. Retrying…"
                         )
                         continue
-                # A data-residency project rejects the default host on every
-                # request, the first included, so this also runs before the
-                # checkpoint guard. See `openai_region`.
-                if (
-                    not rehosted
-                    and not self.recovery_blocked
-                    and (host := self._follow_region(error, chosen))
-                ):
-                    rehosted = True
-                    if self.context.checkpoint.messages is not None:
-                        send = None
-                    continue_kind = "checkpoint" if send is None else "retry"
-                    self.retry_notice(
-                        f"This OpenAI project only accepts requests at {host}, so pcode "
-                        "now sends them there. Retrying…"
-                    )
-                    continue
-                if self.context.checkpoint.messages is not None and not self.recovery_blocked:
-                    # Results the current login cannot decrypt fail identically on
-                    # every attempt, so repair the history once rather than spend
-                    # the retry budget on a request that cannot succeed.
-                    if not repaired and unreadable_native_results(error):
-                        dropped = drop_unreadable_results(self.context.history)
-                        if dropped:
-                            repaired = True
-                            send = None
-                            continue_kind = "checkpoint"
-                            self.retry_notice(
-                                f"Dropped {dropped} unreadable web search "
-                                f"{'result' if dropped == 1 else 'results'} from an earlier "
-                                "sign-in, and retrying…"
-                            )
-                            continue
-                    # A history compacted before the cut learned about native
-                    # calls spanning responses still holds the orphans. Checking
-                    # the history rather than the wording also covers a 400 that
-                    # names an orphaned result instead of a caller.
+                    if self.context.checkpoint.messages is not None and not self.recovery_blocked:
+                        # Results the current login cannot decrypt fail identically on
+                        # every attempt, so repair the history once rather than spend
+                        # the retry budget on a request that cannot succeed.
+                        if not repaired and unreadable_native_results(error):
+                            dropped = drop_unreadable_results(self.context.history)
+                            if dropped:
+                                repaired = True
+                                send = None
+                                continue_kind = "checkpoint"
+                                self.retry_notice(
+                                    f"Dropped {dropped} unreadable web search "
+                                    f"{'result' if dropped == 1 else 'results'} from an earlier "
+                                    "sign-in, and retrying…"
+                                )
+                                continue
+                        # A history compacted before the cut learned about native
+                        # calls spanning responses still holds the orphans. Checking
+                        # the history rather than the wording also covers a 400 that
+                        # names an orphaned result instead of a caller.
+                        if (
+                            not orphans_checked
+                            and isinstance(error, ModelHTTPError)
+                            and error.status_code == 400
+                        ):
+                            orphans_checked = True
+                            if dropped := drop_orphaned_native_parts(self.context.history):
+                                send = None
+                                continue_kind = "checkpoint"
+                                self.retry_notice(
+                                    f"Dropped {dropped} server tool "
+                                    f"{'block' if dropped == 1 else 'blocks'} whose originating "
+                                    "call was compacted away, and retrying…"
+                                )
+                                continue
+                    # Failover across explicit fallback chains, wildcard account
+                    # profiles, or the active profile's rate-limit backups before
+                    # partial output is emitted (or on stream-start/auth errors).
                     if (
-                        not orphans_checked
-                        and isinstance(error, ModelHTTPError)
-                        and error.status_code == 400
+                        not self.recovery_blocked
+                        and not self.context.checkpoint.emitted_output
+                        and (self.context.checkpoint.messages is not None or not turn_had_events)
                     ):
-                        orphans_checked = True
-                        if dropped := drop_orphaned_native_parts(self.context.history):
-                            send = None
-                            continue_kind = "checkpoint"
+                        nxt = (
+                            next_failover_index(candidates, candidate_index, error)
+                            if using_candidates
+                            else None
+                        )
+                        if (
+                            nxt is None
+                            and not profile_backups_loaded
+                            and is_rate_limit_error(error)
+                        ):
+                            profile_backups_loaded = True
+                            from pcode.profiles import active_profile_fallback_models
+
+                            backup_entries = active_profile_fallback_models()
+                            if backup_entries:
+                                if using_candidates:
+                                    tried = [c.spec for c in candidates]
+                                    start_group = max((c.group for c in candidates), default=0) + 1
+                                else:
+                                    current_spec = self._turn_model_spec(model)
+                                    tried = [current_spec] if current_spec else []
+                                    start_group = 1
+                                backups = expand_profile_fallbacks(
+                                    backup_entries,
+                                    exclude_specs=tried,
+                                    start_group=start_group,
+                                )
+                                if backups:
+                                    if not using_candidates:
+                                        primary_spec = (
+                                            self._turn_model_spec(model) or "current model"
+                                        )
+                                        candidates = [
+                                            FailoverCandidate(primary_spec, group=0),
+                                            *backups,
+                                        ]
+                                        candidate_index = 0
+                                        using_candidates = True
+                                    else:
+                                        candidates.extend(backups)
+                                    nxt = next_failover_index(candidates, candidate_index, error)
+                        if nxt is not None:
+                            next_idx, kind = nxt
+                            failed_spec = candidates[candidate_index].spec
+                            next_spec = candidates[next_idx].spec
+                            if self.context.checkpoint.messages is not None:
+                                send = None
+                            continue_kind = "checkpoint" if send is None else "retry"
+                            candidate_index = next_idx
+                            attempt = 0
                             self.retry_notice(
-                                f"Dropped {dropped} server tool "
-                                f"{'block' if dropped == 1 else 'blocks'} whose originating "
-                                "call was compacted away, and retrying…"
+                                failover_notice(failed_spec, next_spec, error, kind=kind)
                             )
                             continue
-                # Failover across fallback chain models or wildcard account profiles
-                # before partial output is emitted (or on stream-start/auth errors).
-                if (
-                    failover is not None
-                    and not self.recovery_blocked
-                    and not self.context.checkpoint.emitted_output
-                    and (self.context.checkpoint.messages is not None or not turn_had_events)
-                    and (nxt := next_failover_index(failover.candidates, candidate_index, error))
-                    is not None
-                ):
-                    next_idx, kind = nxt
-                    failed_spec = failover.candidates[candidate_index].spec
-                    next_spec = failover.candidates[next_idx].spec
-                    if self.context.checkpoint.messages is not None:
-                        send = None
-                    continue_kind = "checkpoint" if send is None else "retry"
-                    candidate_index = next_idx
-                    attempt = 0
-                    self.retry_notice(failover_notice(failed_spec, next_spec, error, kind=kind))
-                    continue
-                if self.recovery_blocked or self.context.checkpoint.messages is None:
-                    raise
-                if attempt == self.retry_attempts or not transient(error):
-                    raise
-                # _turn saved the exact failed request, including steering and
-                # compaction. Never infer progress from the length of history.
-                attempt += 1
-                send = None
-                continue_kind = "checkpoint"
-                self.retry_notice(
-                    f"{error_message(error)} Retrying provider request "
-                    f"{attempt}/{self.retry_attempts}…"
-                )
-                await asyncio.sleep(retries.RETRY_DELAY)
-            else:
-                return
+                    if self.recovery_blocked or self.context.checkpoint.messages is None:
+                        raise
+                    if attempt == self.retry_attempts or not transient(error):
+                        raise
+                    # _turn saved the exact failed request, including steering and
+                    # compaction. Never infer progress from the length of history.
+                    attempt += 1
+                    send = None
+                    continue_kind = "checkpoint"
+                    self.retry_notice(
+                        f"{error_message(error)} Retrying provider request "
+                        f"{attempt}/{self.retry_attempts}…"
+                    )
+                    await asyncio.sleep(retries.RETRY_DELAY)
+                else:
+                    return
+        finally:
+            for ephemeral in ephemeral_models:
+                retire = getattr(ephemeral, "retire", None)
+                if callable(retire):
+                    retire()
+
+    def _turn_model_spec(self, model: SideModel | None) -> str:
+        """Best-effort `provider[@profile]:model` spec for the turn's starting model."""
+        if model is not None:
+            return model.name
+        target = self.agent.model
+        if isinstance(target, str):
+            return target
+        tagged = getattr(target, "_pcode_model_spec", None)
+        if isinstance(tagged, str) and tagged:
+            return tagged
+        spec = getattr(target, "spec", None)
+        if isinstance(spec, str) and spec:
+            return spec
+        return str(getattr(target, "model_id", "") or getattr(target, "model_name", "") or "")
 
     def _failover_turn_model(
         self,
-        failover,
+        candidates,
         index: int,
         *,
+        failover,
+        prebound: dict[int, object],
+        candidate_settings_map: dict[int, dict | None],
+        ephemeral_models: list[object],
         borrowed: bool,
         effort_override: str = "",
         settings_override: dict | None = None,
         conversation_id: str,
     ) -> TurnModel:
-        """Resolve one candidate of a `FailoverModel` with its own per-model settings."""
+        """Resolve one failover candidate with its own per-model settings."""
         from types import SimpleNamespace
 
         from pcode.agent import resolve_candidate_model, with_effort
         from pcode.cache_settings import model_settings
         from pcode.preferences import apply_thinking, effort_for, thinking_mode_preference
 
-        candidate = failover.candidates[index]
-        if index in failover.prebound_models:
-            candidate_model = failover.prebound_models[index]
+        candidate = candidates[index]
+        if index in prebound:
+            candidate_model = prebound[index]
         else:
-            candidate_model = resolve_candidate_model(candidate.spec, side=borrowed)
-            failover.prebound_models[index] = candidate_model
-        failover.active_index = index
-        if index in failover.candidate_settings:
-            candidate_settings = failover.candidate_settings[index]
+            # Profile backups always resolve with `side=False` so `antigravity:`
+            # can continue mid-turn tool checkpoints; `stream()` retires them
+            # in its `finally` block so no `agy` subprocess leaks.
+            use_side = False if candidate.is_profile_backup else borrowed
+            candidate_model = resolve_candidate_model(candidate.spec, side=use_side)
+            prebound[index] = candidate_model
+            if candidate.is_profile_backup:
+                ephemeral_models.append(candidate_model)
+            elif failover is not None and index < len(failover.candidates):
+                failover.prebound_models[index] = candidate_model
+        if failover is not None and index < len(failover.candidates):
+            failover.active_index = index
+        if index in candidate_settings_map:
+            candidate_settings = candidate_settings_map[index]
         else:
             base_settings = model_settings(candidate.spec)
             effort = effort_override or effort_for(candidate.spec)

@@ -4,7 +4,7 @@ import os
 import shutil
 import sys
 from collections.abc import Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass, fields, replace
@@ -763,19 +763,28 @@ def profile_model(model: str) -> Model | str:
     parsed = parse_model_spec(model)
     if parsed.profile is None:
         return _resolve_single_model(model)
+    resolved: Model | str
     if parsed.provider == "openai-codex":
-        return codex_model(model)
-    if parsed.profile == DEFAULT_PROFILE:
-        return _resolve_single_model(parsed.canonical)
-    if is_api_key_provider(parsed.provider):
+        resolved = codex_model(model)
+    elif parsed.profile == DEFAULT_PROFILE:
+        resolved = _resolve_single_model(parsed.canonical)
+    elif is_api_key_provider(parsed.provider):
         key = read_api_key_profile(parsed.provider, parsed.profile)
         if parsed.provider == "anthropic":
-            return anthropic_model(parsed.canonical, key)
-        return infer_model(
-            parsed.canonical,
-            provider_factory=lambda name: _api_key_provider(name, key),
+            resolved = anthropic_model(parsed.canonical, key)
+        else:
+            resolved = infer_model(
+                parsed.canonical,
+                provider_factory=lambda name: _api_key_provider(name, key),
+            )
+    else:
+        raise ValueError(
+            f"Named account profiles are not supported for provider '{parsed.provider}'."
         )
-    raise ValueError(f"Named account profiles are not supported for provider '{parsed.provider}'.")
+    if not isinstance(resolved, str):
+        with suppress(AttributeError, TypeError):
+            resolved._pcode_model_spec = model  # type: ignore[attr-defined]
+    return resolved
 
 
 def resolve_candidate_model(spec: str, *, side: bool = False) -> Model:

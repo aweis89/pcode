@@ -16,6 +16,7 @@ struct PCodeProfile: Codable, Equatable, Identifiable, Sendable {
     var name: String
     var directories: [String] = []
     var allowAgent: Bool = true
+    var fallbackModels: [String] = []
 
     var isDefault: Bool { id == Self.defaultID }
 
@@ -24,13 +25,21 @@ struct PCodeProfile: Codable, Equatable, Identifiable, Sendable {
         case name
         case directories
         case allowAgent = "allow_agent"
+        case fallbackModels = "fallback_models"
     }
 
-    init(id: UUID = UUID(), name: String, directories: [String] = [], allowAgent: Bool = true) {
+    init(
+        id: UUID = UUID(),
+        name: String,
+        directories: [String] = [],
+        allowAgent: Bool = true,
+        fallbackModels: [String] = []
+    ) {
         self.id = id
         self.name = name
         self.directories = directories
         self.allowAgent = allowAgent
+        self.fallbackModels = fallbackModels
     }
 
     init(from decoder: Decoder) throws {
@@ -43,6 +52,20 @@ struct PCodeProfile: Codable, Equatable, Identifiable, Sendable {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         allowAgent = try container.decodeIfPresent(Bool.self, forKey: .allowAgent) ?? true
+        fallbackModels = (try container.decodeIfPresent([String].self, forKey: .fallbackModels) ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(directories, forKey: .directories)
+        try container.encode(allowAgent, forKey: .allowAgent)
+        if !fallbackModels.isEmpty {
+            try container.encode(fallbackModels, forKey: .fallbackModels)
+        }
     }
 
     var asBrowserProfile: PCodeBrowserProfile {
@@ -106,6 +129,12 @@ struct PCodeProfilesConfig: Codable, Equatable, Sendable {
             var seenDirs: Set<String> = []
             profile.directories = profile.directories.filter { dir in
                 seenDirs.insert(Self.normalizedPath(dir)).inserted
+            }
+            var seenFallbacks: Set<String> = []
+            profile.fallbackModels = profile.fallbackModels.compactMap { raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty, seenFallbacks.insert(trimmed).inserted else { return nil }
+                return trimmed
             }
             cleaned.append(profile)
         }
@@ -249,6 +278,22 @@ struct PCodeProfileEnvVar: Decodable, Equatable, Identifiable, Sendable {
     var id: String { name }
 }
 
+/// One named `/chain` returned by `pcode --profile-auth fallback-catalog`.
+struct PCodeFallbackChainInfo: Decodable, Equatable, Identifiable, Sendable {
+    let name: String
+    let members: [String]
+
+    var id: String { name }
+    var spec: String { "chain:\(name)" }
+}
+
+/// Models and `/chain`s available as rate-limit backups for a profile.
+struct PCodeFallbackCatalog: Decodable, Equatable, Sendable {
+    let chains: [PCodeFallbackChainInfo]
+    let models: [String]
+    let providers: [String: String]
+}
+
 /// Output of one `pcode` CLI run.
 struct PCodeCLIOutput: Equatable, Sendable {
     let stdout: String
@@ -309,6 +354,10 @@ final class PCodeProfileStore: ObservableObject {
     /// Last failed env command per profile (stderr of the CLI).
     @Published private(set) var envErrorByProfile: [UUID: String] = [:]
 
+    @Published private(set) var fallbackCatalogByProfile: [UUID: PCodeFallbackCatalog] = [:]
+    @Published private(set) var loadingFallbackCatalogProfiles: Set<UUID> = []
+    @Published private(set) var fallbackCatalogErrorByProfile: [UUID: String] = [:]
+
     var profiles: [PCodeProfile] { config.profiles }
 
     private let fileURL: URL?
@@ -320,6 +369,7 @@ final class PCodeProfileStore: ObservableObject {
     private let cliRunner: PCodeCLIRunner
     private var mcpRefreshGeneration: [UUID: Int] = [:]
     private var envRefreshGeneration: [UUID: Int] = [:]
+    private var fallbackCatalogRefreshGeneration: [UUID: Int] = [:]
     private var mcpSignInGeneration = 0
     private var mcpSignInProcess: Process?
 
@@ -464,6 +514,8 @@ final class PCodeProfileStore: ObservableObject {
         mcpErrorByProfile.removeValue(forKey: id)
         envVarsByProfile.removeValue(forKey: id)
         envErrorByProfile.removeValue(forKey: id)
+        fallbackCatalogByProfile.removeValue(forKey: id)
+        fallbackCatalogErrorByProfile.removeValue(forKey: id)
         onDelete(id)
     }
 
@@ -498,6 +550,36 @@ final class PCodeProfileStore: ObservableObject {
             cfg.profiles[index].directories.removeAll {
                 PCodeProfilesConfig.normalizedPath($0) == normalized
             }
+        }
+    }
+
+    func addFallbackModel(_ rawSpec: String, to profileID: UUID) {
+        let trimmed = rawSpec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidFallbackSpec(trimmed) else { return }
+        update { cfg in
+            guard let index = cfg.profiles.firstIndex(where: { $0.id == profileID }) else { return }
+            if !cfg.profiles[index].fallbackModels.contains(trimmed) {
+                cfg.profiles[index].fallbackModels.append(trimmed)
+            }
+        }
+    }
+
+    func removeFallbackModel(_ rawSpec: String, from profileID: UUID) {
+        let trimmed = rawSpec.trimmingCharacters(in: .whitespacesAndNewlines)
+        update { cfg in
+            guard let index = cfg.profiles.firstIndex(where: { $0.id == profileID }) else { return }
+            cfg.profiles[index].fallbackModels.removeAll { $0 == trimmed }
+        }
+    }
+
+    func moveFallbackModel(at index: Int, by delta: Int, in profileID: UUID) {
+        update { cfg in
+            guard let profileIdx = cfg.profiles.firstIndex(where: { $0.id == profileID }) else { return }
+            let count = cfg.profiles[profileIdx].fallbackModels.count
+            let target = index + delta
+            guard index >= 0, index < count, target >= 0, target < count, target != index else { return }
+            let item = cfg.profiles[profileIdx].fallbackModels.remove(at: index)
+            cfg.profiles[profileIdx].fallbackModels.insert(item, at: target)
         }
     }
 
@@ -1012,6 +1094,30 @@ final class PCodeProfileStore: ObservableObject {
         }
     }
 
+    // MARK: - Rate-limit backup catalog
+
+    /// Reload available models and `/chain`s for `profileID`.
+    @discardableResult
+    func refreshFallbackCatalog(for profileID: UUID) -> Task<Void, Never> {
+        let generation = (fallbackCatalogRefreshGeneration[profileID] ?? 0) + 1
+        fallbackCatalogRefreshGeneration[profileID] = generation
+        loadingFallbackCatalogProfiles.insert(profileID)
+        fallbackCatalogErrorByProfile.removeValue(forKey: profileID)
+        return Task { @MainActor [weak self] in
+            guard let self else { return }
+            let output = await self.runProfileCLI(["fallback-catalog"], profileID: profileID)
+            guard self.fallbackCatalogRefreshGeneration[profileID] == generation else { return }
+            self.loadingFallbackCatalogProfiles.remove(profileID)
+            guard self.profile(id: profileID) != nil else { return }
+            if output.status == 0, let catalog = Self.parseFallbackCatalogJSON(output.stdout) {
+                self.fallbackCatalogByProfile[profileID] = catalog
+            } else {
+                self.fallbackCatalogErrorByProfile[profileID] =
+                    output.errorMessage ?? "Could not load available models."
+            }
+        }
+    }
+
     // MARK: - CLI plumbing
 
     /// Run `pcode --profile-auth <action> --profile <ID>` off the main thread.
@@ -1135,6 +1241,75 @@ final class PCodeProfileStore: ObservableObject {
     nonisolated static func parseEnvListJSON(_ stdout: String) -> [PCodeProfileEnvVar]? {
         struct EnvList: Decodable { let vars: [PCodeProfileEnvVar] }
         return decodeLastJSONLine(EnvList.self, from: stdout)?.vars
+    }
+
+    nonisolated static func parseFallbackCatalogJSON(_ stdout: String) -> PCodeFallbackCatalog? {
+        decodeLastJSONLine(PCodeFallbackCatalog.self, from: stdout)
+    }
+
+    /// Valid rate-limit backup entry: `provider:model`, `provider@profile:model`,
+    /// `provider@*:model`, or `chain:NAME` (no whitespace).
+    nonisolated static func isValidFallbackSpec(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed == raw else { return false }
+        guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }
+        if trimmed.hasPrefix("chain:") {
+            let name = String(trimmed.dropFirst("chain:".count))
+            return name.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
+        }
+        guard let colon = trimmed.firstIndex(of: ":") else { return false }
+        let head = String(trimmed[..<colon])
+        let model = String(trimmed[trimmed.index(after: colon)...])
+        guard !head.isEmpty, !model.isEmpty else { return false }
+        if let at = head.firstIndex(of: "@") {
+            let provider = String(head[..<at])
+            let account = String(head[head.index(after: at)...])
+            let validProvider = provider.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]*\z"#, options: .regularExpression) != nil
+            let validAccount = account == "*"
+                || account.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
+            return validProvider && validAccount
+        }
+        return head.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]*\z"#, options: .regularExpression) != nil
+    }
+
+    nonisolated static let fallbackProviderLabels: [String: String] = [
+        "claude": "Claude Code",
+        "antigravity": "Antigravity",
+        "openai-codex": "OpenAI Codex",
+        "anthropic": "Anthropic",
+        "openai": "OpenAI",
+        "google": "Google",
+        "google-cloud": "Google Cloud",
+    ]
+
+    nonisolated static func formatFallbackDisplay(
+        _ spec: String,
+        catalog: PCodeFallbackCatalog? = nil
+    ) -> (title: String, subtitle: String, isChain: Bool) {
+        if spec.hasPrefix("chain:") {
+            let name = String(spec.dropFirst("chain:".count))
+            if let chain = catalog?.chains.first(where: { $0.name == name }), !chain.members.isEmpty {
+                return (spec, chain.members.joined(separator: " → "), true)
+            }
+            return (spec, "Fallback chain", true)
+        }
+        guard let colon = spec.firstIndex(of: ":") else {
+            return (spec, "", false)
+        }
+        let head = String(spec[..<colon])
+        let model = String(spec[spec.index(after: colon)...])
+        let provider: String
+        let account: String?
+        if let at = head.firstIndex(of: "@") {
+            provider = String(head[..<at])
+            account = String(head[head.index(after: at)...])
+        } else {
+            provider = head
+            account = nil
+        }
+        let label = catalog?.providers[provider] ?? fallbackProviderLabels[provider] ?? provider
+        let subtitle = account.map { "\(label) (@\($0))" } ?? label
+        return (model, subtitle, false)
     }
 
     /// MCP server names: a letter, then letters, digits, `_` or `-`; at most 32 characters.

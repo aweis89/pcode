@@ -824,3 +824,394 @@ def test_expand_failover_plan_dedups_bare_provider_and_default_profile(tmp_path,
     chains_rev = {"rev": ["openai@*:gpt-5", "openai:gpt-5", "openai@default:gpt-5"]}
     plan_rev = expand_failover_plan("chain:rev", chains=chains_rev)
     assert [c.spec for c in plan_rev] == ["openai@default:gpt-5", "openai@work:gpt-5"]
+
+
+# --- Per-profile rate-limit backups ---
+
+
+def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
+    from pcode.antigravity import AntigravityError
+    from pcode.claude_sdk.errors import ClaudeHTTPError
+    from pcode.fallback_chains import is_rate_limit_error
+
+    # Claude Code
+    assert is_rate_limit_error(
+        ClaudeHTTPError(
+            429,
+            "claude-opus-4-6",
+            {"type": "error", "error": {"type": "rate_limit", "message": "Rate limited"}},
+        )
+    )
+    assert is_rate_limit_error(
+        ModelAPIError(
+            "claude-opus-4-6",
+            "Claude Code ended the turn: You've hit your limit · resets 3pm (UTC)",
+        )
+    )
+
+    # Antigravity
+    assert is_rate_limit_error(
+        AntigravityError("Antigravity: RESOURCE_EXHAUSTED: quota limit reached")
+    )
+    assert is_rate_limit_error(
+        AntigravityError("Antigravity: You have exhausted your capacity on this model.")
+    )
+    assert is_rate_limit_error(AntigravityError("Antigravity: 429 Too Many Requests"))
+
+    # Codex / OpenAI
+    assert is_rate_limit_error(
+        ModelHTTPError(
+            status_code=429,
+            model_name="gpt-5.4",
+            body={"error": {"code": "rate_limit_exceeded", "message": "Too many requests"}},
+        )
+    )
+    assert is_rate_limit_error(
+        ModelAPIError("gpt-5.4", "usage_limit_reached: weekly limit reached")
+    )
+
+    # Non-rate-limit errors must NOT trigger rate-limit backups.
+    assert not is_rate_limit_error(ModelHTTPError(status_code=500, model_name="claude-opus-4-6"))
+    assert not is_rate_limit_error(ModelHTTPError(status_code=400, model_name="gpt-5.4"))
+    assert not is_rate_limit_error(AntigravityError("Antigravity: unknown model"))
+    assert not is_rate_limit_error(UsageLimitExceeded("local limit"))
+    assert not is_rate_limit_error(asyncio.CancelledError())
+
+
+def test_expand_profile_fallbacks_skips_active_and_expands_chains(tmp_path, monkeypatch):
+    from pcode.fallback_chains import expand_profile_fallbacks
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    save_chain("codex-pool", ["openai-codex:gpt-5.4", "claude:claude-opus-4-6"])
+
+    backups = expand_profile_fallbacks(
+        [
+            "claude:claude-opus-4-6",
+            "antigravity:gemini-4-neon",
+            "chain:missing-chain",
+            "chain:codex-pool",
+        ],
+        exclude_specs=["claude:claude-opus-4-6"],
+    )
+    assert [c.spec for c in backups] == ["antigravity:gemini-4-neon", "openai-codex:gpt-5.4"]
+    assert all(c.is_profile_backup for c in backups)
+
+
+def test_profile_rate_limit_backup_failover_claude_antigravity_codex(tmp_path, monkeypatch):
+    from pcode import profiles
+    from pcode.antigravity import AntigravityError
+    from pcode.claude_sdk.errors import ClaudeHTTPError
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=[
+                        "claude:claude-opus-4-6",
+                        "antigravity:gemini-4-neon",
+                        "openai-codex:gpt-5.4",
+                    ],
+                )
+            ]
+        )
+    )
+
+    calls: list[str] = []
+    retired: list[str] = []
+
+    async def fail_claude(_messages, _info):
+        calls.append("claude")
+        raise ClaudeHTTPError(
+            429,
+            "claude-opus-4-6",
+            {"type": "error", "error": {"type": "rate_limit", "message": "Rate limit reached"}},
+        )
+        yield ""
+
+    async def fail_agy(_messages, _info):
+        calls.append("antigravity")
+        raise AntigravityError("Antigravity: You have exhausted your capacity on this model.")
+        yield ""
+
+    async def ok_codex(_messages, _info):
+        calls.append("codex")
+        yield "handled by codex"
+
+    claude_m = FunctionModel(stream_function=fail_claude, model_name="claude-opus-4-6")
+    claude_m._pcode_model_spec = "claude:claude-opus-4-6"  # type: ignore[attr-defined]
+
+    agy_m = FunctionModel(stream_function=fail_agy, model_name="gemini-4-neon")
+    agy_m.retire = lambda: retired.append("antigravity")  # type: ignore[attr-defined]
+    codex_m = FunctionModel(stream_function=ok_codex, model_name="gpt-5.4")
+
+    resolved_sides: list[tuple[str, bool]] = []
+
+    def fake_resolve(spec: str, *, side: bool = False):
+        resolved_sides.append((spec, side))
+        if spec == "antigravity:gemini-4-neon":
+            return agy_m
+        if spec == "openai-codex:gpt-5.4":
+            return codex_m
+        raise AssertionError(f"Unexpected resolve: {spec}")
+
+    monkeypatch.setattr("pcode.agent.resolve_candidate_model", fake_resolve)
+
+    notices: list[str] = []
+    runtime = AgentRuntime(Agent(claude_m))
+    runtime.retry_notice = notices.append
+
+    async def run():
+        events = []
+        async for event in runtime.stream("hello"):
+            events.append(event)
+        return events
+
+    events = asyncio.run(run())
+    assert any(isinstance(e, TextDelta) and e.text == "handled by codex" for e in events)
+    # Skipped claude (already active), tried antigravity, then fell back to codex.
+    assert calls == ["claude", "antigravity", "codex"]
+    assert resolved_sides == [
+        ("antigravity:gemini-4-neon", False),
+        ("openai-codex:gpt-5.4", False),
+    ]
+    # Ephemeral backup AntigravityModel was retired on turn completion.
+    assert retired == ["antigravity"]
+    assert len(notices) == 2
+    assert "antigravity:gemini-4-neon" in notices[0]
+    assert "openai-codex:gpt-5.4" in notices[1]
+
+
+def test_profile_rate_limit_backup_skips_currently_used_antigravity(tmp_path, monkeypatch):
+    from pcode import profiles
+    from pcode.antigravity import AntigravityError
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=[
+                        "antigravity:gemini-4-neon",
+                        "claude:claude-opus-4-6",
+                    ],
+                )
+            ]
+        )
+    )
+
+    calls: list[str] = []
+
+    async def fail_agy(_messages, _info):
+        calls.append("antigravity")
+        raise AntigravityError("Antigravity: RESOURCE_EXHAUSTED: model quota exceeded")
+        yield ""
+
+    async def ok_claude(_messages, _info):
+        calls.append("claude")
+        yield "handled by claude"
+
+    agy_m = FunctionModel(stream_function=fail_agy, model_name="gemini-4-neon")
+    agy_m._pcode_model_spec = "antigravity:gemini-4-neon"  # type: ignore[attr-defined]
+    claude_m = FunctionModel(stream_function=ok_claude, model_name="claude-opus-4-6")
+
+    monkeypatch.setattr(
+        "pcode.agent.resolve_candidate_model",
+        lambda spec, *, side=False: claude_m if spec == "claude:claude-opus-4-6" else None,
+    )
+
+    runtime = AgentRuntime(Agent(agy_m))
+    notices: list[str] = []
+    runtime.retry_notice = notices.append
+
+    async def run():
+        return [e async for e in runtime.stream("hi")]
+
+    events = asyncio.run(run())
+    assert any(isinstance(e, TextDelta) and e.text == "handled by claude" for e in events)
+    assert calls == ["antigravity", "claude"]
+    assert len(notices) == 1
+    assert "claude:claude-opus-4-6" in notices[0]
+
+
+def test_profile_rate_limit_backup_not_triggered_on_non_rate_limit_error(tmp_path, monkeypatch):
+    from pcode import profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=["antigravity:gemini-4-neon"],
+                )
+            ]
+        )
+    )
+
+    async def fail_500(_messages, _info):
+        raise ModelHTTPError(status_code=500, model_name="claude-opus-4-6")
+        yield ""
+
+    claude_m = FunctionModel(stream_function=fail_500, model_name="claude-opus-4-6")
+    claude_m._pcode_model_spec = "claude:claude-opus-4-6"  # type: ignore[attr-defined]
+
+    resolved = False
+
+    def fail_if_called(spec: str, *, side: bool = False):
+        nonlocal resolved
+        resolved = True
+        raise AssertionError(f"Should not resolve backup on HTTP 500: {spec}")
+
+    monkeypatch.setattr("pcode.agent.resolve_candidate_model", fail_if_called)
+
+    runtime = AgentRuntime(Agent(claude_m))
+
+    async def run():
+        return [e async for e in runtime.stream("hi")]
+
+    with pytest.raises(ModelHTTPError):
+        asyncio.run(run())
+    assert not resolved
+
+
+def test_profile_rate_limit_backup_after_explicit_chain_exhausted(tmp_path, monkeypatch):
+    from pcode import profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=["openai-codex:gpt-5.4"],
+                )
+            ]
+        )
+    )
+
+    async def fail_429(_messages, _info):
+        raise ModelHTTPError(status_code=429, model_name="primary")
+        yield ""
+
+    async def ok_backup(_messages, _info):
+        yield "from profile backup"
+
+    m1 = FunctionModel(stream_function=fail_429, model_name="m1")
+    m2 = FunctionModel(stream_function=fail_429, model_name="m2")
+    codex_m = FunctionModel(stream_function=ok_backup, model_name="gpt-5.4")
+
+    failover_model = FailoverModel.from_models(
+        "chain:work", [("claude:claude-opus-4-6", m1), ("antigravity:gemini-4-neon", m2)]
+    )
+    original_candidates = failover_model.candidates
+    monkeypatch.setattr(
+        "pcode.agent.resolve_candidate_model",
+        lambda spec, *, side=False: codex_m if spec == "openai-codex:gpt-5.4" else None,
+    )
+
+    runtime = AgentRuntime(Agent(failover_model))
+
+    async def run():
+        return [e async for e in runtime.stream("hi")]
+
+    events = asyncio.run(run())
+    assert any(isinstance(e, TextDelta) and e.text == "from profile backup" for e in events)
+    # Shared FailoverModel on the agent was not mutated.
+    assert failover_model.candidates == original_candidates
+
+
+def test_subagent_rate_limit_backup_failover(tmp_path, monkeypatch):
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    from pcode import profiles
+    from pcode.delegation import ResumableAgent
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=["claude:claude-opus-4-6", "openai-codex:gpt-5.4"],
+                )
+            ]
+        )
+    )
+
+    def fail_quota(_messages, _info):
+        raise ModelHTTPError(
+            status_code=429,
+            model_name="claude-opus-4-6",
+            body={"error": {"message": "5-hour limit reached"}},
+        )
+
+    def ok_codex(_messages, _info):
+        return ModelResponse(parts=[TextPart("subagent backup ok")])
+
+    primary = FunctionModel(fail_quota, model_name="claude-opus-4-6")
+    primary._pcode_model_spec = "claude:claude-opus-4-6"  # type: ignore[attr-defined]
+    backup = FunctionModel(ok_codex, model_name="gpt-5.4")
+
+    monkeypatch.setattr(
+        "pcode.agent.resolve_candidate_model",
+        lambda spec, *, side=False: backup if spec == "openai-codex:gpt-5.4" else None,
+    )
+
+    resumable = ResumableAgent(Agent(primary))
+    result = asyncio.run(resumable.run("work"))
+    assert result.output == "subagent backup ok"
+
+
+def test_chain_backup_slash_command_and_completions(tmp_path, monkeypatch):
+    from pcode import profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    app, buffer = _make_app("claude:claude-opus-4-6")
+
+    app.handle("/chain backup")
+    assert "No rate-limit backups configured" in buffer.getvalue()
+
+    buffer.truncate(0)
+    buffer.seek(0)
+    app.handle("/chain backup set claude:claude-opus-4-6 antigravity:gemini-4-neon")
+    assert "Saved rate-limit backups" in buffer.getvalue()
+    assert profiles.active_profile_fallback_models() == [
+        "claude:claude-opus-4-6",
+        "antigravity:gemini-4-neon",
+    ]
+
+    buffer.truncate(0)
+    buffer.seek(0)
+    app.handle("/chain list")
+    normalized = " ".join(buffer.getvalue().split())
+    assert (
+        "Rate-limit backups (Default): claude:claude-opus-4-6 -> antigravity:gemini-4-neon"
+        in normalized
+    )
+
+    # Completions for `/chain backup `.
+    save_chain("work", ["claude:claude-opus-4-6", "openai-codex:gpt-5.4"])
+    comps = _complete(app, "/chain backup ")
+    assert "set" in comps
+    assert "clear" in comps
+    assert "chain:work" in comps
+
+    buffer.truncate(0)
+    buffer.seek(0)
+    app.handle("/chain backup clear")
+    assert "Cleared rate-limit backups" in buffer.getvalue()
+    assert profiles.active_profile_fallback_models() == []
