@@ -614,6 +614,12 @@ final class PCodePeekController: ObservableObject {
     /// Rows sliding under a still pointer then report hovers the user never made, so they
     /// only note the row; Peek waits for a full dwell once scrolling stops.
     private(set) var isScrolling = false
+    /// The hover Peek this scroll closed: if the pointer settles back on its row, it reopens
+    /// at once, so a tiny accidental nudge doesn't cost a dwell and a reload.
+    private var targetClosedByScroll: PCodePeekTarget?
+    /// Whether the current trackpad gesture began over the Peek card; its momentum is still
+    /// reading the card even after the pointer drifts onto the sidebar.
+    private var scrollGestureBeganOnOverlay = false
     private var loadToken = UUID()
 
     /// Plain hover waits long enough that sweeping across the sidebar to click a row
@@ -663,6 +669,10 @@ final class PCodePeekController: ObservableObject {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self else { return event }
             if let window = self.windowProvider?(), event.window !== window { return event }
+            if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+                self.scrollGestureBeganOnOverlay = self.hoveringOverlay
+            }
+            if !event.momentumPhase.isEmpty && self.scrollGestureBeganOnOverlay { return event }
             // A finger resting on the trackpad sends empty events; only movement counts.
             if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
                 self.noteScroll()
@@ -681,10 +691,11 @@ final class PCodePeekController: ObservableObject {
             openWork?.cancel()
             openWork = nil
             pendingOpenRow = nil
-            if target != nil && !pinned {
+            if let open = target, !pinned {
                 let row = hoveredRow
                 dismiss(restoreFocus: false)
                 hoveredRow = row
+                targetClosedByScroll = open
             }
         }
         scrollSettleWork?.cancel()
@@ -698,8 +709,15 @@ final class PCodePeekController: ObservableObject {
         scrollSettleWork = nil
         guard isScrolling else { return }
         isScrolling = false
+        let closed = targetClosedByScroll
+        targetClosedByScroll = nil
+        guard let hoveredRow else { return }
+        if hoveredRow == closed, target == nil {
+            show(hoveredRow, pinned: false)
+            return
+        }
         // Whatever row the pointer came to rest on starts an ordinary dwell.
-        if let hoveredRow { rowHoverChanged(hoveredRow, hovering: true) }
+        rowHoverChanged(hoveredRow, hovering: true)
     }
 
     func stopMonitoring() {
@@ -710,6 +728,7 @@ final class PCodePeekController: ObservableObject {
         scrollSettleWork?.cancel()
         scrollSettleWork = nil
         isScrolling = false
+        targetClosedByScroll = nil
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil

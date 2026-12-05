@@ -384,6 +384,12 @@ struct PCodeTaskStoreTests {
         try await Task.sleep(nanoseconds: 500_000_000)
         #expect(controller.target == targetC)
 
+        // A small nudge that leaves the pointer on the open row reopens it at once.
+        controller.noteScroll()
+        #expect(controller.target == nil)
+        controller.scrollDidSettle()
+        #expect(controller.target == targetC)
+
         // A pinned (menu-opened) Peek survives scrolling.
         controller.peekFromMenu(targetA)
         controller.noteScroll()

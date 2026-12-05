@@ -8334,8 +8334,33 @@ private struct PCodeRunningArc: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(
+                self, name: NSColor.systemColorsDidChangeNotification, object: nil)
+            guard window != nil else { return }
+            // The system accent can change under us; keep the arc matching the center dot.
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(systemColorsChanged),
+                name: NSColor.systemColorsDidChangeNotification, object: nil)
+            applyBackingScale()
+            applyColors()
             // Leaving a window drops layer animations; start again on return.
-            if window != nil { startSpinning() }
+            startSpinning()
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            applyBackingScale()
+        }
+
+        @objc private func systemColorsChanged() { applyColors() }
+
+        /// Layers added by hand stay at 1x unless told otherwise, which blurs a 1.2pt stroke.
+        private func applyBackingScale() {
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for layer in [spinner, gradient, arc] { layer.contentsScale = scale }
+            CATransaction.commit()
         }
 
         private func applyColors() {
@@ -8343,9 +8368,12 @@ private struct PCodeRunningArc: NSViewRepresentable {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 accent = NSColor.controlAccentColor.cgColor
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             // Fade back out past the head, so the tail's round cap (just behind 0) isn't solid.
             gradient.colors = [accent.copy(alpha: 0) ?? accent, accent, accent.copy(alpha: 0) ?? accent]
             gradient.locations = [0, NSNumber(value: Double(Self.sweep)), 1]
+            CATransaction.commit()
         }
 
         private func startSpinning() {
@@ -8356,6 +8384,8 @@ private struct PCodeRunningArc: NSViewRepresentable {
             spin.duration = Self.period
             spin.repeatCount = .infinity
             spin.isRemovedOnCompletion = false
+            // 30 fps is plenty for a 12pt arc and keeps ProMotion displays from idling at 120 Hz.
+            spin.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
             // Every dot shares one phase, as the clock-driven version did.
             spin.beginTime = 0
             spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
