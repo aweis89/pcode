@@ -1276,26 +1276,80 @@ struct PCodePeekOverlay: View {
         if isNativePane, !peek.pinned {
             pane.composer?.clearPendingFocus()
         }
-        return ZStack(alignment: .topTrailing) {
-            PCodeSessionPaneView(
-                pane: pane,
-                showInspector: false,
-                interactive: isNativePane,
-                onInteract: isNativePane ? { peek.engage() } : nil
-            )
-            .id(pane.id)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ghostty.config.backgroundColor)
+        let paneView = PCodeSessionPaneView(
+            pane: pane,
+            showInspector: false,
+            interactive: isNativePane,
+            onInteract: isNativePane ? { peek.engage() } : nil
+        )
+        .id(pane.id)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ghostty.config.backgroundColor)
 
-            // Terminal panes keep the scroll shield so clicks don't send raw terminal input.
-            // Native-composer panes are directly interactive in Peek (quick message without switching).
-            if !isNativePane {
-                PCodePeekScrollShield(pane: pane)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        return Group {
+            if isNativePane {
+                // Native-composer panes are directly interactive in Peek (quick message without switching).
+                VStack(spacing: 0) {
+                    peekHeader(target: target) {
+                        PCodeLivePeekTitle(pane: pane, workspace: workspace)
+                    }
+                    paneView
+                }
+            } else {
+                // A header row would shrink the terminal and reflow its PTY, so the name floats
+                // over it beside the buttons. The scroll shield keeps clicks from sending raw
+                // terminal input.
+                ZStack(alignment: .topTrailing) {
+                    paneView
+
+                    PCodePeekScrollShield(pane: pane)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    HStack(spacing: 6) {
+                        PCodeLivePeekTitle(pane: pane, workspace: workspace)
+                            .padding(.horizontal, 9)
+                            .frame(maxWidth: 320)
+                            .frame(height: 26)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .background(
+                                cardBackground,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
+                            )
+                        peekActionButtons(target: target)
+                    }
+                    .environment(\.colorScheme, transcriptColorScheme)
+                    .padding(.top, 12)
+                    .padding(.trailing, 16)
+                }
             }
-
-            peekActionButtons(target: target)
         }
+    }
+
+    /// Header row of a session Peek card: the session's name, then the open and close buttons.
+    private func peekHeader<Title: View>(
+        target: PCodePeekTarget,
+        @ViewBuilder title: () -> Title
+    ) -> some View {
+        let isDark = transcriptColorScheme == .dark
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                title()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                peekActionButtons(target: target)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
+
+            Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
+        }
+        .background(ghostty.config.backgroundColor)
+        .environment(\.colorScheme, transcriptColorScheme)
     }
 
     private func peekActionButtons(target: PCodePeekTarget) -> some View {
@@ -1323,8 +1377,6 @@ struct PCodePeekOverlay: View {
             }
         }
         .environment(\.colorScheme, transcriptColorScheme)
-        .padding(.top, 12)
-        .padding(.trailing, 16)
     }
 
     private func transcriptPeekView(target: PCodePeekTarget) -> some View {
@@ -1335,7 +1387,9 @@ struct PCodePeekOverlay: View {
                 theme: transcriptTheme,
                 colorScheme: transcriptColorScheme,
                 typography: typography,
-                actionButtons: { peekActionButtons(target: target) },
+                header: {
+                    peekHeader(target: target) { PCodePeekTitle(title: target.title) }
+                },
                 onForkFromTurn: { turnID, turnNumber, excerpt in
                     onForkFromTurn(target, turnID, turnNumber, excerpt)
                 },
@@ -1352,14 +1406,14 @@ struct PCodePeekOverlay: View {
 /// Unified closed/dormant session Peek card: renders the settled journal with the exact same
 /// `PCodeTranscriptScrollView` + `PCodeTranscriptEventReducer` pipeline as live panes, plus
 /// a disk-seeded `PCodeClosedSessionComposerTray` that lazily wakes `pcode` on interaction.
-private struct PCodeClosedSessionPeekCard<Buttons: View>: View {
+private struct PCodeClosedSessionPeekCard<Header: View>: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let target: PCodePeekTarget
     let state: PCodePeekController.LoadState
     let theme: PCodeTranscriptTheme
     let colorScheme: ColorScheme
     let typography: PCodeTypography
-    @ViewBuilder let actionButtons: () -> Buttons
+    @ViewBuilder let header: () -> Header
     let onForkFromTurn: (String, Int?, String) -> Void
     let onWake: (PCodePeekWakeAction) -> Void
 
@@ -1389,40 +1443,38 @@ private struct PCodeClosedSessionPeekCard<Buttons: View>: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    transcriptRegion
+        VStack(spacing: 0) {
+            header()
 
-                    LinearGradient(
-                        colors: [
-                            ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor,
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom)
-                        .frame(height: 14)
-                        .allowsHitTesting(false)
-                }
-                .zIndex(0)
+            ZStack(alignment: .bottom) {
+                transcriptRegion
 
-                PCodeClosedSessionComposerTray(
-                    seed: currentSeed,
-                    plan: currentPlan,
-                    showsThinking: effectiveShowThinking,
-                    onToggleThinking: {
-                        showsThinking = !effectiveShowThinking
-                    },
-                    onWake: onWake
-                )
-                .zIndex(1)
+                LinearGradient(
+                    colors: [
+                        ghostty.config.backgroundColor.opacity(0),
+                        ghostty.config.backgroundColor,
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom)
+                    .frame(height: 14)
+                    .allowsHitTesting(false)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ghostty.config.backgroundColor)
-            .environment(\.colorScheme, colorScheme)
+            .zIndex(0)
 
-            actionButtons()
+            PCodeClosedSessionComposerTray(
+                seed: currentSeed,
+                plan: currentPlan,
+                showsThinking: effectiveShowThinking,
+                onToggleThinking: {
+                    showsThinking = !effectiveShowThinking
+                },
+                onWake: onWake
+            )
+            .zIndex(1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ghostty.config.backgroundColor)
+        .environment(\.colorScheme, colorScheme)
     }
 
     @ViewBuilder
@@ -1533,6 +1585,32 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         var lastTheme: PCodeTranscriptTheme?
         var lastTypographySnapshot: PCodeTypographySnapshot?
         var lastShowThinking: Bool = false
+    }
+}
+
+/// The peeked session's name, on one line (the full name is the tooltip when it is cut off).
+private struct PCodePeekTitle: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(title)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// `PCodePeekTitle` for an open session. Observes the pane so `/rename` and auto-titling
+/// update the name while the Peek is showing; the overlay itself only observes the workspace.
+private struct PCodeLivePeekTitle: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var workspace: PCodeWorkspace
+
+    var body: some View {
+        PCodePeekTitle(title: workspace.displayTitle(for: pane))
     }
 }
 
