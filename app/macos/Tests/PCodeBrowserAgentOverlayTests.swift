@@ -107,7 +107,6 @@ struct PCodeBrowserAgentOverlayTests {
         let clickMark = try #require(tab.agentMark)
         #expect(clickMark.kind == .click)
         #expect(clickMark.caption == "Clicking 'Sign in'")
-        #expect(!clickMark.isActive)
         let rect = try #require(clickMark.rect)
         #expect(abs(rect.minX - 100) < 1 && abs(rect.minY - 200) < 1)
         #expect(abs(rect.width - 80) < 1 && abs(rect.height - 30) < 1)
@@ -129,16 +128,71 @@ struct PCodeBrowserAgentOverlayTests {
     }
 
     @Test @MainActor
-    func typingIntoASensitiveFieldShowsNoMark() async throws {
+    func refusedTypesShowNoMarkAndLeaveTheScrollAlone() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        let tab = store.activeTab
+        // Both fields sit far below the fold, so a peek that scrolled would move the page.
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
+        <html><body><div style="height:3000px"></div>
+        <input type="password" aria-label="Password"><button>Go</button></body></html>
+        """)
+        let snapshot = await store.performRPCAction("snapshot", params: [:])
+        let elements = (snapshot["elements"] as? String) ?? ""
+        #expect(elements.contains("@e1 [input:password]"))
+        #expect(elements.contains("@e2 [button]"))
+
+        for ref in ["@e1", "@e2"] {
+            let typed = await store.performRPCAction("type", params: ["ref": ref, "text": "x"])
+            #expect((typed["ok"] as? Bool) == false)
+            #expect(tab.agentMark == nil)
+        }
+        let scrollY = try await tab.webView.evaluateJavaScript("window.scrollY") as? Double
+        #expect(scrollY == 0)
+    }
+
+    @Test @MainActor
+    func editorCaptionsNeverQuoteTheEditorsText() async throws {
         let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
         let tab = store.activeTab
         try await PCodeBrowserProfileTrustTests.loadAsUser(tab, """
-        <html><body><input type="password" aria-label="Password"></body></html>
+        <html><body>
+        <div contenteditable="true" style="width:200px;height:40px">draft secret text</div>
+        <div role="textbox" tabindex="0" style="width:200px;height:40px">other draft</div>
+        <div contenteditable="true" aria-label="Message" style="width:200px;height:40px">hidden words</div>
+        </body></html>
         """)
-        let ref = await PCodeBrowserProfileTrustTests.firstRef(store)
-        let typed = await store.performRPCAction("type", params: ["ref": ref, "text": "x"])
-        #expect((typed["ok"] as? Bool) == false)
-        #expect(tab.agentMark == nil)
+        _ = await store.performRPCAction("snapshot", params: [:])
+
+        _ = await store.performRPCAction("type", params: ["ref": "@e1", "text": "typed words"])
+        #expect(tab.agentMark?.caption == "Typing into element")
+        _ = await store.performRPCAction("click", params: ["ref": "@e1"])
+        #expect(tab.agentMark?.caption == "Clicking element", "not the text typed a moment ago")
+        _ = await store.performRPCAction("click", params: ["ref": "@e2"])
+        #expect(tab.agentMark?.caption == "Clicking text field")
+        _ = await store.performRPCAction("type", params: ["ref": "@e3", "text": "x"])
+        #expect(tab.agentMark?.caption == "Typing into 'Message'")
+    }
+
+    @Test @MainActor
+    func handoffAndTheUsersOwnNavigationEndTheDrivingBorder() async throws {
+        let (store, _, _) = PCodeBrowserProfileTrustTests.makeStore()
+        let tab = store.activeTab
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<html><body>one</body></html>")
+        _ = await store.performRPCAction("scroll", params: ["direction": "down"])
+        #expect(tab.agentControl == .driving)
+
+        tab.isWaitingForHuman = true
+        #expect(tab.agentControl == .paused)
+        tab.isWaitingForHuman = false
+        #expect(tab.agentControl == .none)
+
+        _ = await store.performRPCAction("scroll", params: ["direction": "down"])
+        #expect(tab.agentControl == .driving)
+        try await PCodeBrowserProfileTrustTests.loadAsUser(tab, "<html><body>two</body></html>")
+        for _ in 0..<40 where tab.agentControl != .none {
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        #expect(tab.agentControl == .none, "the user's own load takes the page back")
     }
 
     @Test @MainActor

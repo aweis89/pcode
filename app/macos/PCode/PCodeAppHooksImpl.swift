@@ -256,7 +256,9 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
     /// "params": {"ref": "@e1"}}`, replying once the action returns. Only on a socket opened by
     /// `GHOSTTY_DEBUG_SOCKET` (an isolated test build), never the user's Model Access socket.
     private static func browserCommand(_ args: [String: Any], _ finish: @escaping ([String: Any]) -> Void) throws {
-        guard let path = ProcessInfo.processInfo.environment["GHOSTTY_DEBUG_SOCKET"], !path.isEmpty else {
+        // The socket answering must be the environment's: if that one failed to bind, a Model
+        // Access socket opened later must not gain this command.
+        guard DebugSocket.shared?.fromEnvironment == true else {
             throw DebugCommands.Failure("browser needs a socket opened by GHOSTTY_DEBUG_SOCKET")
         }
         guard let action = args["action"] as? String, !action.isEmpty else {

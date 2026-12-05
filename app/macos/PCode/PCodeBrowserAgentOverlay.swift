@@ -18,10 +18,9 @@ struct PCodeBrowserAgentMark: Equatable, Sendable {
     let serial: Int
     let kind: Kind
     let caption: String
-    /// The target element in web-view points (top-left origin), or nil for page-level actions.
-    let rect: CGRect?
-    /// True until the action's call returns; the mark fades out a beat after that.
-    var isActive: Bool
+    /// The target element in web-view points (top-left origin), or nil for page-level actions
+    /// and once a new document replaced the one it pointed into.
+    var rect: CGRect?
 
     enum Kind: Equatable, Sendable {
         case click

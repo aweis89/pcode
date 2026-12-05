@@ -671,14 +671,16 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         case "click", "type":
             guard let ref = params["ref"] as? String, !ref.isEmpty else { return nil }
             kind = action == "click" ? .click : .type
-            // Brings the element into view and measures it, before the action itself runs.
+            // Brings the element into view and measures it, before the action itself runs. Short
+            // deadline: the overlay must never hold up the action it shows. It reports no element
+            // for a type the bridge will refuse (a sensitive or non-text field).
             let peek = await evalBridge(
-                "window.__pcodeBrowser && window.__pcodeBrowser.peek ? window.__pcodeBrowser.peek(ref) : {ok: false}",
-                arguments: ["ref": ref]
+                "window.__pcodeBrowser && window.__pcodeBrowser.peek ? window.__pcodeBrowser.peek(ref, kind) : {ok: false}",
+                arguments: ["ref": ref, "kind": action],
+                in: nil,
+                timeoutSeconds: 0.5
             )
             guard (peek["ok"] as? Bool) == true, !isClosed else { return nil }
-            // The bridge refuses to type into a sensitive field; don't advertise one either.
-            if kind == .type, (peek["sensitive"] as? Bool) == true { return nil }
             caption = PCodeBrowserAgentOverlay.elementCaption(
                 kind: kind,
                 label: (peek["label"] as? String) ?? "",
@@ -701,14 +703,13 @@ final class PCodeBrowserTab: NSObject, ObservableObject, Identifiable {
         }
         agentMarkTimer?.cancel()
         agentMarkSerial += 1
-        agentMark = PCodeBrowserAgentMark(serial: agentMarkSerial, kind: kind, caption: caption, rect: rect, isActive: true)
+        agentMark = PCodeBrowserAgentMark(serial: agentMarkSerial, kind: kind, caption: caption, rect: rect)
         return agentMarkSerial
     }
 
     /// Lets the action's mark fade a beat after the action returns (if no newer one replaced it).
     private func endAgentMark(_ serial: Int?) {
         guard let serial, agentMark?.serial == serial else { return }
-        agentMark?.isActive = false
         agentMarkTimer?.cancel()
         agentMarkTimer = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(PCodeBrowserAgentOverlay.markHold * 1_000_000_000))
@@ -1506,6 +1507,8 @@ extension PCodeBrowserTab: WKNavigationDelegate {
             self.syncNavigationState()
             self.recordCommittedPage(url, byAgent: byAgent)
             if !byAgent { self.endAgentControlLinger() }
+            // A ring on a new document would point at something that's gone; keep the caption.
+            if self.agentMark?.rect != nil { self.agentMark?.rect = nil }
             // A new document: any picker or fill status belongs to the old page.
             self.pageHasLoginForm = false
             self.onDocumentCommitted?(url)

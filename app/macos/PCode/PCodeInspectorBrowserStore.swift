@@ -1767,7 +1767,9 @@ extension PCodeInspectorBrowserStore {
         return r.width > 0 && r.height > 0;
       }
 
-      function labelFor(el) {
+      // `noText` skips the element's own text: for the inspector overlay, which must never show
+      // what's inside an editor.
+      function labelFor(el, noText) {
         var aria = el.getAttribute('aria-label');
         if (aria) return aria.trim();
         if (el.id) {
@@ -1778,7 +1780,7 @@ extension PCodeInspectorBrowserStore {
         if (placeholder) return placeholder.trim();
         var tag = (el.tagName || '').toLowerCase();
         // Never read innerText/textContent from inputs, textareas, or sensitive/tainted elements.
-        if (tag === 'input' || tag === 'textarea' || isSensitive(el)) {
+        if (noText || tag === 'input' || tag === 'textarea' || isSensitive(el)) {
           return '';
         }
         var text = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -2231,10 +2233,18 @@ extension PCodeInspectorBrowserStore {
           };
         },
         // For the inspector's overlay only: scrolls the target into view (as click/type would)
-        // and reports its box and label. Never reads a field's value.
-        peek: function(ref) {
+        // and reports its box and label. Never reads a field's value or an editor's text, and
+        // leaves the page alone for a type that `type` would refuse.
+        peek: function(ref, kind) {
           var el = resolveRef(ref);
           if (!el) return { ok: false };
+          var tag = (el.tagName || '').toLowerCase();
+          var role = el.getAttribute('role') || '';
+          if (kind === 'type'
+              && ((tag !== 'input' && tag !== 'textarea' && !el.isContentEditable) || isSensitive(el))) {
+            return { ok: false };
+          }
+          var editable = el.isContentEditable || /^(textbox|searchbox|combobox)$/i.test(role);
           try {
             el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
           } catch (_) {
@@ -2247,10 +2257,9 @@ extension PCodeInspectorBrowserStore {
             y: r.top,
             width: r.width,
             height: r.height,
-            label: labelFor(el),
-            tag: (el.tagName || '').toLowerCase(),
-            role: el.getAttribute('role') || '',
-            sensitive: isSensitive(el)
+            label: labelFor(el, editable),
+            tag: tag,
+            role: role
           };
         },
         click: function(ref) {
