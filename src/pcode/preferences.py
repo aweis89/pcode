@@ -951,6 +951,19 @@ SETTINGS = {
         "default", EFFORTS, description="Default reasoning effort for models /effort has not set"
     ),
     "model": Setting(None, description="Model name; unset uses the offline preview"),
+    "conductor_model": Setting(
+        "",
+        description="Model for the global Conductor agent; empty falls back to the default model",
+    ),
+    "conductor_effort": Setting(
+        "default",
+        EFFORTS,
+        description="Reasoning effort for the global Conductor agent",
+    ),
+    "conductor_profile": Setting(
+        "",
+        description="Profile ID for the global Conductor agent; empty uses the default profile",
+    ),
 }
 
 
@@ -967,6 +980,9 @@ USER_ONLY = frozenset(
         "extensions_off",
         "extensions_on",
         "sandbox",
+        "conductor_model",
+        "conductor_effort",
+        "conductor_profile",
         *(key for key in SETTINGS if key.startswith("email_")),
     }
 )

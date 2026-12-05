@@ -1240,6 +1240,28 @@ struct PCodeSidebarTests {
         #expect(!single(nil, stats: true))
     }
 
+    @Test func nestedForkRowsAlwaysStaySingleLineAndOmitAgeWhenChangeStatsShow() {
+        for section in [PCodeSidebarSectionKind?.none, .drafts, .needsYou, .running, .inactive] {
+            for activity in [PCodeSessionPane.Activity?.none, .idle, .running, .waiting, .failed] {
+                for stats in [false, true] {
+                    #expect(PCodeSidebarRowLayout.isSingleLine(
+                        section: section, activity: activity, hasChangeStats: stats, isNested: true))
+                }
+            }
+        }
+        // Inline age stays on single-line rows unless a nested row is already showing change stats.
+        #expect(PCodeSidebarRowLayout.inlineAge(
+            subtitle: "4m", singleLine: true, isNested: false, hasChangeStats: false) == "4m")
+        #expect(PCodeSidebarRowLayout.inlineAge(
+            subtitle: "4m", singleLine: false, isNested: false, hasChangeStats: false) == "")
+        #expect(PCodeSidebarRowLayout.inlineAge(
+            subtitle: "4m", singleLine: true, isNested: true, hasChangeStats: false) == "4m")
+        #expect(PCodeSidebarRowLayout.inlineAge(
+            subtitle: "4m", singleLine: true, isNested: true, hasChangeStats: true) == "")
+        #expect(PCodeSidebarRowLayout.inlineAge(
+            subtitle: "", singleLine: true, isNested: true, hasChangeStats: false) == "")
+    }
+
     @Test func unreadDotYieldsTheStatusSlotToActivity() {
         #expect(PCodeSidebarRowLayout.showsUnreadDot(activity: .idle, unread: true))
         #expect(PCodeSidebarRowLayout.showsUnreadDot(activity: nil, unread: true))

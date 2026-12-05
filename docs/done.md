@@ -92,6 +92,8 @@ the built-ins run.
 - `/done = PR opened, do not merge` replaces it.
 - `/done reset` goes back to the default.
 - `/done checks` lists the checks available here.
+- `/done track` puts this session on the board as a task now; `/done untrack`
+  removes a card pcode filed for it and stops filing new ones.
 
 Separate several parts with `;`. A part whose first word names a check is
 a check; anything else is prose. For example,
@@ -107,24 +109,51 @@ Elsewhere the agent doesn't spend a step on them. When they apply, the agent
 reports at the end of any turn that changes something, and skips it for
 questions and discussion.
 
-Suppose a turn edited files or ran `git commit`, `git push`, `git merge`,
-`gh pr create` or `gh pr merge`, but tries to end without a verdict. pcode
-sends the agent back once to file one. That reminder isn't sent if the turn
-has already used its retry, so it never costs you the turn. Changes made only
-through delegated workers, or by commands such as `git rebase`, don't
-trigger the reminder. The next change after a verdict clears it and reopens
-a card that the verdict had moved to Done.
+A turn counts as changing something when it edits files, runs `git commit`,
+`git push`, `git merge`, `gh pr create` or `gh pr merge`, or runs a shell
+command or worker whose call changed `git status` or HEAD. pcode compares the
+checkout around each such call, so another session writing to the same
+checkout between calls doesn't make a read-only turn count. A worker started
+in the background, whose edits land after its call returns, isn't seen.
+
+If such a turn tries to end without a verdict, pcode sends the agent back
+once to file one. That reminder isn't sent if the turn has already used its
+retry, so it never costs you the turn. The next change after a verdict clears
+it and reopens a card that the verdict had moved to Done.
+
+## Unfinished work becomes a task
+
+A session you started without a card still lands on the board when its work
+isn't done. Where a definition of done is in effect, a turn that changed
+something and ends **blocked**, **stuck** or **waiting**, never reports a
+verdict (**unreported**), or breaks off (**failed**, **interrupted**) gets a
+task bound to the session, titled after it, with the reason as its body. A
+done verdict or a chat turn files nothing. A broken-off turn is filed after
+half a minute, so a retry or a resend that picks the turn back up isn't
+mistaken for a failure.
+
+Each session gets at most one such task: later turns update it, a done
+verdict closes it, and more unfinished work reopens it. These cards carry an
+**auto** chip. `/done untrack` removes one and keeps the session off the
+board until `/done track`.
 
 ## On the task board
 
-For a session started from a card, the verdict appears on the card:
+The **Unfinished** column, between Running and Inbox, holds every task whose
+session's last working turn ended without a done, whether you started it from
+a card or pcode filed it. It doubles as the "not done" list. Each card shows
+why (**Blocked**, **Stuck**, **Failed**, **Interrupted**, **Unreported**) and
+the verdict's one line; Blocked shows what the agent needs from you and counts
+toward "needs you". **Pending** cards are still being re-checked, so they sit
+at the bottom; one whose session is closed is marked **stale**, since nothing
+re-checks it until you open the session again.
 
-- **done**: the card moves to Done. A seal marks it as verified by checks.
-  With no checks defined, the agent's own claim is enough.
-- **blocked**: Inbox, showing what the agent needs from you.
-- **stuck**: Inbox, with the reason.
-- **waiting**: Inbox as **Pending**, at the bottom, until the re-check
-  settles it.
+From there a card moves on its own: resuming the session puts it in Running, a
+done verdict in Done (with a seal when checks verified it; with no checks the
+agent's claim is enough). Moving it to Backlog unbinds it from the session,
+and the session files no new card for it. Archiving the session archives its
+tasks too, and restoring the session brings them back.
 
-A session that is waiting on your input or whose turn failed still shows that
-first. The verdict is also kept in the session's `done.json`.
+Inbox is for sessions to read and those waiting on your input; a session
+waiting on you shows there even with an unfinished verdict. The verdict is
+also kept in the session's `done.json`.

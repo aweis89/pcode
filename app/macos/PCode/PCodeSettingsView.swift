@@ -91,6 +91,12 @@ struct PCodeSettingsView: View {
         [PCodeTypography.systemProseFamily] + allFamilies
     }
     @State private var sandboxDefaultOn: Bool = PCodeSandboxState.fromPreferences().defaultEnabled
+    @State private var conductorModel: String = PCodeConductor.loadModel()
+    @State private var conductorEffort: String = PCodeConductor.loadEffort()
+    @State private var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
+    @State private var conductorProfileID: UUID = PCodeConductor.loadProfileID()
+    @State private var conductorModelChoices: [String] = []
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
     @ObservedObject private var experimental = PCodeExperimental.shared
 
     /// The tab shown last, so Settings reopens where it was left.
@@ -273,6 +279,97 @@ struct PCodeSettingsView: View {
                     }
                 }
 
+                Divider()
+                    .padding(.vertical, 2)
+
+                settingRow("Conductor") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            TextField(
+                                "Default session model (e.g. antigravity:gemini-4-neon)",
+                                text: $conductorModel
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
+                            .onSubmit { saveConductorModel(conductorModel) }
+
+                            if !conductorModelChoices.isEmpty {
+                                Menu {
+                                    Button("Use default session model") {
+                                        conductorModel = ""
+                                        saveConductorModel("")
+                                    }
+                                    Divider()
+                                    ForEach(conductorModelChoices, id: \.self) { choice in
+                                        Button(choice) {
+                                            conductorModel = choice
+                                            saveConductorModel(choice)
+                                        }
+                                    }
+                                } label: {
+                                    Image(systemName: "chevron.up.chevron.down")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .frame(width: 22, height: 22)
+                                }
+                                .menuStyle(.borderlessButton)
+                                .menuIndicator(.hidden)
+                                .fixedSize()
+                                .help("Pick a Conductor model")
+                            }
+                        }
+
+                        HStack(spacing: 12) {
+                            Picker("Effort", selection: $conductorEffort) {
+                                Text("Default").tag("default")
+                                Text("Low").tag("low")
+                                Text("Medium").tag("medium")
+                                Text("High").tag("high")
+                                Text("XHigh").tag("xhigh")
+                            }
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .onChange(of: conductorEffort) { _, next in
+                                PCodeConductor.saveEffort(next)
+                                PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(effort: next)
+                            }
+
+                            Picker("Scope", selection: $conductorScope) {
+                                ForEach(PCodeConductorScope.allCases) { option in
+                                    Text(option.label).tag(option)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .onChange(of: conductorScope) { _, next in
+                                PCodeConductor.saveScope(next)
+                                PCodeWorkspaceController.existing?.workspace.setConductorScope(next)
+                            }
+                        }
+
+                        if profileStore.profiles.count > 1 {
+                            Picker("Profile", selection: $conductorProfileID) {
+                                ForEach(profileStore.profiles) { profile in
+                                    Text(profile.name).tag(profile.id)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .onChange(of: conductorProfileID) { _, next in
+                                PCodeConductor.saveProfileID(next)
+                                PCodeWorkspaceController.existing?.workspace.setConductorProfile(next)
+                            }
+                        }
+
+                        Text("Global Conductor (⌥⌘K) keeps its own model and effort, independent of project sessions.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 settingRow("Experimental") {
                     VStack(alignment: .leading, spacing: 4) {
                         Toggle(
@@ -310,12 +407,28 @@ struct PCodeSettingsView: View {
         .frame(width: 480)
         .onAppear {
             sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
+            conductorModel = PCodeConductor.loadModel()
+            conductorEffort = PCodeConductor.loadEffort()
+            conductorScope = PCodeConductor.loadScope()
+            profileStore.reload()
+            let loadedProfile = PCodeConductor.loadProfileID()
+            conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID
+            conductorModelChoices = PCodeCatalogStore().catalog(workspace: PCodeConductor.directoryPath()).snapshot.models
             experimental.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()
                 allFamilies = discovered.all
                 monoFamilies = discovered.monospace
             }
+        }
+    }
+
+    private func saveConductorModel(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        conductorModel = trimmed
+        PCodeConductor.saveModel(trimmed)
+        if !trimmed.isEmpty {
+            PCodeWorkspaceController.existing?.workspace.applyConductorDefaults(model: trimmed)
         }
     }
 

@@ -517,3 +517,180 @@ def test_saved_session_fork_at_turn_selects_branch_and_rejects_unknown(tmp_path)
         assert {info.id for info in list_sessions(root)} == before_ids
     finally:
         saved.close()
+
+
+def mid_turn(tmp_path, *, first_turn: bool = False, **running):
+    """A saved session whose last turn has started and not ended, as while it runs."""
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    parent = None
+    if not first_turn:
+        saved.append("turn_started", run_id="t1", parent_id=None, prompt="first question")
+        saved.append("turn_completed", run_id="t1", sync=True)
+        parent = "t1"
+    running = {"prompt": "second question", **running}
+    saved.append("turn_started", run_id="t2", parent_id=parent, **running)
+    saved.append("ToolStarted", run_id="t2", name="read_file", call_id="c1", detail="a.py")
+    saved.info.status = "running"
+    saved.info.context = "88k/200k"
+    saved.save_info()
+    return root, saved
+
+
+def test_a_fork_made_mid_turn_rests_before_that_turn_with_its_prompt_to_edit(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    before = (saved.directory / "transcript.jsonl").read_bytes()
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        assert copy.fork_draft == "second question"
+        assert copy.tree.active == "t1"
+        # The turn's steps so far are still there, one /tree selection away.
+        assert copy.tree.nodes["t2"].tools[0]["label"] == "a.py"
+        written = read_info(copy.directory)
+        # It runs nothing, so a list never shows it working; the source still is.
+        assert written.status == "complete"
+        assert written.context is None
+        assert read_info(saved.directory).status == "running"
+        assert (saved.directory / "transcript.jsonl").read_bytes() == before
+    finally:
+        copy.close()
+        saved.close()
+    # Resumed later, it is still before that turn.
+    reopened = SavedSession.open(copy.info.id, root)
+    try:
+        assert reopened.tree.active == "t1" and not reopened.fork_draft
+    finally:
+        reopened.close()
+
+
+def test_a_fork_made_during_the_first_turn_starts_empty_with_its_prompt(tmp_path):
+    root, saved = mid_turn(tmp_path, first_turn=True)
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        assert copy.fork_draft == "second question"
+        assert copy.tree.active is None
+        assert read_info(copy.directory).status == "new"
+    finally:
+        copy.close()
+        saved.close()
+
+
+def test_a_fork_given_a_prompt_keeps_the_running_turn_under_it(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    copy = SavedSession.open(saved.info.id, root, fork=True, fork_keep_turn=True)
+    try:
+        assert copy.fork_draft == ""
+        assert copy.tree.active == "t2"
+        # Copied the way a crash leaves a turn, but nothing failed here: no list
+        # shows the copy as running or as failed.
+        assert read_info(copy.directory).status == "cancelled"
+        assert read_info(copy.directory).context == "88k/200k"
+    finally:
+        copy.close()
+        saved.close()
+
+
+def test_a_copy_of_a_session_open_elsewhere_is_never_marked_running(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    copy = SavedSession.open(saved.info.id, root, fork_if_open=True)
+    try:
+        assert copy.fork_draft == "" and copy.tree.active == "t2"
+        assert read_info(copy.directory).status == "cancelled"
+    finally:
+        copy.close()
+        saved.close()
+
+
+@pytest.mark.parametrize(
+    "running",
+    [
+        {"prompt": "", "continuation": True},
+        # /continue after an interrupt: a briefing that wraps the request.
+        {"prompt": "Briefing on what ran", "request": "second question"},
+    ],
+)
+def test_a_fork_made_while_a_turn_is_being_continued_keeps_it(tmp_path, running):
+    root, saved = mid_turn(tmp_path, **running)
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        assert copy.fork_draft == "" and copy.tree.active == "t2"
+        assert read_info(copy.directory).status == "cancelled"
+    finally:
+        copy.close()
+        saved.close()
+
+
+def test_a_fork_of_a_session_a_crash_left_mid_turn_keeps_the_turn_to_continue(tmp_path):
+    root, saved = mid_turn(tmp_path)
+    saved.close()  # Nothing holds it: the turn is not running anywhere.
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        assert copy.fork_draft == "" and copy.tree.active == "t2"
+        assert read_info(copy.directory).status == "cancelled"
+    finally:
+        copy.close()
+
+
+def test_a_fork_of_an_idle_session_has_nothing_to_hand_back(tmp_path):
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    saved.append("turn_started", run_id="t1", parent_id=None, prompt="first question")
+    saved.append("turn_completed", run_id="t1", sync=True)
+    saved.info.status = "complete"
+    saved.save_info()
+    saved.close()
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        assert copy.fork_draft == "" and copy.tree.active == "t1"
+        assert read_info(copy.directory).status == "complete"
+    finally:
+        copy.close()
+
+
+def test_the_fork_draft_goes_once_the_copy_moves_in_its_tree(tmp_path):
+    from pydantic_ai import Agent
+
+    from pcode.live import AgentRuntime
+
+    root, saved = mid_turn(tmp_path, first_turn=True)
+    copy = SavedSession.open(saved.info.id, root, fork=True)
+    try:
+        runtime = AgentRuntime(Agent("test"), copy)
+        assert copy.fork_draft
+        asyncio.run(runtime.navigate(None))
+        assert copy.fork_draft == ""
+    finally:
+        copy.close()
+        saved.close()
+
+
+@pytest.mark.parametrize(("prompt", "keeps"), [("go", True), ("", False)])
+def test_only_a_fork_with_a_prompt_keeps_the_running_turn(tmp_path, prompt, keeps):
+    from unittest.mock import patch
+
+    root = tmp_path / "sessions"
+    saved = SavedSession.create("test:local", tmp_path, root)
+    app = app_with(Busy(saved))
+    with (
+        patch("pcode.remote.spawn_host", side_effect=RuntimeError("stop here")) as spawn,
+        pytest.raises(RuntimeError, match="stop here"),
+    ):
+        asyncio.run(app.start_host_session(prompt, resume=saved.info.id, fork=True))
+    saved.close()
+    assert spawn.call_args.kwargs["fork_keep_turn"] is keeps
+
+
+def test_the_editor_takes_a_forks_draft_only_when_empty():
+    from types import SimpleNamespace
+
+    from prompt_toolkit.buffer import Buffer
+
+    app = PreviewApp(model="m", console=Console(file=StringIO()))
+    assert not app.offer_fork_draft("second question")  # No editor yet.
+    app.prompt_session = SimpleNamespace(default_buffer=Buffer())
+    assert not app.offer_fork_draft("")
+    assert app.offer_fork_draft("second question")
+    buffer = app.prompt_session.default_buffer
+    assert (buffer.text, buffer.cursor_position) == ("second question", 15)
+    assert not app.offer_fork_draft("something else")
+    assert buffer.text == "second question"

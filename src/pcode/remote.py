@@ -673,11 +673,13 @@ def spawn_host(
     sandbox: bool | None = None,
     fork: bool = False,
     fork_turn: str | None = None,
+    fork_keep_turn: bool = False,
     task_id: str | None = None,
     directory: Path | None = None,
     profile: RemoteProfile | None = None,
     identity: str | None = None,
     carry: dict | None = None,
+    conductor: bool = False,
 ) -> tuple[str, subprocess.Popen | spare_host.AdoptedProcess, Path]:
     """Start a host from this process, so it inherits this terminal's environment.
 
@@ -715,6 +717,8 @@ def spawn_host(
             argv.append("--fork")
             if fork_turn:
                 argv += ["--fork-turn", fork_turn]
+            if fork_keep_turn:
+                argv.append("--fork-keep-turn")
     if session_dir:
         argv += ["--session-dir", str(session_dir)]
     if no_save:
@@ -734,6 +738,8 @@ def spawn_host(
         argv.append("--worktree")
     if profile is None and sandbox is not None:
         argv.append("--sandbox" if sandbox else "--no-sandbox")
+    if conductor:
+        argv.append("--conductor")
     inherited = os.environ if profile is None else scrubbed_env(os.environ)
     env = {
         **{key: value for key, value in inherited.items() if key not in TERMINAL_ONLY_ENV},

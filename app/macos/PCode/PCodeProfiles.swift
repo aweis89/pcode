@@ -553,6 +553,14 @@ final class PCodeProfileStore: ObservableObject {
         return environment(for: cfg.resolve(forPath: projectPath).profile)
     }
 
+    /// Thread-safe resolution from disk for an explicit profile ID (used by global Conductor).
+    nonisolated static func resolvedEnvironment(forProfileID profileID: UUID?) -> [String: String] {
+        let cfg = load(from: defaultFileURL())
+        let profile = profileID.flatMap { id in cfg.profiles.first { $0.id == id } }
+            ?? cfg.defaultProfile
+        return environment(for: profile)
+    }
+
     func environment(for profile: PCodeProfile) -> [String: String] {
         Self.environment(for: profile, configDirURL: configDirURL)
     }

@@ -614,11 +614,35 @@ final class PCodePeekController: ObservableObject {
     /// Rows sliding under a still pointer then report hovers the user never made, so they
     /// only note the row; Peek waits for a full dwell once scrolling stops.
     private(set) var isScrolling = false
+    /// The hover Peek this scroll closed: if the pointer settles back on its row, it reopens
+    /// at once, so a tiny accidental nudge doesn't cost a dwell and a reload.
+    private var targetClosedByScroll: PCodePeekTarget?
+    /// Whether the current trackpad gesture began over the Peek card; its momentum is still
+    /// reading the card even after the pointer drifts onto the sidebar.
+    private var scrollGestureBeganOnOverlay = false
     private var loadToken = UUID()
 
-    /// Plain hover waits long enough that sweeping across the sidebar to click a row
-    /// does not flash Peek open.
-    private static let hoverDwellDelay: TimeInterval = 0.45
+    /// Plain hover opens once the pointer comes to rest on a row (`restSamples` still
+    /// samples, at least `minOpenDelay` in), so a deliberate stop opens fast while a sweep
+    /// across the sidebar opens nothing. `hoverDwellDelay` caps the wait for a pointer that
+    /// keeps drifting inside one row.
+    static let hoverDwellDelay: TimeInterval = 0.45
+    static let minOpenDelay: TimeInterval = 0.12
+    static let restSampleInterval: TimeInterval = 0.03
+    static let restSamples = 3
+    /// Pointer travel per sample (points) that still counts as resting.
+    static let restDistance: CGFloat = 3
+    /// Pointer travel per sample under which a row's transcript is prefetched.
+    static let prefetchDistance: CGFloat = 24
+    /// While open, the first `freeSwitches` row changes within `switchWindow` swap at once;
+    /// past that the pointer is sweeping, so the next swap waits for it to rest (at most
+    /// `sweepSwitchMaxDelay`) instead of flashing every row it crosses.
+    static let freeSwitches = 2
+    static let switchWindow: TimeInterval = 0.6
+    static let sweepSwitchMaxDelay: TimeInterval = 0.3
+    /// Pointer position in screen points; replaceable for tests.
+    var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    private var recentSwitches: [Date] = []
     private static let hoverOpenDelay: TimeInterval = 0.14
     private static let hoverCloseGrace: TimeInterval = 0.22
     /// Quiet time after the last scroll event (momentum included) before hovers count again.
@@ -663,6 +687,10 @@ final class PCodePeekController: ObservableObject {
         scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self else { return event }
             if let window = self.windowProvider?(), event.window !== window { return event }
+            if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
+                self.scrollGestureBeganOnOverlay = self.hoveringOverlay
+            }
+            if !event.momentumPhase.isEmpty && self.scrollGestureBeganOnOverlay { return event }
             // A finger resting on the trackpad sends empty events; only movement counts.
             if event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
                 self.noteScroll()
@@ -681,10 +709,11 @@ final class PCodePeekController: ObservableObject {
             openWork?.cancel()
             openWork = nil
             pendingOpenRow = nil
-            if target != nil && !pinned {
+            if let open = target, !pinned {
                 let row = hoveredRow
                 dismiss(restoreFocus: false)
                 hoveredRow = row
+                targetClosedByScroll = open
             }
         }
         scrollSettleWork?.cancel()
@@ -698,8 +727,15 @@ final class PCodePeekController: ObservableObject {
         scrollSettleWork = nil
         guard isScrolling else { return }
         isScrolling = false
+        let closed = targetClosedByScroll
+        targetClosedByScroll = nil
+        guard let hoveredRow else { return }
+        if hoveredRow == closed, target == nil {
+            show(hoveredRow, pinned: false)
+            return
+        }
         // Whatever row the pointer came to rest on starts an ordinary dwell.
-        if let hoveredRow { rowHoverChanged(hoveredRow, hovering: true) }
+        rowHoverChanged(hoveredRow, hovering: true)
     }
 
     func stopMonitoring() {
@@ -710,6 +746,9 @@ final class PCodePeekController: ObservableObject {
         scrollSettleWork?.cancel()
         scrollSettleWork = nil
         isScrolling = false
+        targetClosedByScroll = nil
+        pendingOpenRow = nil
+        recentSwitches.removeAll()
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
@@ -751,13 +790,25 @@ final class PCodePeekController: ObservableObject {
             if isScrolling { return }
 
             if target != nil && !pinned {
-                // Already peeking in hover mode: switch immediately as pointer scans rows.
+                // Already peeking in hover mode: the first couple of switches are instant;
+                // a longer sweep waits for the pointer to rest on a row.
                 openWork?.cancel()
                 openWork = nil
-                if target != rowTarget { show(rowTarget, pinned: false) }
+                pendingOpenRow = nil
+                guard target != rowTarget else { return }
+                if optionPressed || hasFreeSwitch() {
+                    recordSwitch()
+                    show(rowTarget, pinned: false)
+                } else {
+                    scheduleOpen(for: rowTarget, minDelay: 0, maxDelay: Self.sweepSwitchMaxDelay, countsAsSwitch: true)
+                }
             } else if !pinned || optionPressed {
                 // A pinned (menu-opened) Peek stays put unless ⌥ asks for another.
-                scheduleOpen(for: rowTarget, delay: optionPressed ? Self.hoverOpenDelay : Self.hoverDwellDelay)
+                if optionPressed {
+                    scheduleOpen(for: rowTarget, delay: Self.hoverOpenDelay)
+                } else {
+                    scheduleOpen(for: rowTarget, minDelay: Self.minOpenDelay, maxDelay: Self.hoverDwellDelay)
+                }
             }
         } else {
             if hoveredRow == rowTarget { hoveredRow = nil }
@@ -845,6 +896,9 @@ final class PCodePeekController: ObservableObject {
         pinned = false
         hoveredRow = nil
         hoveringOverlay = false
+        pendingOpenRow = nil
+        targetClosedByScroll = nil
+        recentSwitches.removeAll()
         onTargetChange?()
         return promotion
     }
@@ -862,6 +916,9 @@ final class PCodePeekController: ObservableObject {
         pinned = false
         hoveredRow = nil
         hoveringOverlay = false
+        pendingOpenRow = nil
+        targetClosedByScroll = nil
+        recentSwitches.removeAll()
         if hadTarget {
             onTargetChange?()
             if restoreFocus { onRestoreFocus?() }
@@ -945,13 +1002,7 @@ final class PCodePeekController: ObservableObject {
     private func scheduleOpen(for rowTarget: PCodePeekTarget, delay: TimeInterval) {
         openWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hoveredRow == rowTarget else { return }
-            self.pendingOpenRow = nil
-            if let window = self.windowProvider?() {
-                guard window.isKeyWindow, window.attachedSheet == nil else { return }
-            }
-            guard NSEvent.pressedMouseButtons == 0, self.canOpenOnHover?() != false else { return }
-            self.show(rowTarget, pinned: false)
+            self?.openIfStillWanted(rowTarget, countsAsSwitch: false)
         }
         openWork = work
         pendingOpenRow = rowTarget
@@ -960,6 +1011,79 @@ final class PCodePeekController: ObservableObject {
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
+    }
+
+    /// Open (or switch to) `rowTarget` once the pointer rests on it: `restSamples` samples in
+    /// a row moving under `restDistance`, no sooner than `minDelay`, and no later than
+    /// `maxDelay` however it moves. Each tick replaces `openWork`, so cancelling that (hover
+    /// exit, scroll, dismiss) stops the chain.
+    private func scheduleOpen(
+        for rowTarget: PCodePeekTarget,
+        minDelay: TimeInterval,
+        maxDelay: TimeInterval,
+        countsAsSwitch: Bool = false
+    ) {
+        openWork?.cancel()
+        pendingOpenRow = rowTarget
+        let start = Date()
+        var last = pointerLocation()
+        var still = 0
+        var prefetched = false
+        func tick() {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.hoveredRow == rowTarget else { return }
+                let now = self.pointerLocation()
+                let moved = hypot(now.x - last.x, now.y - last.y)
+                last = now
+                still = moved <= Self.restDistance ? still + 1 : 0
+                // Slowing down over a closed session: start reading its transcript now, so
+                // the card usually opens with no loading frame.
+                if !prefetched, moved <= Self.prefetchDistance {
+                    prefetched = true
+                    Self.prefetch(rowTarget)
+                }
+                let elapsed = Date().timeIntervalSince(start)
+                if (elapsed >= minDelay && still >= Self.restSamples) || elapsed >= maxDelay {
+                    self.openIfStillWanted(rowTarget, countsAsSwitch: countsAsSwitch)
+                } else {
+                    tick()
+                }
+            }
+            openWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.restSampleInterval, execute: work)
+        }
+        tick()
+    }
+
+    private func openIfStillWanted(_ rowTarget: PCodePeekTarget, countsAsSwitch: Bool) {
+        guard hoveredRow == rowTarget else { return }
+        openWork = nil
+        pendingOpenRow = nil
+        if let window = windowProvider?() {
+            guard window.isKeyWindow, window.attachedSheet == nil else { return }
+        }
+        guard NSEvent.pressedMouseButtons == 0, canOpenOnHover?() != false else { return }
+        if countsAsSwitch {
+            // The open card may have been pinned or closed while we waited.
+            guard target != nil, !pinned else { return }
+            recordSwitch()
+        }
+        show(rowTarget, pinned: false)
+    }
+
+    private func hasFreeSwitch(now: Date = Date()) -> Bool {
+        recentSwitches.removeAll { now.timeIntervalSince($0) > Self.switchWindow }
+        return recentSwitches.count < Self.freeSwitches
+    }
+
+    private func recordSwitch() {
+        recentSwitches.append(Date())
+    }
+
+    /// Warm `PCodeJournalCache` for a closed session (parsed off the main thread).
+    private static func prefetch(_ rowTarget: PCodePeekTarget) {
+        guard !rowTarget.isOpen, rowTarget.taskTarget == nil, let sessionID = rowTarget.sessionID else { return }
+        PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
     }
 
     private func scheduleClose() {
@@ -1114,14 +1238,18 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 }
 
 /// Scrollable floating preview of a session, in a card beside the sidebar that is capped
-/// at `cardMaxWidth` so the selected session stays visible behind it:
+/// at `cardMaxWidth` so the selected session stays visible behind it. A session's card has a
+/// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
 ///   work; everything else in the pane is shielded. A terminal pane fills the detail area
-///   instead, since a smaller card would resize its PTY and reflow the hidden session.
+///   instead, since a smaller card would resize its PTY and reflow the hidden session; for
+///   the same reason it has no header row, and its name floats beside the buttons.
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
+    /// Widest the name and buttons floating over a terminal Peek get, to cover little of it.
+    static let terminalTitleClusterMaxWidth: CGFloat = 300
 
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -1276,26 +1404,82 @@ struct PCodePeekOverlay: View {
         if isNativePane, !peek.pinned {
             pane.composer?.clearPendingFocus()
         }
-        return ZStack(alignment: .topTrailing) {
-            PCodeSessionPaneView(
-                pane: pane,
-                showInspector: false,
-                interactive: isNativePane,
-                onInteract: isNativePane ? { peek.engage() } : nil
-            )
-            .id(pane.id)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ghostty.config.backgroundColor)
+        let paneView = PCodeSessionPaneView(
+            pane: pane,
+            showInspector: false,
+            interactive: isNativePane,
+            onInteract: isNativePane ? { peek.engage() } : nil
+        )
+        .id(pane.id)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ghostty.config.backgroundColor)
 
-            // Terminal panes keep the scroll shield so clicks don't send raw terminal input.
-            // Native-composer panes are directly interactive in Peek (quick message without switching).
-            if !isNativePane {
-                PCodePeekScrollShield(pane: pane)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        return Group {
+            if isNativePane {
+                // Native-composer panes are directly interactive in Peek (quick message without switching).
+                VStack(spacing: 0) {
+                    peekHeader(target: target) {
+                        PCodeLivePeekTitle(pane: pane, workspace: workspace)
+                    }
+                    paneView
+                }
+            } else {
+                // A header row would shrink the terminal and reflow its PTY, so the name floats
+                // over it beside the buttons. The scroll shield keeps clicks from sending raw
+                // terminal input.
+                ZStack(alignment: .topTrailing) {
+                    paneView
+
+                    PCodePeekScrollShield(pane: pane)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    HStack(spacing: 6) {
+                        PCodeLivePeekTitle(pane: pane, workspace: workspace)
+                            .padding(.horizontal, 9)
+                            .frame(height: 26)
+                            .background(
+                                cardBackground,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
+                            )
+                        peekActionButtons(target: target)
+                            .fixedSize()
+                    }
+                    // The name gives way first: it is cut off past this width, or sooner in a
+                    // narrow detail area, and the buttons keep their size.
+                    .frame(maxWidth: Self.terminalTitleClusterMaxWidth, alignment: .trailing)
+                    .environment(\.colorScheme, transcriptColorScheme)
+                    .padding(.top, 12)
+                    .padding(.horizontal, 16)
+                }
             }
-
-            peekActionButtons(target: target)
         }
+    }
+
+    /// Header row of a session Peek card: the session's name, then the open and close buttons.
+    private func peekHeader<Title: View>(
+        target: PCodePeekTarget,
+        @ViewBuilder title: () -> Title
+    ) -> some View {
+        let isDark = transcriptColorScheme == .dark
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                title()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                peekActionButtons(target: target)
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(isDark ? 0.04 : 0.025))
+
+            Divider().overlay(Color.primary.opacity(isDark ? 0.11 : 0.09))
+        }
+        .background(ghostty.config.backgroundColor)
+        .environment(\.colorScheme, transcriptColorScheme)
     }
 
     private func peekActionButtons(target: PCodePeekTarget) -> some View {
@@ -1323,8 +1507,6 @@ struct PCodePeekOverlay: View {
             }
         }
         .environment(\.colorScheme, transcriptColorScheme)
-        .padding(.top, 12)
-        .padding(.trailing, 16)
     }
 
     private func transcriptPeekView(target: PCodePeekTarget) -> some View {
@@ -1335,7 +1517,9 @@ struct PCodePeekOverlay: View {
                 theme: transcriptTheme,
                 colorScheme: transcriptColorScheme,
                 typography: typography,
-                actionButtons: { peekActionButtons(target: target) },
+                header: {
+                    peekHeader(target: target) { PCodePeekTitle(title: target.title) }
+                },
                 onForkFromTurn: { turnID, turnNumber, excerpt in
                     onForkFromTurn(target, turnID, turnNumber, excerpt)
                 },
@@ -1352,14 +1536,14 @@ struct PCodePeekOverlay: View {
 /// Unified closed/dormant session Peek card: renders the settled journal with the exact same
 /// `PCodeTranscriptScrollView` + `PCodeTranscriptEventReducer` pipeline as live panes, plus
 /// a disk-seeded `PCodeClosedSessionComposerTray` that lazily wakes `pcode` on interaction.
-private struct PCodeClosedSessionPeekCard<Buttons: View>: View {
+private struct PCodeClosedSessionPeekCard<Header: View>: View {
     @EnvironmentObject var ghostty: Ghostty.App
     let target: PCodePeekTarget
     let state: PCodePeekController.LoadState
     let theme: PCodeTranscriptTheme
     let colorScheme: ColorScheme
     let typography: PCodeTypography
-    @ViewBuilder let actionButtons: () -> Buttons
+    @ViewBuilder let header: () -> Header
     let onForkFromTurn: (String, Int?, String) -> Void
     let onWake: (PCodePeekWakeAction) -> Void
 
@@ -1389,40 +1573,38 @@ private struct PCodeClosedSessionPeekCard<Buttons: View>: View {
     }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            VStack(spacing: 0) {
-                ZStack(alignment: .bottom) {
-                    transcriptRegion
+        VStack(spacing: 0) {
+            header()
 
-                    LinearGradient(
-                        colors: [
-                            ghostty.config.backgroundColor.opacity(0),
-                            ghostty.config.backgroundColor,
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom)
-                        .frame(height: 14)
-                        .allowsHitTesting(false)
-                }
-                .zIndex(0)
+            ZStack(alignment: .bottom) {
+                transcriptRegion
 
-                PCodeClosedSessionComposerTray(
-                    seed: currentSeed,
-                    plan: currentPlan,
-                    showsThinking: effectiveShowThinking,
-                    onToggleThinking: {
-                        showsThinking = !effectiveShowThinking
-                    },
-                    onWake: onWake
-                )
-                .zIndex(1)
+                LinearGradient(
+                    colors: [
+                        ghostty.config.backgroundColor.opacity(0),
+                        ghostty.config.backgroundColor,
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom)
+                    .frame(height: 14)
+                    .allowsHitTesting(false)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(ghostty.config.backgroundColor)
-            .environment(\.colorScheme, colorScheme)
+            .zIndex(0)
 
-            actionButtons()
+            PCodeClosedSessionComposerTray(
+                seed: currentSeed,
+                plan: currentPlan,
+                showsThinking: effectiveShowThinking,
+                onToggleThinking: {
+                    showsThinking = !effectiveShowThinking
+                },
+                onWake: onWake
+            )
+            .zIndex(1)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ghostty.config.backgroundColor)
+        .environment(\.colorScheme, colorScheme)
     }
 
     @ViewBuilder
@@ -1533,6 +1715,32 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
         var lastTheme: PCodeTranscriptTheme?
         var lastTypographySnapshot: PCodeTypographySnapshot?
         var lastShowThinking: Bool = false
+    }
+}
+
+/// The peeked session's name, on one line. The full name is its tooltip, for when it is cut off.
+private struct PCodePeekTitle: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .help(title)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// `PCodePeekTitle` for an open session. Observes the pane so `/rename` and auto-titling
+/// update the name while the Peek is showing; the overlay itself only observes the workspace.
+private struct PCodeLivePeekTitle: View {
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject var workspace: PCodeWorkspace
+
+    var body: some View {
+        PCodePeekTitle(title: workspace.displayTitle(for: pane))
     }
 }
 

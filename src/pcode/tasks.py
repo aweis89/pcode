@@ -99,6 +99,24 @@ class Task:
         value = next((value.strip().lower() for key, value in self.extra if key == "effort"), "")
         return value if value in ("low", "medium", "high", "xhigh", "default") else ""
 
+    def _extra(self, key: str) -> str:
+        return next((value.strip() for k, value in self.extra if k == key), "")
+
+    @property
+    def archived(self) -> bool:
+        """Hidden with its archived session (`archived: true`); restored with it."""
+        return self._extra("archived") == "true"
+
+    @property
+    def unfinished(self) -> str:
+        """Why the bound session's last working turn isn't done, as the board's Unfinished
+        column reads it (`verdict:`): blocked, stuck, waiting, unreported, failed,
+        interrupted; empty otherwise."""
+        verdict = self._extra("verdict")
+        if self.done or not self.session_id or verdict in ("", "done"):
+            return ""
+        return verdict
+
     def to_dict(self) -> dict:
         data = {
             "id": self.id,
@@ -602,7 +620,15 @@ class TaskStore:
         if not session_id:
             return []
         updated: list[Task] = []
-        for task in self.list(include_done=True):
+        for listed in self.list(include_done=True):
+            if listed.session_id != session_id:
+                continue
+            # Re-read right before writing: the app may have just unbound it (dropped to
+            # Backlog), and writing back the stale copy would rebind it.
+            try:
+                task = self.get(listed.id)
+            except TaskError:
+                continue
             if task.session_id != session_id:
                 continue
             extra = [(k, v) for k, v in task.extra if k not in fields]
@@ -631,6 +657,8 @@ class TaskStore:
 def _task_state_label(task: Task, all_tasks: Sequence[Task]) -> str:
     if task.done:
         return "done"
+    if task.unfinished:
+        return f"unfinished ({task.unfinished})"
     if task.session_id:
         return f"session:{task.session_id[:8]}"
     if task.ready:
@@ -735,7 +763,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command in ("list", "ls"):
             all_tasks = store.list(include_done=True)
-            tasks = all_tasks
+            tasks = all_tasks if args.all else [t for t in all_tasks if not t.archived]
             if args.done:
                 tasks = [t for t in tasks if t.done]
             elif args.backlog:

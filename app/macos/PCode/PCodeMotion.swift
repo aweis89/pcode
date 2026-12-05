@@ -48,8 +48,8 @@ enum PCodeMotion {
     static let toastExitDuration: TimeInterval = 0.13
     static let promptQueueDuration: TimeInterval = 0.28
     /// Hover/pinned Peek card enter, normal fade-away, and expansion into active scrollback.
-    static let peekEnterDuration: TimeInterval = 0.22
-    static let peekExitDuration: TimeInterval = 0.13
+    static let peekEnterDuration: TimeInterval = 0.16
+    static let peekExitDuration: TimeInterval = 0.10
     static let peekExpandDuration: TimeInterval = 0.22
     /// Startup boot cover fade in/out.
     static let startupFadeInDuration: TimeInterval = 0.16

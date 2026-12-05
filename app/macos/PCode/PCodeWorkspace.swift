@@ -1884,6 +1884,20 @@ final class PCodeWorkspace: ObservableObject {
     @Published var isGlobalBrowserPoppedOut = false
     private var _globalBrowserStore: PCodeInspectorBrowserStore?
     private var globalBrowserWindowController: PCodeGlobalBrowserWindowController?
+    /// Persistent global Conductor pane (kept outside `panes` so it never lists in the sidebar).
+    @Published private(set) var conductorPane: PCodeSessionPane?
+    /// When true (and not popped out), shows the Conductor floating overlay over `detailPane`.
+    @Published var showingConductor = false
+    /// When true, Conductor is hosted in its own detached macOS window.
+    @Published var isConductorPoppedOut = false
+    /// Active scope for Conductor queries (`All projects` vs `Current project`).
+    @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
+    /// Account profile ID used by Conductor (defaults to Default profile).
+    @Published var conductorProfileID: UUID = PCodeConductor.loadProfileID()
+    private var conductorWindowController: PCodeConductorWindowController?
+    private var conductorCancellable: AnyCancellable?
+    private var conductorProfileSwitchGeneration: UInt64 = 0
+    private weak var conductorPreviousResponder: NSResponder?
     /// What the sidebar shows of `allHistory`, newest first: every starred,
     /// unseen, open, and hosted session, plus each project's newest `recentLimit`
     /// others (`remainingRecentCounts` counts the rest).
@@ -2673,6 +2687,343 @@ final class PCodeWorkspace: ObservableObject {
         _globalBrowserStore = nil
     }
 
+    // MARK: Global Conductor
+
+    /// Normalized path of the currently focused project in the main window, if any.
+    var conductorFocusedProjectPath: String? {
+        if let pane = selectedPane {
+            let path = projectPath(for: pane)
+            if !path.isEmpty { return path }
+        }
+        if showingBoard, !effectiveBoardProjectPath.isEmpty {
+            return effectiveBoardProjectPath
+        }
+        return projectGroups.first?.path
+    }
+
+    /// Display name of the currently focused project, if any.
+    var conductorFocusedProjectName: String? {
+        guard let path = conductorFocusedProjectPath, !path.isEmpty else { return nil }
+        if let group = projectGroups.first(where: { $0.path == path }) {
+            return group.name
+        }
+        if path == Self.normalizePath(NSHomeDirectory()) { return "~" }
+        let name = (path as NSString).lastPathComponent
+        return name.isEmpty ? path : name
+    }
+
+    var isConductorRunning: Bool {
+        conductorPane?.activity == .running || conductorPane?.composer?.isBusy == true
+    }
+
+    func unreadCount(in group: PCodeProjectGroup) -> Int {
+        group.unreadCount(unseenIDs)
+    }
+
+    func setConductorScope(_ scope: PCodeConductorScope) {
+        conductorScope = scope
+        PCodeConductor.saveScope(scope)
+    }
+
+    @MainActor
+    func setConductorProfile(_ profileID: UUID) {
+        let resolved = PCodeProfileStore.shared.profile(id: profileID)?.id ?? PCodeProfile.defaultID
+        guard resolved != conductorProfileID else { return }
+        conductorProfileID = resolved
+        PCodeConductor.saveProfileID(resolved)
+        guard let existing = conductorPane else { return }
+        let oldHostID = existing.hostID ?? existing.launchHostID
+        let oldSessionID = existing.sessionID
+        existing.composer?.stop()
+        conductorCancellable = nil
+        conductorPane = nil
+        conductorProfileSwitchGeneration &+= 1
+        let generation = conductorProfileSwitchGeneration
+        // Stop the old host off the main thread so switching profiles never stalls the UI
+        // and the new host never re-attaches to the old profile's process.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if oldHostID != nil || oldSessionID != nil {
+                _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.conductorProfileSwitchGeneration == generation else { return }
+                let fresh = self.ensureConductorPane(attachExistingHost: false)
+                if self.showingConductor || self.isConductorPoppedOut {
+                    DispatchQueue.main.async { [weak fresh] in
+                        fresh?.composer?.focus()
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lazily create and start the persistent global Conductor pane.
+    @MainActor
+    @discardableResult
+    func ensureConductorPane(attachExistingHost: Bool = true) -> PCodeSessionPane {
+        if let existing = conductorPane { return existing }
+        let directory = PCodeConductor.ensureDirectoryExists()
+        var savedSessionID = PCodeConductor.loadSessionID()
+        if let sid = savedSessionID,
+           !FileManager.default.fileExists(
+               atPath: PCodeSessionInfo.root.appendingPathComponent(sid).path
+           )
+        {
+            savedSessionID = nil
+            PCodeConductor.saveSessionID(nil)
+        }
+        let existingHostID = attachExistingHost
+            ? savedSessionID.flatMap { sid in
+                PCodeSessionInfo.liveHostTarget(forSessionID: sid)?.hostID
+            }
+            : nil
+        let launchHostID = existingHostID ?? Self.newHostID()
+        let seed = PCodeConductor.makeSeed()
+        let session = PCodeComposerSession(
+            directory: directory,
+            resumeSessionID: savedSessionID,
+            launchHostID: launchHostID,
+            existingHostID: existingHostID,
+            projectPath: nil,
+            seed: seed,
+            isConductor: true,
+            conductorProfileID: conductorProfileID
+        )
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: directory,
+            projectPath: nil,
+            sessionID: savedSessionID,
+            restoringHost: existingHostID != nil
+        )
+        pane.launchHostID = launchHostID
+        session.onSessionReported = { [weak pane] sessionID, hostID in
+            if let hostID, !hostID.isEmpty {
+                pane?.hostID = hostID
+                pane?.lastHostID = hostID
+            }
+            if let sessionID, !sessionID.isEmpty {
+                pane?.sessionID = sessionID
+                PCodeConductor.saveSessionID(sessionID)
+            }
+        }
+        session.onConversationReset = { [weak pane] in
+            pane?.sessionID = nil
+            PCodeConductor.saveSessionID(nil)
+        }
+        session.onCloseRequested = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.dismissConductor()
+            }
+        }
+        session.conductorContextProvider = { [weak self] in
+            guard let self else { return [:] }
+            return MainActor.assumeIsolated {
+                PCodeConductorWorkspaceRPC.contextPayload(for: self)
+            }
+        }
+        session.onWorkspaceAction = { [weak self] action, params, completion in
+            DispatchQueue.main.async { [weak self] in
+                guard let self else {
+                    completion(["ok": false, "error": "Pcode.app workspace is no longer available."])
+                    return
+                }
+                let result = PCodeConductorWorkspaceRPC.handle(
+                    action: action,
+                    params: params,
+                    workspace: self
+                )
+                completion(result)
+            }
+        }
+        conductorCancellable = Publishers.Merge(
+            pane.objectWillChange,
+            session.objectWillChange
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        conductorPane = pane
+        session.start()
+        return pane
+    }
+
+    @MainActor
+    func toggleConductor() {
+        if isConductorPoppedOut, let controller = conductorWindowController {
+            if controller.window?.isKeyWindow == true {
+                controller.window?.performClose(nil)
+            } else {
+                controller.present()
+            }
+            return
+        }
+        if showingConductor {
+            dismissConductor()
+        } else {
+            showConductor()
+        }
+    }
+
+    @MainActor
+    func showConductor() {
+        if isConductorPoppedOut, let controller = conductorWindowController {
+            controller.present()
+            return
+        }
+        if !showingConductor {
+            conductorPreviousResponder = window?.firstResponder
+        }
+        PCodeProfileStore.shared.reload()
+        if PCodeProfileStore.shared.profile(id: conductorProfileID) == nil {
+            setConductorProfile(PCodeProfile.defaultID)
+        }
+        peek.dismiss(restoreFocus: false)
+        let pane = ensureConductorPane()
+        showingConductor = true
+        DispatchQueue.main.async { [weak pane] in
+            pane?.composer?.focus()
+        }
+    }
+
+    @MainActor
+    func dismissConductor() {
+        guard showingConductor else { return }
+        showingConductor = false
+        let previous = conductorPreviousResponder
+        conductorPreviousResponder = nil
+        if let previous,
+           let window,
+           (previous as? NSView)?.window === window,
+           previous !== window.firstResponder,
+           window.makeFirstResponder(previous)
+        {
+            return
+        }
+        selectedPane?.focusInput()
+    }
+
+    @MainActor
+    func popOutConductor() {
+        let pane = ensureConductorPane()
+        showingConductor = false
+        conductorPreviousResponder = nil
+        isConductorPoppedOut = true
+        if let existing = conductorWindowController {
+            existing.present()
+            return
+        }
+        let controller = PCodeConductorWindowController(
+            workspace: self,
+            ghostty: ghostty
+        ) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.conductorWindowDidClose()
+            }
+        }
+        conductorWindowController = controller
+        controller.present()
+    }
+
+    @MainActor
+    func dockConductor() {
+        if let controller = conductorWindowController {
+            conductorWindowController = nil
+            controller.closeProgrammatically()
+        }
+        isConductorPoppedOut = false
+        showConductor()
+    }
+
+    @MainActor
+    private func conductorWindowDidClose() {
+        conductorWindowController = nil
+        isConductorPoppedOut = false
+    }
+
+    @MainActor
+    func newConductorConversation() {
+        if let existing = conductorPane, let composer = existing.composer {
+            if composer.isBusy {
+                composer.showToast("Wait for Conductor to finish or press Ctrl+C before starting a new conversation.")
+                return
+            }
+            if case .failed = composer.connection {
+                let oldHostID = existing.hostID ?? existing.launchHostID
+                let oldSessionID = existing.sessionID
+                composer.stop()
+                conductorCancellable = nil
+                conductorPane = nil
+                PCodeConductor.saveSessionID(nil)
+                if oldHostID != nil || oldSessionID != nil {
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = Self.stopHost(hostID: oldHostID, sessionID: oldSessionID)
+                    }
+                }
+                let fresh = ensureConductorPane(attachExistingHost: false)
+                DispatchQueue.main.async { [weak fresh] in
+                    fresh?.composer?.focus()
+                }
+                return
+            }
+            composer.sendSessionCommand("/new")
+            composer.focus()
+            return
+        }
+        PCodeConductor.saveSessionID(nil)
+        _ = ensureConductorPane()
+    }
+
+    @MainActor
+    func submitConductorPrompt(_ prompt: String) {
+        let pane = ensureConductorPane()
+        if !showingConductor && !isConductorPoppedOut {
+            showConductor()
+        }
+        _ = pane.composer?.submitPrompt(prompt)
+        pane.composer?.focus()
+    }
+
+    @MainActor
+    func markAllSessionsReadFromConductor() {
+        let result = PCodeConductorWorkspaceRPC.handle(
+            action: "mark_read",
+            params: ["all": true, "unread": false],
+            workspace: self
+        )
+        let count = (result["updated_count"] as? Int) ?? 0
+        let msg = count == 0
+            ? "No unread sessions."
+            : "Marked \(count) session\(count == 1 ? "" : "s") read."
+        conductorPane?.composer?.showToast(msg)
+    }
+
+    /// Apply a Conductor model or effort change made in Settings to a live Conductor session.
+    @MainActor
+    func applyConductorDefaults(model: String? = nil, effort: String? = nil) {
+        guard let composer = conductorPane?.composer else { return }
+        if let model, !model.isEmpty {
+            composer.selectModel(model)
+        }
+        if let effort, !effort.isEmpty {
+            composer.setEffort(effort)
+        }
+    }
+
+    @MainActor
+    func teardownConductor() {
+        if let controller = conductorWindowController {
+            conductorWindowController = nil
+            controller.closeProgrammatically()
+        }
+        conductorCancellable = nil
+        showingConductor = false
+        isConductorPoppedOut = false
+        conductorPane?.composer?.stop()
+        conductorPane = nil
+    }
+
     /// Moves a single tab from a session's Inspector Browser into the Global Browser without reloading.
     @MainActor
     func detachBrowserTab(_ tabID: UUID, from pane: PCodeSessionPane, popOut: Bool = false) {
@@ -2936,7 +3287,9 @@ final class PCodeWorkspace: ObservableObject {
             .union(stoppedUnseenAbsorbed.keys)
         DispatchQueue.global(qos: .userInitiated).async {
             let hosted = PCodeSessionInfo.hosted()
-            let (all, archived) = PCodeSessionInfo.loadSplit(hosted: hosted)
+            let split = PCodeSessionInfo.loadSplit(hosted: hosted)
+            let all = split.listed.filter { !PCodeConductor.isConductorSession($0) }
+            let archived = split.archived.filter { !PCodeConductor.isConductorSession($0) }
             // Probe `.lock` only for the handful of sessions whose `session.json` says "running"
             // without a live host (e.g. a plain CLI `pcode` in a terminal vs. a crashed process).
             let lockedRunning = Set(
@@ -3345,12 +3698,17 @@ final class PCodeWorkspace: ObservableObject {
 
     func toggleStar(_ sessionID: String) {
         guard !sessionID.isEmpty else { return }
+        setStarred(!starredSessionIDs.contains(sessionID), sessionID: sessionID)
+    }
+
+    func setStarred(_ starred: Bool, sessionID: String) {
+        guard !sessionID.isEmpty else { return }
         // The row moves between ForEach blocks, so SwiftUI may never send it hover(false).
         peek.clearHover(sessionID: sessionID)
-        if starredSessionIDs.contains(sessionID) {
-            starredSessionIDs.remove(sessionID)
-        } else {
+        if starred {
             starredSessionIDs.insert(sessionID)
+        } else {
+            starredSessionIDs.remove(sessionID)
         }
     }
 
@@ -3951,7 +4309,8 @@ final class PCodeWorkspace: ObservableObject {
     func peekTarget(for info: PCodeSessionInfo) -> PCodePeekTarget {
         PCodePeekTarget(
             sessionID: info.id,
-            title: info.label,
+            // As its sidebar row is titled: a host still holding the session may have a newer name.
+            title: Self.displayTitle(paneTitle: hostStatus(forSession: info.id)?.title ?? "", savedLabel: info.label),
             subtitle: info.worktreeName ?? Self.relativeTime(info.updatedDate),
             directory: info.workspace,
             turnsHint: info.turns,
@@ -4341,7 +4700,12 @@ final class PCodeWorkspace: ObservableObject {
     /// Route ⌘L to the currently peeked session when Peek is showing (waking a closed session
     /// if needed), else to the active pane's composer.
     func openModelPickerForActiveOrPeek() {
-        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth else { return }
+        guard !showingDirectoryPicker else { return }
+        if showingConductor && !isConductorPoppedOut, let composer = conductorPane?.composer {
+            composer.openModelPicker()
+            return
+        }
+        guard !isGlobalBrowserFullWidth else { return }
         if let target = peek.target, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let pane = panes.first(where: { $0.id == paneID }),
@@ -4358,7 +4722,12 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Route ⌘⌥N / ⌘⌥P to the currently peeked session when Peek is showing, else the active pane.
     func adjustEffortForActiveOrPeek(_ direction: Int) {
-        guard !showingDirectoryPicker, !isGlobalBrowserFullWidth else { return }
+        guard !showingDirectoryPicker else { return }
+        if showingConductor && !isConductorPoppedOut, let composer = conductorPane?.composer {
+            composer.adjustEffort(direction)
+            return
+        }
+        guard !isGlobalBrowserFullWidth else { return }
         if let target = peek.target, target.taskTarget == nil {
             if target.isOpen, let paneID = target.paneID,
                let pane = panes.first(where: { $0.id == paneID }),
@@ -4395,7 +4764,8 @@ final class PCodeWorkspace: ObservableObject {
             sourceSessionID: info.id,
             sourceTitle: title,
             directory: directory,
-            projectPath: info.normalizedProjectPath
+            projectPath: info.normalizedProjectPath,
+            sourceIsWorking: host?.isWorking == true
         )
     }
 
@@ -4419,7 +4789,8 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: base.projectPath,
             turnID: turnID,
             turnNumber: turnNumber,
-            turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt))
+            turnPromptExcerpt: promptExcerpt.isEmpty ? nil : promptExcerpt,
+            sourceIsWorking: base.sourceIsWorking))
     }
 
     /// Build a fork target for an open pane (optionally pinned to a specific turn ID from `/tree`).
@@ -4443,7 +4814,8 @@ final class PCodeWorkspace: ObservableObject {
             projectPath: project,
             turnID: turnID,
             turnNumber: turnNumber,
-            turnPromptExcerpt: turnPromptExcerpt
+            turnPromptExcerpt: turnPromptExcerpt,
+            sourceIsWorking: hostStatus(forSession: sessionID)?.isWorking == true
         )
     }
 
@@ -4489,12 +4861,13 @@ final class PCodeWorkspace: ObservableObject {
             collapsedForkParents.remove(target.sourceSessionID)
             revealFork(sessionID: target.sourceSessionID)
 
+            let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             let spawnOptions = PCodeForkSpawnOptions(
                 sourceSessionID: target.sourceSessionID,
                 turnID: target.turnID,
-                worktree: true
+                worktree: true,
+                keepsRunningTurn: !prompt.isEmpty
             )
-            let prompt = request.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             if !request.switchToFork && prompt.isEmpty && sidebarSortMode == .byStatus {
                 revealActiveFork(sessionID: target.sourceSessionID)
             }
@@ -4694,7 +5067,15 @@ final class PCodeWorkspace: ObservableObject {
         guard let task = all.first(where: { $0.id == id }) else { return }
         switch column {
         case .backlog:
-            guard task.sessionID.isEmpty else { return }
+            if !task.sessionID.isEmpty {
+                // An Unfinished card dropped to Backlog: unbind it and keep it as an idea.
+                guard var latest = PCodeTaskStore.get(id: id, projectPath: normalized),
+                      !latest.unfinishedVerdict.isEmpty else { return }
+                latest.unbindToBacklog()
+                _ = try? PCodeTaskStore.save(latest, projectPath: normalized)
+                taskWatcher.reload(projectPath: normalized)
+                return
+            }
             setTaskReady(false, id: id, projectPath: normalized)
         case .ready:
             guard task.sessionID.isEmpty else { return }
@@ -4708,7 +5089,7 @@ final class PCodeWorkspace: ObservableObject {
                 return
             }
             startTask(task, projectPath: normalized, switchToSession: false)
-        case .needsYou:
+        case .unfinished, .needsYou:
             break
         case .done:
             setTaskDone(true, id: id, projectPath: normalized)
@@ -6176,6 +6557,7 @@ final class PCodeWorkspace: ObservableObject {
             revealFork(sessionID: parent)
         }
         selected = pane.id
+        conductorPreviousResponder = nil
         revealStatusSection(
             containingRowKey: PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id))
         saveSelected()
@@ -6195,7 +6577,12 @@ final class PCodeWorkspace: ObservableObject {
         // The pane just hidden keeps its size; the others follow the shown one.
         schedulePresize()
         // After SwiftUI has put the pane's views in the window.
-        DispatchQueue.main.async { pane.focusInput() }
+        DispatchQueue.main.async { [weak self, weak pane] in
+            guard let self, let pane, !(self.showingConductor && !self.isConductorPoppedOut) else {
+                return
+            }
+            pane.focusInput()
+        }
     }
 
     /// Maximum automatic host relaunches before showing the fallback error card with Reopen.
@@ -6379,7 +6766,7 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Remove `pane` and end its terminals (and its session host, unless quitting to restart).
     /// Not from inside one of their callbacks.
-    func close(_ pane: PCodeSessionPane) {
+    func close(_ pane: PCodeSessionPane, stopHost: Bool = true) {
         peek.clearHover(paneID: pane.id)
         pendingTakenTasks.removeValue(forKey: pane.id)
         if statusGroupSticky?.key == PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id) {
@@ -6391,7 +6778,7 @@ final class PCodeWorkspace: ObservableObject {
             cancelDwell()
         }
         panes.remove(at: index)
-        let shouldStopHost = !restarting
+        let shouldStopHost = stopHost && !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
         let sessionID = pane.sessionID
         if let shell = pane.shell { PCode.retire(shell) }
@@ -7111,6 +7498,8 @@ struct PCodeWorkspaceView: View {
                     .keyboardShortcut("4", modifiers: [.command, .option])
                 Button("") { workspace.toggleGlobalBrowser() }
                     .keyboardShortcut("g", modifiers: [.command, .option])
+                Button("") { workspace.toggleConductor() }
+                    .keyboardShortcut("k", modifiers: [.command, .option])
                 Button("") { workspace.openQuickFilePicker() }
                     .keyboardShortcut("p", modifiers: .command)
                 Button("") { workspace.toggleInspectorExpanded() }
@@ -7265,6 +7654,8 @@ struct PCodeWorkspaceView: View {
             ) { target in
                 workspace.openPeekTarget(target)
             }
+
+            PCodeConductorOverlay(workspace: workspace)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ghostty.config.backgroundColor, ignoresSafeAreaEdges: [])
@@ -8209,8 +8600,27 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
             if case .header(.inactive, _, _, true) = $0.item { return true }
             return false
         }
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(renderItems) { renderItem in
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(renderItems.enumerated()), id: \.element.id) { index, renderItem in
+                let prevEndsFamily: Bool = {
+                    guard index > 0 else { return false }
+                    switch renderItems[index - 1].item {
+                    case .row(let prevEntry, _): return prevEntry.endsFamily
+                    case .quietForksToggle(let prevToggle, _): return prevToggle.endsFamily
+                    case .header: return false
+                    }
+                }()
+                let topSpacing: CGFloat = {
+                    guard index > 0 else { return 0 }
+                    switch renderItem.item {
+                    case .row(let entry, _) where entry.isNested:
+                        return 0
+                    case .quietForksToggle:
+                        return 0
+                    case .header, .row:
+                        return prevEndsFamily ? PCodeSidebarForkTree.familyBottomSpacing : 2
+                    }
+                }()
                 switch renderItem.item {
                 case .header(let section, let count, let isFirst, let isCollapsed):
                     PCodeSidebarStatusSectionHeader(
@@ -8222,6 +8632,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                             workspace.toggleStatusSectionCollapsed(section, projectPath: group.path)
                         }
                     )
+                    .padding(.top, topSpacing)
                     .transition(PCodeSidebarMotion.headerTransition(reduceMotion: reduceMotion))
                     .zIndex(-1)
                 case .row(let entry, let section):
@@ -8245,6 +8656,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         onToggleForkCollapse: toggleAction,
                         menu: rowMenu
                     )
+                    .padding(.top, topSpacing)
                     .matchedGeometryEffect(
                         id: PCodeSidebarBacklogSection.launchGeometryID(
                             // A duplicated row (`#dup`) must not share the id with its twin.
@@ -8288,6 +8700,7 @@ private struct PCodeFolderRowsView<RowMenu: View>: View {
                         .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                .padding(.top, renderItems.isEmpty ? 0 : 2)
             }
 
             if group.openRows.isEmpty && group.hostedSessions.isEmpty && group.recentSessions.isEmpty {
@@ -8440,8 +8853,33 @@ private struct PCodeRunningArc: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(
+                self, name: NSColor.systemColorsDidChangeNotification, object: nil)
+            guard window != nil else { return }
+            // The system accent can change under us; keep the arc matching the center dot.
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(systemColorsChanged),
+                name: NSColor.systemColorsDidChangeNotification, object: nil)
+            applyBackingScale()
+            applyColors()
             // Leaving a window drops layer animations; start again on return.
-            if window != nil { startSpinning() }
+            startSpinning()
+        }
+
+        override func viewDidChangeBackingProperties() {
+            super.viewDidChangeBackingProperties()
+            applyBackingScale()
+        }
+
+        @objc private func systemColorsChanged() { applyColors() }
+
+        /// Layers added by hand stay at 1x unless told otherwise, which blurs a 1.2pt stroke.
+        private func applyBackingScale() {
+            let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for layer in [spinner, gradient, arc] { layer.contentsScale = scale }
+            CATransaction.commit()
         }
 
         private func applyColors() {
@@ -8449,9 +8887,12 @@ private struct PCodeRunningArc: NSViewRepresentable {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 accent = NSColor.controlAccentColor.cgColor
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             // Fade back out past the head, so the tail's round cap (just behind 0) isn't solid.
             gradient.colors = [accent.copy(alpha: 0) ?? accent, accent, accent.copy(alpha: 0) ?? accent]
             gradient.locations = [0, NSNumber(value: Double(Self.sweep)), 1]
+            CATransaction.commit()
         }
 
         private func startSpinning() {
@@ -8462,6 +8903,8 @@ private struct PCodeRunningArc: NSViewRepresentable {
             spin.duration = Self.period
             spin.repeatCount = .infinity
             spin.isRemovedOnCompletion = false
+            // 30 fps is plenty for a 12pt arc and keeps ProMotion displays from idling at 120 Hz.
+            spin.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30)
             // Every dot shares one phase, as the clock-driven version did.
             spin.beginTime = 0
             spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
@@ -9085,30 +9528,41 @@ private struct PCodeSessionRow<Actions: View>: View {
 
     var body: some View {
         let subtitleText = subtitle ?? ""
+        let isNested = forkEntry?.isNested == true
         let singleLine = PCodeSidebarRowLayout.isSingleLine(
-            section: section, activity: activity, hasChangeStats: hasChangeStats)
+            section: section, activity: activity, hasChangeStats: hasChangeStats, isNested: isNested)
         // A row with no subtitle (a draft without a worktree, a session with no
         // date) keeps its controls on the title line rather than gaining a blank
         // one; a starred row or parent with a fork toggle keeps the line so its badge stays visible.
         let hasForkToggle = (forkEntry?.collapseControl ?? .none) != .none && onToggleForkCollapse != nil
         let hasSecondLine = !singleLine
             && (!subtitleText.isEmpty || (isStarred && onToggleStar != nil) || hasForkToggle || hasChangeStats)
-        let isNested = forkEntry?.isNested == true
+        let inlineAge = PCodeSidebarRowLayout.inlineAge(
+            subtitle: subtitleText, singleLine: singleLine, isNested: isNested, hasChangeStats: hasChangeStats)
         let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: forkEntry?.depth ?? 0)
         let showsUnreadDot = PCodeSidebarRowLayout.showsUnreadDot(activity: activity, unread: unread)
-        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || (activity != nil && activity != .idle))
+        let isActive = activity != nil && activity != .idle
+        let hasNestedStatus = isNested && (isDraft || showsUnreadDot || isActive)
+        let titleColor: Color = {
+            if isDraft { return Color.secondary }
+            if unread || isSelected { return Color.primary }
+            if isNested {
+                return Color.primary.opacity(isActive ? 0.84 : 0.65)
+            }
+            return Color.primary.opacity(0.72)
+        }()
         HStack(spacing: isNested ? 0 : PCodeSidebarLayout.rowStatusGap) {
             if !isNested {
-                statusMark(showsUnreadDot: showsUnreadDot)
+                statusMark(showsUnreadDot: showsUnreadDot, compact: false)
             }
             // A two-line row gives the title the whole first line; the change chip,
             // star and … menu sit at the trailing end of the subtitle line, so the
             // title isn't cut short to make room for them. A single-line row puts
             // them, and its age, at the end of the title line.
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
+                HStack(spacing: isNested ? 3.5 : 4) {
                     if hasNestedStatus {
-                        statusMark(showsUnreadDot: showsUnreadDot)
+                        statusMark(showsUnreadDot: showsUnreadDot, compact: true)
                     } else if !isNested && forkEntry?.isFork == true {
                         // Orphan fork whose parent is not in this folder keeps the branch badge.
                         Image(systemName: "arrow.triangle.branch")
@@ -9117,18 +9571,19 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .help(forkHelpText)
                     }
                     Text(title)
-                        .foregroundStyle(isDraft ? Color.secondary : Color.primary.opacity(unread || isSelected ? 1 : 0.72))
+                        .font(isNested ? .system(size: 11.5) : nil)
+                        .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityLabel(subtitleText.isEmpty ? title : "\(title), \(subtitleText)")
                         .accessibilityValue(Self.stateDescription(unread: unread, activity: activity))
                     if !hasSecondLine {
-                        trailingControls(inlineAge: singleLine ? subtitleText : "", hoverStar: !singleLine)
+                        trailingControls(inlineAge: inlineAge, hoverStar: !singleLine, compact: isNested)
                     }
                 }
                 // Same height for every single-line row, whichever controls it shows.
-                .frame(minHeight: 16)
+                .frame(minHeight: isNested ? 14 : 16)
                 if hasSecondLine {
                     HStack(spacing: 4) {
                         Text(subtitleText)
@@ -9138,7 +9593,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                             .truncationMode(.tail)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityHidden(true)
-                        trailingControls(inlineAge: "", hoverStar: true)
+                        trailingControls(inlineAge: "", hoverStar: true, compact: false)
                     }
                     // Sized to the chip (the tallest control) so it never spills
                     // toward the title.
@@ -9148,9 +9603,9 @@ private struct PCodeSessionRow<Actions: View>: View {
         }
         .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
         .padding(.trailing, PCodeSidebarLayout.rowPadding)
-        .padding(.vertical, 4)
+        .padding(.vertical, isNested ? 2 : 4)
         .background(
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
                 .fill(
                     isSelected
                         ? Color.accentColor.opacity(0.22)
@@ -9166,13 +9621,17 @@ private struct PCodeSessionRow<Actions: View>: View {
             onHoverChange?(inside)
         }
         .padding(.leading, pillLeadingX)
+        .padding(.top, isNested ? PCodeSidebarForkTree.nestedRowTopGap : 0)
         .overlay(alignment: .leading) {
             if let entry = forkEntry, entry.isNested {
                 PCodeSidebarForkRail(
                     depth: entry.depth,
                     isFirstSibling: entry.isFirstSibling,
                     isLastSibling: entry.isLastSibling,
-                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings
+                    ancestorHasMoreSiblings: entry.ancestorHasMoreSiblings,
+                    topInset: PCodeSidebarForkTree.nestedRowTopGap,
+                    isSelected: isSelected,
+                    isHovered: hovering
                 )
             }
         }
@@ -9181,27 +9640,28 @@ private struct PCodeSessionRow<Actions: View>: View {
     }
 
     /// The row's one status mark (see the type comment), in the fixed leading slot.
-    @ViewBuilder private func statusMark(showsUnreadDot: Bool) -> some View {
+    @ViewBuilder private func statusMark(showsUnreadDot: Bool, compact: Bool) -> some View {
+        let slot: CGFloat = compact ? 10 : PCodeSidebarLayout.rowStatusSlot
         Group {
             if isDraft {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: compact ? 9 : 10, weight: .medium))
                     .foregroundStyle(.secondary)
             } else if showsUnreadDot {
-                PCodeUnreadDot()
+                PCodeUnreadDot(size: compact ? 5.5 : 7)
                     .help("Unread response")
             } else {
-                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp)
+                PCodeActivityIndicator(activity: activity, failureHelp: failureHelp, compact: compact)
             }
         }
-        .frame(width: PCodeSidebarLayout.rowStatusSlot, height: PCodeSidebarLayout.rowStatusSlot)
+        .frame(width: slot, height: slot)
     }
 
     /// Fork pill, browser, change chip, star, then the … menu. `inlineAge` is a
     /// single-line row's age: it holds the menu's slot at rest and gives way to it on hover.
     /// Without `hoverStar` the star shows only once starred (Star is in the … and context
     /// menus), so hovering a single-line row doesn't squeeze its title.
-    @ViewBuilder private func trailingControls(inlineAge: String, hoverStar: Bool) -> some View {
+    @ViewBuilder private func trailingControls(inlineAge: String, hoverStar: Bool, compact: Bool) -> some View {
         if let entry = forkEntry, let onToggleForkCollapse {
             switch entry.collapseControl {
             case .none:
@@ -9210,6 +9670,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 forkCollapsePill(
                     count: count,
                     isCollapsed: isCollapsed,
+                    compact: compact,
                     helpText: isCollapsed
                         ? "Show \(count) forked session\(count == 1 ? "" : "s")"
                         : "Collapse forked sessions",
@@ -9219,6 +9680,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                 forkCollapsePill(
                     count: count,
                     isCollapsed: !isExpanded,
+                    compact: compact,
                     helpText: isExpanded
                         ? "Hide idle forks"
                         : "Show \(count) idle fork\(count == 1 ? "" : "s")",
@@ -9229,18 +9691,19 @@ private struct PCodeSessionRow<Actions: View>: View {
         if let browserPane, let onOpenBrowser {
             PCodeSidebarBrowserIndicator(
                 pane: browserPane,
+                compact: compact,
                 action: onOpenBrowser
             )
         }
         if let changesStore {
-            PCodeSidebarSessionChangeStats(changesStore: changesStore, action: onShowChanges)
+            PCodeSidebarSessionChangeStats(changesStore: changesStore, compact: compact, action: onShowChanges)
         }
         if let onToggleStar, isStarred || (hovering && hoverStar) {
             Button(action: onToggleStar) {
                 Image(systemName: isStarred ? "star.fill" : "star")
-                    .font(.system(size: 10))
+                    .font(.system(size: compact ? 9 : 10))
                     .foregroundStyle(isStarred ? Color.yellow : Color.secondary)
-                    .frame(width: 16, height: 15)
+                    .frame(width: compact ? 14 : 16, height: compact ? 13 : 15)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -9254,8 +9717,8 @@ private struct PCodeSessionRow<Actions: View>: View {
         ZStack(alignment: .trailing) {
             if !inlineAge.isEmpty {
                 Text(inlineAge)
-                    .font(.caption)
-                    .foregroundStyle(Color.secondary.opacity(0.8))
+                    .font(compact ? .system(size: 10) : .caption)
+                    .foregroundStyle(Color.secondary.opacity(compact ? 0.68 : 0.8))
                     .lineLimit(1)
                     .fixedSize()
                     .opacity(hovering ? 0 : 1)
@@ -9278,6 +9741,7 @@ private struct PCodeSessionRow<Actions: View>: View {
                     actions()
                 } label: {
                     Image(systemName: "ellipsis.circle")
+                        .font(compact ? .system(size: 11) : nil)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -9290,28 +9754,29 @@ private struct PCodeSessionRow<Actions: View>: View {
         // Hidden and click-through at rest, so an unclipped zero-width frame is fine;
         // the negative padding cancels the HStack spacing it would otherwise leave.
         .frame(width: showSlot ? nil : 0)
-        .padding(.leading, showSlot ? 0 : -4)
+        .padding(.leading, showSlot ? 0 : (compact ? -3.5 : -4))
     }
 
     private func forkCollapsePill(
         count: Int,
         isCollapsed: Bool,
+        compact: Bool,
         helpText: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 2) {
                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 7.5, weight: .semibold))
+                    .font(.system(size: compact ? 7 : 7.5, weight: .semibold))
                 Image(systemName: "arrow.triangle.branch")
-                    .font(.system(size: 8, weight: .medium))
+                    .font(.system(size: compact ? 7.5 : 8, weight: .medium))
                 Text("\(count)")
-                    .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                    .font(.system(size: compact ? 9 : 9.5, weight: .medium, design: .rounded))
                     .monospacedDigit()
             }
             .foregroundStyle(isCollapsed ? Color.primary.opacity(0.85) : Color.secondary)
-            .padding(.horizontal, 4)
-            .frame(height: 15)
+            .padding(.horizontal, compact ? 3.5 : 4)
+            .frame(height: compact ? 13 : 15)
             .background(
                 Capsule().fill(
                     Color.primary.opacity(isCollapsed ? 0.1 : (hovering ? 0.08 : 0.04))
@@ -9339,20 +9804,21 @@ private struct PCodeSidebarQuietForksRow: View {
     var body: some View {
         let pillLeadingX = PCodeSidebarForkTree.pillLeadingX(forDepth: toggle.depth)
         Button(action: onExpand) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3.5) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 7.5, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(Color.secondary.opacity(hovering ? 1.0 : 0.78))
+            .frame(minHeight: 14)
+            .foregroundStyle(Color.secondary.opacity(hovering ? 1.0 : 0.72))
             .padding(.leading, PCodeSidebarForkTree.nestedPillLeadingPadding)
             .padding(.trailing, PCodeSidebarLayout.rowPadding)
-            .padding(.vertical, 3)
+            .padding(.vertical, 1.5)
             .background(
-                RoundedRectangle(cornerRadius: 5)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
                     .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
             )
             .contentShape(Rectangle())
@@ -9360,12 +9826,15 @@ private struct PCodeSidebarQuietForksRow: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .padding(.leading, pillLeadingX)
+        .padding(.top, PCodeSidebarForkTree.nestedRowTopGap)
         .overlay(alignment: .leading) {
             PCodeSidebarForkRail(
                 depth: toggle.depth,
                 isFirstSibling: toggle.isFirstSibling,
                 isLastSibling: toggle.isLastSibling,
-                ancestorHasMoreSiblings: toggle.ancestorHasMoreSiblings
+                ancestorHasMoreSiblings: toggle.ancestorHasMoreSiblings,
+                topInset: PCodeSidebarForkTree.nestedRowTopGap,
+                isHovered: hovering
             )
         }
         .help("Show \(label)")
@@ -9942,18 +10411,20 @@ private struct PCodeProjectLauncher: View {
 private struct PCodeActivityIndicator: View {
     var activity: PCodeSessionPane.Activity?
     var failureHelp: String? = nil
+    var compact: Bool = false
 
     var body: some View {
+        let dotSize: CGFloat = compact ? 5.5 : 6
         switch activity {
         case .running?:
             PCodeRunningDot()
                 .accessibilityLabel("Running")
         case .waiting?:
-            Circle().fill(Color.orange).frame(width: 6, height: 6)
+            Circle().fill(Color.orange).frame(width: dotSize, height: dotSize)
                 .help("Waiting for your input")
                 .accessibilityLabel("Waiting for input")
         case .failed?:
-            Circle().fill(Color.red).frame(width: 6, height: 6)
+            Circle().fill(Color.red).frame(width: dotSize, height: dotSize)
                 .help(failureHelp ?? "Failed or incomplete turn")
                 .accessibilityLabel(failureHelp ?? "Failed or incomplete turn")
         case .idle?, nil:
@@ -10080,12 +10551,12 @@ private struct PCodeWindowTitleBar: View {
         NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark
     }
 
-    /// Room for one toggle at each end: the sidebar's after the traffic lights, the
-    /// inspector's at the trailing edge.
+    /// Room for toggles at each end: the sidebar's after the traffic lights, and
+    /// Conductor + inspector toggles at the trailing edge.
     private static let toggleWidth: CGFloat = 26
     private static let trailingInset: CGFloat = 12
     /// Where the trailing content (the usage pill) ends; the usage card aligns under it.
-    static let trailingClearance: CGFloat = trailingInset + toggleWidth
+    static let trailingClearance: CGFloat = trailingInset + toggleWidth * 2 + 4
 
     private var showingGlobalBrowserTitle: Bool {
         workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut && !workspace.showingBoard
@@ -10134,6 +10605,8 @@ private struct PCodeWindowTitleBar: View {
                 ) { workspace.toggleSidebarAutoHide() }
                     .padding(.leading, leadingClearance - 4)
                 Spacer(minLength: 0)
+                conductorTitleBarToggle
+                    .padding(.trailing, 2)
                 titleBarToggle("sidebar.right", help: "Toggle Session Inspector (⌘I)") {
                     workspace.toggleInspector()
                 }
@@ -10152,6 +10625,35 @@ private struct PCodeWindowTitleBar: View {
         }
         .environment(\.colorScheme, titlebarColorScheme)
         .frame(height: workspace.titlebarHeight)
+    }
+
+    private var conductorTitleBarToggle: some View {
+        let isOpen = workspace.showingConductor || workspace.isConductorPoppedOut
+        let isRunning = workspace.isConductorRunning
+        let unread = workspace.unreadCount
+        let help = unread > 0
+            ? "Toggle Conductor (⌥⌘K) — \(PCodeUnread.countDescription(unread))"
+            : "Toggle Conductor (⌥⌘K)"
+        return Button {
+            workspace.toggleConductor()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 12.5, weight: isOpen || isRunning ? .semibold : .regular))
+                    .foregroundStyle((isOpen || isRunning) ? Color.accentColor : Color.secondary)
+                    .frame(width: Self.toggleWidth, height: 22)
+                    .contentShape(Rectangle())
+                if unread > 0 && !isOpen {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                        .offset(x: -3, y: 3)
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+        .accessibilityLabel("Toggle Conductor")
     }
 
     private func titleBarToggle(
@@ -10783,6 +11285,7 @@ final class PCodeWorkspaceController: NSWindowController, NSWindowDelegate {
                 pane.browserStore.teardown()
             }
             workspace.teardownGlobalBrowser()
+            workspace.teardownConductor()
         }
         workspace.sidebarWindowWillClose()
     }

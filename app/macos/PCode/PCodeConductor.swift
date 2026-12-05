@@ -1,0 +1,1672 @@
+import AppKit
+import Combine
+import Foundation
+import SwiftUI
+
+// MARK: - Global Conductor Configuration & Scope
+
+/// Active scope selected in the Conductor header.
+enum PCodeConductorScope: String, CaseIterable, Identifiable {
+    case all
+    case currentProject
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all: return "All projects"
+        case .currentProject: return "Current project"
+        }
+    }
+}
+
+/// Persistent preferences and paths for the global Conductor agent.
+///
+/// Conductor keeps its own model (`conductor_model`) and reasoning effort (`conductor_effort`)
+/// in `preferences.json` so changing them never mutates regular project session defaults.
+/// Its host runs in a dedicated state directory (`~/.local/state/pcode/conductor`) and is
+/// excluded from project sidebar folders and unread badges.
+enum PCodeConductor {
+    static let scopeDefaultsKey = "PCodeConductorScope"
+    static let sessionIDDefaultsKey = "PCodeConductorSessionID"
+    static let windowAutosaveName = "PCodeConductorWindow"
+
+    /// Dedicated workspace directory for Conductor's host (never `~` or a project repo).
+    static func directoryPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let base = environment["XDG_STATE_HOME"]
+            .flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath }
+            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/state")
+        let raw = (base as NSString).appendingPathComponent("pcode/conductor")
+        return PCodeWorkspace.normalizePath(raw)
+    }
+
+    static func ensureDirectoryExists(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let path = directoryPath(environment: environment)
+        try? FileManager.default.createDirectory(
+            atPath: path,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        return path
+    }
+
+    /// True when `path` belongs to Conductor's state directory.
+    static func isConductorWorkspace(
+        _ path: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        let normalized = PCodeWorkspace.normalizePath(path)
+        guard !normalized.isEmpty else { return false }
+        let conductorDir = directoryPath(environment: environment)
+        return normalized == conductorDir || normalized.hasPrefix(conductorDir + "/")
+    }
+
+    static func isConductorSession(
+        _ info: PCodeSessionInfo,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isConductorWorkspace(info.workspace, environment: environment)
+    }
+
+    static func loadModel(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let prefs = PCodePreferences.load(environment: environment)
+        if let configured = prefs["conductor_model"] as? String {
+            let trimmed = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    static func saveModel(
+        _ model: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        PCodePreferences.set(
+            "conductor_model",
+            value: trimmed.isEmpty ? "" : trimmed,
+            environment: environment
+        )
+    }
+
+    static func loadEffort(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let prefs = PCodePreferences.load(environment: environment)
+        if let raw = prefs["conductor_effort"] as? String {
+            let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if PCodeComposerSession.effortLevels.contains(normalized) {
+                return normalized
+            }
+        }
+        return "default"
+    }
+
+    static func saveEffort(
+        _ effort: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let normalized = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let value = PCodeComposerSession.effortLevels.contains(normalized) ? normalized : "default"
+        PCodePreferences.set("conductor_effort", value: value, environment: environment)
+    }
+
+    static func loadProfileID(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> UUID {
+        let prefs = PCodePreferences.load(environment: environment)
+        if let raw = prefs["conductor_profile"] as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let uuid = UUID(uuidString: trimmed) {
+                return uuid
+            }
+        }
+        return PCodeProfile.defaultID
+    }
+
+    static func saveProfileID(
+        _ profileID: UUID,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let value = profileID == PCodeProfile.defaultID ? "" : profileID.uuidString
+        PCodePreferences.set("conductor_profile", value: value, environment: environment)
+    }
+
+    static func loadScope(defaults: UserDefaults = .standard) -> PCodeConductorScope {
+        defaults.string(forKey: scopeDefaultsKey)
+            .flatMap(PCodeConductorScope.init(rawValue:)) ?? .all
+    }
+
+    static func saveScope(_ scope: PCodeConductorScope, defaults: UserDefaults = .standard) {
+        defaults.set(scope.rawValue, forKey: scopeDefaultsKey)
+    }
+
+    static func loadSessionID(defaults: UserDefaults = .standard) -> String? {
+        let raw = defaults.string(forKey: sessionIDDefaultsKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let raw, !raw.isEmpty, PCode.valid(raw, length: 1...64) else { return nil }
+        return raw
+    }
+
+    static func saveSessionID(_ sessionID: String?, defaults: UserDefaults = .standard) {
+        if let sessionID, !sessionID.isEmpty {
+            defaults.set(sessionID, forKey: sessionIDDefaultsKey)
+        } else {
+            defaults.removeObject(forKey: sessionIDDefaultsKey)
+        }
+    }
+
+    /// Build the initial seed for Conductor's composer using its independent model and effort.
+    static func makeSeed(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> PCodeSessionSeed {
+        let dir = ensureDirectoryExists(environment: environment)
+        var seed = PCodeSessionSeed.load(directory: dir, projectPath: nil)
+        let ownModel = loadModel(environment: environment)
+        if !ownModel.isEmpty {
+            seed.model = ownModel
+        }
+        let ownEffort = loadEffort(environment: environment)
+        if PCodeSessionSeed.supportsEffort(model: seed.model) {
+            seed.effort = ownEffort
+        } else {
+            seed.effort = "n/a"
+        }
+        seed.sandbox = PCodeSandboxState()
+        seed.mcp = PCodeMCPState()
+        seed.context = ""
+        return seed
+    }
+}
+
+// MARK: - Live Fleet Summary
+
+/// Live session counts across the workspace (matches what the sidebar renders).
+struct PCodeConductorFleetSummary: Equatable {
+    let unread: Int
+    let running: Int
+    let waiting: Int
+    let failed: Int
+    let totalProjects: Int
+
+    var needsAttention: Int { waiting + failed }
+
+    static func capture(from workspace: PCodeWorkspace) -> PCodeConductorFleetSummary {
+        var seen = Set<String>()
+        var unread = 0
+        var running = 0
+        var waiting = 0
+        var failed = 0
+
+        for group in workspace.projectGroups {
+            for row in group.visualRows {
+                guard seen.insert(row.key).inserted else { continue }
+                if workspace.isUnread(row) { unread += 1 }
+                switch workspace.statusResolution(for: row).activity {
+                case .running: running += 1
+                case .waiting: waiting += 1
+                case .failed: failed += 1
+                case .idle: break
+                }
+            }
+        }
+        return PCodeConductorFleetSummary(
+            unread: unread,
+            running: running,
+            waiting: waiting,
+            failed: failed,
+            totalProjects: workspace.projectGroups.count
+        )
+    }
+}
+
+// MARK: - Workspace Control RPC Bridge
+
+/// Handles `workspace_action` requests sent by the Conductor host over `PCodeHostRPCClient`.
+///
+/// Only Conductor's own `PCodeComposerSession` wires `onWorkspaceAction`, so coding sessions
+/// cannot query or mutate `PCodeWorkspace` through this channel.
+enum PCodeConductorWorkspaceRPC {
+    @MainActor
+    static func handle(
+        action: String,
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        switch action {
+        case "list_sessions":
+            return listSessions(params: params, workspace: workspace)
+        case "get_context":
+            return getContext(workspace: workspace)
+        case "list_tasks":
+            return listTasks(params: params, workspace: workspace)
+        case "mark_read":
+            return markRead(params: params, workspace: workspace)
+        case "mark_done":
+            return markDone(params: params, workspace: workspace)
+        case "star_sessions":
+            return starSessions(params: params, workspace: workspace)
+        case "close_panes":
+            return closePanes(params: params, workspace: workspace)
+        case "open_session":
+            return openSession(params: params, workspace: workspace)
+        case "update_task":
+            return updateTask(params: params, workspace: workspace)
+        default:
+            return ["ok": false, "error": "Unknown workspace action: \(action)"]
+        }
+    }
+
+    static func contextPayload(for workspace: PCodeWorkspace) -> [String: Any] {
+        let fleet = PCodeConductorFleetSummary.capture(from: workspace)
+        let focusedProjectPath = workspace.conductorFocusedProjectPath ?? ""
+        let focusedProjectName = workspace.conductorFocusedProjectName ?? ""
+        let selectedPane = workspace.selectedPane
+        let selectedSessionID = selectedPane?.sessionID ?? ""
+        let selectedTitle = selectedPane.map { workspace.displayTitle(for: $0) } ?? ""
+        return [
+            "scope": workspace.conductorScope == .currentProject && !focusedProjectPath.isEmpty
+                ? "project"
+                : "all",
+            "project_path": focusedProjectPath,
+            "project_name": focusedProjectName,
+            "selected_session_id": selectedSessionID,
+            "selected_session_title": selectedTitle,
+            "unread_count": fleet.unread,
+            "running_count": fleet.running,
+            "waiting_count": fleet.waiting,
+            "failed_count": fleet.failed,
+        ]
+    }
+
+    // MARK: Actions
+
+    @MainActor
+    private static func getContext(workspace: PCodeWorkspace) -> [String: Any] {
+        var payload = contextPayload(for: workspace)
+        let projects: [[String: Any]] = workspace.projectGroups.map { group in
+            [
+                "name": group.name,
+                "path": group.path,
+                "unread_count": workspace.unreadCount(in: group),
+                "session_count": group.visualRows.count,
+            ]
+        }
+        payload["ok"] = true
+        payload["projects"] = projects
+        return payload
+    }
+
+    @MainActor
+    private static func listSessions(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let projectFilter = ((params["project"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let unreadOnly = (params["unread_only"] as? Bool) ?? false
+        let stateFilter = ((params["state"] as? String) ?? "all").lowercased()
+        let includeRecent = (params["include_recent"] as? Bool) ?? true
+
+        var sessions: [[String: Any]] = []
+        var seen = Set<String>()
+
+        for group in workspace.projectGroups {
+            if !projectFilter.isEmpty {
+                let matchesProject = group.name.lowercased().contains(projectFilter)
+                    || group.path.lowercased().contains(projectFilter)
+                if !matchesProject { continue }
+            }
+            let projectTasks = workspace.tasks(for: group.path)
+            let tasksBySession = Dictionary(grouping: projectTasks.filter { !$0.sessionID.isEmpty }, by: \.sessionID)
+
+            for row in group.visualRows {
+                if !includeRecent, case .recent = row { continue }
+                guard seen.insert(row.key).inserted else { continue }
+                let unread = workspace.isUnread(row)
+                if unreadOnly && !unread { continue }
+
+                let resolution = workspace.statusResolution(for: row)
+                let activityName = Self.activityName(resolution.activity)
+                if stateFilter != "all" && stateFilter != activityName { continue }
+
+                let sid = row.sessionID ?? ""
+                let linkedTasks = sid.isEmpty ? [] : (tasksBySession[sid] ?? [])
+                let entry = serializeRow(
+                    row,
+                    group: group,
+                    resolution: resolution,
+                    unread: unread,
+                    linkedTasks: linkedTasks,
+                    workspace: workspace
+                )
+                sessions.append(entry)
+            }
+        }
+
+        return [
+            "ok": true,
+            "count": sessions.count,
+            "sessions": sessions,
+        ]
+    }
+
+    @MainActor
+    private static func listTasks(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let projectFilter = ((params["project"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let includeDone = (params["include_done"] as? Bool) ?? false
+
+        var result: [[String: Any]] = []
+        for group in workspace.projectGroups {
+            if !projectFilter.isEmpty {
+                let matches = group.name.lowercased().contains(projectFilter)
+                    || group.path.lowercased().contains(projectFilter)
+                if !matches { continue }
+            }
+            let tasks = workspace.tasks(for: group.path)
+            for task in tasks where includeDone || !task.done {
+                result.append(serializeTask(task, projectName: group.name, projectPath: group.path))
+            }
+        }
+        return [
+            "ok": true,
+            "count": result.count,
+            "tasks": result,
+        ]
+    }
+
+    @MainActor
+    private static func markRead(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let selectors = (params["session_ids"] as? [String]) ?? []
+        let applyAll = (params["all"] as? Bool) ?? false
+        let projectFilter = ((params["project"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let markUnread = (params["unread"] as? Bool) ?? false
+
+        var updated: [[String: Any]] = []
+        var notFound: [String] = []
+
+        if applyAll {
+            var seen = Set<String>()
+            for group in workspace.projectGroups {
+                if !projectFilter.isEmpty {
+                    let matches = group.name.lowercased().contains(projectFilter)
+                        || group.path.lowercased().contains(projectFilter)
+                    if !matches { continue }
+                }
+                for row in group.visualRows where seen.insert(row.key).inserted {
+                    let isCurrentlyUnread = workspace.isUnread(row)
+                    guard isCurrentlyUnread != markUnread else { continue }
+                    workspace.setUnread(markUnread, row: row)
+                    updated.append([
+                        "session_id": row.sessionID ?? row.key,
+                        "project": group.name,
+                        "unread": markUnread,
+                    ])
+                }
+            }
+        } else {
+            for raw in selectors {
+                let selector = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !selector.isEmpty else { continue }
+                if let match = resolveRow(selector: selector, in: workspace) {
+                    workspace.setUnread(markUnread, row: match.row)
+                    updated.append([
+                        "session_id": match.row.sessionID ?? match.row.key,
+                        "project": match.group.name,
+                        "unread": markUnread,
+                    ])
+                } else {
+                    notFound.append(selector)
+                }
+            }
+        }
+
+        return [
+            "ok": true,
+            "updated_count": updated.count,
+            "updated": updated,
+            "not_found": notFound,
+        ]
+    }
+
+    @MainActor
+    private static func markDone(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let selectors = (params["session_ids"] as? [String]) ?? []
+        let done = (params["done"] as? Bool) ?? true
+        let markRead = (params["mark_read"] as? Bool) ?? true
+        let closePane = (params["close_pane"] as? Bool) ?? false
+
+        var updatedTasks: [[String: Any]] = []
+        var markedRead: [String] = []
+        var closedPanes: [String] = []
+        var noLinkedTask: [String] = []
+        var notFound: [String] = []
+
+        for raw in selectors {
+            let selector = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !selector.isEmpty else { continue }
+            guard let match = resolveRow(selector: selector, in: workspace) else {
+                notFound.append(selector)
+                continue
+            }
+            let sid = match.row.sessionID ?? ""
+            var linkedCount = 0
+            if !sid.isEmpty {
+                let tasks = workspace.tasks(for: match.group.path).filter { $0.sessionID == sid }
+                for task in tasks {
+                    workspace.setTaskDone(done, id: task.id, projectPath: match.group.path)
+                    updatedTasks.append([
+                        "task_id": task.id,
+                        "title": task.title,
+                        "session_id": sid,
+                        "project": match.group.name,
+                        "done": done,
+                    ])
+                    linkedCount += 1
+                }
+                if linkedCount == 0 {
+                    noLinkedTask.append(sid)
+                }
+            }
+            if done && markRead && workspace.isUnread(match.row) {
+                workspace.setUnread(false, row: match.row)
+                markedRead.append(sid.isEmpty ? match.row.key : sid)
+            }
+            if closePane, case .pane(let pane) = match.row {
+                let isIdle = workspace.statusResolution(for: .pane(pane)).activity == .idle
+                workspace.close(pane, stopHost: isIdle)
+                closedPanes.append(sid.isEmpty ? pane.id.uuidString : sid)
+            }
+        }
+
+        return [
+            "ok": true,
+            "updated_tasks": updatedTasks,
+            "marked_read": markedRead,
+            "closed_panes": closedPanes,
+            "no_linked_task": noLinkedTask,
+            "not_found": notFound,
+        ]
+    }
+
+    @MainActor
+    private static func starSessions(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let selectors = (params["session_ids"] as? [String]) ?? []
+        let starred = (params["starred"] as? Bool) ?? true
+        var updated: [String] = []
+        var notFound: [String] = []
+
+        for raw in selectors {
+            let selector = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !selector.isEmpty else { continue }
+            guard let match = resolveRow(selector: selector, in: workspace),
+                  let sid = match.row.sessionID, !sid.isEmpty
+            else {
+                notFound.append(selector)
+                continue
+            }
+            workspace.setStarred(starred, sessionID: sid)
+            updated.append(sid)
+        }
+        return [
+            "ok": true,
+            "starred": starred,
+            "updated": updated,
+            "not_found": notFound,
+        ]
+    }
+
+    @MainActor
+    private static func closePanes(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let selectors = (params["session_ids"] as? [String]) ?? []
+        let stopIdleHost = (params["stop_idle_host"] as? Bool) ?? false
+        var closed: [String] = []
+        var notOpen: [String] = []
+
+        for raw in selectors {
+            let selector = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !selector.isEmpty else { continue }
+            guard let pane = resolveOpenPane(selector: selector, in: workspace) else {
+                notOpen.append(selector)
+                continue
+            }
+            let sid = pane.sessionID ?? pane.id.uuidString
+            let isIdle = workspace.statusResolution(for: .pane(pane)).activity == .idle
+            workspace.close(pane, stopHost: stopIdleHost && isIdle)
+            closed.append(sid)
+        }
+
+        return [
+            "ok": true,
+            "closed": closed,
+            "not_open": notOpen,
+        ]
+    }
+
+    @MainActor
+    private static func openSession(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let selector = ((params["session_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let dismissConductor = (params["dismiss_conductor"] as? Bool) ?? false
+        guard !selector.isEmpty else {
+            return ["ok": false, "error": "Provide a session_id."]
+        }
+        if let pane = resolveOpenPane(selector: selector, in: workspace) {
+            workspace.select(pane)
+            if dismissConductor { workspace.dismissConductor() }
+            return [
+                "ok": true,
+                "session_id": pane.sessionID ?? pane.id.uuidString,
+                "action": "selected_open_pane",
+            ]
+        }
+        if let info = resolveSavedInfo(selector: selector, in: workspace) {
+            _ = workspace.open(info, select: true)
+            if dismissConductor { workspace.dismissConductor() }
+            return [
+                "ok": true,
+                "session_id": info.id,
+                "action": "opened_session",
+            ]
+        }
+        return ["ok": false, "error": "No session matching '\(selector)'."]
+    }
+
+    @MainActor
+    private static func updateTask(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let projectQuery = ((params["project"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let taskID = ((params["task_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !projectQuery.isEmpty, !taskID.isEmpty else {
+            return ["ok": false, "error": "Provide both project and task_id."]
+        }
+        guard let projectPath = resolveProjectPath(query: projectQuery, in: workspace) else {
+            return ["ok": false, "error": "No known project matching '\(projectQuery)'."]
+        }
+        guard workspace.tasks(for: projectPath).contains(where: { $0.id == taskID }) else {
+            return ["ok": false, "error": "No task '\(taskID)' found in project '\(projectPath)'."]
+        }
+        if let done = params["done"] as? Bool {
+            workspace.setTaskDone(done, id: taskID, projectPath: projectPath)
+        }
+        if let ready = params["ready"] as? Bool {
+            workspace.setTaskReady(ready, id: taskID, projectPath: projectPath)
+        }
+        return [
+            "ok": true,
+            "project_path": projectPath,
+            "task_id": taskID,
+        ]
+    }
+
+    // MARK: Helpers
+
+    @MainActor
+    private static func resolveRow(
+        selector: String,
+        in workspace: PCodeWorkspace
+    ) -> (row: PCodeSidebarRow, group: PCodeProjectGroup)? {
+        var prefixMatches: [(PCodeSidebarRow, PCodeProjectGroup)] = []
+        for group in workspace.projectGroups {
+            for row in group.visualRows {
+                guard let sid = row.sessionID, !sid.isEmpty else { continue }
+                if sid == selector { return (row, group) }
+                if sid.hasPrefix(selector) { prefixMatches.append((row, group)) }
+            }
+        }
+        return prefixMatches.count == 1 ? prefixMatches.first : nil
+    }
+
+    @MainActor
+    private static func resolveOpenPane(
+        selector: String,
+        in workspace: PCodeWorkspace
+    ) -> PCodeSessionPane? {
+        if let exact = workspace.panes.first(where: { $0.sessionID == selector || $0.id.uuidString == selector }) {
+            return exact
+        }
+        let matches = workspace.panes.filter { $0.sessionID?.hasPrefix(selector) == true }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    @MainActor
+    private static func resolveSavedInfo(
+        selector: String,
+        in workspace: PCodeWorkspace
+    ) -> PCodeSessionInfo? {
+        if let exact = workspace.allHistory.first(where: { $0.id == selector }) {
+            return exact
+        }
+        let matches = workspace.allHistory.filter { $0.id.hasPrefix(selector) }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    @MainActor
+    private static func resolveProjectPath(
+        query: String,
+        in workspace: PCodeWorkspace
+    ) -> String? {
+        let normalized = PCodeWorkspace.normalizePath(query)
+        if let exact = workspace.projectGroups.first(where: { $0.path == normalized }) {
+            return exact.path
+        }
+        let lower = query.lowercased()
+        if let exactName = workspace.projectGroups.first(where: { $0.name.lowercased() == lower }) {
+            return exactName.path
+        }
+        let partial = workspace.projectGroups.filter {
+            $0.name.lowercased().contains(lower) || $0.path.lowercased().contains(lower)
+        }
+        if partial.count == 1 { return partial.first?.path }
+        if FileManager.default.fileExists(atPath: normalized) { return normalized }
+        return nil
+    }
+
+    private static func activityName(_ activity: PCodeSessionPane.Activity) -> String {
+        switch activity {
+        case .running: return "running"
+        case .waiting: return "waiting"
+        case .failed: return "failed"
+        case .idle: return "idle"
+        }
+    }
+
+    @MainActor
+    private static func serializeRow(
+        _ row: PCodeSidebarRow,
+        group: PCodeProjectGroup,
+        resolution: PCodeSidebarStatus.Resolution,
+        unread: Bool,
+        linkedTasks: [PCodeTask],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let sid = row.sessionID ?? ""
+        let title: String
+        let isOpenPane: Bool
+        let isHosted: Bool
+        let hostID: String
+        let turns: Int
+        let updated: Double
+        let worktreeName: String
+
+        switch row {
+        case .pane(let pane):
+            let saved = workspace.info(for: pane)
+            title = workspace.displayTitle(for: pane)
+            isOpenPane = true
+            isHosted = pane.hostStatus != nil || pane.hostID != nil
+            hostID = pane.hostID ?? pane.hostStatus?.hostID ?? ""
+            turns = pane.hostStatus?.turns ?? saved?.turns ?? 0
+            updated = pane.lastResponseDate(saved: saved)?.timeIntervalSince1970 ?? 0
+            worktreeName = saved?.worktreeName ?? pane.worktreeName ?? ""
+        case .dormant(let info), .recent(let info):
+            title = info.label
+            isOpenPane = false
+            isHosted = false
+            hostID = ""
+            turns = info.turns
+            updated = info.updatedDate?.timeIntervalSince1970 ?? 0
+            worktreeName = info.worktreeName ?? ""
+        case .hosted(let hosted):
+            title = hosted.title
+            isOpenPane = false
+            isHosted = true
+            hostID = hosted.host.hostID
+            turns = hosted.info.turns
+            updated = hosted.updatedDate?.timeIntervalSince1970 ?? 0
+            worktreeName = hosted.info.worktreeName ?? ""
+        }
+
+        return [
+            "session_id": sid,
+            "host_id": hostID,
+            "project_name": group.name,
+            "project_path": group.path,
+            "title": title,
+            "activity": activityName(resolution.activity),
+            "failure_reason": resolution.failureReason ?? "",
+            "unread": unread,
+            "starred": !sid.isEmpty && workspace.isStarred(sid),
+            "is_open_pane": isOpenPane,
+            "is_hosted": isHosted,
+            "turns": turns,
+            "updated": updated,
+            "worktree": worktreeName,
+            "tasks": linkedTasks.map { serializeTask($0, projectName: group.name, projectPath: group.path) },
+        ]
+    }
+
+    private static func serializeTask(
+        _ task: PCodeTask,
+        projectName: String,
+        projectPath: String
+    ) -> [String: Any] {
+        [
+            "id": task.id,
+            "title": task.title,
+            "body_preview": task.bodyPreview ?? "",
+            "project_name": projectName,
+            "project_path": projectPath,
+            "ready": task.ready,
+            "done": task.done,
+            "session_id": task.sessionID,
+            "verdict": task.verdict,
+            "verdict_verified": task.verdictVerified,
+            "verdict_reason": task.verdictReason,
+            "verdict_needs": task.verdictNeeds,
+        ]
+    }
+}
+
+// MARK: - Conductor Header
+
+/// 34pt structural header inside the Conductor floating card and pop-out window.
+struct PCodeConductorHeader: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
+    let isPoppedOut: Bool
+    let isDark: Bool
+    let cardBackground: Color
+
+    private var activeProfileName: String {
+        profileStore.profile(id: workspace.conductorProfileID)?.name
+            ?? PCodeProfile.defaultProfile.name
+    }
+
+    private var isRunning: Bool {
+        pane.activity == .running || pane.composer?.isBusy == true
+    }
+
+    private var fleet: PCodeConductorFleetSummary {
+        PCodeConductorFleetSummary.capture(from: workspace)
+    }
+
+    private var activeProjectName: String? {
+        workspace.conductorFocusedProjectName
+    }
+
+    private var scopeLabel: String {
+        if workspace.conductorScope == .currentProject, let name = activeProjectName {
+            return name
+        }
+        return "All projects"
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Identity glyph + title
+            HStack(spacing: 6) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isRunning ? Color.accentColor : Color.secondary)
+                Text("Conductor")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+            }
+
+            // Scope chip ("All projects ▾" / current project)
+            Menu {
+                Button {
+                    workspace.setConductorScope(.all)
+                } label: {
+                    Label("All projects", systemImage: workspace.conductorScope == .all ? "checkmark" : "")
+                }
+                if let name = activeProjectName {
+                    Button {
+                        workspace.setConductorScope(.currentProject)
+                    } label: {
+                        Label(
+                            name,
+                            systemImage: workspace.conductorScope == .currentProject ? "checkmark" : ""
+                        )
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: workspace.conductorScope == .currentProject && activeProjectName != nil
+                        ? "folder"
+                        : "square.grid.2x2")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(scopeLabel)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+            )
+            .help("Scope for 'this project' queries")
+
+            if profileStore.profiles.count > 1 {
+                Menu {
+                    ForEach(profileStore.profiles) { profile in
+                        Button {
+                            workspace.setConductorProfile(profile.id)
+                        } label: {
+                            Label(
+                                profile.name,
+                                systemImage: profile.id == workspace.conductorProfileID ? "checkmark" : ""
+                            )
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.crop.circle")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(activeProfileName)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.primary.opacity(isDark ? 0.08 : 0.06))
+                )
+                .help("Account profile for Conductor (switching restarts Conductor with that profile's credentials)")
+            }
+
+            Spacer(minLength: 8)
+
+            // Live fleet status strip
+            fleetStrip
+
+            // Window / conversation actions
+            HStack(spacing: 4) {
+                if !pane.isBlank {
+                    headerIconButton(
+                        systemImage: "square.and.pencil",
+                        help: "New Conductor conversation"
+                    ) {
+                        workspace.newConductorConversation()
+                    }
+                }
+
+                if isPoppedOut {
+                    headerIconButton(
+                        systemImage: "dock.rectangle",
+                        help: "Dock Conductor into main window"
+                    ) {
+                        workspace.dockConductor()
+                    }
+                } else {
+                    headerIconButton(
+                        systemImage: "macwindow",
+                        help: "Pop out Conductor into separate window"
+                    ) {
+                        workspace.popOutConductor()
+                    }
+
+                    headerIconButton(
+                        systemImage: "xmark",
+                        iconSize: 10.5,
+                        iconWeight: .semibold,
+                        help: "Close Conductor (Esc)"
+                    ) {
+                        workspace.dismissConductor()
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(cardBackground)
+    }
+
+    @ViewBuilder
+    private var fleetStrip: some View {
+        let items = fleetItems
+        if !items.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    if index > 0 {
+                        Text("·")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.quaternary)
+                    }
+                    if let action = item.action {
+                        Button(action: action) {
+                            Text(item.text)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(item.tint)
+                                .monospacedDigit()
+                        }
+                        .buttonStyle(.plain)
+                        .help(item.help ?? item.text)
+                    } else {
+                        Text(item.text)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(item.tint)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .lineLimit(1)
+            .padding(.trailing, 4)
+        }
+    }
+
+    private struct FleetChip {
+        let text: String
+        let tint: Color
+        let help: String?
+        let action: (() -> Void)?
+    }
+
+    private var fleetItems: [FleetChip] {
+        var result: [FleetChip] = []
+        if fleet.unread > 0 {
+            result.append(
+                FleetChip(
+                    text: "\(fleet.unread) unread",
+                    tint: .accentColor,
+                    help: "Ask Conductor to summarize unread sessions",
+                    action: {
+                        workspace.submitConductorPrompt(
+                            "Summarize all unread sessions, highlight anything waiting on me or failed, and suggest which ones can be marked read or done."
+                        )
+                    }
+                )
+            )
+        }
+        if fleet.running > 0 {
+            result.append(
+                FleetChip(
+                    text: "\(fleet.running) running",
+                    tint: .secondary,
+                    help: nil,
+                    action: nil
+                )
+            )
+        }
+        if fleet.needsAttention > 0 {
+            result.append(
+                FleetChip(
+                    text: "\(fleet.needsAttention) needs you",
+                    tint: .orange,
+                    help: "Ask Conductor what is waiting or failed",
+                    action: {
+                        workspace.submitConductorPrompt(
+                            "What sessions are currently blocked, waiting for input, or failed? Give me the short lowdown on each."
+                        )
+                    }
+                )
+            )
+        }
+        return result
+    }
+
+    private func headerIconButton(
+        systemImage: String,
+        iconSize: CGFloat = 11.5,
+        iconWeight: Font.Weight = .medium,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+// MARK: - Conductor Empty State
+
+/// Quiet empty-state column shown inside Conductor before the first turn, matching
+/// `PCodeEmptyPaneView`'s column measure and typography with live quick-action chips.
+struct PCodeConductorEmptyView: View {
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var transcript: PCodeLiveTranscriptController
+    let theme: PCodeTranscriptTheme
+    @ObservedObject private var typography = PCodeTypography.shared
+
+    static let columnWidth: CGFloat = 460
+    static let keyHints = "⌥⌘K toggle  ·  ⌘L model  ·  ⌥⌘N/P effort  ·  ⇧↩ newline"
+
+    private var primary: Color {
+        Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.72 : 0.78)
+    }
+
+    private var muted: Color {
+        Color(nsColor: theme.secondaryForeground).opacity(theme.isDark ? 0.78 : 0.85)
+    }
+
+    private var faint: Color {
+        Color(nsColor: theme.secondaryForeground).opacity(theme.isDark ? 0.58 : 0.66)
+    }
+
+    private var chipFill: Color {
+        Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.065 : 0.055)
+    }
+
+    private var chipHoverFill: Color {
+        Color(nsColor: theme.foreground).opacity(theme.isDark ? 0.11 : 0.09)
+    }
+
+    private var fleet: PCodeConductorFleetSummary {
+        PCodeConductorFleetSummary.capture(from: workspace)
+    }
+
+    private struct QuickAction: Identifiable {
+        let id: String
+        let icon: String
+        let title: String
+        let badge: String?
+        let tint: Color?
+        let action: () -> Void
+    }
+
+    private var actions: [QuickAction] {
+        var list: [QuickAction] = []
+        if fleet.unread > 0 {
+            list.append(
+                QuickAction(
+                    id: "summarize-unread",
+                    icon: "tray.full",
+                    title: "Summarize unread sessions",
+                    badge: "\(fleet.unread)",
+                    tint: .accentColor
+                ) {
+                    workspace.submitConductorPrompt(
+                        "Summarize all unread sessions across projects, tell me what each finished or needs, and recommend which ones to mark read or done."
+                    )
+                }
+            )
+        }
+        if let projectName = workspace.conductorFocusedProjectName {
+            list.append(
+                QuickAction(
+                    id: "summarize-project",
+                    icon: "folder",
+                    title: "Give me the lowdown for \(projectName)",
+                    badge: nil,
+                    tint: nil
+                ) {
+                    workspace.submitConductorPrompt(
+                        "Give me the summary of all active and recent sessions for \(projectName) — what's running, what's unread, and what needs attention."
+                    )
+                }
+            )
+        }
+        if fleet.needsAttention > 0 {
+            list.append(
+                QuickAction(
+                    id: "whats-blocked",
+                    icon: "exclamationmark.bubble",
+                    title: "What's blocked or waiting on me?",
+                    badge: "\(fleet.needsAttention)",
+                    tint: .orange
+                ) {
+                    workspace.submitConductorPrompt(
+                        "List every session that is waiting for input, blocked, or failed, and explain what each one needs from me."
+                    )
+                }
+            )
+        }
+        if list.count < 2 {
+            list.append(
+                QuickAction(
+                    id: "overview",
+                    icon: "rectangle.stack",
+                    title: "Overview of active agents",
+                    badge: fleet.running > 0 ? "\(fleet.running)" : nil,
+                    tint: nil
+                ) {
+                    workspace.submitConductorPrompt(
+                        "Give me a concise overview of all open and running agents across my projects."
+                    )
+                }
+            )
+        }
+        if fleet.unread > 0 {
+            list.append(
+                QuickAction(
+                    id: "mark-all-read",
+                    icon: "checkmark.circle",
+                    title: "Mark all \(fleet.unread) unread as read",
+                    badge: nil,
+                    tint: nil
+                ) {
+                    workspace.markAllSessionsReadFromConductor()
+                }
+            )
+        }
+        return list
+    }
+
+    var body: some View {
+        if !transcript.connectionState.showsAction {
+            ViewThatFits(in: .vertical) {
+                column(showChips: true)
+                column(showChips: false)
+                Color.clear.frame(width: 0, height: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func column(showChips: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(muted)
+                    Text("Conductor")
+                        .font(Font(typography.snapshot.proseNSFont(scale: 1.15, weight: .semibold)))
+                        .foregroundStyle(primary)
+                }
+                Text("Summarize unread agents, mark sessions read or done, and steer work across projects.")
+                    .font(Font(typography.snapshot.proseNSFont(scale: 0.88)))
+                    .foregroundStyle(muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .allowsHitTesting(false)
+
+            if showChips && !actions.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(actions) { item in
+                        PCodeConductorQuickActionRow(
+                            icon: item.icon,
+                            title: item.title,
+                            badge: item.badge,
+                            tint: item.tint,
+                            font: Font(typography.snapshot.proseNSFont(scale: 0.9)),
+                            titleColor: primary,
+                            iconColor: item.tint ?? muted,
+                            fill: chipFill,
+                            hoverFill: chipHoverFill,
+                            action: item.action
+                        )
+                    }
+                }
+                .padding(.horizontal, -8)
+            }
+
+            Text(Self.keyHints)
+                .font(Font(typography.snapshot.proseNSFont(scale: 0.8)))
+                .foregroundStyle(faint)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: Self.columnWidth, alignment: .leading)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 16)
+    }
+}
+
+private struct PCodeConductorQuickActionRow: View {
+    let icon: String
+    let title: String
+    let badge: String?
+    let tint: Color?
+    let font: Font
+    let titleColor: Color
+    let iconColor: Color
+    let fill: Color
+    let hoverFill: Color
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 16, alignment: .center)
+                Text(title)
+                    .font(font)
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 8)
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(tint ?? .secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill((tint ?? Color.secondary).opacity(0.14))
+                        )
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(hovering ? hoverFill : fill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+// MARK: - Floating Overlay Card (Inside detailPane)
+
+/// Centered floating Conductor card layered over `detailPane` so the sidebar stays
+/// live beside it and unread badges clear in view as Conductor works.
+struct PCodeConductorOverlay: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var workspace: PCodeWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let cardMaxWidth: CGFloat = 780
+
+    private var theme: PCodeTranscriptTheme {
+        PCodeTranscriptTheme.make(
+            background: NSColor(ghostty.config.backgroundColor),
+            foreground: NSColor(ghostty.config.foregroundColor)
+        )
+    }
+
+    private var colorScheme: ColorScheme {
+        theme.isDark ? .dark : .light
+    }
+
+    private var cardBackground: Color {
+        ghostty.config.backgroundColor
+    }
+
+    /// Evaluated dynamically at Escape keypress time so non-@Published composer popover
+    /// and completion/drawer state is never stale.
+    private func canDismissOnEscape(in window: NSWindow?) -> Bool {
+        guard workspace.showingConductor, !workspace.isConductorPoppedOut else { return false }
+        if let window {
+            if window.attachedSheet != nil { return false }
+            if window.childWindows?.contains(where: { $0.isVisible }) == true { return false }
+        }
+        if workspace.showingDirectoryPicker || workspace.usagePopoverShown
+            || workspace.showingQuickAddTask || workspace.editingTask != nil
+        {
+            return false
+        }
+        if let composer = workspace.conductorPane?.composer, composer.hasActivePopoverOrMenu {
+            return false
+        }
+        return true
+    }
+
+    var body: some View {
+        let visible = workspace.showingConductor && !workspace.isConductorPoppedOut
+        ZStack {
+            if visible, let pane = workspace.conductorPane {
+                Color.black.opacity(theme.isDark ? 0.32 : 0.18)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { workspace.dismissConductor() }
+                    .transition(.opacity)
+
+                PCodeConductorCardBody(
+                    workspace: workspace,
+                    pane: pane,
+                    isPoppedOut: false,
+                    isDark: theme.isDark,
+                    cardBackground: cardBackground
+                )
+                .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    PCodeConductorCardBorder(pane: pane, isDark: theme.isDark)
+                        .allowsHitTesting(false)
+                )
+                .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
+            }
+        }
+        .animation(PCodeMotion.peek(isOpen: visible, reduceMotion: reduceMotion), value: visible)
+        .background(
+            PCodeConductorEscapeMonitor(
+                shouldDismiss: { window in canDismissOnEscape(in: window) },
+                onEscape: { workspace.dismissConductor() }
+            )
+        )
+        .environment(\.colorScheme, colorScheme)
+    }
+}
+
+/// Local Escape key monitor that evaluates `shouldDismiss` dynamically at event time so
+/// opening composer popovers, completion menus, or `/btw` drawers takes Esc first.
+private struct PCodeConductorEscapeMonitor: NSViewRepresentable {
+    let shouldDismiss: (NSWindow?) -> Bool
+    let onEscape: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView {
+        let view = MonitorView()
+        view.shouldDismiss = shouldDismiss
+        view.onEscape = onEscape
+        return view
+    }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.shouldDismiss = shouldDismiss
+        view.onEscape = onEscape
+    }
+
+    final class MonitorView: NSView {
+        var shouldDismiss: ((NSWindow?) -> Bool)?
+        var onEscape: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard let self,
+                          event.keyCode == 53,
+                          event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                          let window = self.window,
+                          event.window === window,
+                          self.shouldDismiss?(window) == true
+                    else { return event }
+                    self.onEscape?()
+                    return nil
+                }
+            } else if window == nil, let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+}
+
+private struct PCodeConductorCardBorder: View {
+    @ObservedObject var pane: PCodeSessionPane
+    let isDark: Bool
+
+    private var isLive: Bool {
+        pane.activity == .running || pane.composer?.isBusy == true
+    }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .stroke(
+                isLive
+                    ? Color.accentColor.opacity(0.75)
+                    : (isDark ? Color.white.opacity(0.13) : Color.black.opacity(0.12)),
+                lineWidth: 1
+            )
+    }
+}
+
+private struct PCodeConductorCardBody: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var pane: PCodeSessionPane
+    let isPoppedOut: Bool
+    let isDark: Bool
+    let cardBackground: Color
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PCodeConductorHeader(
+                workspace: workspace,
+                pane: pane,
+                isPoppedOut: isPoppedOut,
+                isDark: isDark,
+                cardBackground: cardBackground
+            )
+            Rectangle()
+                .fill(ghostty.config.splitDividerColor.opacity(0.7))
+                .frame(height: 1)
+                .allowsHitTesting(false)
+
+            PCodeSessionPaneView(
+                pane: pane,
+                showInspector: false,
+                interactive: true
+            )
+            .environment(\.pcodeWorkspace, workspace)
+            .id(pane.id)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(cardBackground)
+    }
+}
+
+// MARK: - Pop-Out Window
+
+private struct PCodeConductorWindowView: View {
+    @EnvironmentObject var ghostty: Ghostty.App
+    @ObservedObject var workspace: PCodeWorkspace
+
+    private var isDark: Bool {
+        !NSColor(ghostty.config.backgroundColor).isLightColor
+    }
+
+    var body: some View {
+        Group {
+            if let pane = workspace.conductorPane {
+                PCodeConductorCardBody(
+                    workspace: workspace,
+                    pane: pane,
+                    isPoppedOut: true,
+                    isDark: isDark,
+                    cardBackground: ghostty.config.backgroundColor
+                )
+            } else {
+                Color.clear
+            }
+        }
+        .background(
+            Group {
+                Button("") { workspace.conductorPane?.composer?.openModelPicker() }
+                    .keyboardShortcut("l", modifiers: .command)
+                Button("") { workspace.conductorPane?.composer?.adjustEffort(1) }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("") { workspace.conductorPane?.composer?.adjustEffort(-1) }
+                    .keyboardShortcut("p", modifiers: [.command, .option])
+                Button("") { workspace.toggleConductor() }
+                    .keyboardShortcut("k", modifiers: [.command, .option])
+            }
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        )
+        .environment(\.colorScheme, isDark ? .dark : .light)
+    }
+}
+
+/// Separate macOS window hosting Conductor when popped out from the main window.
+@MainActor
+final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate {
+    private let workspace: PCodeWorkspace
+    private let onClose: () -> Void
+    private var configSub: AnyCancellable?
+    private var didNotifyClose = false
+
+    init(
+        workspace: PCodeWorkspace,
+        ghostty: Ghostty.App,
+        onClose: @escaping () -> Void
+    ) {
+        self.workspace = workspace
+        self.onClose = onClose
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 680),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        let bg = NSColor(ghostty.config.backgroundColor).withAlphaComponent(1)
+        window.backgroundColor = bg
+        window.appearance = NSAppearance(named: bg.isLightColor ? .aqua : .darkAqua)
+        window.minSize = NSSize(width: 520, height: 420)
+        window.isReleasedWhenClosed = false
+        window.title = "Conductor"
+
+        let rootView = PCodeConductorWindowView(workspace: workspace)
+            .frame(minWidth: 520, minHeight: 420)
+            .environmentObject(ghostty)
+        let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = [.minSize]
+        window.contentViewController = hosting
+        window.setContentSize(NSSize(width: 780, height: 680))
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            window.setFrameAutosaveName(PCodeConductor.windowAutosaveName)
+            if !window.setFrameUsingName(PCodeConductor.windowAutosaveName) || window.frame.width < 520 {
+                window.setContentSize(NSSize(width: 780, height: 680))
+                window.center()
+            }
+        } else {
+            window.center()
+        }
+
+        super.init(window: window)
+        window.delegate = self
+
+        configSub = ghostty.$config
+            .receive(on: DispatchQueue.main)
+            .sink { [weak window] config in
+                guard let window else { return }
+                let nextBG = NSColor(config.backgroundColor).withAlphaComponent(1)
+                window.backgroundColor = nextBG
+                window.appearance = NSAppearance(named: nextBG.isLightColor ? .aqua : .darkAqua)
+            }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func present() {
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.async { [weak workspace] in
+            workspace?.conductorPane?.composer?.focus()
+        }
+    }
+
+    func closeProgrammatically() {
+        configSub = nil
+        didNotifyClose = true
+        window?.delegate = nil
+        window?.contentViewController = nil
+        window?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        configSub = nil
+        window?.contentViewController = nil
+        guard !didNotifyClose else { return }
+        didNotifyClose = true
+        onClose()
+    }
+
+    @IBAction func close(_ sender: Any) {
+        window?.performClose(sender)
+    }
+
+    @IBAction func closeWindow(_ sender: Any) {
+        window?.performClose(sender)
+    }
+}
+
+// MARK: - App Menu Integration
+
+/// Installs `Conductor` (`⌥⌘K`) in the `View` menu.
+final class PCodeConductorMenu: NSObject, NSMenuItemValidation {
+    static let shared = PCodeConductorMenu()
+
+    static let title = "Conductor"
+
+    func installInViewMenu(_ viewMenu: NSMenu) {
+        guard !viewMenu.items.contains(where: { $0.action == #selector(toggleConductor(_:)) }) else {
+            return
+        }
+        let item = NSMenuItem(title: Self.title, action: #selector(toggleConductor(_:)), keyEquivalent: "k")
+        item.keyEquivalentModifierMask = [.command, .option]
+        item.target = self
+        if let browserIndex = viewMenu.items.firstIndex(where: { $0.title == PCodeGlobalBrowserMenu.title }) {
+            viewMenu.insertItem(item, at: browserIndex + 1)
+        } else if let boardIndex = viewMenu.items.firstIndex(where: { $0.title == PCodeBoardMenu.boardTitle }) {
+            viewMenu.insertItem(item, at: boardIndex + 1)
+        } else {
+            viewMenu.insertItem(item, at: 0)
+        }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        MainActor.assumeIsolated {
+            guard let workspace = PCodeWorkspaceController.existing?.workspace else {
+                menuItem.state = .off
+                return false
+            }
+            menuItem.state = (workspace.showingConductor || workspace.isConductorPoppedOut) ? .on : .off
+            return true
+        }
+    }
+
+    @objc private func toggleConductor(_ sender: Any?) {
+        MainActor.assumeIsolated {
+            PCodeWorkspaceController.existing?.workspace.toggleConductor()
+        }
+    }
+}

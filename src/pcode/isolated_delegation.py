@@ -288,7 +288,7 @@ class WorkspaceSubAgents(SubAgents):
             worker_slots=self.worker_slots,
             hub=self.hub,
             record_error=self.record_error,
-            allow_isolation=not self.nested,
+            allow_isolation=not self.nested and self.worker_factory is not None,
             agents=self._by_name,
             forward_usage=self.forward_usage,
             inherit_tools=self.inherit_tools,

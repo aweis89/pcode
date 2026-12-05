@@ -81,6 +81,16 @@ enum PCodeHostRequests {
             handler(action, params) { result in
                 client.reply(id: id, result: result)
             }
+        case "workspace_action":
+            let action = (args.first as? String) ?? (kwargs["action"] as? String) ?? ""
+            let params = (args.count > 1 ? args[1] as? [String: Any] : nil) ?? (kwargs["params"] as? [String: Any]) ?? [:]
+            guard let handler = session.onWorkspaceAction else {
+                client.reply(id: id, result: ["ok": false, "error": "Workspace control is only available to Conductor."])
+                return
+            }
+            handler(action, params) { result in
+                client.reply(id: id, result: result)
+            }
         default:
             client.replyError(id: id, type: "PermissionError", message: "\(method) is not supported by Pcode.app's composer.")
         }
