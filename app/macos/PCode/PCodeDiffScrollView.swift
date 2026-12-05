@@ -2281,6 +2281,12 @@ final class PCodeDiffDocumentView: NSView {
         let targetH = max(snapshot.totalHeight, newSize.height)
         let widthChanged = newWidth > 1 && abs(frame.width - newWidth) > 0.5
         let heightChanged = abs(frame.height - targetH) > 0.5
+        defer {
+            // Always reconcile, even when the document frame is unchanged: the clip view may
+            // have just gained its height without posting a bounds change.
+            mountViews(in: viewportRect)
+            (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
+        }
         guard widthChanged || heightChanged else { return }
 
         let resolvedW = newWidth > 1 ? newWidth : frame.width
@@ -2297,8 +2303,6 @@ final class PCodeDiffDocumentView: NSView {
             }
             pushHorizontalOffsetsToMountedRows()
         }
-        mountViews(in: viewportRect)
-        (enclosingScrollView as? PCodeDiffScrollView)?.updateStickyHeader()
     }
 
     private func ensureDisplayLinkRunning() {
