@@ -632,3 +632,11 @@ def test_controller_continue_emits_continuation_metadata_on_turn_started():
             {"echo": True, "continuation": True, "continue_kind": "checkpoint"},
         )
     ]
+
+
+def test_host_client_kwargs_strip_continuation_metadata_for_older_terminals():
+    from pcode.host import _client_kwargs
+
+    raw = {"echo": True, "continuation": True, "continue_kind": "checkpoint"}
+    assert _client_kwargs("turn_started", raw) == {"echo": True}
+    assert _client_kwargs("note", raw) is raw

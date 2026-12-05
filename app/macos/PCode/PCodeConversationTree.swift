@@ -154,7 +154,10 @@ struct PCodeTurnSiblingInfo: Equatable, Sendable {
 /// branch switchers, turn hover actions, and busy-state disabling.
 struct PCodeTranscriptTreeSnapshot: Equatable, Sendable {
     var activePromptTurnIDs: [String] = []
-    var activeContinuationTurnIDs: [String] = []
+    /// Non-synthetic continuation turn IDs on `activePath()`, grouped by their enclosing
+    /// main prompt turn ID (in execution order). Scoping by owning prompt prevents unseen
+    /// auto-retries from shifting later live `/continue` dividers off by one.
+    var continuationsByPromptTurnID: [String: [String]] = [:]
     var activeHeadTurnID: String? = nil
     var siblingInfoByTurnID: [String: PCodeTurnSiblingInfo] = [:]
     var turnNumberByID: [String: Int] = [:]
@@ -949,13 +952,24 @@ final class PCodeConversationTreeStore: ObservableObject {
 
     func currentTranscriptSnapshot() -> PCodeTranscriptTreeSnapshot {
         let path = tree.activePath()
-        let activePromptIDs = path.filter { id in
-            guard let node = tree.nodesByID[id] else { return false }
-            return node.kind != .compaction && !node.continuation && !node.isSyntheticLive
-        }
-        let activeContinuationIDs = path.filter { id in
-            guard let node = tree.nodesByID[id] else { return false }
-            return node.kind == .turn && node.continuation && !node.isSyntheticLive
+        var activePromptIDs: [String] = []
+        var continuationsByPrompt: [String: [String]] = [:]
+        var currentPromptID: String?
+        for id in path {
+            guard let node = tree.nodesByID[id] else { continue }
+            if node.kind == .compaction {
+                currentPromptID = nil
+                continue
+            }
+            guard !node.isSyntheticLive else { continue }
+            if node.continuation {
+                if let owner = currentPromptID {
+                    continuationsByPrompt[owner, default: []].append(id)
+                }
+            } else {
+                activePromptIDs.append(id)
+                currentPromptID = id
+            }
         }
         let headTurnID: String?
         if let activeID = tree.activeID,
@@ -964,11 +978,14 @@ final class PCodeConversationTreeStore: ObservableObject {
         {
             headTurnID = activeID
         } else {
-            headTurnID = activeContinuationIDs.last ?? activePromptIDs.last
+            headTurnID = path.last { id in
+                guard let node = tree.nodesByID[id] else { return false }
+                return node.kind != .compaction && !node.isSyntheticLive
+            }
         }
         return PCodeTranscriptTreeSnapshot(
             activePromptTurnIDs: activePromptIDs,
-            activeContinuationTurnIDs: activeContinuationIDs,
+            continuationsByPromptTurnID: continuationsByPrompt,
             activeHeadTurnID: headTurnID,
             siblingInfoByTurnID: tree.activeTurnSiblingInfoByID(),
             turnNumberByID: tree.activeTurnNumberByID(),
@@ -1003,6 +1020,8 @@ final class PCodeConversationTreeStore: ObservableObject {
                     if let diskActiveID = next.activeID,
                        let diskNode = next.nodesByID[diskActiveID],
                        !liveNode.isSide,
+                       diskActiveID != liveNode.parentID,
+                       self.tree.nodesByID[diskActiveID] == nil,
                        (diskNode.prompt == liveNode.prompt
                            || (liveNode.continuation && diskNode.continuation)
                            || (self.isBusy && diskNode.status == .interrupted))

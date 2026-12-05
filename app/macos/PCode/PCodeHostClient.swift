@@ -342,10 +342,8 @@ enum PCodeHostEventDecoder {
         from fields: [String: Any],
         prompt: String = ""
     ) -> PCodeContinuationKind? {
-        if let raw = fields["continue_kind"] as? String,
-           let parsed = PCodeContinuationKind(rawValue: raw)
-        {
-            return parsed
+        if let raw = fields["continue_kind"] as? String, !raw.isEmpty {
+            return PCodeContinuationKind(rawValue: raw) ?? .checkpoint
         }
         if (fields["continuation"] as? Bool) == true {
             return .checkpoint

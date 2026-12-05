@@ -465,8 +465,13 @@ struct PCodeConversationTreeTests {
         ]))
         let snap = store.currentTranscriptSnapshot()
         #expect(snap.activePromptTurnIDs == ["t1", "t3"])
-        #expect(snap.activeContinuationTurnIDs == ["t2"])
+        #expect(snap.continuationsByPromptTurnID == ["t1": ["t2"]])
         #expect(snap.activeHeadTurnID == "t3")
+
+        // A live synthetic turn after t3 keeps activeHeadTurnID at t3 (not earlier continuation t2).
+        store.apply(.turnStarted(prompt: "Follow up", isSide: false, runID: ""))
+        let liveSnap = store.currentTranscriptSnapshot()
+        #expect(liveSnap.activeHeadTurnID == "t3")
     }
 
     @Test @MainActor func promptHoverActionsAndSiblingBranchSwitcher() {

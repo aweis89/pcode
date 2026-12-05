@@ -34,6 +34,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     NativeToolCallPart,
     NativeToolReturnPart,
+    RetryPromptPart,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -1067,7 +1068,11 @@ class AgentRuntime:
             return "regenerate"
         if (
             isinstance(last, ModelRequest)
-            and not any(isinstance(part, ToolReturnPart) for part in last.parts)
+            and not active.tools
+            and not any(
+                isinstance(part, (ToolReturnPart, NativeToolReturnPart, RetryPromptPart))
+                for part in last.parts
+            )
             and not (
                 len(last.parts) == 1
                 and isinstance(last.parts[0], UserPromptPart)

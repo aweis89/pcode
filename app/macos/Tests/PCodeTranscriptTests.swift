@@ -6167,6 +6167,16 @@ struct PCodeTranscriptTests {
             kwargs: ["echo": false])
         #expect(legacyWake == .turnStarted(prompt: "", isSide: false, runID: "", continuation: .background))
 
+        // Unknown non-empty `continue_kind` falls back to `.checkpoint` instead of a prompt bubble.
+        let unknownKind = PCodeHostEventDecoder.decodeJournalRecord([
+            "kind": "turn_started",
+            "prompt": "Fix the bug",
+            "continuation": false,
+            "continue_kind": "future_kind",
+            "run_id": "r5",
+        ])
+        #expect(unknownKind == .turnStarted(prompt: "Fix the bug", isSide: false, runID: "r5", continuation: .checkpoint))
+
         // Side turns never decode as continuations.
         let side = PCodeHostEventDecoder.decodeJournalRecord([
             "kind": "turn_started",
@@ -6207,22 +6217,40 @@ struct PCodeTranscriptTests {
         #expect(continuations.first?.plainText == "Continued from checkpoint")
         #expect(continuations.first?.isMainTurnPrompt == false)
 
-        // Reconciling with tree snapshot maps prompt -> r1 and continuation -> r2.
+        // Untagged live continuation never inherits the earlier prompt's turnID.
+        let proseBeforeReconcile = doc.items.firstIndex { $0.kind == .prose }!
+        #expect(doc.owningTurn(forItemAt: proseBeforeReconcile) == nil)
+
+        // Reconciling with tree snapshot maps prompt -> r1 and continuation -> r2,
+        // even when an earlier auto-retry (r_auto) exists on disk for the same prompt.
         doc.applyTreeSnapshot(PCodeTranscriptTreeSnapshot(
             activePromptTurnIDs: ["r1"],
-            activeContinuationTurnIDs: ["r2"],
+            continuationsByPromptTurnID: ["r1": ["r_auto", "r2"]],
             activeHeadTurnID: "r2",
             siblingInfoByTurnID: [:],
-            turnNumberByID: ["r1": 1, "r2": 2],
+            turnNumberByID: ["r1": 1, "r_auto": 2, "r2": 3],
             isBusy: false))
 
         let promptIndex = doc.items.firstIndex { $0.kind == .prompt }!
+        let contIndex = doc.items.firstIndex { $0.kind == .continuation }!
         let proseIndex = doc.items.firstIndex { $0.kind == .prose }!
         #expect(doc.owningTurn(forItemAt: promptIndex)?.turnID == "r1")
         #expect(doc.owningTurn(forItemAt: promptIndex)?.isPromptRow == true)
+        #expect(doc.owningTurn(forItemAt: contIndex)?.turnID == "r2")
         #expect(doc.owningTurn(forItemAt: proseIndex)?.turnID == "r2")
         #expect(doc.owningTurn(forItemAt: proseIndex)?.promptText == "Fix the bug")
         #expect(doc.owningTurn(forItemAt: proseIndex)?.isPromptRow == false)
+
+        // Intervening `/btw` side prompt between main prompt and continuation never drops turn actions.
+        reducer.apply(.turnStarted(prompt: "Second task", isSide: false, runID: "r3"), reveal: false)
+        reducer.apply(.turnStarted(prompt: "Quick side?", isSide: true, runID: "s1"), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        reducer.apply(.turnStarted(prompt: "", isSide: false, runID: "r4", continuation: .checkpoint), reveal: false)
+        reducer.apply(.message(markdown: "Second done."), reveal: false)
+        reducer.apply(.turnEnded(status: .complete, error: nil), reveal: false)
+        let secondProse = doc.items.lastIndex { $0.kind == .prose }!
+        #expect(doc.owningTurn(forItemAt: secondProse)?.turnID == "r4")
+        #expect(doc.owningTurn(forItemAt: secondProse)?.promptText == "Second task")
 
         // Continuation row view configures with positive height and expected selectable text.
         let rowView = PCodeContinuationRowView()
