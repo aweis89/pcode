@@ -8,7 +8,9 @@ import shutil
 import sqlite3
 import tempfile
 import zlib
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -62,6 +64,9 @@ class SessionInfo(BaseModel):
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     packages: dict[str, str]
+    # When the session was archived (`archive_session`); listings and pickers
+    # hide it until `unarchive_session` clears it. Pcode.app reads it too.
+    archived_at: str | None = None
 
 
 def now() -> str:
@@ -100,11 +105,29 @@ def read_info(path: Path) -> SessionInfo:
     return info
 
 
-def list_sessions(root: Path | None = None, prefix: str = "") -> list[SessionInfo]:
+def write_info(directory: Path, info: SessionInfo) -> None:
+    """Replace `session.json` atomically: interruption cannot leave half a manifest."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as file:
+            temporary = Path(file.name)
+            file.write(info.model_dump_json(indent=2))
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(directory / "session.json")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def list_sessions(
+    root: Path | None = None, prefix: str = "", *, include_archived: bool = False
+) -> list[SessionInfo]:
     """Saved sessions, newest first; only IDs starting with `prefix` if given.
 
     A directory is named for its session's ID, so a prefix skips reading the
     others: an app pane resuming one of a thousand sessions read them all.
+    Archived sessions are left out unless `include_archived`.
     """
     root = root or session_root()
     result = []
@@ -112,9 +135,11 @@ def list_sessions(root: Path | None = None, prefix: str = "") -> list[SessionInf
         for path in root.iterdir():
             if path.name.startswith(prefix) and path.is_dir() and not path.is_symlink():
                 try:
-                    result.append(read_info(path))
+                    info = read_info(path)
                 except SessionError:
                     continue
+                if include_archived or not info.archived_at:
+                    result.append(info)
     return sorted(result, key=lambda info: info.updated, reverse=True)
 
 
@@ -143,7 +168,7 @@ def sharing(
     root = root or session_root()
     home = str(workspace.resolve())
     found = []
-    for info in list_sessions(root):
+    for info in list_sessions(root, include_archived=True):
         if info.workspace != home or info.id == exclude:
             continue
         running = is_open(root / info.id)
@@ -152,8 +177,13 @@ def sharing(
     return found
 
 
-def delete_session(identity: str, root: Path | None = None) -> None:
-    """Remove a saved session's directory; refuses one open in any process."""
+@contextmanager
+def _closed_session(identity: str, root: Path | None) -> Iterator[Path]:
+    """Hold a saved session's lock, so no process opens it meanwhile.
+
+    Refuses a session open in any process: its owner rewrites `session.json`
+    and would undo (or race) whatever is done here.
+    """
     root = root or session_root()
     directory = root / identity
     if directory.is_symlink() or not directory.is_dir() or directory.parent != root:
@@ -164,16 +194,62 @@ def delete_session(identity: str, root: Path | None = None) -> None:
     except Timeout:
         raise SessionError("This session is open in another process.") from None
     try:
+        yield directory
+    finally:
+        lock.release()
+
+
+def delete_session(identity: str, root: Path | None = None) -> None:
+    """Remove a saved session's directory; refuses one open in any process."""
+    with _closed_session(identity, root) as directory:
         try:
             info = read_info(directory)
         except SessionError:
             info = None
         shutil.rmtree(directory)
-    finally:
-        lock.release()
     if info is not None:
         # By the directory just removed: its refs are keyed by that id.
         forget_refs(info.model_copy(update={"id": identity}))
+
+
+def archive_session(identity: str, root: Path | None = None) -> SessionInfo:
+    """Hide a saved session from listings and archive the board tasks bound to it.
+
+    Reversible with `unarchive_session`; nothing is removed. Like
+    `delete_session` it refuses a session open in any process. `updated` is
+    kept, so a restored session sorts where it was.
+    """
+    return _set_archived(identity, root, now())
+
+
+def unarchive_session(identity: str, root: Path | None = None) -> SessionInfo:
+    """Undo `archive_session`: list the session again and restore its tasks."""
+    return _set_archived(identity, root, None)
+
+
+def _set_archived(identity: str, root: Path | None, stamp: str | None) -> SessionInfo:
+    with _closed_session(identity, root) as directory:
+        info = read_info(directory)
+        if bool(info.archived_at) != bool(stamp):
+            info = info.model_copy(update={"archived_at": stamp})
+            write_info(directory, info)
+    # After the manifest, and even when it was already in this state: a task
+    # bound since, or a task store update that failed last time, is caught up.
+    _archive_tasks(info, archived=stamp is not None)
+    return info
+
+
+def _archive_tasks(info: SessionInfo, *, archived: bool) -> None:
+    """Mark (or unmark) the board tasks bound to a session `archived: true`."""
+    from pcode.tasks import TaskError, TaskStore
+
+    try:
+        TaskStore(info.project or info.workspace).set_session_fields(
+            info.id, {"archived": "true" if archived else ""}
+        )
+    except (TaskError, OSError) as error:
+        verb = "archive" if archived else "restore"
+        raise SessionError(f"Could not {verb} the session's tasks: {error}") from error
 
 
 def forget_refs(info: SessionInfo) -> None:
@@ -442,14 +518,16 @@ def resolve_session(selector: str, root: Path | None = None, workspace: Path | N
     root = root or session_root()
     if not is_session_selector(selector):
         raise SessionError("Use a session ID from --sessions, or omit it for the latest.")
-    sessions = list_sessions(root, "" if selector == "latest" else selector)
     if selector != "latest":
+        # An ID names an archived session as well; "latest" never picks one.
+        sessions = list_sessions(root, selector, include_archived=True)
         matches = [s for s in sessions if s.id.startswith(selector)]
     elif workspace is None:
-        matches = sessions[:1]
+        matches = list_sessions(root)[:1]
     else:
         # "Latest" means this checkout's newest session, never another repo's.
         home = str(workspace.resolve())
+        sessions = list_sessions(root)
         matches = [s for s in sessions if s.workspace == home][:1]
         if not matches:
             raise SessionError(f"No saved session for {home}; use --sessions to pick one.")
@@ -989,6 +1067,8 @@ class SavedSession(SessionJournal):
                 "updated": stamp,
                 "packages": versions(),
                 "forked_from": source.name,
+                # A copy is a new session in use, not part of the archive.
+                "archived_at": None,
             }
             if turn_id is not None:
                 updates["context"] = None
@@ -1026,18 +1106,7 @@ class SavedSession(SessionJournal):
         """Write the manifest; `touch=False` keeps `updated`, the /resume sort and date."""
         if touch:
             self.info.updated = now()
-        # Atomic replacement: interruption cannot leave half a manifest.
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", dir=self.directory, delete=False) as file:
-                temporary = Path(file.name)
-                file.write(self.info.model_dump_json(indent=2))
-                file.flush()
-                os.fsync(file.fileno())
-            temporary.replace(self.directory / "session.json")
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        write_info(self.directory, self.info)
 
     def append(self, kind: str, *, sync: bool = False, **data) -> None:
         record = {"version": 1, "time": now(), "kind": kind, **data}

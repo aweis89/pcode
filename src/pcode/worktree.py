@@ -857,7 +857,8 @@ def sweep(repo: Path, session_dir: Path | None = None) -> list[str]:
     if main is None:
         raise WorktreeError(f"{repo} is not inside a git repository")
     root = session_dir or session_root()
-    sessions = list_sessions(root)
+    # Archived sessions too: one restored and resumed still needs its worktree.
+    sessions = list_sessions(root, include_archived=True)
     now = time.time()
     report = []
     for tree in _cleanable(main):

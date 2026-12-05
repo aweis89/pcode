@@ -62,7 +62,8 @@ class SessionListing:
                 except SessionError:
                     continue
             seen.add(path)
-            result.append(cached[1])
+            if not cached[1].archived_at:  # Hidden, as `list_sessions` hides them.
+                result.append(cached[1])
         for gone in self.cache.keys() - seen:
             del self.cache[gone]
         return sorted(result, key=lambda info: info.updated, reverse=True)

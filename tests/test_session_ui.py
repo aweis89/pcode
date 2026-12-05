@@ -119,35 +119,72 @@ def test_browser_searches_transcripts_off_the_event_loop(tmp_path, keys, expecte
 
 
 @pytest.mark.parametrize(
-    "prefix,delete,label",
-    [("ctrl", "\x18", "Ctrl+X"), ("ctrl+p", "\x10x", "Ctrl+P x")],
+    "prefix,delete,archive,label",
+    [
+        ("ctrl", "\x18", "\x01", "Ctrl+X"),
+        ("ctrl+p", "\x10x", "\x10a", "Ctrl+P x"),
+    ],
 )
-def test_browser_deletes_after_confirmation(tmp_path, prefix, delete, label):
+def test_browser_archives_then_deletes_from_the_archive(tmp_path, prefix, delete, archive, label):
+    from pcode.sessions import read_info
+
     async def run():
         with create_pipe_input() as pipe:
             app, ids = browser(tmp_path, input=pipe, active_id=None, key_prefix=prefix)
             root = app.root
             task = asyncio.create_task(app.run())
             await asyncio.sleep(0.05)
-            # Typed on open, `x` searches; the shortcut deletes, even from here.
+            # Typed on open, `x` searches; the shortcut archives, even from here.
             pipe.send_text("xx")
             await asyncio.sleep(0.05)
             assert app.query.text == "xx" and not app.status
             # Searching `x` selected the only match; ↑ goes back to the newest.
+            # One press archives: it is reversible, so nothing asks first.
             pipe.send_text("\x7f\x7f\x1b[A" + delete)
             await asyncio.sleep(0.05)
-            assert app.query.text == "" and app.selected.id == ids["newest"]
+            assert app.query.text == ""
+            assert read_info(root / ids["newest"]).archived_at
+            assert app.status.startswith(f"Archived {ids['newest'][:8]}")
+            assert [info.id for info in app.visible] == [ids["older"]]
+            # The archive lists it; deleting there asks first and is for real.
+            pipe.send_text(archive)
+            await asyncio.sleep(0.05)
+            assert [info.id for info in app.visible] == [ids["newest"]]
+            pipe.send_text(delete)
+            await asyncio.sleep(0.05)
             assert (root / ids["newest"]).is_dir()
             assert f"Press {label} again" in app.status
             pipe.send_text(delete)
             await asyncio.sleep(0.05)
             assert not (root / ids["newest"]).exists()
+            assert app.visible == []
+            pipe.send_text(archive)
+            await asyncio.sleep(0.05)
             assert [info.id for info in app.visible] == [ids["older"]]
             pipe.send_text("\r")
             assert await asyncio.wait_for(task, 2) == ids["older"]
             assert (root / ids["older"]).is_dir()
 
     asyncio.run(run())
+
+
+def test_browser_restores_from_the_archive(tmp_path):
+    from pcode.sessions import read_info
+
+    with create_pipe_input() as pipe:
+        app, ids = browser(tmp_path, input=pipe, active_id=None)
+        app.archive_selected()
+        assert [info.id for info in app.visible] == [ids["older"]]
+        app.archived = True
+        app.refresh()
+        assert [info.id for info in app.visible] == [ids["newest"]]
+        app.restore_selected()
+        assert app.status == f"Restored {ids['newest'][:8]}"
+        assert app.visible == []
+        assert read_info(app.root / ids["newest"]).archived_at is None
+        app.archived = False
+        app.refresh()
+        assert [info.id for info in app.visible] == [ids["newest"], ids["older"]]
 
 
 def test_browser_refuses_to_delete_active_or_open_session(tmp_path):

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import Always, has_focus
+from prompt_toolkit.filters import Always, Condition, has_focus
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.bindings.focus import focus_next, focus_previous
 from prompt_toolkit.layout import HSplit, Layout
@@ -39,9 +39,11 @@ from pcode.sessions import (
     SessionInfo,
     ToolCall,
     Turn,
+    archive_session,
     delete_session,
     first_prompt,
     session_turns,
+    unarchive_session,
 )
 from pcode.task_prompt import TaskPrompt
 from pcode.text_selection import copy_drags
@@ -125,6 +127,8 @@ class SessionBrowser:
         self.active_id = active_id
         self.code_theme = code_theme
         self.everywhere = False
+        # The archive instead of the live list: restore and real delete live there.
+        self.archived = False
         self.responses = True
         self.visible: list[SessionInfo] = []
         self.selected: SessionInfo | None = None
@@ -195,7 +199,12 @@ class SessionBrowser:
                 ("PgUp/PgDn", "Page"),
                 ("Ctrl+U/D", "Half page"),
                 ("Enter", "Resume selected session"),
-                ("Delete", "Delete selected session (twice; list focused)"),
+                (
+                    "Delete",
+                    "Delete selected session permanently (twice; list focused)"
+                    if self.archived
+                    else "Archive selected session (list focused)",
+                ),
                 ("Tab/Shift+Tab", "Change focus"),
                 ("Esc/Ctrl+C", "Cancel"),
             ]
@@ -215,14 +224,29 @@ class SessionBrowser:
             self.everywhere = not self.everywhere
             self.search()
 
-        @shortcuts.add("x", "Delete (twice)")
+        @shortcuts.add("x", lambda: "Delete (twice)" if self.archived else "Archive")
         @keys.add("delete", filter=has_focus(self.list))
         def delete(event):
-            self.delete_selected()
+            if self.archived:
+                self.delete_selected()
+            else:
+                self.archive_selected()
+
+        @shortcuts.add("a", lambda: "Live sessions" if self.archived else "Archived")
+        def archive_view(event):
+            self.archived = not self.archived
+            self.pending_delete = None
+            self.status = ""
+            self.search(keep_selection=False)
+
+        @shortcuts.add("u", "Restore", filter=Condition(lambda: self.archived))
+        def restore(event):
+            self.restore_selected()
 
         header = Label(
             lambda: (
-                f"Sessions · {len(self.visible)}/{len(self.in_scope())} · "
+                ("Archived sessions" if self.archived else "Sessions")
+                + f" · {len(self.visible)}/{len(self.in_scope())} · "
                 f"Workspace: {'all' if self.everywhere else self.workspace.name} · "
                 f"Search: {'prompts + responses + tools' if self.responses else 'prompts'}"
                 + (" · Searching…" if self._warming is not None else "")
@@ -256,6 +280,37 @@ class SessionBrowser:
         )
         self.refresh()
 
+    def archive_selected(self) -> None:
+        """Archive the selected session at once: it is reversible from the archive."""
+        info = self.selected
+        if info is None:
+            return
+        if info.id == self.active_id:
+            self.status = "Can't archive the active session"
+            return
+        try:
+            updated = archive_session(info.id, self.root)
+        except SessionError as error:
+            self.status = str(error)
+            return
+        self.records = [updated if record.id == info.id else record for record in self.records]
+        self.status = f"Archived {info.id[:8]} ({self.prefix_keys.label('a')} shows the archive)"
+        self._drop_selected(info)
+
+    def restore_selected(self) -> None:
+        """Move the selected archived session back to the live list."""
+        info = self.selected
+        if info is None or not self.archived:
+            return
+        try:
+            updated = unarchive_session(info.id, self.root)
+        except SessionError as error:
+            self.status = str(error)
+            return
+        self.records = [updated if record.id == info.id else record for record in self.records]
+        self.status = f"Restored {info.id[:8]}"
+        self._drop_selected(info)
+
     def delete_selected(self) -> None:
         """Delete the selected session on the second press; the first only asks."""
         info = self.selected
@@ -266,7 +321,9 @@ class SessionBrowser:
             return
         if self.pending_delete != info.id:
             self.pending_delete = info.id
-            self.status = f"Press {self.prefix_keys.label('x')} again to delete {info.id[:8]}"
+            self.status = (
+                f"Press {self.prefix_keys.label('x')} again to delete {info.id[:8]} permanently"
+            )
             return
         self.pending_delete = None
         try:
@@ -280,6 +337,10 @@ class SessionBrowser:
         for responses in (True, False):
             self._haystacks.pop((info.id, responses), None)
         self.status = f"Deleted {info.id[:8]}"
+        self._drop_selected(info)
+
+    def _drop_selected(self, info: SessionInfo) -> None:
+        """Take a session that left this view off the list, keeping the cursor's row."""
         # Keep the cursor on the same row so repeated deletes walk down the list.
         row = self.list.document.cursor_position_row
         self.selected = None
@@ -309,12 +370,11 @@ class SessionBrowser:
         return self._workspace_scopes[workspace]
 
     def in_scope(self) -> list[SessionInfo]:
+        records = [info for info in self.records if bool(info.archived_at) == self.archived]
         if self.everywhere:
-            return self.records
+            return records
         return [
-            info
-            for info in self.records
-            if self.workspace_scope(Path(info.workspace)) == self.workspace
+            info for info in records if self.workspace_scope(Path(info.workspace)) == self.workspace
         ]
 
     def search_text(self, turn: Turn, responses: bool) -> str:

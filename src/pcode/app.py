@@ -3143,7 +3143,8 @@ class PreviewApp:
             from pcode.sessions import list_sessions
             from pcode.worktree import repo_scope
 
-            records = list_sessions(self.session_dir)
+            # Archived ones too: the browser hides them until asked to show them.
+            records = list_sessions(self.session_dir, include_archived=True)
             spaces = {Path(info.workspace).resolve() for info in records}
             scopes = {space: repo_scope(space) for space in spaces}
             scope = repo_scope(self.workspace)
@@ -4381,7 +4382,22 @@ def main() -> None:
     parser.add_argument(
         "--delete-session",
         metavar="ID",
-        help="Delete a saved session (refused while it is open) and exit",
+        help="Delete a saved session permanently (refused while it is open) and exit",
+    )
+    parser.add_argument(
+        "--archive-session",
+        metavar="ID",
+        help="Archive a saved session and its board tasks (refused while it is open) and exit",
+    )
+    parser.add_argument(
+        "--unarchive-session",
+        metavar="ID",
+        help="Restore an archived session and its board tasks and exit",
+    )
+    parser.add_argument(
+        "--archived",
+        action="store_true",
+        help="With --sessions, list archived sessions instead",
     )
     parser.add_argument(
         "--compact",
@@ -4518,11 +4534,21 @@ def main() -> None:
         help="Also trace Python allocations (slower; requires --profile)",
     )
     args = parser.parse_args()
-    if args.delete_session:
-        from pcode.sessions import SessionError, delete_session
+    if args.delete_session or args.archive_session or args.unarchive_session:
+        from pcode.sessions import (
+            SessionError,
+            archive_session,
+            delete_session,
+            unarchive_session,
+        )
 
         try:
-            delete_session(args.delete_session)
+            if args.delete_session:
+                delete_session(args.delete_session, args.session_dir)
+            elif args.archive_session:
+                archive_session(args.archive_session, args.session_dir)
+            else:
+                unarchive_session(args.unarchive_session, args.session_dir)
         except SessionError as error:
             sys.exit(f"pcode: {error}")
         return
@@ -5188,9 +5214,12 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         from pcode.sessions import compact_snapshots, list_sessions, session_root
 
         console = Transcript(Console(), args.theme)
-        records = list_sessions(args.session_dir)
+        # Compaction covers archived sessions too; they keep their snapshots.
+        records = list_sessions(args.session_dir, include_archived=args.archived or args.compact)
+        if args.archived:
+            records = [info for info in records if info.archived_at]
         if not records:
-            console.note("No saved sessions.")
+            console.note("No archived sessions." if args.archived else "No saved sessions.")
         # Rows are plain so the listing can be piped; only the summary is a note.
         root = args.session_dir or session_root()
         freed = 0
