@@ -452,7 +452,8 @@ def _exposed_names(
     manager = ctx.tool_manager
     if manager is None:
         return []
-    excluded = _excluded_tools(side=side, worker=worker)
+    effective_worker = worker or _in_worker_ctx(ctx)
+    excluded = _excluded_tools(side=side, worker=effective_worker)
     candidates: list[str] = list(CORE_TOOLS)
     for cap_id, capability in (ctx.capabilities or {}).items():
         if not _is_bridged_capability(cap_id, capability):
@@ -491,6 +492,21 @@ def _is_conductor_ctx(ctx: RunContext[Any] | None) -> bool:
     return "conductor_workspace" in (ctx.capabilities or {})
 
 
+def _in_worker_ctx(
+    ctx: RunContext[Any] | None,
+    context: contextvars.Context | None = None,
+) -> bool:
+    """Whether `ctx` is running inside a delegated worker (even behind a failover chain)."""
+    if ctx is None:
+        return False
+    if getattr(getattr(ctx, "agent", None), "name", None) == "worker":
+        return True
+    from pcode.worker_channel import current_worker
+
+    handle = context.run(current_worker) if context is not None else current_worker()
+    return handle is not None
+
+
 def _bridge_instructions(
     ctx: RunContext[Any],
     exposed: list[str],
@@ -500,10 +516,11 @@ def _bridge_instructions(
     """Combined instructions for the capabilities currently bridged to Antigravity."""
     capabilities = ctx.capabilities or {}
     parts: list[str] = []
+    effective_worker = worker or _in_worker_ctx(ctx)
     if _is_conductor_ctx(ctx):
         from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
 
-        if worker:
+        if effective_worker:
             parts.extend((WORKER_INSTRUCTIONS, CONDUCTOR_WORKER_ANTIGRAVITY_NOTE))
         else:
             parts.extend((CONDUCTOR_INSTRUCTIONS, CONDUCTOR_ANTIGRAVITY_NOTE))
@@ -539,23 +556,24 @@ def _system_prompt_append(
     from pcode.agent import PCODE_CLIENT_INSTRUCTIONS
 
     conductor = _is_conductor_ctx(ctx)
+    effective_worker = worker or _in_worker_ctx(ctx)
     if conductor:
         from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
 
         parts: list[str] = (
             [WORKER_INSTRUCTIONS, CONDUCTOR_WORKER_ANTIGRAVITY_NOTE]
-            if worker
+            if effective_worker
             else [CONDUCTOR_INSTRUCTIONS, CONDUCTOR_ANTIGRAVITY_NOTE]
         )
     else:
-        parts = [] if (side or worker) else [PCODE_CLIENT_INSTRUCTIONS]
+        parts = [] if (side or effective_worker) else [PCODE_CLIENT_INSTRUCTIONS]
     if ctx is not None:
         if repo := repo_context_instructions(ctx):
             parts.append(repo)
         if ctx.tool_manager is not None:
-            exposed = _exposed_names(ctx, side=side, worker=worker)
+            exposed = _exposed_names(ctx, side=side, worker=effective_worker)
             if "delegate_task" in exposed:
-                if worker:
+                if effective_worker:
                     parts.append(WORKER_DELEGATION_PROMPT_NOTE)
                 elif conductor:
                     parts.append(CONDUCTOR_DELEGATION_PROMPT_NOTE)
@@ -602,13 +620,21 @@ class ToolBridge:
         ctx = self.run_context
         return bool(ctx is not None and self._exposed(ctx))
 
+    def _effective_worker(self, ctx: RunContext[Any] | None) -> bool:
+        return self._worker or _in_worker_ctx(ctx, self._context)
+
     def _exposed(self, ctx: RunContext[Any]) -> list[str]:
         # MCP servers from the turn's own context: `tools/list` is answered on
         # the connection's task, whose context belongs to whichever turn opened it.
         from pcode.mcp_notice import enabled_server_names
 
         servers = enabled_server_names(self._context)
-        return _exposed_names(ctx, side=self._side, worker=self._worker, servers=servers)
+        return _exposed_names(
+            ctx,
+            side=self._side,
+            worker=self._effective_worker(ctx),
+            servers=servers,
+        )
 
     async def servers(self) -> list[dict]:
         """The ACP `mcpServers` entry for a new or resumed session; none if it can't start."""
@@ -663,7 +689,9 @@ class ToolBridge:
             (t["name"], t["description"], json.dumps(t["inputSchema"], sort_keys=True))
             for t in tools
         )
-        return tool_sig, _bridge_instructions(ctx, [t["name"] for t in tools], worker=self._worker)
+        return tool_sig, _bridge_instructions(
+            ctx, [t["name"] for t in tools], worker=self._effective_worker(ctx)
+        )
 
     def cancel_calls(self) -> None:
         """The turn ended: cancel the calls it was running and accept no more."""
@@ -769,19 +797,29 @@ class ToolBridge:
         ctx = self.run_context
         if ctx is None or ctx.tool_manager is None:
             return self._instructions_text
-        text = _bridge_instructions(ctx, self._exposed(ctx), worker=self._worker)
+        exposed = self._exposed(ctx)
+        effective_worker = self._effective_worker(ctx)
+        if self._context is not None:
+            text = self._context.run(_bridge_instructions, ctx, exposed, worker=effective_worker)
+        else:
+            text = _bridge_instructions(ctx, exposed, worker=effective_worker)
         self._instructions_text = text
         return text
 
     def system_prompt_append(self) -> str:
         """pcode-specific system prompt addition for `session/new` `_meta`."""
-        return _system_prompt_append(self.run_context, side=self._side, worker=self._worker)
+        return _system_prompt_append(
+            self.run_context,
+            side=self._side,
+            worker=self._effective_worker(self.run_context),
+        )
 
     def _build_tools(self, ctx: RunContext[Any]) -> list[dict]:
         manager = ctx.tool_manager
         if manager is None:
             return []
         has_browser = "browser" in (ctx.capabilities or {})
+        effective_worker = self._effective_worker(ctx)
         tools = []
         for name in self._exposed(ctx):
             definition = manager.get_tool_def(name)
@@ -790,7 +828,7 @@ class ToolBridge:
             schema = json.loads(json.dumps(definition.parameters_json_schema))
             description = definition.description or ""
             if name == "delegate_task":
-                if self._worker:
+                if effective_worker:
                     intro = WORKER_INTRO
                 elif _is_conductor_ctx(ctx):
                     intro = CONDUCTOR_INTRO

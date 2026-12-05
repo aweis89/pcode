@@ -5438,3 +5438,117 @@ def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravi
         block.get("text", "") for block in prompt_calls[2]["params"]["prompt"]
     )
     assert "<conductor-context>" not in side_prompt_text
+
+
+def test_conductor_end_to_end_delegation_failover_worker_and_runtime_aside_on_antigravity(
+    fake_agy, tmp_path
+):
+    from pcode.agent import create_agent
+    from pcode.antigravity_tools import (
+        CONDUCTOR_ANTIGRAVITY_NOTE,
+        CONDUCTOR_WORKER_ANTIGRAVITY_NOTE,
+    )
+    from pcode.conductor_tools import (
+        CONDUCTOR_INSTRUCTIONS,
+        PARENT_ONLY_TOOLS,
+        WORKER_INSTRUCTIONS,
+        load_conductor_extensions,
+    )
+    from pcode.ext import ExtensionUI
+    from pcode.live import AgentRuntime
+
+    async def fake_workspace_action(action: str, params: dict | None = None) -> dict:
+        return {"ok": True, "action": action, "params": params or {}}
+
+    ui = ExtensionUI(workspace_action=fake_workspace_action)
+    conductor_context: dict[str, object] | None = None
+    loaded = load_conductor_extensions(
+        tmp_path,
+        ui,
+        session_dir=tmp_path,
+        context_provider=lambda: conductor_context,
+    )
+    agent = create_agent(
+        "antigravity:fake-neon",
+        tmp_path,
+        loaded.capabilities,
+        loaded.subagents,
+        conductor_mode=True,
+    )
+    agent.model_settings = {**(agent.model_settings or {}), CWD_SETTING: str(tmp_path)}
+
+    async def go():
+        nonlocal conductor_context
+        # 1. Parent delegates via real `mcp_pcode_delegate_task` to an Antigravity worker
+        #    sharing Conductor's `WorkspaceControlCapability(is_worker=False)`.
+        delegated = await streamed(
+            agent,
+            mcp_prompt(
+                "delegate_task",
+                {
+                    "task": mcp_prompt("list_workspace_sessions", {}),
+                    "purpose": "inspect unread sessions",
+                },
+            ),
+        )
+
+        # 2. A worker running through a FailoverModel chain (`side=True, worker=False`,
+        #    agent.name == "worker") still receives worker (not parent) Conductor instructions.
+        chain_worker = Agent(
+            AntigravityModel("fake-neon", side=True, worker=False),
+            name="worker",
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=list(loaded.capabilities),
+        )
+        chain_res = await streamed(chain_worker, mcp_prompt("list_tasks", {}))
+
+        # 3. Real `AgentRuntime.aside()` on Conductor after a turn with `<conductor-context>`.
+        conductor_context = {"scope": "project", "project_name": "pcode", "unread_count": 2}
+        runtime = AgentRuntime(agent)
+        async for _ in runtime.stream("Summarize inbox"):
+            pass
+        side_reply = await runtime.aside("Which project is selected?")
+        return delegated.output, chain_res.output, side_reply.answer
+
+    delegated_out, chain_out, side_answer = run(go())
+    assert "list_sessions" in delegated_out
+    assert '"action": "list_tasks"' in chain_out
+    assert "Which project is selected?" in side_answer
+
+    new_calls = fake_agy("session/new")
+    # 0: parent Conductor (delegate), 1: delegated worker, 2: failover-chain worker,
+    # 3: runtime.stream(), 4: runtime.aside()
+    assert len(new_calls) == 5
+    delegated_append = new_calls[1]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+    assert WORKER_INSTRUCTIONS in delegated_append
+    assert CONDUCTOR_WORKER_ANTIGRAVITY_NOTE in delegated_append
+    assert CONDUCTOR_INSTRUCTIONS not in delegated_append
+
+    chain_append = new_calls[2]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+    assert WORKER_INSTRUCTIONS in chain_append
+    assert CONDUCTOR_WORKER_ANTIGRAVITY_NOTE in chain_append
+    assert CONDUCTOR_INSTRUCTIONS not in chain_append
+
+    side_append = new_calls[4]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+    assert CONDUCTOR_INSTRUCTIONS in side_append
+    assert CONDUCTOR_ANTIGRAVITY_NOTE in side_append
+
+    listed_events = [e for e in fake_agy() if "mcp_tools" in e]
+    # 0: parent delegate_task, 1: delegated worker list_workspace_sessions,
+    # 2: chain worker list_tasks
+    worker_tools = {t["name"] for t in listed_events[1]["mcp_tools"]}
+    assert {"list_workspace_sessions", "get_workspace_context", "list_tasks"} <= worker_tools
+    assert worker_tools.isdisjoint(PARENT_ONLY_TOOLS)
+
+    chain_mcp_instructions = listed_events[2]["mcp_initialize"]["instructions"]
+    assert WORKER_INSTRUCTIONS in chain_mcp_instructions
+    assert CONDUCTOR_WORKER_ANTIGRAVITY_NOTE in chain_mcp_instructions
+    assert CONDUCTOR_INSTRUCTIONS not in chain_mcp_instructions
+
+    # The `runtime.aside()` prompt replays turn 1's `<conductor-context>` in history,
+    # while the trailing side-question block carries only the side question itself.
+    prompt_calls = fake_agy("session/prompt")
+    aside_blocks = [block.get("text", "") for block in prompt_calls[-1]["params"]["prompt"]]
+    assert "Which project is selected?" in aside_blocks[-1]
+    assert "<conductor-context>" not in aside_blocks[-1]
+    assert sum(block.count("<conductor-context>") for block in aside_blocks) == 1

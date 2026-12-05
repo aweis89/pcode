@@ -555,9 +555,31 @@ class WorkspaceControlCapability(Capability):
         if run_id and self._reminded.get(run_id):
             return request_context
         req = run_request(ctx, request_context)
-        if any(isinstance(part, ToolReturnPart) for part in req.parts):
+        from pcode.antigravity import PROVIDER_CONTINUATION_PROMPT
+        from pcode.live import CANCELLED_MARKER, UNANSWERED_MARKER
+
+        markers = (CANCELLED_MARKER, UNANSWERED_MARKER)
+        marker = max(
+            (
+                i
+                for i, part in enumerate(req.parts)
+                if isinstance(part, UserPromptPart) and part.content in markers
+            ),
+            default=-1,
+        )
+        tail = req.parts[marker + 1 :]
+        if any(isinstance(part, ToolReturnPart) for part in tail):
             return request_context
-        if not any(isinstance(part, UserPromptPart) for part in req.parts):
+        real_prompts = [
+            part
+            for part in tail
+            if isinstance(part, UserPromptPart)
+            and not (
+                isinstance(part.content, str)
+                and part.content.strip() == PROVIDER_CONTINUATION_PROMPT
+            )
+        ]
+        if not real_prompts:
             return request_context
         note = _format_conductor_context(self._context_provider())
         if not note:
@@ -566,7 +588,7 @@ class WorkspaceControlCapability(Capability):
             isinstance(part, UserPromptPart)
             and isinstance(part.content, str)
             and "<conductor-context>" in part.content
-            for part in req.parts
+            for part in tail
         )
         if not already:
             req.parts = [*req.parts, UserPromptPart(content=note)]
