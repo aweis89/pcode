@@ -108,7 +108,7 @@ final class SpinScratch {
     var v: [Double]
 
     init(seed: Double = 0) {
-        v = Array(repeating: seed, count: 8)
+        v = Array(repeating: seed, count: 4)
     }
 }
 
@@ -152,14 +152,16 @@ enum SpinPalette: String, CaseIterable, Identifiable {
 }
 
 /// The amber pair the shipped spinner shifts to on retries and trust waits.
+/// Copied from `PCodeMorphSpinner.body`, where it is inline; keep in step.
 func attentionColors(isLight: Bool) -> (RGB, RGB) {
     isLight
         ? (RGB(r: 0.84, g: 0.46, b: 0.04), RGB(r: 0.92, g: 0.62, b: 0.12))
         : (RGB(r: 0.98, g: 0.67, b: 0.18), RGB(r: 0.99, g: 0.85, b: 0.44))
 }
 
-/// Hosts one custom design on the production `PCodeActivityMorphEngine`, so the
-/// debounce and the ~400ms spring between states are exactly what ships.
+/// Hosts one custom design on the production `PCodeActivityMorphEngine`, so it
+/// gets the same debounce and ~400ms spring between states as the shipped
+/// spinner, and the same static pose under Reduce Motion.
 struct MorphSpinnerView: View {
     let draw: SpinDraw
     let phase: String
@@ -167,6 +169,7 @@ struct MorphSpinnerView: View {
     let c2: RGB
     let isLight: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var box = Box()
 
     private final class Box {
@@ -181,16 +184,22 @@ struct MorphSpinnerView: View {
         let attn = attentionColors(isLight: isLight)
 
         // 30fps, the cap the status strip uses.
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: reduceMotion)) { context in
             let now = context.date.timeIntervalSinceReferenceDate
             Canvas { gc, size in
-                box.engine.step(rawTarget: target, attention: attention, at: now)
-                let dt = box.last.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
+                box.engine.step(
+                    rawTarget: target,
+                    attention: attention,
+                    at: now,
+                    reduceMotion: reduceMotion,
+                    paused: reduceMotion
+                )
+                let dt = reduceMotion ? 0.0 : box.last.map { max(0.0, min(now - $0, 0.1)) } ?? 0.0
                 box.last = now
                 let k = box.engine.attentionWeight
                 let frame = SpinFrame(
                     size: size,
-                    t: now,
+                    t: reduceMotion ? 0.65 : now,
                     dt: dt,
                     w: PCodeActivityState.allCases.map { box.engine.weight(for: $0) },
                     c1: c1.mixed(with: attn.0, t: k),
@@ -204,7 +213,9 @@ struct MorphSpinnerView: View {
     }
 }
 
-/// One frozen frame at explicit weights, for contact sheets.
+/// One frozen frame at explicit weights, for contact sheets. Phases a live
+/// view integrates over time are all seeded with `t`, so a frame is a
+/// representative pose rather than an instant from a real run.
 struct StaticSpinnerView: View {
     let draw: SpinDraw
     let weights: [Double]

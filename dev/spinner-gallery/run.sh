@@ -8,9 +8,11 @@
 #   dev/spinner-gallery/run.sh --snapshot PNG  write a picture of the window and quit
 set -eu
 
-here=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$here/../.." && pwd)
-out=${TMPDIR:-/tmp}/pcode-spinner-gallery
+# CDPATH would make `cd` print the directory and corrupt these.
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo=$(CDPATH='' cd -- "$here/../.." && pwd)
+# One build directory per checkout, so worktrees don't run each other's binary.
+out=${TMPDIR:-/tmp}/pcode-spinner-gallery-$(printf '%s' "$here" | cksum | cut -d' ' -f1)
 mkdir -p "$out"
 
 swiftc -O -swift-version 5 -parse-as-library \

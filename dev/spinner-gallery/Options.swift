@@ -36,7 +36,7 @@ let spinnerOptions: [SpinnerOption] = [
     SpinnerOption(
         id: "matrix",
         name: "Matrix",
-        blurb: "A 7x5 LED panel. Crisp at 1x and very terminal.",
+        blurb: "A 7x5 LED panel on the pixel grid. Very terminal.",
         forms: ["sonar ripple", "spiral", "code rain", "typed lines"],
         kind: .custom(Matrix.draw)
     ),
@@ -275,13 +275,28 @@ enum Mercury {
             }
         }
         if f.w[3] > 0.001 {
-            // Droplets streaming left to right: each fat head drags a small tail.
+            // Droplets streaming left to right: three fat heads each dragging a
+            // small tail, and one stray drop. This state must stay last: it
+            // rebalances the positions the other states have accumulated.
             let lead = [0.0, 0.085, 0.30, 0.385, 0.60, 0.685, 0.86]
+            let rest = 1.0 - f.w[3]
             for k in 0..<count {
                 let frac = fract(t * 0.50 + lead[k])
                 let swell = pow(max(0.0, sin(.pi * frac)), 0.55)
-                let r = (k % 2 == 1 ? 0.27 : 0.18) * swell
-                add(k, -1.20 + 2.40 * frac, 0.24 * sin(frac * tau * 1.25 + t * 1.6), r, f.w[3])
+                let x = -1.20 + 2.40 * frac
+                let y = 0.24 * sin(frac * tau * 1.25 + t * 1.6)
+                blobs[k].r += (k % 2 == 1 ? 0.27 : 0.18) * swell * f.w[3]
+                guard rest > 0.001 else {
+                    blobs[k].x = x
+                    blobs[k].y = y
+                    continue
+                }
+                // A droplet wraps from the right edge to the left at zero size.
+                // Mid-morph the other states still give it size, so near the
+                // wrap its position is handed back to them rather than jumping.
+                let pull = f.w[3] * smooth(min(frac, 1.0 - frac) / 0.12)
+                blobs[k].x = blobs[k].x / rest * (1.0 - pull) + x * pull
+                blobs[k].y = blobs[k].y / rest * (1.0 - pull) + y * pull
             }
         }
 
@@ -351,8 +366,8 @@ enum Gem {
     }
 
     /// A cube with each face cut 2x2 (26 vertices, 48 triangles). Scaling every
-    /// vertex along its direction turns it into a sphere, a cube, an octahedron
-    /// or a six-pointed star exactly, so the solid can morph between all four.
+    /// vertex along its direction gives an exact cube or octahedron, and a
+    /// faceted pearl or six-pointed star, so one solid can morph between all four.
     private static let mesh: Mesh = {
         var mesh = Mesh()
         var index: [Int: Int] = [:]
@@ -435,6 +450,10 @@ enum Gem {
 
         let light = V3(x: -0.45, y: -0.65, z: 0.62).normalized
         let half = (light + V3(x: 0, y: 0, z: 1)).normalized
+        func project(_ p: V3) -> CGPoint {
+            let k = 1.0 / (1.0 - max(-1.0, min(1.0, p.z)) * 0.14)
+            return f.pt(p.x * k, p.y * k)
+        }
 
         struct Face {
             let path: Path
@@ -458,10 +477,6 @@ enum Gem {
             let shaded = RGB(r: base.r * k, g: base.g * k, b: base.b * k)
                 .mixed(with: white, t: clamp01(0.42 * spec + 0.14 * lam * lam))
 
-            func project(_ p: V3) -> CGPoint {
-                let k = 1.0 / (1.0 - max(-1.0, min(1.0, p.z)) * 0.14)
-                return f.pt(p.x * k, p.y * k)
-            }
             var path = Path()
             path.move(to: project(a))
             path.addLine(to: project(b))
@@ -486,7 +501,9 @@ enum Matrix {
 
     static func draw(_ gc: inout GraphicsContext, _ f: SpinFrame, _ sc: SpinScratch) {
         let t = f.t
-        let pitch = min(Double(f.size.width) / (Double(cols) + 0.4), Double(f.size.height) / (Double(rows) + 0.4))
+        // A whole-point pitch (4pt in the 28x22 slot) keeps every LED on the
+        // pixel grid, so the panel stays sharp at 1x.
+        let pitch = max(1.0, floor(min(Double(f.size.width) / Double(cols), Double(f.size.height) / (Double(rows) + 0.5))))
 
         // Typed lines: a cursor writes the bottom row, then everything scrolls up.
         let cellsPerLine = 9.0
@@ -496,22 +513,28 @@ enum Matrix {
         let scroll = smooth((col - 7.6) / 1.4)
         let cursorOn = fract(t * 2.2) < 0.6
 
+        // Lines dim as they age. Every brightness below is eased by `scroll`
+        // towards what the line will be once `line` advances, so nothing pops
+        // at the moment the scroll completes.
+        let aged = [0.62, 0.48, 0.38, 0.30, 0.30]
         func lineLength(_ q: Int) -> Int { 4 + Int(hash01(q, 17) * 3.99) }
         func textCell(_ q: Int, _ i: Int) -> Double {
             let length = lineLength(q)
             let age = line - q
-            if age < 0 {
-                // The next line, already scrolled in: only its waiting cursor.
-                return i == 0 && cursorOn ? 1.0 : 0.0
-            }
+            // The next line, scrolling in: only the cursor it will start with.
+            if age < 0 { return i == 0 ? 1.0 : 0.0 }
             let gap = i > 0 && i < length - 1 && hash01(q, i + 31) < 0.20
             if age == 0 {
                 let cursor = min(Int(col), length)
-                if i == cursor { return cursorOn || col < Double(length) ? 1.0 : 0.25 }
-                return i < cursor && !gap ? 0.80 : 0.0
+                if i == cursor {
+                    let lit = cursorOn || col < Double(length) ? 1.0 : 0.25
+                    return lit * (1.0 - scroll)
+                }
+                return i < cursor && !gap ? lerp(0.80, aged[0], scroll) : 0.0
             }
             guard i < length, !gap else { return 0.0 }
-            return [0.62, 0.48, 0.38, 0.30][min(age - 1, 3)]
+            let k = min(age - 1, 3)
+            return lerp(aged[k], aged[k + 1], scroll)
         }
 
         for j in 0..<rows {
@@ -532,7 +555,8 @@ enum Matrix {
                 }
                 if f.w[2] > 0.001 {
                     let speed = 5.0 + 3.5 * hash01(i, 3)
-                    let headRow = fract((t * speed + hash01(i, 7) * 9.0) / 9.0) * 9.0 - 2.0
+                    // 9.5 rows per lap: the tail has left the panel before the head wraps.
+                    let headRow = fract((t * speed + hash01(i, 7) * 9.5) / 9.5) * 9.5 - 2.0
                     let d = headRow - Double(j)
                     let drop = d >= 0 ? pow(max(0.0, 1.0 - d / 3.4), 1.6) : max(0.0, 1.0 + d * 2.0)
                     b += drop * f.w[2]
@@ -600,7 +624,7 @@ enum Nebula {
             let ring = Path(ellipseIn: CGRect(x: f.cx - r, y: f.cy - r, width: 2 * r, height: 2 * r))
             gc.stroke(
                 ring,
-                with: .color(f.color(0.15, alpha: 0.62 * f.w[0] * pow(1.0 - fr, 1.4))),
+                with: .color(f.color(0.15, alpha: 0.62 * f.w[0] * smooth(fr / 0.15) * pow(1.0 - fr, 1.4))),
                 lineWidth: 0.075 * s
             )
         }
@@ -669,16 +693,22 @@ enum Nebula {
                 let a = swirl * (1.0 + 0.23 * Double(k)) + Double(k) * 2.1
                 let sx = hw * 0.52 * cos(a)
                 let sy = hh * 0.52 * sin(a * 1.31 + Double(k))
-                // Responding: the lobes stop circling and stream left to right.
-                let flow = hw * 1.25 * (2.0 * fract(swirl * 0.42 + Double(k) / 3.0) - 1.0)
-                let x = lerp(sx, flow, f.w[3])
-                let y = lerp(sy, sy * 0.6, f.w[3])
                 let r = min(hw, hh) * (k == 2 ? 0.36 : 0.58) * s
-                let c = f.pt(x, y)
-                lobes.fill(
-                    Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                    with: .color(tints[k].color(opacity: k == 2 ? 0.80 : 0.92))
-                )
+                let opacity = k == 2 ? 0.80 : 0.92
+                func lobe(_ x: Double, _ y: Double, _ alpha: Double) {
+                    guard alpha > 0.004 else { return }
+                    let c = f.pt(x, y)
+                    lobes.fill(
+                        Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                        with: .color(tints[k].color(opacity: opacity * alpha))
+                    )
+                }
+                // Responding: the lobes stop circling and stream left to right.
+                // The circling and streaming copies cross-fade, and a streaming
+                // lobe fades at both ends of its run, so its wrap never shows.
+                let run = fract(swirl * 0.42 + Double(k) / 3.0)
+                lobe(sx, sy, 1.0 - f.w[3])
+                lobe(hw * 1.25 * (2.0 * run - 1.0), sy * 0.6, f.w[3] * smooth(min(run, 1.0 - run) / 0.15))
             }
 
             // Responding: a waveform runs through the pill.
@@ -784,9 +814,9 @@ enum Glyphs {
                 (-0.58 + nudge, 0.25), (-0.86 + nudge, 0.50),
             ]
             add(0, chevron, 1.0, f.w[2])
-            // The third stroke lies exactly on the second so no join shows.
+            // The prompt needs two strokes; the third hides under the cursor.
             add(1, line(0.08, 0.50, 0.92, 0.50), blink, f.w[2])
-            add(2, line(0.08, 0.50, 0.92, 0.50), blink, f.w[2])
+            add(2, line(0.08, 0.50, 0.92, 0.50), 0.0, f.w[2])
         }
         if f.w[3] > 0.001 {
             // Three lines of text written out one after another, then wiped.

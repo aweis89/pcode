@@ -7,7 +7,7 @@ private let slot = CGSize(width: 28, height: 22)
 /// The phases a row steps through when clicked; the strings are real status
 /// strip phases, so they run through the production classifier.
 private let demoPhases = ["Waiting for model", "Thinking", "Running command", "Responding", "Retrying · 429"]
-private let stateNames = ["Waiting", "Thinking", "Executing", "Responding"]
+private let stateNames = PCodeActivityState.allCases.map(\.label)
 
 private struct Theme {
     let isLight: Bool
@@ -47,7 +47,6 @@ private struct SpinnerCell: View {
 
 private struct OptionRow: View {
     let option: SpinnerOption
-    let index: Int
     let palette: SpinPalette
     let theme: Theme
     @Binding var step: Int
@@ -70,7 +69,7 @@ private struct OptionRow: View {
                 }
                 Spacer(minLength: 0)
 
-                // The real thing: a 22pt status strip at 1x.
+                // The spinner at its real 28x22pt size, in a mock-up of the status strip.
                 HStack(spacing: 5) {
                     SpinnerCell(option: option, phase: phase, palette: palette, isLight: theme.isLight, zoom: 1)
                     Text(phase)
@@ -92,7 +91,7 @@ private struct OptionRow: View {
                 VStack(spacing: 4) {
                     SpinnerCell(option: option, phase: phase, palette: palette, isLight: theme.isLight, zoom: 4)
                         .background(RoundedRectangle(cornerRadius: 10).fill(theme.shelf))
-                    Text(attention ? "RETRYING" : stateNames[step % demoPhases.count].uppercased())
+                    Text(attention ? "RETRYING" : PCodeActivityState.classify(phase).label.uppercased())
                         .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                         .foregroundStyle(attention ? Color.orange : theme.text.opacity(0.62))
                 }
@@ -137,7 +136,7 @@ struct GalleryView: View {
                 Text("Activity indicators")
                     .font(.system(size: 19, weight: .bold))
                     .foregroundStyle(theme.text.opacity(0.94))
-                Text("click a card to morph it · top right: the real 22pt strip · large: 4x · small: every state")
+                Text("click a card to morph it · top right: actual size · large: 4x · small: every state")
                     .font(.system(size: 11.5))
                     .foregroundStyle(theme.text.opacity(0.5))
                 Spacer()
@@ -176,7 +175,7 @@ struct GalleryView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.fixed(462), spacing: 10), GridItem(.fixed(462))], spacing: 10) {
                     ForEach(Array(spinnerOptions.enumerated()), id: \.element.id) { index, option in
-                        OptionRow(option: option, index: index, palette: palette, theme: theme, step: $steps[index])
+                        OptionRow(option: option, palette: palette, theme: theme, step: $steps[index])
                     }
                 }
             }
@@ -194,15 +193,25 @@ struct GalleryView: View {
     }
 }
 
+func fail(_ message: String, status: Int32 = 1) -> Never {
+    FileHandle.standardError.write(Data("spinner-gallery: \(message)\n".utf8))
+    exit(status)
+}
+
 // MARK: - Contact sheets
 
-/// Writes one PNG per custom option: every state at three moments, each
-/// transition frozen half-way, and the real 28x22 slot blown up pixel for pixel.
+/// Writes one PNG per custom option: every state in three poses, the four
+/// transitions between neighbouring states frozen half-way, and the real 28x22
+/// slot blown up pixel for pixel. Exits non-zero if a file cannot be written.
 @MainActor
 func renderSheets(to directory: String, isLight: Bool, t0: Double) {
     let theme = Theme(isLight: isLight)
     let (c1, c2) = SpinPalette.cyanViolet.colors(isLight: isLight)
-    try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    do {
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+    } catch {
+        fail("cannot create \(directory): \(error.localizedDescription)")
+    }
 
     func weights(_ a: Int, _ b: Int? = nil) -> [Double] {
         var w = [0.0, 0.0, 0.0, 0.0]
@@ -286,13 +295,15 @@ func renderSheets(to directory: String, isLight: Bool, t0: Double) {
         let renderer = ImageRenderer(content: sheet)
         renderer.scale = 2.0
         let path = "\(directory)/\(option.id)-\(isLight ? "light" : "dark").png"
-        if let cg = renderer.cgImage,
-           let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
-            try? png.write(to: URL(fileURLWithPath: path))
-            print("wrote \(path) (\(cg.width)x\(cg.height))")
-        } else {
-            print("failed to render \(option.id)")
+        guard let cg = renderer.cgImage,
+              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+        else { fail("could not render \(option.id)") }
+        do {
+            try png.write(to: URL(fileURLWithPath: path))
+        } catch {
+            fail("cannot write \(path): \(error.localizedDescription)")
         }
+        print("wrote \(path) (\(cg.width)x\(cg.height))")
     }
 }
 
@@ -322,12 +333,19 @@ final class GalleryDelegate: NSObject, NSApplicationDelegate {
         }
         window.orderBack(nil)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            if let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                view.cacheDisplay(in: view.bounds, to: rep)
-                try? rep.representation(using: .png, properties: [:])?
-                    .write(to: URL(fileURLWithPath: snapshotPath))
-                print("wrote \(snapshotPath)")
+            guard let view = window.contentView,
+                  let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+            else { fail("could not capture the window") }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                fail("could not encode the snapshot")
             }
+            do {
+                try png.write(to: URL(fileURLWithPath: snapshotPath))
+            } catch {
+                fail("cannot write \(snapshotPath): \(error.localizedDescription)")
+            }
+            print("wrote \(snapshotPath)")
             NSApp.terminate(nil)
         }
     }
@@ -341,15 +359,22 @@ enum GalleryMain {
     static func main() {
         let args = CommandLine.arguments
         let app = NSApplication.shared
-        if let i = args.firstIndex(of: "--sheet"), i + 1 < args.count {
-            let t0 = args.firstIndex(of: "--t").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 3.7
-            renderSheets(to: args[i + 1], isLight: args.contains("--light"), t0: t0)
+        /// The value after `flag`, nil if the flag is absent; a flag with no
+        /// value is an error rather than a silent fall-through to the window.
+        func value(_ flag: String) -> String? {
+            guard let i = args.firstIndex(of: flag) else { return nil }
+            guard i + 1 < args.count, !args[i + 1].hasPrefix("--") else {
+                fail("\(flag) needs a value (usage: [--sheet DIR [--light] [--t SECONDS]] [--snapshot PNG])", status: 2)
+            }
+            return args[i + 1]
+        }
+        if let directory = value("--sheet") {
+            let t0 = value("--t").flatMap(Double.init) ?? 3.7
+            renderSheets(to: directory, isLight: args.contains("--light"), t0: t0)
             return
         }
         let delegate = GalleryDelegate()
-        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
-            delegate.snapshotPath = args[i + 1]
-        }
+        delegate.snapshotPath = value("--snapshot")
         app.delegate = delegate
         app.setActivationPolicy(delegate.snapshotPath == nil ? .regular : .accessory)
         app.run()
