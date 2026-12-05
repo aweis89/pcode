@@ -895,6 +895,9 @@ struct PCodeNativeSessionPaneContent: View {
             if !session.isConductor {
                 sandboxButton
                     .layoutPriority(1)
+            } else if interactive, let workspace {
+                conductorNewButton(workspace: workspace)
+                    .layoutPriority(1)
             }
 
             sendModeButton(status: status)
@@ -1051,6 +1054,45 @@ struct PCodeNativeSessionPaneContent: View {
         } else {
             pill
         }
+    }
+
+    @ViewBuilder
+    private func conductorNewButton(workspace: PCodeWorkspace) -> some View {
+        let isFailed: Bool = {
+            if case .failed = session.connection { return true }
+            return false
+        }()
+        let canReset = (!pane.isBlank || isFailed) && (!session.isBusy || isFailed)
+        Button {
+            workspace.newConductorConversation()
+        } label: {
+            HStack(spacing: 3.5) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 10, weight: .medium))
+                Text("New")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(canReset ? Color.secondary : Color.secondary.opacity(0.45))
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color.primary.opacity(canReset ? 0.055 : 0.03)))
+            .overlay(
+                Capsule(style: .continuous)
+                    .stroke(Color.primary.opacity(canReset ? 0.08 : 0.05), lineWidth: 0.5))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canReset)
+        .help(
+            session.isBusy && !isFailed
+                ? "Wait for Conductor to finish or press Ctrl+C before starting a new conversation"
+                : "Start a fresh Conductor conversation (/new)"
+        )
+        .accessibilityLabel("New Conductor conversation")
     }
 
     @ViewBuilder

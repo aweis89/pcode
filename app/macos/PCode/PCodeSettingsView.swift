@@ -359,6 +359,9 @@ struct PCodeSettingsView: View {
                             .fixedSize()
                             .onChange(of: conductorProfileID) { _, next in
                                 PCodeConductor.saveProfileID(next)
+                                conductorModelChoices = PCodeCatalogStore().catalog(
+                                    workspace: PCodeConductor.directoryPath(profileID: next)
+                                ).snapshot.models
                                 PCodeWorkspaceController.existing?.workspace.setConductorProfile(next)
                             }
                         }
@@ -413,7 +416,9 @@ struct PCodeSettingsView: View {
             profileStore.reload()
             let loadedProfile = PCodeConductor.loadProfileID()
             conductorProfileID = profileStore.profile(id: loadedProfile)?.id ?? PCodeProfile.defaultID
-            conductorModelChoices = PCodeCatalogStore().catalog(workspace: PCodeConductor.directoryPath()).snapshot.models
+            conductorModelChoices = PCodeCatalogStore().catalog(
+                workspace: PCodeConductor.directoryPath(profileID: conductorProfileID)
+            ).snapshot.models
             experimental.reload()
             if allFamilies.isEmpty {
                 let discovered = PCodeTypography.discoverSystemFontFamilies()

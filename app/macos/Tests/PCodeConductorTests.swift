@@ -310,4 +310,269 @@ struct PCodeConductorTests {
         #expect(session.editor.textView.onAction?(.escape) == true)
         #expect(escapedCount == 1)
     }
+
+    @Test
+    func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-conductor-per-profile-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let env = ["XDG_STATE_HOME": dir.path]
+        let workID = UUID()
+        let defaultDir = PCodeConductor.directoryPath(profileID: PCodeProfile.defaultID, environment: env)
+        let workDir = PCodeConductor.directoryPath(profileID: workID, environment: env)
+
+        #expect(defaultDir != workDir)
+        #expect(workDir.hasPrefix(defaultDir + "/profiles/"))
+        #expect(PCodeConductor.isConductorWorkspace(defaultDir, environment: env))
+        #expect(PCodeConductor.isConductorWorkspace(workDir, environment: env))
+        #expect(PCodeConductor.draftsDirectoryURL(profileID: PCodeProfile.defaultID, environment: env)
+            != PCodeConductor.draftsDirectoryURL(profileID: workID, environment: env))
+
+        let suiteName = "com.pcode.tests.conductor.profiles.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            Issue.record("Could not create scratch UserDefaults suite")
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Legacy single-session key maps only to Default and migrates cleanly without leaking to Work.
+        defaults.set("legacy-default-sess", forKey: PCodeConductor.sessionIDDefaultsKey)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == nil)
+
+        PCodeConductor.saveSessionID("work-sess-1", forProfile: workID, defaults: defaults)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == "work-sess-1")
+
+        // Clearing Work's session never affects Default.
+        PCodeConductor.saveSessionID(nil, forProfile: workID, defaults: defaults)
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == nil)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+
+        // Removing a deleted profile cleans up both its defaults slot and its Conductor directory.
+        _ = PCodeConductor.ensureDirectoryExists(profileID: workID, environment: env)
+        PCodeConductor.saveSessionID("work-sess-2", forProfile: workID, defaults: defaults)
+        #expect(FileManager.default.fileExists(atPath: workDir))
+        PCodeConductor.removeProfileData(workID, defaults: defaults, environment: env)
+        #expect(!FileManager.default.fileExists(atPath: workDir))
+        #expect(PCodeConductor.loadSessionID(forProfile: workID, defaults: defaults) == nil)
+        #expect(PCodeConductor.loadSessionID(forProfile: PCodeProfile.defaultID, defaults: defaults) == "legacy-default-sess")
+    }
+
+    @Test
+    func conductorProjectFilteringAndFocusedResolutionRespectProfile() {
+        let workID = UUID()
+        let workProfile = PCodeProfile(id: workID, name: "Work", directories: ["/tmp/work"])
+        let config = PCodeProfilesConfig(
+            profiles: [.defaultProfile, workProfile],
+            projectOverrides: ["/tmp/override-work": workID]
+        )
+        let groups = [
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/personal/pcode"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/api"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/work/web"), openPanes: [], recentSessions: []),
+            PCodeProjectGroup(path: PCodeWorkspace.normalizePath("/tmp/override-work"), openPanes: [], recentSessions: []),
+        ]
+
+        let defaultGroups = PCodeConductor.filterProjects(groups, forProfile: PCodeProfile.defaultID, config: config)
+        #expect(defaultGroups.map(\.name) == ["pcode"])
+
+        let workGroups = PCodeConductor.filterProjects(groups, forProfile: workID, config: config)
+        #expect(workGroups.map(\.name) == ["api", "web", "override-work"])
+
+        // A selected pane belonging to Default is ignored when resolving the focused project for Work.
+        let workFocused = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: nil,
+            selectedPanePath: "/tmp/personal/pcode",
+            boardPath: nil
+        )
+        #expect(workFocused == PCodeWorkspace.normalizePath("/tmp/work/api"))
+
+        // Explicit project choice within the active profile wins over selected pane.
+        let workExplicit = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: "/tmp/work/web",
+            selectedPanePath: "/tmp/work/api",
+            boardPath: nil
+        )
+        #expect(workExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+
+        // Explicit choice from a different profile is rejected cleanly.
+        let staleExplicit = PCodeConductor.resolveFocusedProject(
+            eligible: workGroups,
+            explicitPath: "/tmp/personal/pcode",
+            selectedPanePath: "/tmp/work/web",
+            boardPath: nil
+        )
+        #expect(staleExplicit == PCodeWorkspace.normalizePath("/tmp/work/web"))
+    }
+
+    @Test @MainActor
+    func conductorConversationResetClearsBlankTrackingAndContext() {
+        let workID = UUID()
+        let session = PCodeComposerSession(
+            directory: PCodeConductor.directoryPath(profileID: workID),
+            resumeSessionID: nil,
+            launchHostID: "conductor-reset-1",
+            isConductor: true,
+            conductorProfileID: workID
+        )
+        defer { session.stop() }
+
+        #expect(session.history.drafts?.directory == PCodeConductor.draftsDirectoryURL(profileID: workID))
+
+        let pane = PCodeSessionPane(
+            composer: session,
+            directory: session.directory,
+            projectPath: nil,
+            sessionID: nil
+        )
+        #expect(pane.isBlank)
+
+        session.onConversationReset = { [weak pane, weak session] in
+            if let pane, let session, !session.hasSentInput {
+                pane.resetToBlank()
+            } else {
+                pane?.sessionID = nil
+            }
+        }
+
+        // Simulate an active turn on a connected host (no un-flushed offline outbox items).
+        session.receive("session_state", [["session_id": "sess-work-1", "context": "14%"]], [:])
+        pane.sessionID = "sess-work-1"
+        #expect(!pane.isBlank)
+        #expect(session.state.context == "14%")
+
+        // Host confirms `/new` with `conversation_reset`: pane returns to blank and clears context.
+        session.receive("conversation_reset", ["New conversation"], [:])
+        #expect(pane.sessionID == nil)
+        #expect(pane.isBlank)
+        #expect(!session.hasSentInput)
+        #expect(session.state.context.isEmpty)
+    }
+
+    @Test @MainActor
+    func regularSessionConversationResetPreservesHasSentInputForPostResetNotes() {
+        let session = PCodeComposerSession(
+            directory: "/tmp/pcode-regular-test",
+            resumeSessionID: nil,
+            launchHostID: "regular-reset-1",
+            isConductor: false
+        )
+        defer { session.stop() }
+
+        _ = session.submit("Hello")
+        #expect(session.hasSentInput)
+        session.receive("conversation_reset", ["New conversation"], [:])
+        #expect(session.hasSentInput)
+    }
+
+    @Test
+    func resolveLiveHostFindsRunningProjectHostAndSkipsConductorOrStopped() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pcode-live-hosts-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pid = ProcessInfo.processInfo.processIdentifier
+        func writeHost(_ filename: String, _ payload: [String: Any]) throws {
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            try data.write(to: dir.appendingPathComponent(filename))
+        }
+
+        try writeHost("abcd1111.json", [
+            "id": "abcd1111",
+            "pid": pid,
+            "session_id": "sess-aaaa9999",
+            "workspace": "/tmp/proj-a",
+            "model": "anthropic:claude-sonnet-4-6",
+            "state": "idle",
+            "title": "Fix cache",
+            "conductor": false,
+        ])
+        try writeHost("abcd2222.json", [
+            "id": "abcd2222",
+            "pid": pid,
+            "session_id": "",
+            "workspace": "/tmp/proj-b",
+            "model": "openai:gpt-5.4",
+            "state": "idle",
+            "title": "",
+            "conductor": false,
+        ])
+        try writeHost("cond0001.json", [
+            "id": "cond0001",
+            "pid": pid,
+            "session_id": "sess-cond",
+            "workspace": "/tmp/conductor",
+            "state": "idle",
+            "conductor": true,
+        ])
+        try writeHost("stop0001.json", [
+            "id": "stop0001",
+            "pid": pid,
+            "session_id": "sess-stop",
+            "workspace": "/tmp/stopped",
+            "state": "stopped",
+            "conductor": false,
+        ])
+
+        // Exact host ID and exact/prefix session ID resolve cleanly when PID is verified alive.
+        let byHost = PCodeConductorWorkspaceRPC.resolveLiveHost(
+            selector: "abcd1111", in: dir, isAlive: { $0 == pid }
+        )
+        #expect(byHost?.hostID == "abcd1111")
+        #expect(byHost?.sessionID == "sess-aaaa9999")
+        #expect(byHost?.workspace == "/tmp/proj-a")
+
+        let bySessionPrefix = PCodeConductorWorkspaceRPC.resolveLiveHost(
+            selector: "sess-aaaa", in: dir, isAlive: { $0 == pid }
+        )
+        #expect(bySessionPrefix?.hostID == "abcd1111")
+
+        // Blank host with no session_id yet still resolves by host ID.
+        let blankHost = PCodeConductorWorkspaceRPC.resolveLiveHost(
+            selector: "abcd2222", in: dir, isAlive: { $0 == pid }
+        )
+        #expect(blankHost?.hostID == "abcd2222")
+        #expect(blankHost?.sessionID == "")
+
+        // Reused/non-pcode PID (default isAlive check against test runner PID) is rejected.
+        #expect(PCodeConductorWorkspaceRPC.resolveLiveHost(selector: "abcd1111", in: dir) == nil)
+
+        // Conductor workspace path is rejected even if conductor flag was omitted.
+        try writeHost("cws00001.json", [
+            "id": "cws00001",
+            "pid": pid,
+            "session_id": "sess-cws",
+            "workspace": PCodeConductor.directoryPath(),
+            "state": "idle",
+            "conductor": false,
+        ])
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "cws00001", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+
+        // Ambiguous prefix returns nil; Conductor and stopped hosts are ignored.
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "abcd", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "cond0001", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+        #expect(
+            PCodeConductorWorkspaceRPC.resolveLiveHost(
+                selector: "stop0001", in: dir, isAlive: { $0 == pid }
+            ) == nil
+        )
+    }
 }

@@ -1301,6 +1301,7 @@ class SessionHost:
             "session_id": self.entry.session_id,
             "workspace": self.entry.workspace,
             "model": controller.model or self.entry.model,
+            "effort": controller.current_effort(),
             "state": self.entry.state,
             "title": self.entry.title,
             "last_prompt": self.entry.last_prompt,
@@ -1916,6 +1917,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run one pcode conversation headless.")
     parser.add_argument("--id", required=True)
     parser.add_argument("--model", default="")
+    # Per-session effort override (e.g. from Conductor `start_session`); never persisted to prefs.
+    parser.add_argument("--effort", default="")
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--resume")
     parser.add_argument("--fork", action="store_true")
@@ -2071,11 +2074,22 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         from pcode.conductor_tools import conductor_state_dir
         from pcode.profiles import DEFAULT_PROFILE_ID, apply_profile_env
 
-        workspace = args.workspace.resolve() if args.workspace else conductor_state_dir()
-        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
         chosen_profile = (load_preferences().get("conductor_profile") or "").strip()
         resolved_profile = apply_profile_env(profile_id=chosen_profile or DEFAULT_PROFILE_ID)
         active_profile_id = resolved_profile.profile.id
+        expected_workspace = conductor_state_dir(active_profile_id).resolve()
+        if args.workspace:
+            requested_ws = args.workspace.resolve()
+            cond_root = conductor_state_dir().resolve()
+            # If the caller passed another profile's Conductor directory (e.g. a stale `/restart`
+            # after switching profiles), align to the active profile's Conductor workspace.
+            if requested_ws == cond_root or cond_root in requested_ws.parents:
+                workspace = expected_workspace
+            else:
+                workspace = requested_ws
+        else:
+            workspace = expected_workspace
+        workspace.mkdir(mode=0o700, parents=True, exist_ok=True)
     else:
         workspace = args.workspace.resolve()
     task_project = workspace
@@ -2116,21 +2130,27 @@ async def _serve(args: argparse.Namespace) -> dict | None:
                 fork_keep_turn=args.fork_keep_turn,
             )
             try:
-                if profile is not None:
+                if conductor_mode and Path(saved.info.workspace).resolve() != workspace.resolve():
+                    # Never resume a Conductor session belonging to another profile.
+                    saved.abandon()
+                    saved = None
+                elif profile is not None:
                     workspace = remote_resume_workspace(saved.info, workspace, profile)
                 else:
                     workspace = Path(_resume_workspace(saved.info, workspace)).resolve()
                     if args.fork and args.worktree:
                         workspace = fork_worktree(saved, workspace)
             except BaseException:
-                saved.abandon()  # A copy made for this resume is removed, not left listed.
+                if saved is not None:
+                    saved.abandon()  # A copy made for this resume is removed, not left listed.
                 raise
-            entry.session_id = saved.info.id
-            entry.forked_from = saved.info.forked_from or ""
-            prompt = first_prompt(saved.info, saved.directory.parent)
-            first = "" if prompt.startswith("(") else prompt
-            entry.title = saved.info.name or saved.info.title or first
-            entry.updated = _activity_time(saved.info.updated)
+            if saved is not None:
+                entry.session_id = saved.info.id
+                entry.forked_from = saved.info.forked_from or ""
+                prompt = first_prompt(saved.info, saved.directory.parent)
+                first = "" if prompt.startswith("(") else prompt
+                entry.title = saved.info.name or saved.info.title or first
+                entry.updated = _activity_time(saved.info.updated)
         elif profile is not None:
             # Never the shared checkout, even from inside a linked worktree.
             workspace, session_id = _enter_worktree(
@@ -2165,10 +2185,15 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         controller._session_id = session_id
         controller.worktree_owner = session_id
         controller.task_id = pending_task_id
-        # The host this one replaced hands over a started task's effort.
+        # The host this one replaced hands over a started task's or session's effort.
         if host.carried is not None and (carried_effort := host.carried.pop("effort", None)):
             controller.session_effort = carried_effort
-        if pending_task_id:
+        explicit_effort = (getattr(args, "effort", "") or "").strip().lower()
+        from pcode.preferences import EFFORTS
+
+        if explicit_effort in EFFORTS:
+            controller.session_effort = explicit_effort
+        elif pending_task_id and not controller.session_effort:
             from pcode.tasks import TaskError, TaskStore
 
             with contextlib.suppress(OSError, TaskError):

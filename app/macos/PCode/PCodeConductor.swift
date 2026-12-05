@@ -29,10 +29,11 @@ enum PCodeConductorScope: String, CaseIterable, Identifiable {
 enum PCodeConductor {
     static let scopeDefaultsKey = "PCodeConductorScope"
     static let sessionIDDefaultsKey = "PCodeConductorSessionID"
+    static let sessionIDsByProfileDefaultsKey = "PCodeConductorSessionIDsByProfile"
     static let windowAutosaveName = "PCodeConductorWindow"
 
-    /// Dedicated workspace directory for Conductor's host (never `~` or a project repo).
-    static func directoryPath(
+    /// Root state directory for all Conductor profiles (`~/.local/state/pcode/conductor`).
+    static func baseDirectoryPath(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String {
         let base = environment["XDG_STATE_HOME"]
@@ -42,10 +43,26 @@ enum PCodeConductor {
         return PCodeWorkspace.normalizePath(raw)
     }
 
-    static func ensureDirectoryExists(
+    /// Dedicated workspace directory for Conductor's host for `profileID` (never `~` or a project repo).
+    ///
+    /// Default profile uses `~/.local/state/pcode/conductor`; non-default profiles get isolated
+    /// subdirectories under `profiles/<uuid>` so Conductor sessions and `/resume` history never cross profiles.
+    static func directoryPath(
+        profileID: UUID = PCodeProfile.defaultID,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String {
-        let path = directoryPath(environment: environment)
+        let base = baseDirectoryPath(environment: environment)
+        guard profileID != PCodeProfile.defaultID else { return base }
+        let raw = ((base as NSString).appendingPathComponent("profiles") as NSString)
+            .appendingPathComponent(profileID.uuidString.lowercased())
+        return PCodeWorkspace.normalizePath(raw)
+    }
+
+    static func ensureDirectoryExists(
+        profileID: UUID = PCodeProfile.defaultID,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let path = directoryPath(profileID: profileID, environment: environment)
         try? FileManager.default.createDirectory(
             atPath: path,
             withIntermediateDirectories: true,
@@ -54,14 +71,24 @@ enum PCodeConductor {
         return path
     }
 
-    /// True when `path` belongs to Conductor's state directory.
+    /// Dedicated prompt draft directory for a Conductor profile so unsent drafts and Up/Down
+    /// recall history stay isolated per profile and separate from regular coding sessions.
+    static func draftsDirectoryURL(
+        profileID: UUID = PCodeProfile.defaultID,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        URL(fileURLWithPath: directoryPath(profileID: profileID, environment: environment), isDirectory: true)
+            .appendingPathComponent("drafts", isDirectory: true)
+    }
+
+    /// True when `path` belongs to any Conductor profile's state directory.
     static func isConductorWorkspace(
         _ path: String,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         let normalized = PCodeWorkspace.normalizePath(path)
         guard !normalized.isEmpty else { return false }
-        let conductorDir = directoryPath(environment: environment)
+        let conductorDir = baseDirectoryPath(environment: environment)
         return normalized == conductorDir || normalized.hasPrefix(conductorDir + "/")
     }
 
@@ -147,26 +174,86 @@ enum PCodeConductor {
         defaults.set(scope.rawValue, forKey: scopeDefaultsKey)
     }
 
-    static func loadSessionID(defaults: UserDefaults = .standard) -> String? {
+    private static func profileSessionKey(_ profileID: UUID) -> String {
+        profileID.uuidString.uppercased()
+    }
+
+    static func loadSessionID(
+        forProfile profileID: UUID = PCodeProfile.defaultID,
+        defaults: UserDefaults = .standard
+    ) -> String? {
+        let key = profileSessionKey(profileID)
+        if let map = defaults.dictionary(forKey: sessionIDsByProfileDefaultsKey) as? [String: String] {
+            let raw = (map[key] ?? map.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let raw, !raw.isEmpty, PCode.valid(raw, length: 1...64) {
+                return raw
+            }
+            return nil
+        }
+        // Legacy single-session key only applies to the Default profile before migration.
+        guard profileID == PCodeProfile.defaultID else { return nil }
         let raw = defaults.string(forKey: sessionIDDefaultsKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard let raw, !raw.isEmpty, PCode.valid(raw, length: 1...64) else { return nil }
         return raw
     }
 
-    static func saveSessionID(_ sessionID: String?, defaults: UserDefaults = .standard) {
-        if let sessionID, !sessionID.isEmpty {
-            defaults.set(sessionID, forKey: sessionIDDefaultsKey)
+    static func saveSessionID(
+        _ sessionID: String?,
+        forProfile profileID: UUID = PCodeProfile.defaultID,
+        defaults: UserDefaults = .standard
+    ) {
+        var map: [String: String]
+        if let existing = defaults.dictionary(forKey: sessionIDsByProfileDefaultsKey) as? [String: String] {
+            map = existing
         } else {
-            defaults.removeObject(forKey: sessionIDDefaultsKey)
+            map = [:]
+            // Preserve a legacy Default session when migrating on first per-profile write.
+            if profileID != PCodeProfile.defaultID,
+               let legacy = defaults.string(forKey: sessionIDDefaultsKey)?
+                   .trimmingCharacters(in: .whitespacesAndNewlines),
+               !legacy.isEmpty, PCode.valid(legacy, length: 1...64)
+            {
+                map[profileSessionKey(PCodeProfile.defaultID)] = legacy
+            }
         }
+        let key = profileSessionKey(profileID)
+        for existingKey in Array(map.keys) where existingKey.caseInsensitiveCompare(key) == .orderedSame {
+            map.removeValue(forKey: existingKey)
+        }
+        let cleaned = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleaned, !cleaned.isEmpty, PCode.valid(cleaned, length: 1...64) {
+            map[key] = cleaned
+        }
+        defaults.set(map, forKey: sessionIDsByProfileDefaultsKey)
+        if profileID == PCodeProfile.defaultID {
+            if let cleaned, !cleaned.isEmpty, PCode.valid(cleaned, length: 1...64) {
+                defaults.set(cleaned, forKey: sessionIDDefaultsKey)
+            } else {
+                defaults.removeObject(forKey: sessionIDDefaultsKey)
+            }
+        }
+    }
+
+    /// Remove persisted Conductor session pointer and state directory for a deleted profile.
+    static func removeProfileData(
+        _ profileID: UUID,
+        defaults: UserDefaults = .standard,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        guard profileID != PCodeProfile.defaultID else { return }
+        saveSessionID(nil, forProfile: profileID, defaults: defaults)
+        let dir = directoryPath(profileID: profileID, environment: environment)
+        try? FileManager.default.removeItem(atPath: dir)
     }
 
     /// Build the initial seed for Conductor's composer using its independent model and effort.
     static func makeSeed(
+        profileID: UUID = PCodeProfile.defaultID,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> PCodeSessionSeed {
-        let dir = ensureDirectoryExists(environment: environment)
+        let dir = ensureDirectoryExists(profileID: profileID, environment: environment)
         var seed = PCodeSessionSeed.load(directory: dir, projectPath: nil)
         let ownModel = loadModel(environment: environment)
         if !ownModel.isEmpty {
@@ -182,6 +269,40 @@ enum PCodeConductor {
         seed.mcp = PCodeMCPState()
         seed.context = ""
         return seed
+    }
+
+    /// Filter project groups to those whose resolved profile matches `profileID`.
+    static func filterProjects(
+        _ groups: [PCodeProjectGroup],
+        forProfile profileID: UUID,
+        config: PCodeProfilesConfig
+    ) -> [PCodeProjectGroup] {
+        let targetID = config.profile(id: profileID)?.id ?? PCodeProfile.defaultID
+        return groups.filter { config.resolve(forPath: $0.path).profile.id == targetID }
+    }
+
+    /// Choose the active project path within a profile's eligible projects:
+    /// explicit dropdown choice > selected pane > open board > first eligible project.
+    static func resolveFocusedProject(
+        eligible: [PCodeProjectGroup],
+        explicitPath: String?,
+        selectedPanePath: String?,
+        boardPath: String?
+    ) -> String? {
+        let eligiblePaths = Set(eligible.map(\.path))
+        if let explicitPath, !explicitPath.isEmpty {
+            let norm = PCodeWorkspace.normalizePath(explicitPath)
+            if eligiblePaths.contains(norm) { return norm }
+        }
+        if let selectedPanePath, !selectedPanePath.isEmpty {
+            let norm = PCodeWorkspace.normalizePath(selectedPanePath)
+            if eligiblePaths.contains(norm) { return norm }
+        }
+        if let boardPath, !boardPath.isEmpty {
+            let norm = PCodeWorkspace.normalizePath(boardPath)
+            if eligiblePaths.contains(norm) { return norm }
+        }
+        return eligible.first?.path
     }
 
     /// Standard Inbox triage prompt sent by "Summarize Inbox" buttons in the Board and Conductor.
@@ -271,11 +392,14 @@ struct PCodeConductorFleetSummary: Equatable {
 
     var needsAttention: Int { waiting + failed }
 
+    @MainActor
     static func capture(
         from workspace: PCodeWorkspace,
-        projectPath: String? = nil
+        projectPath: String? = nil,
+        profileStore: PCodeProfileStore = .shared
     ) -> PCodeConductorFleetSummary {
         let filterPath = projectPath.map(PCodeWorkspace.normalizePath)
+        let groups = workspace.conductorProjectGroups(profileStore: profileStore)
         var seen = Set<String>()
         var unread = 0
         var running = 0
@@ -284,7 +408,7 @@ struct PCodeConductorFleetSummary: Equatable {
         var failed = 0
         var inboxCount = 0
 
-        for group in workspace.projectGroups {
+        for group in groups {
             if let filterPath, !filterPath.isEmpty, group.path != filterPath {
                 continue
             }
@@ -312,7 +436,7 @@ struct PCodeConductorFleetSummary: Equatable {
             attention: attention,
             failed: failed,
             inboxCount: inboxCount,
-            totalProjects: workspace.projectGroups.count
+            totalProjects: groups.count
         )
     }
 }
@@ -347,6 +471,8 @@ enum PCodeConductorWorkspaceRPC {
             return closePanes(params: params, workspace: workspace)
         case "open_session":
             return openSession(params: params, workspace: workspace)
+        case "open_host":
+            return openHost(params: params, workspace: workspace)
         case "update_task":
             return updateTask(params: params, workspace: workspace)
         default:
@@ -354,17 +480,34 @@ enum PCodeConductorWorkspaceRPC {
         }
     }
 
-    static func contextPayload(for workspace: PCodeWorkspace) -> [String: Any] {
-        let fleet = PCodeConductorFleetSummary.capture(from: workspace)
-        let focusedProjectPath = workspace.conductorFocusedProjectPath ?? ""
-        let focusedProjectName = workspace.conductorFocusedProjectName ?? ""
-        let selectedPane = workspace.selectedPane
+    @MainActor
+    static func contextPayload(
+        for workspace: PCodeWorkspace,
+        profileStore: PCodeProfileStore = .shared
+    ) -> [String: Any] {
+        let profileID = workspace.effectiveConductorProfileID(profileStore: profileStore)
+        let profileName = profileStore.profile(id: profileID)?.name ?? PCodeProfile.defaultProfile.name
+        let focusedProjectPath = workspace.conductorFocusedProjectPath(profileStore: profileStore) ?? ""
+        let focusedProjectName = workspace.conductorFocusedProjectName(profileStore: profileStore) ?? ""
+        let scopedProjectPath = (workspace.conductorScope == .currentProject && !focusedProjectPath.isEmpty)
+            ? focusedProjectPath
+            : nil
+        let fleet = PCodeConductorFleetSummary.capture(
+            from: workspace,
+            projectPath: scopedProjectPath,
+            profileStore: profileStore
+        )
+        let selectedPane: PCodeSessionPane? = workspace.selectedPane.flatMap { pane in
+            let paneProject = workspace.projectPath(for: pane)
+            guard profileStore.profile(forProject: paneProject).id == profileID else { return nil }
+            return pane
+        }
         let selectedSessionID = selectedPane?.sessionID ?? ""
         let selectedTitle = selectedPane.map { workspace.displayTitle(for: $0) } ?? ""
         return [
-            "scope": workspace.conductorScope == .currentProject && !focusedProjectPath.isEmpty
-                ? "project"
-                : "all",
+            "profile_id": profileID.uuidString,
+            "profile_name": profileName,
+            "scope": scopedProjectPath != nil ? "project" : "all",
             "project_path": focusedProjectPath,
             "project_name": focusedProjectName,
             "selected_session_id": selectedSessionID,
@@ -382,7 +525,7 @@ enum PCodeConductorWorkspaceRPC {
     @MainActor
     private static func getContext(workspace: PCodeWorkspace) -> [String: Any] {
         var payload = contextPayload(for: workspace)
-        let projects: [[String: Any]] = workspace.projectGroups.map { group in
+        let projects: [[String: Any]] = workspace.conductorProjectGroups.map { group in
             [
                 "name": group.name,
                 "path": group.path,
@@ -400,6 +543,9 @@ enum PCodeConductorWorkspaceRPC {
         params: [String: Any],
         workspace: PCodeWorkspace
     ) -> [String: Any] {
+        let exactProjectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -410,8 +556,10 @@ enum PCodeConductorWorkspaceRPC {
         var sessions: [[String: Any]] = []
         var seen = Set<String>()
 
-        for group in workspace.projectGroups {
-            if !projectFilter.isEmpty {
+        for group in workspace.conductorProjectGroups {
+            if !exactNormPath.isEmpty {
+                if group.path != exactNormPath { continue }
+            } else if !projectFilter.isEmpty {
                 let matchesProject = group.name.lowercased().contains(projectFilter)
                     || group.path.lowercased().contains(projectFilter)
                 if !matchesProject { continue }
@@ -455,14 +603,19 @@ enum PCodeConductorWorkspaceRPC {
         params: [String: Any],
         workspace: PCodeWorkspace
     ) -> [String: Any] {
+        let exactProjectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
         let includeDone = (params["include_done"] as? Bool) ?? false
 
         var result: [[String: Any]] = []
-        for group in workspace.projectGroups {
-            if !projectFilter.isEmpty {
+        for group in workspace.conductorProjectGroups {
+            if !exactNormPath.isEmpty {
+                if group.path != exactNormPath { continue }
+            } else if !projectFilter.isEmpty {
                 let matches = group.name.lowercased().contains(projectFilter)
                     || group.path.lowercased().contains(projectFilter)
                 if !matches { continue }
@@ -486,6 +639,9 @@ enum PCodeConductorWorkspaceRPC {
     ) -> [String: Any] {
         let selectors = (params["session_ids"] as? [String]) ?? []
         let applyAll = (params["all"] as? Bool) ?? false
+        let exactProjectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactNormPath = exactProjectPath.isEmpty ? "" : PCodeWorkspace.normalizePath(exactProjectPath)
         let projectFilter = ((params["project"] as? String) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
@@ -496,8 +652,10 @@ enum PCodeConductorWorkspaceRPC {
 
         if applyAll {
             var seen = Set<String>()
-            for group in workspace.projectGroups {
-                if !projectFilter.isEmpty {
+            for group in workspace.conductorProjectGroups {
+                if !exactNormPath.isEmpty {
+                    if group.path != exactNormPath { continue }
+                } else if !projectFilter.isEmpty {
                     let matches = group.name.lowercased().contains(projectFilter)
                         || group.path.lowercased().contains(projectFilter)
                     if !matches { continue }
@@ -678,6 +836,7 @@ enum PCodeConductorWorkspaceRPC {
             return [
                 "ok": true,
                 "session_id": pane.sessionID ?? pane.id.uuidString,
+                "host_id": pane.hostID ?? pane.launchHostID ?? "",
                 "action": "selected_open_pane",
             ]
         }
@@ -690,7 +849,92 @@ enum PCodeConductorWorkspaceRPC {
                 "action": "opened_session",
             ]
         }
+        if let live = resolveLiveHost(selector: selector) {
+            guard let pane = workspace.openHost(
+                hostID: live.hostID,
+                directory: live.workspace,
+                sessionID: live.sessionID.isEmpty ? nil : live.sessionID,
+                model: live.model,
+                title: live.title.isEmpty ? nil : live.title,
+                select: true
+            ) else {
+                return ["ok": false, "error": "Could not attach to host '\(live.hostID)'."]
+            }
+            if dismissConductor { workspace.dismissConductor() }
+            return [
+                "ok": true,
+                "host_id": live.hostID,
+                "session_id": pane.sessionID ?? live.sessionID,
+                "action": "opened_host_pane",
+            ]
+        }
         return ["ok": false, "error": "No session matching '\(selector)'."]
+    }
+
+    @MainActor
+    private static func openHost(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        var hostID = ((params["host_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !hostID.isEmpty else {
+            return ["ok": false, "error": "Provide a host_id."]
+        }
+        var sessionID = ((params["session_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var directory = ((params["directory"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let projectPath = ((params["project_path"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var model = ((params["model"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let effort = ((params["effort"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let taskID = ((params["task_id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var title = ((params["title"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let shouldSelect = (params["select"] as? Bool) ?? true
+        let dismissConductor = (params["dismiss_conductor"] as? Bool) ?? false
+
+        if directory.isEmpty, let live = resolveLiveHost(selector: hostID) {
+            hostID = live.hostID
+            if sessionID.isEmpty { sessionID = live.sessionID }
+            directory = live.workspace
+            if model.isEmpty { model = live.model }
+            if title.isEmpty { title = live.title }
+        }
+        guard !directory.isEmpty else {
+            return ["ok": false, "error": "No running host or directory found for '\(hostID)'."]
+        }
+        if PCodeConductor.isConductorWorkspace(directory)
+            || (!projectPath.isEmpty && PCodeConductor.isConductorWorkspace(projectPath))
+            || workspace.conductorPane?.hostID == hostID
+            || workspace.conductorPane?.launchHostID == hostID
+        {
+            return ["ok": false, "error": "Cannot open Conductor's own host as a project pane."]
+        }
+        guard let pane = workspace.openHost(
+            hostID: hostID,
+            directory: directory,
+            projectPath: projectPath.isEmpty ? nil : projectPath,
+            sessionID: sessionID.isEmpty ? nil : sessionID,
+            model: model,
+            effort: effort,
+            taskID: taskID.isEmpty ? nil : taskID,
+            title: title.isEmpty ? nil : title,
+            select: shouldSelect
+        ) else {
+            return ["ok": false, "error": "Could not open pane for host '\(hostID)'."]
+        }
+        if dismissConductor { workspace.dismissConductor() }
+        return [
+            "ok": true,
+            "host_id": hostID,
+            "session_id": pane.sessionID ?? sessionID,
+            "action": "opened_host_pane",
+        ]
     }
 
     @MainActor
@@ -732,7 +976,7 @@ enum PCodeConductorWorkspaceRPC {
         in workspace: PCodeWorkspace
     ) -> (row: PCodeSidebarRow, group: PCodeProjectGroup)? {
         var prefixMatches: [(PCodeSidebarRow, PCodeProjectGroup)] = []
-        for group in workspace.projectGroups {
+        for group in workspace.conductorProjectGroups {
             for row in group.visualRows {
                 guard let sid = row.sessionID, !sid.isEmpty else { continue }
                 if sid == selector { return (row, group) }
@@ -747,11 +991,84 @@ enum PCodeConductorWorkspaceRPC {
         selector: String,
         in workspace: PCodeWorkspace
     ) -> PCodeSessionPane? {
-        if let exact = workspace.panes.first(where: { $0.sessionID == selector || $0.id.uuidString == selector }) {
+        let targetProfile = workspace.effectiveConductorProfileID()
+        let profilePanes = workspace.panes.filter { pane in
+            PCodeProfileStore.shared.profile(forProject: workspace.projectPath(for: pane)).id == targetProfile
+        }
+        if let exact = profilePanes.first(where: {
+            $0.sessionID == selector
+                || $0.hostID == selector
+                || $0.launchHostID == selector
+                || $0.id.uuidString == selector
+        }) {
             return exact
         }
-        let matches = workspace.panes.filter { $0.sessionID?.hasPrefix(selector) == true }
+        let matches = profilePanes.filter {
+            $0.sessionID?.hasPrefix(selector) == true
+                || $0.hostID?.hasPrefix(selector) == true
+                || $0.launchHostID?.hasPrefix(selector) == true
+        }
         return matches.count == 1 ? matches.first : nil
+    }
+
+    struct LiveHostRecord: Equatable {
+        let hostID: String
+        let sessionID: String
+        let workspace: String
+        let model: String
+        let title: String
+    }
+
+    /// Look up a live non-Conductor host by host ID or session ID (exact match or unique prefix)
+    /// directly from `hosts/<id>.json` so `open_session` / `open_host` work even before
+    /// `PCodeHistoryWatcher` indexes a newly started session.
+    static func resolveLiveHost(
+        selector: String,
+        in directory: URL = PCodeSessionInfo.hostRoot,
+        isAlive: (Int32) -> Bool = { kill($0, 0) == 0 && PCodeProcess.isPCodeOrHost($0) }
+    ) -> LiveHostRecord? {
+        let needle = selector.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return nil }
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        let uid = Darwin.getuid()
+        var exactMatches: [LiveHostRecord] = []
+        var prefixMatches: [LiveHostRecord] = []
+        for file in files where file.pathExtension == "json" {
+            var st = stat()
+            guard Darwin.lstat(file.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFREG,
+                  st.st_uid == uid,
+                  let data = try? Data(contentsOf: file),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let hostID = obj["id"] as? String, PCode.valid(hostID, length: 1...64),
+                  hostID == file.deletingPathExtension().lastPathComponent,
+                  let pid = (obj["pid"] as? NSNumber)?.int32Value, pid > 0,
+                  isAlive(pid),
+                  (obj["state"] as? String) != "stopped",
+                  (obj["conductor"] as? Bool) != true,
+                  let ws = obj["workspace"] as? String, !ws.isEmpty,
+                  !PCodeConductor.isConductorWorkspace(ws)
+            else { continue }
+            let sid = (obj["session_id"] as? String) ?? ""
+            let record = LiveHostRecord(
+                hostID: hostID,
+                sessionID: sid,
+                workspace: ws,
+                model: (obj["model"] as? String) ?? "",
+                title: (obj["title"] as? String) ?? ""
+            )
+            if hostID == needle || (!sid.isEmpty && sid == needle) {
+                exactMatches.append(record)
+            } else if hostID.hasPrefix(needle) || (!sid.isEmpty && sid.hasPrefix(needle)) {
+                prefixMatches.append(record)
+            }
+        }
+        if exactMatches.count == 1 { return exactMatches[0] }
+        if exactMatches.isEmpty, prefixMatches.count == 1 { return prefixMatches[0] }
+        return nil
     }
 
     @MainActor
@@ -759,10 +1076,14 @@ enum PCodeConductorWorkspaceRPC {
         selector: String,
         in workspace: PCodeWorkspace
     ) -> PCodeSessionInfo? {
-        if let exact = workspace.allHistory.first(where: { $0.id == selector }) {
+        let targetProfile = workspace.effectiveConductorProfileID()
+        let profileHistory = workspace.allHistory.filter { info in
+            PCodeProfileStore.shared.profile(forProject: info.normalizedProjectPath).id == targetProfile
+        }
+        if let exact = profileHistory.first(where: { $0.id == selector }) {
             return exact
         }
-        let matches = workspace.allHistory.filter { $0.id.hasPrefix(selector) }
+        let matches = profileHistory.filter { $0.id.hasPrefix(selector) }
         return matches.count == 1 ? matches.first : nil
     }
 
@@ -771,19 +1092,25 @@ enum PCodeConductorWorkspaceRPC {
         query: String,
         in workspace: PCodeWorkspace
     ) -> String? {
+        let groups = workspace.conductorProjectGroups
         let normalized = PCodeWorkspace.normalizePath(query)
-        if let exact = workspace.projectGroups.first(where: { $0.path == normalized }) {
+        if let exact = groups.first(where: { $0.path == normalized }) {
             return exact.path
         }
         let lower = query.lowercased()
-        if let exactName = workspace.projectGroups.first(where: { $0.name.lowercased() == lower }) {
+        if let exactName = groups.first(where: { $0.name.lowercased() == lower }) {
             return exactName.path
         }
-        let partial = workspace.projectGroups.filter {
+        let partial = groups.filter {
             $0.name.lowercased().contains(lower) || $0.path.lowercased().contains(lower)
         }
         if partial.count == 1 { return partial.first?.path }
-        if FileManager.default.fileExists(atPath: normalized) { return normalized }
+        let targetProfile = workspace.effectiveConductorProfileID()
+        if FileManager.default.fileExists(atPath: normalized),
+           PCodeProfileStore.shared.profile(forProject: normalized).id == targetProfile
+        {
+            return normalized
+        }
         return nil
     }
 
@@ -906,12 +1233,28 @@ struct PCodeConductorHeader: View {
         pane.activity == .running || pane.composer?.isBusy == true
     }
 
-    private var fleet: PCodeConductorFleetSummary {
-        PCodeConductorFleetSummary.capture(from: workspace)
+    private var profileProjects: [PCodeProjectGroup] {
+        workspace.conductorProjectGroups(profileStore: profileStore)
+    }
+
+    private var activeProjectPath: String? {
+        workspace.conductorFocusedProjectPath(profileStore: profileStore)
     }
 
     private var activeProjectName: String? {
-        workspace.conductorFocusedProjectName
+        workspace.conductorFocusedProjectName(profileStore: profileStore)
+    }
+
+    private var scopedProjectPath: String? {
+        workspace.conductorScope == .currentProject ? activeProjectPath : nil
+    }
+
+    private var fleet: PCodeConductorFleetSummary {
+        PCodeConductorFleetSummary.capture(
+            from: workspace,
+            projectPath: scopedProjectPath,
+            profileStore: profileStore
+        )
     }
 
     private var scopeLabel: String {
@@ -943,22 +1286,31 @@ struct PCodeConductorHeader: View {
             )
             .fixedSize()
 
-            // Scope chip ("All projects ▾" / current project)
+            // Scope chip ("All projects ▾" / specific project in the active profile)
+            let effectivelyAll = workspace.conductorScope == .all || activeProjectPath == nil
             Menu {
                 Button {
-                    workspace.setConductorScope(.all)
+                    workspace.selectConductorProject(nil)
                 } label: {
-                    Label("All projects", systemImage: workspace.conductorScope == .all ? "checkmark" : "")
+                    Label("All projects", systemImage: effectivelyAll ? "checkmark" : "")
                 }
-                if let name = activeProjectName {
-                    Button {
-                        workspace.setConductorScope(.currentProject)
-                    } label: {
-                        Label(
-                            name,
-                            systemImage: workspace.conductorScope == .currentProject ? "checkmark" : ""
-                        )
+                if !profileProjects.isEmpty {
+                    Divider()
+                    ForEach(profileProjects) { group in
+                        let isSelected = workspace.conductorScope == .currentProject
+                            && activeProjectPath == group.path
+                        Button {
+                            workspace.selectConductorProject(group.path)
+                        } label: {
+                            Label(
+                                group.name,
+                                systemImage: isSelected ? "checkmark" : ""
+                            )
+                        }
                     }
+                } else if profileStore.profiles.count > 1 {
+                    Divider()
+                    Text("No projects in \(activeProfileName)")
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -984,7 +1336,7 @@ struct PCodeConductorHeader: View {
                 Capsule(style: .continuous)
                     .fill(foreground.opacity(isDark ? 0.075 : 0.055))
             )
-            .help("Scope for 'this project' queries")
+            .help("Scope for Conductor queries (\(activeProfileName) profile)")
 
             if isPoppedOut && profileStore.profiles.count > 1 {
                 Menu {
@@ -1018,7 +1370,7 @@ struct PCodeConductorHeader: View {
                     Capsule(style: .continuous)
                         .fill(foreground.opacity(isDark ? 0.075 : 0.055))
                 )
-                .help("Account profile for Conductor (switching restarts Conductor with that profile's credentials)")
+                .help("Account profile for Conductor (each profile keeps its own projects and conversation history)")
             }
 
             Spacer(minLength: 4)
@@ -1238,15 +1590,17 @@ private struct PCodeConductorFleetStrip: View {
 
     private var fleetItems: [FleetChip] {
         var result: [FleetChip] = []
+        let scopedProject = workspace.conductorScope == .currentProject ? activeProjectName : nil
+        let scopePhrase = scopedProject.map { " in \($0)" } ?? ""
         if fleet.unread > 0 {
             result.append(
                 FleetChip(
                     text: "\(fleet.unread) unread",
                     tint: .accentColor,
-                    help: "Ask Conductor to summarize unread sessions",
+                    help: "Ask Conductor to summarize unread sessions\(scopePhrase)",
                     action: {
                         workspace.submitConductorPrompt(
-                            "Summarize all unread sessions, highlight anything waiting on me or failed, and suggest which ones can be marked read or done."
+                            "Summarize all unread sessions\(scopePhrase), highlight anything waiting on me or failed, and suggest which ones can be marked read or done."
                         )
                     }
                 )
@@ -1267,10 +1621,10 @@ private struct PCodeConductorFleetStrip: View {
                 FleetChip(
                     text: "\(fleet.needsAttention) needs you",
                     tint: .orange,
-                    help: "Ask Conductor what is waiting or failed",
+                    help: "Ask Conductor what is waiting or failed\(scopePhrase)",
                     action: {
                         workspace.submitConductorPrompt(
-                            "What sessions are currently blocked, waiting for input, or failed? Give me the short lowdown on each."
+                            "What sessions\(scopePhrase) are currently blocked, waiting for input, or failed? Give me the short lowdown on each."
                         )
                     }
                 )
@@ -1379,6 +1733,7 @@ struct PCodeConductorEmptyView: View {
     @ObservedObject var transcript: PCodeLiveTranscriptController
     let theme: PCodeTranscriptTheme
     @ObservedObject private var typography = PCodeTypography.shared
+    @ObservedObject private var profileStore = PCodeProfileStore.shared
 
     static let columnWidth: CGFloat = 440
     static let keyHints = "⌥⌘K toggle  ·  ⌘L model  ·  ⌥⌘N/P effort"
@@ -1404,7 +1759,7 @@ struct PCodeConductorEmptyView: View {
     }
 
     private var fleet: PCodeConductorFleetSummary {
-        PCodeConductorFleetSummary.capture(from: workspace)
+        PCodeConductorFleetSummary.capture(from: workspace, profileStore: profileStore)
     }
 
     private struct QuickAction: Identifiable {
@@ -1418,12 +1773,15 @@ struct PCodeConductorEmptyView: View {
 
     private var actions: [QuickAction] {
         var list: [QuickAction] = []
-        let scopedProject = workspace.conductorScope == .currentProject
-            ? workspace.conductorFocusedProjectName
-            : nil
-        let scopedFleet = workspace.conductorScope == .currentProject
-            ? PCodeConductorFleetSummary.capture(from: workspace, projectPath: workspace.conductorFocusedProjectPath)
-            : fleet
+        let focusedProjectPath = workspace.conductorFocusedProjectPath(profileStore: profileStore)
+        let focusedProjectName = workspace.conductorFocusedProjectName(profileStore: profileStore)
+        let scopedProjectPath = workspace.conductorScope == .currentProject ? focusedProjectPath : nil
+        let scopedProject = workspace.conductorScope == .currentProject ? focusedProjectName : nil
+        let scopedFleet = PCodeConductorFleetSummary.capture(
+            from: workspace,
+            projectPath: scopedProjectPath,
+            profileStore: profileStore
+        )
         list.append(
             QuickAction(
                 id: "summarize-inbox",
@@ -1435,7 +1793,7 @@ struct PCodeConductorEmptyView: View {
                 workspace.summarizeInbox(projectName: scopedProject)
             }
         )
-        if let projectName = workspace.conductorFocusedProjectName, scopedProject == nil {
+        if let projectName = focusedProjectName, scopedProject == nil {
             list.append(
                 QuickAction(
                     id: "summarize-project",
@@ -1450,17 +1808,18 @@ struct PCodeConductorEmptyView: View {
                 }
             )
         }
-        if fleet.needsAttention > 0 {
+        if scopedFleet.needsAttention > 0 {
             list.append(
                 QuickAction(
                     id: "whats-blocked",
                     icon: "exclamationmark.bubble",
                     title: "What's blocked or waiting on me?",
-                    badge: "\(fleet.needsAttention)",
+                    badge: "\(scopedFleet.needsAttention)",
                     tint: .orange
                 ) {
+                    let scopePhrase = scopedProject.map { " in \($0)" } ?? ""
                     workspace.submitConductorPrompt(
-                        "List every session that has a `notify_user` attention flag, is waiting for input, or failed, and explain what each one needs from me."
+                        "List every session\(scopePhrase) that has a `notify_user` attention flag, is waiting for input, or failed, and explain what each one needs from me."
                     )
                 }
             )
@@ -1470,26 +1829,28 @@ struct PCodeConductorEmptyView: View {
                 QuickAction(
                     id: "overview",
                     icon: "rectangle.stack",
-                    title: "Overview of active agents",
-                    badge: fleet.running > 0 ? "\(fleet.running)" : nil,
+                    title: scopedProject.map { "Overview of active agents in \($0)" } ?? "Overview of active agents",
+                    badge: scopedFleet.running > 0 ? "\(scopedFleet.running)" : nil,
                     tint: nil
                 ) {
+                    let scopePhrase = scopedProject.map { "in \($0)" } ?? "across my projects"
                     workspace.submitConductorPrompt(
-                        "Give me a concise overview of all open and running agents across my projects."
+                        "Give me a concise overview of all open and running agents \(scopePhrase)."
                     )
                 }
             )
         }
-        if fleet.unread > 0 {
+        if scopedFleet.unread > 0 {
             list.append(
                 QuickAction(
                     id: "mark-all-read",
                     icon: "checkmark.circle",
-                    title: "Mark all \(fleet.unread) unread as read",
+                    title: scopedProject.map { "Mark all \(scopedFleet.unread) unread in \($0) as read" }
+                        ?? "Mark all \(scopedFleet.unread) unread as read",
                     badge: nil,
                     tint: nil
                 ) {
-                    workspace.markAllSessionsReadFromConductor()
+                    workspace.markAllSessionsReadFromConductor(projectPath: scopedProjectPath)
                 }
             )
         }
