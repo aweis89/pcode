@@ -138,4 +138,61 @@ struct PCodeConductorTests {
         let prefs = PCodePreferences.load(environment: env)
         #expect((prefs["conductor_profile"] as? String) == "")
     }
+
+    @Test @MainActor
+    func conductorResetAndSubmitWaitsForConversationResetBeforeSendingPrompt() {
+        let session = PCodeComposerSession(
+            directory: "/tmp/pcode-conductor-test",
+            resumeSessionID: nil,
+            launchHostID: "conductor-test-1",
+            isConductor: true
+        )
+        defer { session.stop() }
+
+        var resetCount = 0
+        session.onConversationReset = { resetCount += 1 }
+
+        session.resetConversationAndSubmit("  Summarize unread  ")
+        #expect(session.outbox == [.command("/new", marksSent: true)])
+        #expect(session.pendingPromptAfterReset == "Summarize unread")
+
+        session.receive("conversation_reset", ["New conversation"], [:])
+        #expect(resetCount == 1)
+        #expect(session.pendingPromptAfterReset == nil)
+        #expect(session.outbox.count == 2)
+        if case .submit(let text, _) = session.outbox.last {
+            #expect(text == "Summarize unread")
+        } else {
+            Issue.record("Expected follow-up prompt submission after conversation_reset")
+        }
+
+        // Another user action before conversation_reset cancels any queued post-reset prompt.
+        session.resetConversationAndSubmit("Stale prompt")
+        #expect(session.pendingPromptAfterReset == "Stale prompt")
+        session.sendSessionCommand("/status")
+        #expect(session.pendingPromptAfterReset == nil)
+        let countBefore = session.outbox.count
+        session.receive("conversation_reset", ["New conversation"], [:])
+        #expect(session.outbox.count == countBefore)
+    }
+
+    @Test @MainActor
+    func conductorBusyRefusesNewWithPromptAndPreservesDraft() {
+        let session = PCodeComposerSession(
+            directory: "/tmp/pcode-conductor-test",
+            resumeSessionID: nil,
+            launchHostID: "conductor-test-1",
+            isConductor: true
+        )
+        defer { session.stop() }
+
+        session.receive("state", [["busy": true]], [:])
+        #expect(session.isBusy)
+
+        let accepted = session.submit("/new Summarize inbox")
+        #expect(!accepted)
+        #expect(session.pendingPromptAfterReset == nil)
+        #expect(session.outbox.isEmpty)
+        #expect(session.toast?.contains("Wait for Conductor to finish") == true)
+    }
 }

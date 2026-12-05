@@ -114,6 +114,12 @@ extension PCodeNativeCommands {
             MainActor.assumeIsolated { workspace.beginSessionSearch() }
         case .newSession(let prompt):
             guard let workspace else { return }
+            if session.isConductor || workspace.conductorPane?.composer === session {
+                MainActor.assumeIsolated {
+                    workspace.newConductorConversation(prompt: prompt)
+                }
+                return
+            }
             // From a blank pane in the same folder, that pane is the new session
             // (`newSession` reuses it), so the prompt goes here. Never hijack another
             // blank pane that already holds an unsent draft.
