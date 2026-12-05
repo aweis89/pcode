@@ -34,6 +34,10 @@ since the editor keeps the keyboard, and clicking a row accepts it.
   saves a mapping. `/bind actions` lists built-in targets, `/bind reset KEY`
   restores one key, and `/bind reset` restores all defaults. See
   [Keybindings](keybindings.md).
+- `/done`: show what done means for this session and the agent's last verdict.
+  `/done + TEXT` adds to the repository's definition, `/done = TEXT` replaces
+  it, `/done reset` drops the override, and `/done checks` lists the named
+  checks. See [Defining done](done.md).
 - `/unbind KEY`: disable a prompt action key, including a default binding.
   Changes apply immediately and are saved for your user, not the project.
 - `/login [claude|openai-codex|antigravity]`: sign in in a browser (bare `/login`

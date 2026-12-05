@@ -229,6 +229,33 @@ struct PCodeTaskStoreTests {
 
         #expect(columns[.done]?.map(\.task?.id) == ["don00001"])
 
+        // A done verdict names why a card sits in Inbox; a session waiting on you still wins.
+        func verdictTask(_ id: String, _ session: String, _ verdict: String) -> PCodeTask {
+            PCodeTask(id: id, title: id, sessionID: session, extra: [
+                PCodeTaskExtraField(key: "verdict", value: verdict),
+                PCodeTaskExtraField(key: "verdict_reason", value: "why \(verdict)"),
+            ])
+        }
+        func idle(_ id: String, _ activity: PCodeSessionPane.Activity = .idle) -> PCodeBoardSessionSnapshot {
+            PCodeBoardSessionSnapshot(
+                sessionID: id, paneID: nil, title: id, activity: activity,
+                failureReason: nil, isUnread: true, isOpenPane: false, isHosted: true,
+                worktreeName: nil, planCompleted: 0, planTotal: 0, planHeadline: nil,
+                updatedDate: now
+            )
+        }
+        let verdicts = PCodeTaskBoard.buildColumns(
+            tasks: [
+                verdictTask("vpend001", "v-pend", "waiting"),
+                verdictTask("vstuck01", "v-stuck", "stuck"),
+                verdictTask("vblock01", "v-block", "blocked"),
+                verdictTask("vwait001", "v-wait", "blocked"),
+            ],
+            sessions: [idle("v-pend"), idle("v-stuck"), idle("v-block"), idle("v-wait", .waiting)]
+        )
+        #expect(verdicts[.needsYou]?.map(\.needsYouReason) == [.waiting, .blocked, .stuck, .pending])
+        #expect(verdicts[.needsYou]?[1].task?.verdictReason == "why blocked")
+
         // Starting a Ready card moves it into Running immediately while the host boots.
         let starting = PCodeTaskBoard.buildColumns(
             tasks: [readyFree],

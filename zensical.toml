@@ -27,6 +27,7 @@ nav = [
     { "Email remote control" = "email.md" },
     { "Conversation tree" = "conversation-tree.md" },
     { "Side questions" = "side-questions.md" },
+    { "Defining done" = "done.md" },
   ] },
   { "Reference" = [
     { "Providers and models" = "providers.md" },
