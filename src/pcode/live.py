@@ -1473,10 +1473,10 @@ class AgentRuntime:
                     retire()
 
     def _turn_model_spec(self, model: SideModel | None) -> str:
-        """Best-effort `provider[@profile]:model` spec for the turn's starting model."""
+        """Best-effort `provider[@profile]:model` spec for the model that ran this turn."""
         if model is not None:
             return model.name
-        target = self.agent.model
+        target = self.context.model if self.context.model is not None else self.agent.model
         if isinstance(target, str):
             return target
         tagged = getattr(target, "_pcode_model_spec", None)

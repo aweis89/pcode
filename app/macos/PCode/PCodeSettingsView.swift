@@ -939,8 +939,11 @@ private struct PCodeProfileFallbacksSection: View {
             PCodeSectionHeader(
                 title: "Rate-Limit Backups",
                 isLoading: isLoading,
-                refreshHelp: "Refresh available models and chains",
-                refresh: { store.refreshFallbackCatalog(for: profile.id) }
+                refreshHelp: "Refresh backups and available models",
+                refresh: {
+                    store.reload()
+                    store.refreshFallbackCatalog(for: profile.id)
+                }
             )
 
             if !entries.isEmpty {
@@ -1027,6 +1030,7 @@ private struct PCodeProfileFallbacksSection: View {
                 .buttonStyle(.borderless)
                 .disabled(index == 0)
                 .help("Move up")
+                .accessibilityLabel("Move \(spec) up")
 
                 Button {
                     store.moveFallbackModel(at: index, by: 1, in: profile.id)
@@ -1038,6 +1042,7 @@ private struct PCodeProfileFallbacksSection: View {
                 .buttonStyle(.borderless)
                 .disabled(index >= count - 1)
                 .help("Move down")
+                .accessibilityLabel("Move \(spec) down")
             }
 
             Button {
@@ -1048,6 +1053,7 @@ private struct PCodeProfileFallbacksSection: View {
             }
             .buttonStyle(.plain)
             .help("Remove backup")
+            .accessibilityLabel("Remove \(spec)")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -1067,17 +1073,30 @@ private struct PCodeAddFallbackSheet: View {
     private var existing: Set<String> { Set(store.profile(id: profileID)?.fallbackModels ?? []) }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var canAddCustom: Bool {
-        PCodeProfileStore.isValidFallbackSpec(trimmedQuery) && !existing.contains(trimmedQuery)
+    private var knownProviders: Set<String> {
+        if let providers = catalog?.providers {
+            return PCodeProfileStore.knownProviderNames.union(providers.keys)
+        }
+        return PCodeProfileStore.knownProviderNames
     }
 
-    private var customValidationMessage: String? {
+    private var canAddCustom: Bool {
+        PCodeProfileStore.isValidFallbackSpec(trimmedQuery, knownProviders: knownProviders)
+            && !existing.contains(trimmedQuery)
+    }
+
+    private var customNotice: (text: String, isError: Bool)? {
         guard !trimmedQuery.isEmpty else { return nil }
         if existing.contains(trimmedQuery) {
-            return "\(trimmedQuery) is already in this profile's backups."
+            return ("\(trimmedQuery) is already in this profile's backups.", false)
         }
-        if trimmedQuery.contains(":"), !PCodeProfileStore.isValidFallbackSpec(trimmedQuery) {
-            return "Use provider:model, provider@profile:model, provider@*:model, or chain:NAME without spaces."
+        if trimmedQuery.contains(":"),
+           !PCodeProfileStore.isValidFallbackSpec(trimmedQuery, knownProviders: knownProviders)
+        {
+            return (
+                "Use a known provider:model (for example claude:claude-opus-4-6, antigravity:gemini-4-neon, or openai-codex:gpt-5.4) or chain:NAME without spaces.",
+                true
+            )
         }
         return nil
     }
@@ -1122,8 +1141,18 @@ private struct PCodeAddFallbackSheet: View {
                     .help("Add typed model or chain spec")
             }
 
-            if let message = customValidationMessage {
-                PCodeSectionFootnote(message, color: .red)
+            if let notice = customNotice {
+                PCodeSectionFootnote(notice.text, color: notice.isError ? .red : .secondary)
+            }
+
+            if let err = store.fallbackCatalogErrorByProfile[profileID], catalog != nil {
+                HStack(spacing: 6) {
+                    PCodeSectionFootnote(err, color: .red)
+                    Spacer(minLength: 4)
+                    Button("Retry") { store.refreshFallbackCatalog(for: profileID) }
+                        .controlSize(.mini)
+                        .disabled(isLoading)
+                }
             }
 
             Group {
@@ -1135,6 +1164,21 @@ private struct PCodeAddFallbackSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, minHeight: 220)
+                } else if let err = store.fallbackCatalogErrorByProfile[profileID], catalog == nil {
+                    VStack(spacing: 8) {
+                        Text("Could not load available models")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                        Button("Retry") { store.refreshFallbackCatalog(for: profileID) }
+                            .controlSize(.small)
+                            .disabled(isLoading)
+                    }
+                    .padding(16)
                     .frame(maxWidth: .infinity, minHeight: 220)
                 } else if filteredChains.isEmpty, filteredModels.isEmpty {
                     VStack(spacing: 6) {

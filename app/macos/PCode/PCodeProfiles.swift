@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 
 // Unified named profiles: folders, AI provider logins, and browser identity.
@@ -42,17 +43,24 @@ struct PCodeProfile: Codable, Equatable, Identifiable, Sendable {
         self.fallbackModels = fallbackModels
     }
 
+    private struct LossyString: Decodable {
+        let value: String?
+        init(from decoder: Decoder) throws { value = try? String(from: decoder) }
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         let rawName = (try container.decodeIfPresent(String.self, forKey: .name) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         name = rawName.isEmpty ? "Profile" : rawName
-        directories = (try container.decodeIfPresent([String].self, forKey: .directories) ?? [])
+        directories = (try container.decodeIfPresent([LossyString].self, forKey: .directories) ?? [])
+            .compactMap(\.value)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         allowAgent = try container.decodeIfPresent(Bool.self, forKey: .allowAgent) ?? true
-        fallbackModels = (try container.decodeIfPresent([String].self, forKey: .fallbackModels) ?? [])
+        fallbackModels = (try container.decodeIfPresent([LossyString].self, forKey: .fallbackModels) ?? [])
+            .compactMap(\.value)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
@@ -427,13 +435,44 @@ final class PCodeProfileStore: ObservableObject {
         }
     }
 
+    private func withFileLock(for url: URL, _ body: () -> Void) {
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockPath = url.path + ".lock"
+        let fd = open(lockPath, O_CREAT | O_RDWR, 0o600)
+        if fd >= 0 {
+            _ = flock(fd, LOCK_EX)
+            defer {
+                _ = flock(fd, LOCK_UN)
+                close(fd)
+            }
+            body()
+        } else {
+            body()
+        }
+    }
+
     private func update(_ change: (inout PCodeProfilesConfig) -> Void) {
-        var next = config
-        change(&next)
-        next.normalize()
-        guard next != config else { return }
-        config = next
-        save(next)
+        guard let fileURL else {
+            var next = config
+            change(&next)
+            next.normalize()
+            guard next != config else { return }
+            config = next
+            return
+        }
+        withFileLock(for: fileURL) {
+            let disk = Self.loadIfReadable(from: fileURL)
+            var next = disk ?? config
+            change(&next)
+            next.normalize()
+            if next != disk {
+                save(next)
+            }
+            if next != config {
+                config = next
+            }
+        }
     }
 
     private func save(_ value: PCodeProfilesConfig) {
@@ -555,7 +594,10 @@ final class PCodeProfileStore: ObservableObject {
 
     func addFallbackModel(_ rawSpec: String, to profileID: UUID) {
         let trimmed = rawSpec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard Self.isValidFallbackSpec(trimmed) else { return }
+        let known = fallbackCatalogByProfile[profileID].map {
+            Self.knownProviderNames.union($0.providers.keys)
+        }
+        guard Self.isValidFallbackSpec(trimmed, knownProviders: known) else { return }
         update { cfg in
             guard let index = cfg.profiles.firstIndex(where: { $0.id == profileID }) else { return }
             if !cfg.profiles[index].fallbackModels.contains(trimmed) {
@@ -1247,9 +1289,21 @@ final class PCodeProfileStore: ObservableObject {
         decodeLastJSONLine(PCodeFallbackCatalog.self, from: stdout)
     }
 
+    /// All provider prefixes accepted by `pcode.models.PROVIDERS`.
+    nonisolated static let knownProviderNames: Set<String> = [
+        "alibaba", "anthropic", "antigravity", "azure", "bedrock", "bedrock-mantle",
+        "cerebras", "claude", "crusoe", "deepseek", "fireworks", "github-copilot",
+        "google", "google-cloud", "groq", "heroku", "moonshotai", "nebius", "ollama",
+        "openai", "openai-chat", "openai-codex", "openai-responses", "openrouter",
+        "ovhcloud", "sambanova", "snowflake", "together", "vercel", "vllm", "xai", "zai",
+    ]
+
     /// Valid rate-limit backup entry: `provider:model`, `provider@profile:model`,
-    /// `provider@*:model`, or `chain:NAME` (no whitespace).
-    nonisolated static func isValidFallbackSpec(_ raw: String) -> Bool {
+    /// `provider@*:model`, or `chain:NAME` (no whitespace, known provider).
+    nonisolated static func isValidFallbackSpec(
+        _ raw: String,
+        knownProviders: Set<String>? = nil
+    ) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed == raw else { return false }
         guard trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else { return false }
@@ -1261,15 +1315,15 @@ final class PCodeProfileStore: ObservableObject {
         let head = String(trimmed[..<colon])
         let model = String(trimmed[trimmed.index(after: colon)...])
         guard !head.isEmpty, !model.isEmpty else { return false }
+        let providers = knownProviders ?? knownProviderNames
         if let at = head.firstIndex(of: "@") {
             let provider = String(head[..<at])
             let account = String(head[head.index(after: at)...])
-            let validProvider = provider.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]*\z"#, options: .regularExpression) != nil
             let validAccount = account == "*"
                 || account.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z"#, options: .regularExpression) != nil
-            return validProvider && validAccount
+            return providers.contains(provider) && validAccount
         }
-        return head.range(of: #"^[A-Za-z0-9][A-Za-z0-9_-]*\z"#, options: .regularExpression) != nil
+        return providers.contains(head)
     }
 
     nonisolated static let fallbackProviderLabels: [String: String] = [

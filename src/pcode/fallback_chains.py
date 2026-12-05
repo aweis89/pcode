@@ -33,6 +33,7 @@ from pydantic_ai.models.fallback import FallbackModel
 from pcode.accounts import (
     DEFAULT_PROFILE,
     _is_mcp_error,
+    account_provider,
     expand_wildcard_profiles,
     parse_model_spec,
     should_rotate_account,
@@ -81,6 +82,10 @@ _RATE_LIMIT_MARKERS = (
     "code 429",
     "error 429",
     "(429)",
+    '"status": 429',
+    '"status":429',
+    '"code": 429',
+    '"code":429',
 )
 
 
@@ -255,11 +260,12 @@ class FailoverCandidate:
 
 
 def _dedup_spec_key(spec: str) -> str:
-    """Canonical dedup key equating `provider:model` and `provider@default:model`."""
+    """Canonical dedup key equating `provider:model`, `provider@default:model`, and wire aliases."""
     parsed = parse_model_spec(spec)
     if parsed.provider:
+        provider = account_provider(parsed.provider)
         profile = DEFAULT_PROFILE if parsed.profile in (None, DEFAULT_PROFILE) else parsed.profile
-        return f"{parsed.provider}@{profile}:{parsed.model_id}"
+        return f"{provider}@{profile}:{parsed.model_id}"
     return spec
 
 
@@ -408,21 +414,16 @@ def expand_profile_fallbacks(
     return candidates
 
 
-def is_rate_limit_error(error: BaseException) -> bool:
-    """Whether `error` indicates a provider rate limit or quota/capacity exhaustion.
-
-    Covers Claude Code (`ClaudeHTTPError` 429, "hit your limit"), Antigravity
-    (`AntigravityError` with RESOURCE_EXHAUSTED / quota / capacity / 429),
-    OpenAI Codex / API providers (HTTP 429, `ModelRateLimitError`,
-    `ModelQuotaExceededError`, usage limits), and quota exhaustion messages.
-    Rejects local cancellations, budgets, MCP errors, and retry ceilings.
-    """
+def _is_excluded_local_error(error: BaseException) -> bool:
+    """Whether `error` (or any member of a group) is a local non-failover error."""
     from pcode.compaction import CompactionError
     from pcode.live import retry_ceiling
     from pcode.sessions import SessionError
     from pcode.workspace import WorkspaceGoneError
     from pcode.worktree import WorktreeError
 
+    if isinstance(error, BaseExceptionGroup):
+        return any(_is_excluded_local_error(exc) for exc in error.exceptions)
     if isinstance(
         error,
         (
@@ -436,25 +437,62 @@ def is_rate_limit_error(error: BaseException) -> bool:
             WorktreeError,
         ),
     ):
-        return False
+        return True
     if _is_mcp_error(error):
+        return True
+    return isinstance(error, Exception) and retry_ceiling(error) is not None
+
+
+def _is_provider_error(error: BaseException) -> bool:
+    """Whether `error` (or a cause in its chain) originated from a model provider."""
+    from pcode.antigravity import AntigravityError
+
+    cur: BaseException | None = error
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen and len(seen) < 16:
+        seen.add(id(cur))
+        if isinstance(cur, (ModelAPIError, AntigravityError, LoginError)):
+            return True
+        if isinstance(getattr(cur, "status_code", None), int):
+            return True
+        if type(cur).__name__ in _RATE_LIMIT_ERROR_TYPES:
+            return True
+        cur = cur.__cause__ if cur.__cause__ is not None else cur.__context__
+    return False
+
+
+def is_rate_limit_error(error: BaseException) -> bool:
+    """Whether `error` indicates a provider rate limit or quota/capacity exhaustion.
+
+    Covers Claude Code (`ClaudeHTTPError` 429, "hit your limit"), Antigravity
+    (`AntigravityError` with RESOURCE_EXHAUSTED / quota / capacity / 429),
+    OpenAI Codex / API providers (HTTP 429, `ModelRateLimitError`,
+    `ModelQuotaExceededError`, usage limits), and quota exhaustion messages.
+    Rejects local cancellations, budgets, MCP errors, non-provider errors, and
+    non-429 HTTP errors (except explicit quota/billing exhaustion).
+    """
+    if _is_excluded_local_error(error):
         return False
-    if isinstance(error, Exception) and retry_ceiling(error) is not None:
+    if isinstance(error, BaseExceptionGroup):
+        return any(is_rate_limit_error(exc) for exc in error.exceptions)
+    if not _is_provider_error(error):
         return False
     if quota_exhausted(error):
         return True
     detail = error_details(error)
     while detail:
-        if detail.get("status") == 429:
+        status = detail.get("status")
+        if status == 429:
             return True
         if detail.get("type", "") in _RATE_LIMIT_ERROR_TYPES:
             return True
-        text = " ".join(
-            str(detail.get(key, ""))
-            for key in ("provider_code", "provider_type", "provider_message", "message")
-        ).lower()
-        if any(marker in text for marker in _RATE_LIMIT_MARKERS):
-            return True
+        if status is None:
+            text = " ".join(
+                str(detail.get(key, ""))
+                for key in ("provider_code", "provider_type", "provider_message", "message")
+            ).lower()
+            if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+                return True
         detail = detail.get("cause", detail.get("context", {}))
     return False
 
@@ -466,37 +504,19 @@ def should_failover_chain(error: BaseException) -> bool:
     local errors (cancellation, local usage limits, MCP server failures, session
     or workspace errors, local tool-argument retry ceilings).
     """
-    from pcode.compaction import CompactionError
-    from pcode.live import retry_ceiling
-    from pcode.sessions import SessionError
-    from pcode.workspace import WorkspaceGoneError
-    from pcode.worktree import WorktreeError
+    from pcode.antigravity import AntigravityError
 
-    if isinstance(
-        error,
-        (
-            asyncio.CancelledError,
-            KeyboardInterrupt,
-            SystemExit,
-            UsageLimitExceeded,
-            SessionError,
-            CompactionError,
-            WorkspaceGoneError,
-            WorktreeError,
-        ),
-    ):
+    if _is_excluded_local_error(error):
         return False
-    if _is_mcp_error(error):
-        return False
-    if isinstance(error, Exception) and retry_ceiling(error) is not None:
-        return False
+    if isinstance(error, BaseExceptionGroup):
+        return any(should_failover_chain(exc) for exc in error.exceptions)
     if is_rate_limit_error(error):
         return True
     if should_rotate_account(error):
         return True
     if transient(error):
         return True
-    if isinstance(error, (ModelAPIError, LoginError)):
+    if isinstance(error, (ModelAPIError, LoginError, AntigravityError)):
         return True
     if isinstance(error, UserError):
         text = str(error).lower()

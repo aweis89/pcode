@@ -873,9 +873,44 @@ def test_is_rate_limit_error_covers_claude_antigravity_and_codex():
     # Non-rate-limit errors must NOT trigger rate-limit backups.
     assert not is_rate_limit_error(ModelHTTPError(status_code=500, model_name="claude-opus-4-6"))
     assert not is_rate_limit_error(ModelHTTPError(status_code=400, model_name="gpt-5.4"))
+    assert not is_rate_limit_error(
+        ModelHTTPError(
+            status_code=400,
+            model_name="gpt-5.4",
+            body={"error": {"message": "Invalid parameter: rate_limit"}},
+        )
+    )
+    assert not is_rate_limit_error(ValueError("rate_limit exceeded locally"))
     assert not is_rate_limit_error(AntigravityError("Antigravity: unknown model"))
     assert not is_rate_limit_error(UsageLimitExceeded("local limit"))
     assert not is_rate_limit_error(asyncio.CancelledError())
+
+    # JSON-encoded 429 in Antigravity RPC error data.
+    assert is_rate_limit_error(AntigravityError('Antigravity: failed: {"code": 429}'))
+
+    # ExceptionGroup: catches 429 on non-first member, rejects MCP 429 in group.
+    assert is_rate_limit_error(
+        ExceptionGroup(
+            "fallback",
+            [
+                ModelHTTPError(status_code=500, model_name="a"),
+                ModelHTTPError(status_code=429, model_name="b"),
+            ],
+        )
+    )
+
+    class _FakeMCPError(Exception):
+        pass
+
+    _FakeMCPError.__module__ = "fastmcp.exceptions"
+    mcp_429 = _FakeMCPError("HTTP 429 Too Many Requests")
+    assert not is_rate_limit_error(ExceptionGroup("mcp", [mcp_429]))
+
+    # Non-rate-limit AntigravityError still advances inside backup/chain failover.
+    from pcode.fallback_chains import should_failover_chain
+
+    assert should_failover_chain(AntigravityError("Antigravity: authentication required"))
+    assert not should_failover_chain(ValueError("rate_limit locally"))
 
 
 def test_expand_profile_fallbacks_skips_active_and_expands_chains(tmp_path, monkeypatch):
@@ -1173,6 +1208,65 @@ def test_subagent_rate_limit_backup_failover(tmp_path, monkeypatch):
     resumable = ResumableAgent(Agent(primary))
     result = asyncio.run(resumable.run("work"))
     assert result.output == "subagent backup ok"
+
+
+def test_subagent_rate_limit_backup_immediate_on_429_and_dedups_failover_model(
+    tmp_path, monkeypatch
+):
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    from pcode import profiles
+    from pcode.delegation import ResumableAgent
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=[
+                        "claude:claude-opus-4-6",
+                        "antigravity:gemini-4-neon",
+                        "openai-codex:gpt-5.4",
+                    ],
+                )
+            ]
+        )
+    )
+
+    def fail_429(_messages, _info):
+        raise ModelHTTPError(status_code=429, model_name="primary")
+
+    def ok_codex(_messages, _info):
+        return ModelResponse(parts=[TextPart("immediate backup ok")])
+
+    m1 = FunctionModel(fail_429, model_name="claude-opus-4-6")
+    m2 = FunctionModel(fail_429, model_name="gemini-4-neon")
+    codex_m = FunctionModel(ok_codex, model_name="gpt-5.4")
+
+    chain_model = FailoverModel.from_models(
+        "chain:work", [("claude:claude-opus-4-6", m1), ("antigravity:gemini-4-neon", m2)]
+    )
+    resolved_specs: list[str] = []
+
+    def fake_resolve(spec: str, *, side: bool = False):
+        resolved_specs.append(spec)
+        assert spec == "openai-codex:gpt-5.4"
+        return codex_m
+
+    async def fail_if_slept(_delay):
+        raise AssertionError("Should fail over to profile backup without sleeping")
+
+    monkeypatch.setattr("pcode.agent.resolve_candidate_model", fake_resolve)
+    monkeypatch.setattr("pcode.delegation.asyncio.sleep", fail_if_slept)
+
+    resumable = ResumableAgent(Agent(chain_model))
+    result = asyncio.run(resumable.run("work"))
+    assert result.output == "immediate backup ok"
+    # Excluded both already-exhausted candidates from chain:work and went straight to codex.
+    assert resolved_specs == ["openai-codex:gpt-5.4"]
 
 
 def test_chain_backup_slash_command_and_completions(tmp_path, monkeypatch):

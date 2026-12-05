@@ -292,6 +292,8 @@ struct PCodeProfilesTests {
         #expect(!PCodeProfileStore.isValidFallbackSpec("claude:"))
         #expect(!PCodeProfileStore.isValidFallbackSpec("chain:"))
         #expect(!PCodeProfileStore.isValidFallbackSpec("claude:opus 4"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("claud:claude-opus-4-6"))
+        #expect(!PCodeProfileStore.isValidFallbackSpec("https://example.com"))
 
         let work = store.addProfile(name: "Work")
         store.addFallbackModel("claude:claude-opus-4-6", to: work.id)
@@ -356,6 +358,31 @@ struct PCodeProfilesTests {
         #expect(!modelDisplay.isChain)
         #expect(modelDisplay.title == "gemini-4-neon")
         #expect(modelDisplay.subtitle == "Antigravity")
+
+        // Cross-process safety: an external CLI edit to profiles.json (e.g. `/chain backup set`)
+        // is preserved when Swift mutates another field on the same profile.
+        let external = PCodeProfilesConfig(profiles: [
+            .defaultProfile,
+            PCodeProfile(
+                id: work.id,
+                name: "Work",
+                directories: [],
+                allowAgent: true,
+                fallbackModels: ["openai-codex:gpt-5.4"]
+            ),
+        ])
+        let encoder = JSONEncoder()
+        try encoder.encode(external).write(to: fileURL, options: .atomic)
+        store.setAllowAgent(false, forProfile: work.id)
+        #expect(store.profile(id: work.id)?.allowAgent == false)
+        #expect(store.profile(id: work.id)?.fallbackModels == ["openai-codex:gpt-5.4"])
+
+        // Lossy decoding: a non-string entry in fallback_models is skipped without dropping the profile.
+        let mixedJSON = """
+        {"profiles":[{"id":"\(PCodeProfile.defaultID.uuidString)","name":"Default","directories":[],"allow_agent":true,"fallback_models":["claude:claude-opus-4-6",123,null]}],"project_overrides":{}}
+        """
+        let decoded = try JSONDecoder().decode(PCodeProfilesConfig.self, from: Data(mixedJSON.utf8))
+        #expect(decoded.defaultProfile.fallbackModels == ["claude:claude-opus-4-6"])
     }
 }
 
