@@ -1785,10 +1785,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
             return max(0, items.count - 1)
         }
 
-        // A parent heading nested calls (e.g. a sub-agent) drives whether its nested group
-        // shows a live preview line, so activity transitions must re-project to collapse/open it.
-        let parentActivityChangedWithChildren: Bool = {
-            guard groupTools, wasActiveBefore != isActiveAfter else { return false }
+        // A parent heading nested calls (e.g. a sub-agent) drives both its tucked child
+        // spacing and whether its nested group shows a live preview line, so any grouped
+        // update must re-project instead of taking the direct in-place fast path.
+        let hasRawNestedChildren: Bool = {
+            guard groupTools else { return false }
             let parentDepth = rawItems[finalRawIdx].depth
             var next = finalRawIdx + 1
             while next < rawItems.count {
@@ -1807,7 +1808,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         // Anything folded into a group (a window's nested delegate, say) re-projects, so the
         // group's summary sees the change even while its own row is shown expanded.
         if (!groupTools && (insertAt == nil || showThinking))
-            || (!isGroupableItem && !parentActivityChangedWithChildren && groupIDByRawItemID[item.id] == nil
+            || (!isGroupableItem && !hasRawNestedChildren && groupIDByRawItemID[item.id] == nil
                 && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil)) {
             let updatedItem = rawItems[finalRawIdx]
             return upsertDisplayItemDirectly(updatedItem, insertAt: groupTools ? nil : insertAt, reveal: reveal)
@@ -1818,12 +1819,15 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
             ? item.id
             : nil
-        let parentSettledWithChildren = reveal && parentActivityChangedWithChildren && !isActiveAfter
+        let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
+        // If a parent settled before its last running nested child, animate the shift when
+        // that child settles and collapses the nested group's 1-line preview.
+        let nestedSettledLive = reveal && isNested && wasActiveBefore && !isActiveAfter
         syncProjectedItems(
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: (settlesLive && !settlesInExpandedGroup) || parentSettledWithChildren)
+            animateShift: (settlesLive && !settlesInExpandedGroup) || parentSettledWithChildren || nestedSettledLive)
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
@@ -4074,13 +4078,23 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
         }
     }
 
-    private func baseSpacingAfter(for item: PCodeTranscriptItem) -> CGFloat {
+    private func baseSpacingAfter(for item: PCodeTranscriptItem, at index: Int) -> CGFloat {
+        if groupTools, (index + 1) < items.count, items[index + 1].depth > item.depth {
+            switch item.payload {
+            case .tool(_, let isExpanded):
+                return PCodeToolGrouper.parentSpacingAfter(isExpanded: isExpanded)
+            case .toolGroup(let payload) where payload.isExpanded:
+                return 4
+            default:
+                break
+            }
+        }
         if let rawIdx = rawItemIndexByID[item.id], rawItems.indices.contains(rawIdx) {
             return rawItems[rawIdx].spacingAfter
         }
         switch item.payload {
         case .tool: return 4
-        case .toolGroup: return 6
+        case .toolGroup(let payload): return payload.isExpanded ? 4 : 6
         default: return item.spacingAfter
         }
     }
@@ -4097,7 +4111,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
                 && Self.isStackableTool(item)
                 && Self.isStackableTool(items[i + 1])
                 && item.depth == items[i + 1].depth
-            let desired: CGFloat = joinsNext ? 0 : baseSpacingAfter(for: item)
+            let desired: CGFloat = joinsNext ? 0 : baseSpacingAfter(for: item, at: i)
             if abs(item.spacingAfter - desired) > 0.001 {
                 items[i] = item.withSpacingAfter(desired)
                 layoutEngine.updateSpacingAfter(at: i, spacingAfter: desired)

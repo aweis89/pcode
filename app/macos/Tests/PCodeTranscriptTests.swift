@@ -3657,12 +3657,21 @@ struct PCodeTranscriptTests {
         reducer.apply(.toolStarted(callID: "c7", parentCallID: "d1", name: "read_file", detail: "fast.py", command: "", purpose: ""), reveal: true)
         reducer.apply(.toolSummary(callID: "c7", parentCallID: "d1", name: "read_file", detail: "fast.py", command: "", failed: false, elapsedSeconds: 0.05, error: "", result: nil, isBackgroundJob: false), reveal: true)
         #expect(nestedGroup()?.windowEntries.map(\.id) == ["call-c6"])
-        reducer.apply(.toolSummary(callID: "c6", parentCallID: "d1", name: "shell", detail: "slow", command: "slow", failed: false, elapsedSeconds: 0.5, error: "", result: nil, isBackgroundJob: false), reveal: true)
 
-        // Settling the sub-agent collapses the nested group upward into a single summary line.
+        // Re-announcing a running parent keeps its 2pt tucked spacing to the nested group.
+        #expect(doc.items[1].spacingAfter == PCodeToolGrouper.parentSpacingAfter(isExpanded: false))
+        reducer.apply(.toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "audit · step 2", command: "", purpose: ""), reveal: true)
+        #expect(doc.items[1].spacingAfter == PCodeToolGrouper.parentSpacingAfter(isExpanded: false))
+
+        // Out-of-order settle: parent finishes while c6 is still running -> stays at 1 live row
+        // until c6 finishes, then collapses cleanly to 0 preview rows.
         reducer.apply(.toolSummary(callID: "d1", parentCallID: "", name: "delegate_task", detail: "audit", command: "", failed: false, elapsedSeconds: 4.0, error: "", result: "All clean.", isBackgroundJob: false), reveal: true)
+        #expect(nestedGroup()?.windowRows == 1)
+        #expect(nestedGroup()?.windowEntries.map(\.id) == ["call-c6"])
+
+        reducer.apply(.toolSummary(callID: "c6", parentCallID: "d1", name: "shell", detail: "slow", command: "slow", failed: false, elapsedSeconds: 0.5, error: "", result: nil, isBackgroundJob: false), reveal: true)
         guard let settledPayload = nestedGroup() else {
-            Issue.record("Expected nested group after delegate settled")
+            Issue.record("Expected nested group after delegate and children settled")
             return
         }
         #expect(settledPayload.isNestedGroup)
@@ -3670,19 +3679,39 @@ struct PCodeTranscriptTests {
         #expect(settledPayload.windowEntries.isEmpty)
         #expect(settledPayload.totalCount == 7)
         #expect(doc.items.count == 4)
+        #expect(doc.items[1].spacingAfter == PCodeToolGrouper.parentSpacingAfter(isExpanded: false))
+        #expect(doc.items[2].spacingAfter >= 6)
 
-        let groupCard = PCodeToolGroupCardView()
-        let snap = PCodeTypography.shared.snapshot
-        let settledAttr = PCodeToolGroupCardView.attributedText(for: settledPayload, typography: snap, theme: theme)
-        let settledH = groupCard.configure(
-            payload: settledPayload,
-            attributedText: settledAttr,
-            width: 520,
-            lineHeight: PCodeToolGroupCardView.lineHeight(snap),
-            theme: theme,
-            selectedRange: nil,
-            onToggle: {})
-        #expect(settledH == PCodeToolGroupCardView.rowHeight)
+        // Expanding and collapsing the parent sub-agent keeps 4pt/2pt spacing (never drifts to 5pt),
+        // and a repeated settled toolSummary keeps the 2pt tuck.
+        doc.toggleExpansionForAccessibility(id: "call-d1")
+        #expect(doc.items[1].spacingAfter == PCodeToolGrouper.parentSpacingAfter(isExpanded: true))
+        doc.toggleExpansionForAccessibility(id: "call-d1")
+        #expect(doc.items[1].spacingAfter == PCodeToolGrouper.parentSpacingAfter(isExpanded: false))
+        reducer.apply(.toolSummary(callID: "d1", parentCallID: "", name: "delegate_task", detail: "audit (updated)", command: "", failed: false, elapsedSeconds: 4.1, error: "", result: "All clean.", isBackgroundJob: false), reveal: true)
+        #expect(doc.items[1].spacingAfter == PCodeToolGrouper.parentSpacingAfter(isExpanded: false))
+
+        // Mounted document layout height shrinks from active 1-row window to single-line rowHeight.
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let liveDoc = scrollView.transcriptDocumentView
+        liveDoc.groupTools = true
+        liveDoc.minimumLiveCardSeconds = 0
+        let liveReducer = PCodeTranscriptEventReducer(documentView: liveDoc)
+        liveReducer.apply(.turnStarted(prompt: "Run", isSide: false, runID: "r2"), reveal: false)
+        liveReducer.apply(.toolStarted(callID: "ld1", parentCallID: "", name: "delegate_task", detail: "work", command: "", purpose: ""), reveal: false)
+        liveReducer.apply(.toolStarted(callID: "lc1", parentCallID: "ld1", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: false)
+        liveDoc.layoutSubtreeIfNeeded()
+        let activeHeight = liveDoc.layoutEngine.entries[2].height
+        let expectedActive = PCodeToolGroupCardView.windowHeight(
+            rowCount: 1,
+            lineHeight: PCodeToolGroupCardView.lineHeight(PCodeTypography.shared.snapshot))
+        #expect(abs(activeHeight - expectedActive) < 1)
+        liveReducer.apply(.toolSummary(callID: "lc1", parentCallID: "ld1", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        liveReducer.apply(.toolSummary(callID: "ld1", parentCallID: "", name: "delegate_task", detail: "work", command: "", failed: false, elapsedSeconds: 1.0, error: "", result: "ok", isBackgroundJob: false), reveal: false)
+        liveDoc.layoutSubtreeIfNeeded()
+        #expect(abs(liveDoc.layoutEngine.entries[2].height - PCodeToolGroupCardView.rowHeight) < 1)
 
         // Expanding is the user's call, and lists every call below the summary.
         let groupID = doc.items[2].id
@@ -3722,6 +3751,13 @@ struct PCodeTranscriptTests {
         // Delegates keep all four corners rounded even if a caller passes a middle stack position.
         #expect(card.layer?.maskedCorners == PCodeToolStackPosition.standalone.maskedCorners)
 
+        // Expanded delegate keeps its rail spanning the full card height and a subtle border.
+        let expandedAttr = PCodeToolCardView.attributedText(for: delegateCall, isExpanded: true, typography: snap, theme: theme)
+        let expandedH = card.configure(call: delegateCall, isExpanded: true, attributedText: expandedAttr, width: 480, theme: theme, selectedRange: nil, onToggle: {})
+        #expect(!card.delegateAccentRail.isHidden)
+        #expect(abs(card.delegateAccentRail.frame.height - expandedH) < 0.5)
+        #expect(card.layer?.borderWidth == 1)
+
         // Reuse as a regular tool clears the delegate rail.
         card.resetForTranscriptReuse()
         #expect(card.delegateAccentRail.isHidden)
@@ -3744,6 +3780,14 @@ struct PCodeTranscriptTests {
         #expect(doc.items[1].spacingAfter > 0)
         #expect(doc.items[2].spacingAfter > 0)
         #expect(doc.items[3].spacingAfter == 0)
+
+        // Grouped mode: toolGroup -> delegate -> toolGroup also stays unstacked around the delegate.
+        doc.groupTools = true
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "z.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        // prompt, t1, d1, toolGroup([t2, t3, t0]) -> d1 still keeps spacing before the group.
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .toolGroup])
+        #expect(doc.items[1].spacingAfter > 0)
+        #expect(doc.items[2].spacingAfter > 0)
     }
 
     @Test @MainActor func expandedWindowSummaryTracksNonGroupableChildren() {

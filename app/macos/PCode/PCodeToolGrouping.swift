@@ -377,6 +377,11 @@ enum PCodeToolGrouper {
     /// Collapses to 0 once the parent and nested calls settle so scrollback stays compact.
     static let nestedWindowRows = 1
 
+    /// Spacing between a parent heading nested calls and its indented child group.
+    static func parentSpacingAfter(isExpanded: Bool) -> CGFloat {
+        isExpanded ? 4 : 2
+    }
+
     static func isDelegateTool(_ name: String) -> Bool {
         switch name.lowercased() {
         case "delegate_task", "delegate", "invoke_subagent":
@@ -499,7 +504,7 @@ enum PCodeToolGrouper {
                 }()
                 // Tuck a collapsed parent's nested group tightly underneath it so the pair
                 // reads as one unit, separate from following siblings.
-                out.append(item.withSpacingAfter(parentIsExpanded ? 4 : 2))
+                out.append(item.withSpacingAfter(Self.parentSpacingAfter(isExpanded: parentIsExpanded)))
                 let parentIsActive = isActive(item)
                 i += 1
                 let childStart = i

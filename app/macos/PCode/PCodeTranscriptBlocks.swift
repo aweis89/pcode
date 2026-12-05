@@ -2822,7 +2822,11 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         textToCopy = ""
         bottomCollapseButton.isHidden = true
         bottomDivider.isHidden = true
+        delegateAccentRail.removeAllAnimations()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         delegateAccentRail.isHidden = true
+        CATransaction.commit()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -3525,7 +3529,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     private let pulseLayer = CALayer()
     private var onToggle: (() -> Void)?
     private var onInspect: (() -> Void)?
-    private var inspectAlwaysVisible = false
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsExpanded = false
     private var lastHovered = false
@@ -3593,7 +3596,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
     func setHovered(_ hovered: Bool) {
         guard lastHovered != hovered else { return }
         lastHovered = hovered
-        inspectButton.isHidden = (onInspect == nil) || !(inspectAlwaysVisible || hovered)
+        inspectButton.isHidden = (onInspect == nil) || !hovered
         applyLayerColors(animated: true)
     }
 
@@ -3615,7 +3618,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         inspectButton.isHidden = true
         onToggle = nil
         onInspect = nil
-        inspectAlwaysVisible = false
         lastIsExpanded = false
         hasConfigured = false
     }
@@ -3816,8 +3818,8 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         }
     }
 
-    /// Height of a collapsed nested-call window: the summary row plus one line per shown
-    /// call. It depends only on how many calls are shown, which never decreases.
+    /// Height of a collapsed nested-call group showing `rowCount` live preview rows
+    /// below the summary (`1` while active; settled groups use `rowHeight`).
     static func windowHeight(rowCount: Int, lineHeight: CGFloat) -> CGFloat {
         rowHeight + CGFloat(rowCount) * lineHeight + windowBottomPad
     }
@@ -3840,8 +3842,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
         stackPosition: PCodeToolStackPosition = .standalone,
         onToggle: @escaping () -> Void,
         onInspect: (() -> Void)? = nil,
-        inspectTooltip: String? = nil,
-        inspectAlwaysVisible: Bool = false
+        inspectTooltip: String? = nil
     ) -> CGFloat {
         let wasConfigured = hasConfigured
         let expansionChanged = wasConfigured && (lastIsExpanded != payload.isExpanded)
@@ -3853,7 +3854,6 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
 
         self.onToggle = onToggle
         self.onInspect = onInspect
-        self.inspectAlwaysVisible = inspectAlwaysVisible
         self.lastTheme = theme
         self.lastIsExpanded = payload.isExpanded
         self.lastStackPosition = stackPosition
@@ -3909,7 +3909,7 @@ final class PCodeToolGroupCardView: NSView, PCodeTranscriptRowHosting {
                 y: floor((headerHeight - 20) * 0.5),
                 width: inspectWidth,
                 height: 20)
-            inspectButton.isHidden = !(inspectAlwaysVisible || lastHovered)
+            inspectButton.isHidden = !lastHovered
         } else {
             inspectButton.isHidden = true
         }
