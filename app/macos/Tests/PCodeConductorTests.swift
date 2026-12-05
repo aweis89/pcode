@@ -319,6 +319,93 @@ struct PCodeConductorTests {
     }
 
     @Test
+    func conductorDragResizeClampsToRenderedCeilingWithoutOvershoot() {
+        // On a wide 1800pt detail pane, maxCardWidth (640pt) is ~0.3556 of totalWidth.
+        // Dragging further left must clamp to 640 / 1800 rather than storing 0.55.
+        let wideClamped = PCodeConductorLayout.clampedDragFraction(
+            proposed: 0.70,
+            in: 1800,
+            isOverlay: false
+        )
+        #expect(abs(wideClamped - (PCodeConductorLayout.maxCardWidth / 1800)) < 0.0001)
+
+        // Dragging too narrow clamps to minCardWidth / totalWidth.
+        let minClamped = PCodeConductorLayout.clampedDragFraction(
+            proposed: 0.05,
+            in: 1200,
+            isOverlay: false
+        )
+        #expect(abs(minClamped - (PCodeConductorLayout.minCardWidth / 1200)) < 0.0001)
+
+        // On a 600pt narrow overlay pane, maxOverlayFraction (0.80 -> 480pt) applies.
+        let overlayClamped = PCodeConductorLayout.clampedDragFraction(
+            proposed: 0.95,
+            in: 600,
+            isOverlay: true
+        )
+        #expect(abs(overlayClamped - PCodeConductorLayout.maxOverlayFraction) < 0.0001)
+    }
+
+    @Test
+    func conductorEscapePolicyRespectsFocusModeAndBlockingOverlays() {
+        // Split mode: Escape dismisses only when focus is inside Conductor.
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: false,
+            isOverlay: false,
+            requireConductorFocus: true,
+            isConductorFocused: false
+        ))
+        #expect(PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: false,
+            isOverlay: false,
+            requireConductorFocus: true,
+            isConductorFocused: true
+        ))
+
+        // Narrow overlay mode: Escape dismisses even when focus is outside Conductor.
+        #expect(PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: false,
+            isOverlay: true,
+            requireConductorFocus: true,
+            isConductorFocused: false
+        ))
+
+        // Popped-out window never dismisses via the docked Escape monitor.
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true,
+            isPoppedOut: true,
+            isOverlay: true,
+            requireConductorFocus: false,
+            isConductorFocused: true
+        ))
+
+        // Active IME, sheets, Peek/search/pickers, popovers, or find bar/selection block dismissal.
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasMarkedText: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasAttachedSheetOrChildWindow: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasBlockingWorkspaceOverlay: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasActiveConductorPopoverOrMenu: true
+        ))
+        #expect(!PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: true, isPoppedOut: false, isOverlay: true,
+            requireConductorFocus: false, isConductorFocused: true, hasFindBarOrTranscriptSelection: true
+        ))
+    }
+
+    @Test
     func conductorDirectoriesAndSessionsStayIsolatedPerProfile() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("pcode-conductor-per-profile-\(UUID().uuidString)", isDirectory: true)

@@ -527,7 +527,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             // out of the window; a `WKWebView` (Browser tab) comes back black until it repaints.
             let panelWidth = isExpanded ? totalWidth : (isOverlay ? drawerWidth : inspectorWidth)
             let btwSession = pane.composer
-            let btwOpen = btwSession != nil && btwDrawer.isOpen
+            let btwOpen = btwSession != nil && btwDrawer.isOpen && !suppressInspector
             let btwUseOverlay = PCodeBtwSideChatLayout.shouldUseOverlay(totalWidth: totalWidth)
             // Keep `/btw` all the way on the far right: side-by-side when the inspector is
             // closed and there is room, over the inspector column when the inspector is split
@@ -705,6 +705,9 @@ struct PCodeInspectorSplit<MainContent: View>: View {
         .onChange(of: inspectorState.isOpen) { _ in
             syncChangesStoreGitPolling()
         }
+        .onChange(of: suppressInspector) { _ in
+            syncChangesStoreGitPolling()
+        }
         .onChange(of: inspectorState.activeTab) { _ in
             syncChangesStoreGitPolling()
         }
@@ -721,7 +724,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             previous.cancelPendingGitRefresh()
             pollingChangesStore = nil
         }
-        let shouldPollGit = inspectorState.isOpen
+        let shouldPollGit = !suppressInspector
+            && inspectorState.isOpen
             && inspectorState.activeTab == .files
             && (inspectorState.diffScope == .workingTree || inspectorState.diffScope == .branch)
         if shouldPollGit {

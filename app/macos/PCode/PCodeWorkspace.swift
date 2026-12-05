@@ -1170,6 +1170,11 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
 
     @MainActor
     func openFileInInspector(path: String, line: Int? = nil, endLine: Int? = nil) {
+        if let workspace = PCodeWorkspaceController.existing?.workspace,
+           workspace.selectedPane === self
+        {
+            workspace.dismissDockedConductorIfNeeded()
+        }
         filesStore.ensureTreeAndIndexLoaded()
         _ = filesStore.openFile(path: path, line: line, endLine: endLine)
         inspectorState.openSource()
@@ -1921,6 +1926,10 @@ final class PCodeWorkspace: ObservableObject {
     @Published var isConductorPoppedOut = false
     /// Width fraction of the docked Conductor side card (persisted across drags/launches).
     @Published var conductorWidthFraction: CGFloat = PCodeConductorLayout.loadFraction()
+    /// Passthrough view tracking the docked Conductor card's bounds for Full Keyboard Access focus checks.
+    weak var conductorCardBoundsView: NSView?
+    /// Temporarily suppresses `select(_:)` auto-focus when a Conductor RPC switches sessions in split mode.
+    private var suppressNextSelectFocus = false
     /// Active scope for Conductor queries (`All projects` vs `Current project`).
     @Published var conductorScope: PCodeConductorScope = PCodeConductor.loadScope()
     /// Explicitly chosen project path in Conductor's project dropdown (scoped to `conductorProfileID`).
@@ -2197,7 +2206,10 @@ final class PCodeWorkspace: ObservableObject {
             }
         }
         peek.windowProvider = { [weak self] in self?.window }
-        peek.canOpenOnHover = { [weak self] in (self?.menuTrackingDepth ?? 0) == 0 }
+        peek.canOpenOnHover = { [weak self] in
+            guard let self else { return false }
+            return self.menuTrackingDepth == 0 && !self.isConductorSplitOverlay
+        }
         peek.handleEscape = { [weak self] in
             guard let self else { return .dismissPeek }
             if let win = self.window,
@@ -3136,6 +3148,15 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
 
+    /// Run `body` while suppressing `select(_:)` auto-focus when `condition` is true.
+    func withSelectFocusSuppressed<T>(when condition: Bool, _ body: () -> T) -> T {
+        guard condition else { return body() }
+        let previous = suppressNextSelectFocus
+        suppressNextSelectFocus = true
+        defer { suppressNextSelectFocus = previous }
+        return body()
+    }
+
     /// True while Conductor is visible as a floating overlay covering the main pane (narrow window).
     var isConductorSplitOverlay: Bool {
         showingConductor && !isConductorPoppedOut
@@ -3143,13 +3164,26 @@ final class PCodeWorkspace: ObservableObject {
             && PCodeConductorLayout.shouldUseOverlay(totalWidth: detailSize.width)
     }
 
-    /// True while keyboard focus is inside the docked Conductor card.
+    /// True while keyboard focus is inside the docked Conductor card (composer, transcript,
+    /// or any header/empty-state control focused via Full Keyboard Access).
     var isConductorFocused: Bool {
         guard showingConductor, !isConductorPoppedOut,
               let pane = conductorPane,
               let responder = window?.firstResponder
         else { return false }
-        return pane.ownsFocus(responder)
+        if pane.ownsFocus(responder) { return true }
+        if let view = responder as? NSView,
+           let cardView = conductorCardBoundsView,
+           view.window === cardView.window,
+           !view.isHiddenOrHasHiddenAncestor,
+           selectedPane?.ownsFocus(view) != true
+        {
+            let cardFrame = cardView.convert(cardView.bounds, to: nil)
+            let viewFrame = view.convert(view.bounds, to: nil)
+            let center = NSPoint(x: viewFrame.midX, y: viewFrame.midY)
+            return cardFrame.contains(center)
+        }
+        return false
     }
 
     /// True when pressing Escape in `window` should dismiss docked Conductor.
@@ -3163,35 +3197,39 @@ final class PCodeWorkspace: ObservableObject {
         isOverlay: Bool,
         requireConductorFocus: Bool = true
     ) -> Bool {
-        guard showingConductor, !isConductorPoppedOut else { return false }
-        if let inputClient = window?.firstResponder as? NSTextInputClient, inputClient.hasMarkedText() {
-            return false
-        }
-        if let window {
-            if window.attachedSheet != nil { return false }
-            if window.childWindows?.contains(where: { $0.isVisible }) == true { return false }
-        }
-        if showingDirectoryPicker || usagePopoverShown
-            || showingQuickAddTask || editingTask != nil
-        {
-            return false
-        }
-        if let composer = conductorPane?.composer,
-           composer.hasActivePopoverOrMenu || composer.btwDrawer.isOpen
-        {
-            return false
-        }
-        if let scroll = conductorPane?.transcriptScrollView {
-            if scroll.isFindBarVisible { return false }
+        let hasMarkedText = (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+        let hasAttachedSheetOrChildWindow = window.map {
+            $0.attachedSheet != nil || ($0.childWindows?.contains(where: { $0.isVisible }) == true)
+        } ?? false
+        let hasKeyboardPickerOrOverlay = window.map {
+            PCode.keyboardPicker(in: $0) != nil || PCode.keyboardOverlay(in: $0) != nil
+        } ?? false
+        let hasBlockingWorkspaceOverlay = showingDirectoryPicker
+            || usagePopoverShown
+            || showingQuickAddTask
+            || editingTask != nil
+            || peek.isShowing
+            || (sessionSearchActive && sessionSearch.fieldFocused)
+            || hasKeyboardPickerOrOverlay
+        let hasActiveConductorPopoverOrMenu = conductorPane?.composer?.hasActivePopoverOrMenu == true
+        let hasFindBarOrTranscriptSelection: Bool = {
+            guard let scroll = conductorPane?.transcriptScrollView else { return false }
+            if scroll.isFindBarVisible { return true }
             let doc = scroll.transcriptDocumentView
-            if window?.firstResponder === doc, doc.selection != nil {
-                return false
-            }
-        }
-        if requireConductorFocus && !isOverlay && !isConductorFocused {
-            return false
-        }
-        return true
+            return window?.firstResponder === doc && doc.selection != nil
+        }()
+        return PCodeConductorEscapePolicy.shouldDismiss(
+            showingConductor: showingConductor,
+            isPoppedOut: isConductorPoppedOut,
+            isOverlay: isOverlay,
+            requireConductorFocus: requireConductorFocus,
+            isConductorFocused: isConductorFocused,
+            hasMarkedText: hasMarkedText,
+            hasAttachedSheetOrChildWindow: hasAttachedSheetOrChildWindow,
+            hasBlockingWorkspaceOverlay: hasBlockingWorkspaceOverlay,
+            hasActiveConductorPopoverOrMenu: hasActiveConductorPopoverOrMenu,
+            hasFindBarOrTranscriptSelection: hasFindBarOrTranscriptSelection
+        )
     }
 
     @MainActor
@@ -3210,18 +3248,21 @@ final class PCodeWorkspace: ObservableObject {
         {
             return
         }
+        let showingSessionPane = !showingBoard && !isGlobalBrowserFullWidth
         if let previous,
            let window,
            let prevView = previous as? NSView,
            prevView.window === window,
            !prevView.isHiddenOrHasHiddenAncestor,
-           selectedPane == nil || selectedPane?.ownsFocus(prevView) == true,
+           (!showingSessionPane || selectedPane == nil || selectedPane?.ownsFocus(prevView) == true),
            previous !== window.firstResponder,
            window.makeFirstResponder(previous)
         {
             return
         }
-        selectedPane?.focusInput()
+        if showingSessionPane {
+            selectedPane?.focusInput()
+        }
     }
 
     @MainActor
@@ -3551,6 +3592,7 @@ final class PCodeWorkspace: ObservableObject {
             isGlobalBrowserPoppedOut = false
         }
         showingGlobalBrowser = false
+        dismissDockedConductorIfNeeded()
         select(pane)
         pane.inspectorState.openBrowser()
         window?.makeKeyAndOrderFront(nil)
@@ -3558,6 +3600,7 @@ final class PCodeWorkspace: ObservableObject {
 
     @MainActor
     func openBrowser(for pane: PCodeSessionPane) {
+        dismissDockedConductorIfNeeded()
         select(pane)
         pane.inspectorState.openBrowser()
     }
@@ -7138,8 +7181,9 @@ final class PCodeWorkspace: ObservableObject {
         // The pane just hidden keeps its size; the others follow the shown one.
         schedulePresize()
         // After SwiftUI has put the pane's views in the window.
+        let skipFocus = suppressNextSelectFocus
         DispatchQueue.main.async { [weak self, weak pane] in
-            guard let self, let pane, !self.isConductorSplitOverlay else {
+            guard let self, let pane, !skipFocus, !self.isConductorSplitOverlay else {
                 return
             }
             pane.focusInput()
@@ -8255,7 +8299,7 @@ struct PCodeWorkspaceView: View {
                             // rest so Metal surfaces, transcript scroll views, and WKWebView pay zero mask/
                             // shadow compositor overhead. Scope the transient Peek -> Active reveal strictly
                             // to the main session pane so it never sweeps across the right inspector/activity panel.
-                            PCodeInspectorSplit(pane: pane, suppressInspector: conductorIsSplit) {
+                            PCodeInspectorSplit(pane: pane, suppressInspector: conductorVisible) {
                                 ZStack {
                                     PCodeSessionPaneView(pane: pane, showInspector: false)
                                         .environment(\.pcodeWorkspace, workspace)

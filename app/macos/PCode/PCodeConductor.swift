@@ -365,6 +365,18 @@ enum PCodeConductorLayout {
         cardWidth + trailingInset + splitGap
     }
 
+    /// Clamp a dragged width fraction to the card's actual rendered `[min, max]` bounds so
+    /// dragging past `maxCardWidth` on wide displays never creates a dead zone.
+    static func clampedDragFraction(
+        proposed: CGFloat,
+        in totalWidth: CGFloat,
+        isOverlay: Bool
+    ) -> CGFloat {
+        guard totalWidth > 0 else { return defaultFraction }
+        let renderedWidth = cardWidth(in: totalWidth, fraction: proposed, isOverlay: isOverlay)
+        return min(maxOverlayFraction, max(0.1, renderedWidth / totalWidth))
+    }
+
     static func loadFraction(defaults: UserDefaults = .standard) -> CGFloat {
         let raw = defaults.double(forKey: fractionDefaultsKey)
         guard raw > 0.1 else { return defaultFraction }
@@ -374,6 +386,37 @@ enum PCodeConductorLayout {
     static func saveFraction(_ fraction: CGFloat, defaults: UserDefaults = .standard) {
         let clamped = min(maxOverlayFraction, max(0.2, fraction))
         defaults.set(Double(clamped), forKey: fractionDefaultsKey)
+    }
+}
+
+/// Pure Escape-dismissal policy for docked Conductor so split vs narrow overlay rules
+/// and sibling modal/focus guards can be verified directly in unit tests.
+enum PCodeConductorEscapePolicy {
+    static func shouldDismiss(
+        showingConductor: Bool,
+        isPoppedOut: Bool,
+        isOverlay: Bool,
+        requireConductorFocus: Bool,
+        isConductorFocused: Bool,
+        hasMarkedText: Bool = false,
+        hasAttachedSheetOrChildWindow: Bool = false,
+        hasBlockingWorkspaceOverlay: Bool = false,
+        hasActiveConductorPopoverOrMenu: Bool = false,
+        hasFindBarOrTranscriptSelection: Bool = false
+    ) -> Bool {
+        guard showingConductor, !isPoppedOut else { return false }
+        if hasMarkedText
+            || hasAttachedSheetOrChildWindow
+            || hasBlockingWorkspaceOverlay
+            || hasActiveConductorPopoverOrMenu
+            || hasFindBarOrTranscriptSelection
+        {
+            return false
+        }
+        if requireConductorFocus && !isOverlay && !isConductorFocused {
+            return false
+        }
+        return true
     }
 }
 
@@ -830,8 +873,13 @@ enum PCodeConductorWorkspaceRPC {
         guard !selector.isEmpty else {
             return ["ok": false, "error": "Provide a session_id."]
         }
+        let preserveConductorFocus = !dismissConductor
+            && workspace.showingConductor
+            && !workspace.isConductorPoppedOut
         if let pane = resolveOpenPane(selector: selector, in: workspace) {
-            workspace.select(pane)
+            workspace.withSelectFocusSuppressed(when: preserveConductorFocus) {
+                workspace.select(pane)
+            }
             if dismissConductor { workspace.dismissConductor() }
             return [
                 "ok": true,
@@ -841,7 +889,9 @@ enum PCodeConductorWorkspaceRPC {
             ]
         }
         if let info = resolveSavedInfo(selector: selector, in: workspace) {
-            _ = workspace.open(info, select: true)
+            workspace.withSelectFocusSuppressed(when: preserveConductorFocus) {
+                _ = workspace.open(info, select: true)
+            }
             if dismissConductor { workspace.dismissConductor() }
             return [
                 "ok": true,
@@ -850,14 +900,16 @@ enum PCodeConductorWorkspaceRPC {
             ]
         }
         if let live = resolveLiveHost(selector: selector) {
-            guard let pane = workspace.openHost(
-                hostID: live.hostID,
-                directory: live.workspace,
-                sessionID: live.sessionID.isEmpty ? nil : live.sessionID,
-                model: live.model,
-                title: live.title.isEmpty ? nil : live.title,
-                select: true
-            ) else {
+            guard let pane = workspace.withSelectFocusSuppressed(when: preserveConductorFocus, {
+                workspace.openHost(
+                    hostID: live.hostID,
+                    directory: live.workspace,
+                    sessionID: live.sessionID.isEmpty ? nil : live.sessionID,
+                    model: live.model,
+                    title: live.title.isEmpty ? nil : live.title,
+                    select: true
+                )
+            }) else {
                 return ["ok": false, "error": "Could not attach to host '\(live.hostID)'."]
             }
             if dismissConductor { workspace.dismissConductor() }
@@ -915,17 +967,22 @@ enum PCodeConductorWorkspaceRPC {
         {
             return ["ok": false, "error": "Cannot open Conductor's own host as a project pane."]
         }
-        guard let pane = workspace.openHost(
-            hostID: hostID,
-            directory: directory,
-            projectPath: projectPath.isEmpty ? nil : projectPath,
-            sessionID: sessionID.isEmpty ? nil : sessionID,
-            model: model,
-            effort: effort,
-            taskID: taskID.isEmpty ? nil : taskID,
-            title: title.isEmpty ? nil : title,
-            select: shouldSelect
-        ) else {
+        let preserveConductorFocus = !dismissConductor
+            && workspace.showingConductor
+            && !workspace.isConductorPoppedOut
+        guard let pane = workspace.withSelectFocusSuppressed(when: preserveConductorFocus, {
+            workspace.openHost(
+                hostID: hostID,
+                directory: directory,
+                projectPath: projectPath.isEmpty ? nil : projectPath,
+                sessionID: sessionID.isEmpty ? nil : sessionID,
+                model: model,
+                effort: effort,
+                taskID: taskID.isEmpty ? nil : taskID,
+                title: title.isEmpty ? nil : title,
+                select: shouldSelect
+            )
+        }) else {
             return ["ok": false, "error": "Could not open pane for host '\(hostID)'."]
         }
         if dismissConductor { workspace.dismissConductor() }
@@ -1406,7 +1463,7 @@ struct PCodeConductorHeader: View {
                 .help("Check Inbox sessions and report what is done vs needs your attention")
 
                 HStack(spacing: 4) {
-                    if !pane.isBlank {
+                    if canStartNewConversation {
                         headerIconButton(
                             systemImage: "square.and.pencil",
                             help: "New Conductor conversation"
@@ -2043,6 +2100,12 @@ struct PCodeConductorSidePanel: View {
                 .frame(width: cardWidth)
                 .frame(maxHeight: .infinity)
                 .background(cardSurface)
+                .background(
+                    PCodeConductorCardBoundsTracker { view in
+                        workspace.conductorCardBoundsView = view
+                    }
+                    .allowsHitTesting(false)
+                )
                 .clipShape(shape)
                 .overlay(
                     PCodeConductorCardBorder(pane: pane, isDark: isDark)
@@ -2098,11 +2161,11 @@ struct PCodeConductorSidePanel: View {
                         let start = dragStart ?? (cardWidth / totalWidth)
                         dragStart = start
                         let next = start - gesture.translation.width / totalWidth
-                        let minFrac = min(1, PCodeConductorLayout.minCardWidth / totalWidth)
-                        let maxFrac = isOverlay
-                            ? PCodeConductorLayout.maxOverlayFraction
-                            : PCodeConductorLayout.maxSplitFraction
-                        workspace.conductorWidthFraction = min(max(minFrac, maxFrac), max(minFrac, next))
+                        workspace.conductorWidthFraction = PCodeConductorLayout.clampedDragFraction(
+                            proposed: next,
+                            in: totalWidth,
+                            isOverlay: isOverlay
+                        )
                     }
                     .onEnded { _ in
                         dragStart = nil
@@ -2110,6 +2173,34 @@ struct PCodeConductorSidePanel: View {
                     }
             )
             .offset(x: -5)
+    }
+}
+
+/// Passthrough NSView sized to the docked Conductor card so focus checks can recognize
+/// header buttons and quick-action controls inside the card under Full Keyboard Access.
+private struct PCodeConductorCardBoundsTracker: NSViewRepresentable {
+    let onBind: (NSView?) -> Void
+
+    func makeNSView(context: Context) -> PassthroughView {
+        let view = PassthroughView()
+        view.onTeardown = { onBind(nil) }
+        onBind(view)
+        return view
+    }
+
+    func updateNSView(_ view: PassthroughView, context: Context) {
+        view.onTeardown = { onBind(nil) }
+        onBind(view)
+    }
+
+    static func dismantleNSView(_ view: PassthroughView, coordinator: ()) {
+        view.onTeardown?()
+        view.onTeardown = nil
+    }
+
+    final class PassthroughView: NSView {
+        var onTeardown: (() -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
 

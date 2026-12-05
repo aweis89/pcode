@@ -1272,7 +1272,11 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectDiff = { callID, path in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                PCodeWorkspaceController.existing?.workspace.dismissDockedConductorIfNeeded()
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 if !callID.isEmpty, let single = pane.changesStore.singleEdit(for: callID) {
                     pane.inspectorState.openChanges(filePath: single.path, scope: .singleEdit(callID: callID))
                 } else {
@@ -1287,21 +1291,28 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         scrollView.transcriptDocumentView.onInspectFile = { path, startLine, endLine in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                PCodeWorkspaceController.existing?.workspace.dismissDockedConductorIfNeeded()
                 pane.openFileInInspector(path: path, line: startLine, endLine: endLine)
             }
         }
         scrollView.transcriptDocumentView.onInspectAgent = { callID in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                PCodeWorkspaceController.existing?.workspace.dismissDockedConductorIfNeeded()
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 pane.inspectorState.openAgent(callID: callID)
             }
         }
         scrollView.transcriptDocumentView.onInspectCommand = { callID, command in
             guard let pane = paneFor() else { return }
             MainActor.assumeIsolated {
-                PCodeWorkspaceController.existing?.workspace.dismissDockedConductorIfNeeded()
+                if let workspace = PCodeWorkspaceController.existing?.workspace,
+                   workspace.selectedPane === pane
+                {
+                    workspace.dismissDockedConductorIfNeeded()
+                }
                 if pane.commandsStore.command(for: callID) != nil {
                     pane.inspectorState.openCommand(callID: callID)
                 } else if !command.isEmpty,
