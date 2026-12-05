@@ -264,4 +264,70 @@ struct PCodeMotionTests {
         #expect(!controller.isShowing)
         #expect(controller.lastDismissStyle == .fadeOut)
     }
+
+    @Test func peekRevealEvenOddPathsHaveMatchingSegmentTopologyForGPUInterpolation() {
+        func elementTypes(of path: CGPath) -> [CGPathElementType] {
+            var types: [CGPathElementType] = []
+            path.applyWithBlock { element in
+                types.append(element.pointee.type)
+            }
+            return types
+        }
+
+        let outer = CGRect(x: 0, y: 0, width: 1000, height: 700)
+        let startInner = CGRect(x: 8, y: 14, width: 780, height: 672)
+
+        let startPath = PCodePeekRevealOverlay.evenOddPath(
+            outer: outer, inner: startInner, cornerRadius: 12
+        )
+        let endPath = PCodePeekRevealOverlay.evenOddPath(
+            outer: outer, inner: outer, cornerRadius: 0.01
+        )
+        let startTypes = elementTypes(of: startPath)
+        let endTypes = elementTypes(of: endPath)
+        #expect(!startTypes.isEmpty)
+        #expect(startTypes == endTypes)
+
+        // Degenerate zero-radius/zero-size inner rects stay valid and match topology.
+        let degeneratePath = PCodePeekRevealOverlay.evenOddPath(
+            outer: outer, inner: CGRect(x: 0, y: 0, width: 0, height: 0), cornerRadius: 0
+        )
+        #expect(elementTypes(of: degeneratePath) == startTypes)
+    }
+
+    @MainActor @Test func peekRevealHostViewIsFlippedClickThroughAndAnimatesImmediatelyOnLayout() {
+        let view = PCodePeekRevealHostView(frame: .zero)
+        #expect(view.isFlipped)
+        #expect(view.hitTest(NSPoint(x: 10, y: 10)) == nil)
+
+        var completedCount = 0
+        let overlay = PCodePeekRevealOverlay(
+            token: UUID(),
+            detailWidth: 1200,
+            wasTerminalPane: false,
+            borderColor: .controlAccentColor,
+            surfaceBackground: .black,
+            showsOuterVeil: true,
+            startCornerRadius: 12,
+            reduceMotion: false,
+            onComplete: { completedCount += 1 }
+        )
+        view.configure(with: overlay)
+        view.frame = NSRect(x: 0, y: 0, width: 900, height: 650)
+        view.layout()
+
+        // Sublayers hold active Core Animation instances right after the first layout pass.
+        let sublayers = view.layer?.sublayers ?? []
+        let activeKeys = Set(sublayers.flatMap { $0.animationKeys() ?? [] })
+        #expect(activeKeys.contains("peekVeilPath"))
+        #expect(activeKeys.contains("peekVeilFade"))
+        #expect(activeKeys.contains("peekFrameBounds"))
+        #expect(activeKeys.contains("peekFramePosition"))
+        #expect(activeKeys.contains("peekFrameRadius"))
+        #expect(activeKeys.contains("peekFrameFade"))
+
+        // Canceling teardown suppresses any completion callback.
+        view.cancelPending()
+        #expect(completedCount == 0)
+    }
 }

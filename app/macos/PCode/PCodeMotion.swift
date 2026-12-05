@@ -33,24 +33,24 @@ enum PCodeMotion {
     static let disclosureDuration: TimeInterval = 0.18
     /// Programmatic scroll-to reveals across inspector lists, source viewer, and diffs.
     static let scrollDuration: TimeInterval = 0.20
-    /// Structural slide panels: sidebar toggle/search width, `/btw` drawer, file column.
-    static let panelDuration: TimeInterval = 0.22
-    /// Modal overlays (Directory Picker, Quick Add, Quick Open, terminal/picker popups).
-    static let overlayEnterDuration: TimeInterval = 0.20
-    static let overlayExitDuration: TimeInterval = 0.12
+    /// Structural slide panels: sidebar toggle/search width, inspector, `/btw` drawer, file column.
+    static let panelDuration: TimeInterval = 0.18
+    /// Modal overlays (Directory Picker, Quick Add, Quick Open, Conductor, terminal/picker popups).
+    static let overlayEnterDuration: TimeInterval = 0.17
+    static let overlayExitDuration: TimeInterval = 0.10
     /// Anchored popovers and completion menus.
-    static let popoverEnterDuration: TimeInterval = 0.22
-    static let popoverExitDuration: TimeInterval = 0.11
-    static let popoverResizeDuration: TimeInterval = 0.18
-    static let selectionGlideDuration: TimeInterval = 0.16
+    static let popoverEnterDuration: TimeInterval = 0.16
+    static let popoverExitDuration: TimeInterval = 0.09
+    static let popoverResizeDuration: TimeInterval = 0.15
+    static let selectionGlideDuration: TimeInterval = 0.14
     /// Floating status toasts and pending prompt pills.
-    static let toastEnterDuration: TimeInterval = 0.22
-    static let toastExitDuration: TimeInterval = 0.13
-    static let promptQueueDuration: TimeInterval = 0.28
+    static let toastEnterDuration: TimeInterval = 0.18
+    static let toastExitDuration: TimeInterval = 0.11
+    static let promptQueueDuration: TimeInterval = 0.24
     /// Hover/pinned Peek card enter, normal fade-away, and expansion into active scrollback.
     static let peekEnterDuration: TimeInterval = 0.16
     static let peekExitDuration: TimeInterval = 0.10
-    static let peekExpandDuration: TimeInterval = 0.22
+    static let peekExpandDuration: TimeInterval = 0.16
     /// Startup boot cover fade in/out.
     static let startupFadeInDuration: TimeInterval = 0.16
     static let startupFadeOutDuration: TimeInterval = 0.20
@@ -67,6 +67,11 @@ enum PCodeMotion {
     /// Ease-out cubic (0.22, 1, 0.36, 1): immediate launch with smooth deceleration.
     static var easeOutCubic: CAMediaTimingFunction {
         CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+    }
+
+    /// SwiftUI counterpart to `easeOutCubic`: immediate launch, finite settle, zero spring tail.
+    static func easeOutCubicSwiftUI(duration: TimeInterval) -> Animation {
+        .timingCurve(0.22, 1.0, 0.36, 1.0, duration: scaled(duration))
     }
 
     static var easeOut: CAMediaTimingFunction {
@@ -116,71 +121,71 @@ enum PCodeMotion {
         reduceMotion ? nil : .easeOut(duration: scaled(scrollDuration))
     }
 
-    /// Structural panels and drawers (sidebar, `/btw` drawer, file list column).
+    /// Structural panels and drawers (sidebar, inspector, `/btw` drawer, file list column).
     static func panel(reduceMotion: Bool = false) -> Animation? {
-        reduceMotion ? nil : .snappy(duration: scaled(panelDuration), extraBounce: 0)
+        reduceMotion ? nil : easeOutCubicSwiftUI(duration: panelDuration)
     }
 
-    /// Modal overlays and centered cards (livelier pop-in, crisp fast fade-away).
+    /// Modal overlays and centered cards (crisp launch, fast fade-away, zero bounce).
     static func overlay(isOpen: Bool, reduceMotion: Bool = false) -> Animation {
         if reduceMotion {
             return .easeOut(duration: scaled(isOpen ? 0.12 : 0.08))
         }
         return isOpen
-            ? .snappy(duration: scaled(overlayEnterDuration), extraBounce: 0.04)
+            ? easeOutCubicSwiftUI(duration: overlayEnterDuration)
             : .easeOut(duration: scaled(overlayExitDuration))
     }
 
-    /// Anchored popovers and menus (springy open, crisp fast fade-away).
+    /// Anchored popovers and menus (crisp launch, fast fade-away).
     static func popover(isOpen: Bool, reduceMotion: Bool = false) -> Animation {
         if reduceMotion {
             return .easeOut(duration: scaled(isOpen ? 0.12 : 0.08))
         }
         return isOpen
-            ? .spring(duration: scaled(popoverEnterDuration), bounce: 0.14)
+            ? easeOutCubicSwiftUI(duration: popoverEnterDuration)
             : .easeOut(duration: scaled(popoverExitDuration))
     }
 
     /// Smooth frame/position adjustment while a popover stays open (e.g. filtering completion rows).
     static func popoverResize(reduceMotion: Bool = false) -> Animation? {
-        reduceMotion ? nil : .snappy(duration: scaled(popoverResizeDuration), extraBounce: 0.04)
+        reduceMotion ? nil : easeOutCubicSwiftUI(duration: popoverResizeDuration)
     }
 
     /// Selection highlight gliding between rows in a menu or segmented picker.
     static func selectionGlide(reduceMotion: Bool = false) -> Animation? {
-        reduceMotion ? nil : .snappy(duration: scaled(selectionGlideDuration), extraBounce: 0)
+        reduceMotion ? nil : easeOutCubicSwiftUI(duration: selectionGlideDuration)
     }
 
-    /// Floating toasts and transient notices (springy lift in, fast calm fade-away).
+    /// Floating toasts and transient notices (crisp lift in, fast calm fade-away).
     static func toast(isVisible: Bool, reduceMotion: Bool = false) -> Animation {
         if reduceMotion {
             return .easeOut(duration: scaled(isVisible ? 0.12 : 0.09))
         }
         return isVisible
-            ? .spring(duration: scaled(toastEnterDuration), bounce: 0.14)
+            ? .snappy(duration: scaled(toastEnterDuration), extraBounce: 0.04)
             : .easeOut(duration: scaled(toastExitDuration))
     }
 
     /// Pending/queued prompt pills rising above the composer.
     static func promptQueue(reduceMotion: Bool = false) -> Animation? {
-        reduceMotion ? nil : .spring(duration: scaled(promptQueueDuration), bounce: 0.12)
+        reduceMotion ? nil : .snappy(duration: scaled(promptQueueDuration), extraBounce: 0.04)
     }
 
     /// Hover/pinned Peek card appearing beside the sidebar and fading away on normal dismiss.
     static func peek(isOpen: Bool, reduceMotion: Bool = false) -> Animation {
         if reduceMotion {
-            return .easeOut(duration: scaled(isOpen ? 0.12 : 0.09))
+            return .easeOut(duration: scaled(isOpen ? 0.10 : 0.08))
         }
         return isOpen
-            ? .snappy(duration: scaled(peekEnterDuration), extraBounce: 0.03)
+            ? easeOutCubicSwiftUI(duration: peekEnterDuration)
             : .easeOut(duration: scaled(peekExitDuration))
     }
 
     /// Peek card expanding seamlessly into the full-bleed active scrollback pane.
     static func peekExpand(reduceMotion: Bool = false) -> Animation {
         reduceMotion
-            ? .easeOut(duration: scaled(0.14))
-            : .snappy(duration: scaled(peekExpandDuration), extraBounce: 0)
+            ? .easeOut(duration: scaled(0.10))
+            : easeOutCubicSwiftUI(duration: peekExpandDuration)
     }
 
     /// Sidebar status-group reordering base spring.
@@ -261,14 +266,12 @@ struct PCodeAnchoredPopoverTransition: Transition {
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         let hidden = !phase.isIdentity
-        let yOffset: CGFloat = reduceMotion ? 0 : (hidden ? (upward ? 6 : -6) : 0)
-        let scale: CGFloat = reduceMotion ? 1 : (hidden ? 0.94 : 1)
-        let blur: CGFloat = reduceMotion ? 0 : (hidden ? 1.5 : 0)
+        let yOffset: CGFloat = reduceMotion ? 0 : (hidden ? (upward ? 5 : -5) : 0)
+        let scale: CGFloat = reduceMotion ? 1 : (hidden ? 0.96 : 1)
         content
             .opacity(hidden ? 0 : 1)
             .scaleEffect(scale, anchor: anchor)
             .offset(y: yOffset)
-            .blur(radius: blur)
     }
 }
 
@@ -370,51 +373,23 @@ struct PCodePeekRevealClipShape: Shape {
     }
 }
 
-/// Inverse even-odd mask matching the area *outside* the expanding Peek card bounds.
-private struct PCodePeekRevealOuterVeilShape: Shape {
-    var progress: CGFloat
-    let startInsets: EdgeInsets
-    let startCornerRadius: CGFloat
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addRect(rect)
-        path.addPath(
-            PCodePeekRevealClipShape(
-                progress: progress,
-                startInsets: startInsets,
-                startCornerRadius: startCornerRadius
-            ).path(in: rect)
-        )
-        return path
-    }
-}
-
-/// Transient, hit-test-free overlay rendered *only* inside the main session pane during a
-/// Peek -> Active Scrollback handoff (never over the right-hand inspector/activity panel).
+/// Transient, hit-test-free Core Animation overlay rendered *only* inside the main session pane
+/// during a Peek -> Active Scrollback handoff (never over the right-hand inspector/activity panel).
 ///
-/// Expands the floating Peek card's rounded outline and dimmed outer backdrop smoothly to the
-/// main pane's bounds without wrapping `PCodeSessionPaneView` or its AppKit/Metal subviews in
-/// permanent `.clipShape`/`.shadow` layers.
-struct PCodePeekRevealOverlay: View, Animatable {
-    var progress: CGFloat
-    let borderColor: Color
-    let surfaceBackground: Color
+/// Runs the entire reveal (`CAShapeLayer` outer scrim morph + `CALayer` card border expansion)
+/// directly on the WindowServer GPU render server from frame 0, so heavy main-thread work
+/// (mounting the pane, reflowing transcript rows, waking the host) never drops frames or stalls
+/// the animation.
+struct PCodePeekRevealOverlay: NSViewRepresentable {
+    let token: UUID
+    let detailWidth: CGFloat
+    let wasTerminalPane: Bool
+    let borderColor: NSColor
+    let surfaceBackground: NSColor
     let showsOuterVeil: Bool
-    let softInnerVeil: Bool
-    let startInsets: EdgeInsets
     let startCornerRadius: CGFloat
     let reduceMotion: Bool
-
-    var animatableData: CGFloat {
-        get { progress }
-        set { progress = newValue }
-    }
+    let onComplete: () -> Void
 
     /// Computes the floating Peek card's starting insets inside the main pane (`containerWidth`),
     /// given the full `detailWidth` where `PCodePeekOverlay` laid out the card. Any portion of
@@ -436,42 +411,342 @@ struct PCodePeekRevealOverlay: View, Animatable {
         return EdgeInsets(top: 14, leading: leading, bottom: 14, trailing: trailing)
     }
 
-    var body: some View {
-        let t = max(0, min(1, progress))
-        let inv = 1 - t
-        let fade = inv * inv
-        let active = inv > 0.001
+    /// Even-odd `CGPath` covering `outer` minus a rounded `inner` cutout. Keeps the corner radius
+    /// strictly positive (`>= 0.01`) so start and end paths share identical segment topology for
+    /// smooth GPU `CAShapeLayer` path interpolation.
+    static func evenOddPath(outer: CGRect, inner: CGRect, cornerRadius: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        path.addRect(outer)
+        let width = max(1, inner.width)
+        let height = max(1, inner.height)
+        let safeInner = CGRect(x: inner.minX, y: inner.minY, width: width, height: height)
+        let maxRadius = min(width, height) * 0.5
+        let clampedRadius = min(max(0.01, cornerRadius), maxRadius)
+        path.addPath(CGPath(
+            roundedRect: safeInner,
+            cornerWidth: clampedRadius,
+            cornerHeight: clampedRadius,
+            transform: nil
+        ))
+        return path
+    }
 
-        ZStack {
-            if active && reduceMotion {
-                surfaceBackground
-                    .opacity(0.22 * inv)
-            } else if active {
-                if showsOuterVeil {
-                    PCodePeekRevealOuterVeilShape(
-                        progress: t,
-                        startInsets: startInsets,
-                        startCornerRadius: startCornerRadius
-                    )
-                    .fill(Color.black.opacity(0.28 * fade), style: FillStyle(eoFill: true))
-                }
+    func makeNSView(context: Context) -> PCodePeekRevealHostView {
+        let view = PCodePeekRevealHostView()
+        view.configure(with: self)
+        return view
+    }
 
-                let frameShape = PCodePeekRevealClipShape(
-                    progress: t,
-                    startInsets: startInsets,
-                    startCornerRadius: startCornerRadius
-                )
+    func updateNSView(_ nsView: PCodePeekRevealHostView, context: Context) {
+        nsView.configure(with: self)
+    }
 
-                if softInnerVeil {
-                    frameShape
-                        .fill(surfaceBackground.opacity(0.14 * fade))
-                }
+    static func dismantleNSView(_ nsView: PCodePeekRevealHostView, coordinator: ()) {
+        nsView.cancelPending()
+    }
+}
 
-                frameShape
-                    .stroke(borderColor.opacity(fade), lineWidth: 1)
-            }
+/// Flipped, click-through `NSView` driving the GPU `CAAnimation` for `PCodePeekRevealOverlay`.
+final class PCodePeekRevealHostView: NSView {
+    private struct Config {
+        let token: UUID
+        let detailWidth: CGFloat
+        let wasTerminalPane: Bool
+        let borderColor: NSColor
+        let surfaceBackground: NSColor
+        let showsOuterVeil: Bool
+        let startCornerRadius: CGFloat
+        let reduceMotion: Bool
+        let onComplete: () -> Void
+    }
+
+    private let veilLayer = CAShapeLayer()
+    private let frameLayer = CALayer()
+    private let reduceMotionLayer = CALayer()
+
+    private var pendingConfig: Config?
+    private var startedToken: UUID?
+    private var completedToken: UUID?
+    private var fallbackWork: DispatchWorkItem?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+
+        veilLayer.fillRule = .evenOdd
+        veilLayer.opacity = 0
+        veilLayer.isHidden = true
+
+        frameLayer.borderWidth = 1
+        frameLayer.cornerCurve = .continuous
+        frameLayer.backgroundColor = nil
+        frameLayer.opacity = 0
+        frameLayer.isHidden = true
+
+        reduceMotionLayer.opacity = 0
+        reduceMotionLayer.isHidden = true
+
+        layer?.addSublayer(veilLayer)
+        layer?.addSublayer(frameLayer)
+        layer?.addSublayer(reduceMotionLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        cancelPending()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func configure(with overlay: PCodePeekRevealOverlay) {
+        let config = Config(
+            token: overlay.token,
+            detailWidth: overlay.detailWidth,
+            wasTerminalPane: overlay.wasTerminalPane,
+            borderColor: overlay.borderColor,
+            surfaceBackground: overlay.surfaceBackground,
+            showsOuterVeil: overlay.showsOuterVeil,
+            startCornerRadius: overlay.startCornerRadius,
+            reduceMotion: overlay.reduceMotion,
+            onComplete: overlay.onComplete
+        )
+        pendingConfig = config
+        if startedToken != config.token {
+            needsLayout = true
+            startIfReady()
+            scheduleFallbackIfNotStarted(for: config.token)
         }
-        .clipped()
-        .allowsHitTesting(false)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            startIfReady()
+        } else {
+            cancelPending()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width > 1, bounds.height > 1 else { return }
+        if pendingConfig?.token != startedToken {
+            startIfReady()
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            veilLayer.frame = bounds
+            reduceMotionLayer.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    func cancelPending() {
+        fallbackWork?.cancel()
+        fallbackWork = nil
+        if let active = startedToken ?? pendingConfig?.token {
+            completedToken = active
+        }
+        veilLayer.removeAllAnimations()
+        frameLayer.removeAllAnimations()
+        reduceMotionLayer.removeAllAnimations()
+    }
+
+    private func scheduleFallbackIfNotStarted(for token: UUID) {
+        guard startedToken != token else { return }
+        fallbackWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.complete(token: token)
+        }
+        fallbackWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func startIfReady() {
+        guard let config = pendingConfig,
+              startedToken != config.token,
+              bounds.width > 1,
+              bounds.height > 1
+        else { return }
+
+        startedToken = config.token
+        fallbackWork?.cancel()
+        fallbackWork = nil
+
+        let duration = PCodeMotion.scaled(config.reduceMotion ? 0.10 : PCodeMotion.peekExpandDuration)
+        guard duration > 0.001 else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            veilLayer.isHidden = true
+            frameLayer.isHidden = true
+            reduceMotionLayer.isHidden = true
+            CATransaction.commit()
+            let token = config.token
+            DispatchQueue.main.async { [weak self] in
+                self?.complete(token: token)
+            }
+            return
+        }
+
+        var borderCGColor = config.borderColor.cgColor
+        var surfaceCGColor = config.surfaceBackground.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            borderCGColor = config.borderColor.cgColor
+            surfaceCGColor = config.surfaceBackground.cgColor
+        }
+        let scrimCGColor = NSColor.black.withAlphaComponent(0.28).cgColor
+
+        let insets = PCodePeekRevealOverlay.startInsets(
+            containerWidth: bounds.width,
+            detailWidth: config.detailWidth,
+            wasTerminalPane: config.wasTerminalPane
+        )
+        let startRect = CGRect(
+            x: insets.leading,
+            y: insets.top,
+            width: max(1, bounds.width - insets.leading - insets.trailing),
+            height: max(1, bounds.height - insets.top - insets.bottom)
+        )
+        let endBounds = CGRect(origin: .zero, size: bounds.size)
+        let endCenter = CGPoint(x: bounds.midX, y: bounds.midY)
+        let startBounds = CGRect(origin: .zero, size: startRect.size)
+        let startCenter = CGPoint(x: startRect.midX, y: startRect.midY)
+
+        let timing = PCodeMotion.easeOutCubic
+        let fadeTiming = PCodeMotion.easeOut
+        let fadeDuration = duration * 0.85
+        let token = config.token
+
+        // Prepare end-state model values with actions disabled so completion never snaps back.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        veilLayer.removeAllAnimations()
+        frameLayer.removeAllAnimations()
+        reduceMotionLayer.removeAllAnimations()
+
+        if config.reduceMotion {
+            veilLayer.isHidden = true
+            frameLayer.isHidden = true
+            reduceMotionLayer.isHidden = false
+            reduceMotionLayer.frame = bounds
+            reduceMotionLayer.backgroundColor = surfaceCGColor
+            reduceMotionLayer.opacity = 0
+        } else {
+            reduceMotionLayer.isHidden = true
+
+            if config.showsOuterVeil {
+                veilLayer.isHidden = false
+                veilLayer.frame = bounds
+                veilLayer.fillColor = scrimCGColor
+                veilLayer.path = PCodePeekRevealOverlay.evenOddPath(
+                    outer: bounds,
+                    inner: bounds,
+                    cornerRadius: 0.01
+                )
+                veilLayer.opacity = 0
+            } else {
+                veilLayer.isHidden = true
+            }
+
+            frameLayer.isHidden = false
+            frameLayer.borderColor = borderCGColor
+            frameLayer.bounds = endBounds
+            frameLayer.position = endCenter
+            frameLayer.cornerRadius = 0
+            frameLayer.opacity = 0
+        }
+        CATransaction.commit()
+
+        // Install GPU-composited Core Animations with exact completion handoff.
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            self?.complete(token: token)
+        }
+
+        if config.reduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = Float(0.18)
+            fade.toValue = Float(0)
+            fade.duration = duration
+            fade.timingFunction = fadeTiming
+            reduceMotionLayer.add(fade, forKey: "peekReduceFade")
+        } else {
+            if config.showsOuterVeil {
+                let startPath = PCodePeekRevealOverlay.evenOddPath(
+                    outer: bounds,
+                    inner: startRect,
+                    cornerRadius: config.startCornerRadius
+                )
+                let endPath = PCodePeekRevealOverlay.evenOddPath(
+                    outer: bounds,
+                    inner: bounds,
+                    cornerRadius: 0.01
+                )
+                let pathAnim = CABasicAnimation(keyPath: "path")
+                pathAnim.fromValue = startPath
+                pathAnim.toValue = endPath
+                pathAnim.duration = duration
+                pathAnim.timingFunction = timing
+                veilLayer.add(pathAnim, forKey: "peekVeilPath")
+
+                let veilFade = CABasicAnimation(keyPath: "opacity")
+                veilFade.fromValue = Float(1)
+                veilFade.toValue = Float(0)
+                veilFade.duration = fadeDuration
+                veilFade.timingFunction = fadeTiming
+                veilLayer.add(veilFade, forKey: "peekVeilFade")
+            }
+
+            let boundsAnim = CABasicAnimation(keyPath: "bounds")
+            boundsAnim.fromValue = NSValue(rect: startBounds)
+            boundsAnim.toValue = NSValue(rect: endBounds)
+            boundsAnim.duration = duration
+            boundsAnim.timingFunction = timing
+            frameLayer.add(boundsAnim, forKey: "peekFrameBounds")
+
+            let positionAnim = CABasicAnimation(keyPath: "position")
+            positionAnim.fromValue = NSValue(point: startCenter)
+            positionAnim.toValue = NSValue(point: endCenter)
+            positionAnim.duration = duration
+            positionAnim.timingFunction = timing
+            frameLayer.add(positionAnim, forKey: "peekFramePosition")
+
+            let radiusAnim = CABasicAnimation(keyPath: "cornerRadius")
+            radiusAnim.fromValue = config.startCornerRadius
+            radiusAnim.toValue = CGFloat(0)
+            radiusAnim.duration = duration
+            radiusAnim.timingFunction = timing
+            frameLayer.add(radiusAnim, forKey: "peekFrameRadius")
+
+            let frameFade = CABasicAnimation(keyPath: "opacity")
+            frameFade.fromValue = Float(1)
+            frameFade.toValue = Float(0)
+            frameFade.duration = fadeDuration
+            frameFade.timingFunction = fadeTiming
+            frameLayer.add(frameFade, forKey: "peekFrameFade")
+        }
+        CATransaction.commit()
+
+        // Safety net in case the layer is detached before Core Animation runs its completion block.
+        let safety = DispatchWorkItem { [weak self] in
+            self?.complete(token: token)
+        }
+        fallbackWork = safety
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.12, execute: safety)
+    }
+
+    private func complete(token: UUID) {
+        guard completedToken != token else { return }
+        guard pendingConfig?.token == token || startedToken == token else { return }
+        completedToken = token
+        fallbackWork?.cancel()
+        fallbackWork = nil
+        pendingConfig?.onComplete()
     }
 }

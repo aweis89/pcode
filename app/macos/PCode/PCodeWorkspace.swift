@@ -5685,6 +5685,9 @@ final class PCodeWorkspace: ObservableObject {
             return
         }
         waking.insert(sessionID)
+        if peek.target?.matches(paneID: nil, sessionID: sessionID) == true {
+            peek.engage()
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let deadline = Date().addingTimeInterval(Self.releaseWait)
             while Date() < deadline, kill(pid, 0) == 0 { usleep(50_000) }
@@ -7448,19 +7451,9 @@ struct PCodeWorkspaceView: View {
     /// `workspace.sidebarWidth` when the current resize drag began.
     @State private var sidebarDragStart: CGFloat?
     @State private var sidebarHandleHovered = false
-    /// Keeps the sidebar mounted for the 0.2s slide-out animation, then unmounts it
-    /// so hidden controls stay out of the Tab loop and background timers stop.
-    @State private var sidebarMounted = false
     @State private var projectSettingsGroup: PCodeProjectGroup?
-    @State private var sidebarUnmountWork: DispatchWorkItem?
-    @State private var animatedPeekPromotionToken: UUID?
-    @State private var peekRevealProgress: CGFloat = 1
-    @State private var peekRevealCleanupWork: DispatchWorkItem?
     @StateObject private var folderDrag = PCodeSidebarFolderDragState()
     @ObservedObject private var experimental = PCodeExperimental.shared
-    private static var sidebarAnimationDuration: TimeInterval {
-        PCodeMotion.scaled(PCodeMotion.panelDuration)
-    }
 
     // A plain stack, not NavigationSplitView, and no toolbar: on macOS 26+
     // those lay glass (blur sampled every frame) over the terminal, which is
@@ -7479,7 +7472,6 @@ struct PCodeWorkspaceView: View {
                         ? PCodeSidebarLayout.searchWidth(sidebarWidth, totalWidth: totalWidth)
                         : sidebarWidth
                     let sidebarVisible = !workspace.sidebarAutoHide || workspace.sidebarRevealed
-                    let showSidebar = sidebarVisible || sidebarMounted
                     let detailLeadingInset: CGFloat = sidebarVisible ? sidebarWidth + 1 : 0
                     ZStack(alignment: .leading) {
                         // Snap detailPane straight to its target width/position so transcript
@@ -7488,8 +7480,8 @@ struct PCodeWorkspaceView: View {
                         detailPane
                             .padding(.leading, detailLeadingInset)
 
-                        ZStack(alignment: .trailing) {
-                            if showSidebar {
+                        ZStack(alignment: .leading) {
+                            if sidebarVisible {
                                 HStack(spacing: 0) {
                                     sidebar
                                         .frame(width: panelWidth)
@@ -7508,13 +7500,13 @@ struct PCodeWorkspaceView: View {
                                         .frame(width: 1)
                                 }
                                 .frame(width: panelWidth + 1, height: geometry.size.height)
-                                .transition(.identity)
+                                .transition(reduceMotion ? .opacity : .move(edge: .leading))
                             }
                         }
                         .frame(
-                            width: sidebarVisible ? panelWidth + 1 : 0,
+                            width: panelWidth + 1,
                             height: geometry.size.height,
-                            alignment: .trailing
+                            alignment: .leading
                         )
                         .clipped()
                         .allowsHitTesting(sidebarVisible)
@@ -7522,34 +7514,15 @@ struct PCodeWorkspaceView: View {
                         .zIndex(2)
                         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: sidebarVisible)
                         .animation(PCodeMotion.panel(reduceMotion: reduceMotion), value: workspace.sessionSearchActive)
-                        .onAppear {
-                            sidebarMounted = sidebarVisible
-                        }
                         .onChange(of: sidebarVisible) { visible in
-                            sidebarUnmountWork?.cancel()
-                            sidebarUnmountWork = nil
                             if visible {
-                                sidebarMounted = true
                                 workspace.scheduleSidebarHideIfPointerOutside()
                             } else {
                                 isDropTargeted = false
                                 workspace.isSidebarDropTargeted = false
                                 folderDrag.end()
                                 workspace.peek.clearHoverAndUnpinned()
-                                let work = DispatchWorkItem {
-                                    sidebarUnmountWork = nil
-                                    sidebarMounted = false
-                                }
-                                sidebarUnmountWork = work
-                                DispatchQueue.main.asyncAfter(
-                                    deadline: .now() + Self.sidebarAnimationDuration + 0.02,
-                                    execute: work
-                                )
                             }
-                        }
-                        .onDisappear {
-                            sidebarUnmountWork?.cancel()
-                            sidebarUnmountWork = nil
                         }
 
                         // Mounted above both sidebar and detailPane so Ghostty's NSView
@@ -7789,32 +7762,24 @@ struct PCodeWorkspaceView: View {
                             .id(pane.id)
 
                         if let activePromotion = workspace.peekPromotion, activePromotion.matches(pane: pane) {
-                            GeometryReader { mainProxy in
-                                let revealProgress: CGFloat = animatedPeekPromotionToken == activePromotion.token
-                                    ? peekRevealProgress
-                                    : 0
-                                let startInsets = PCodePeekRevealOverlay.startInsets(
-                                    containerWidth: mainProxy.size.width,
-                                    detailWidth: workspace.detailSize.width,
-                                    wasTerminalPane: activePromotion.wasTerminalPane
-                                )
-                                let startRadius: CGFloat = activePromotion.wasTerminalPane ? 4 : 12
-                                let borderColor: Color = activePromotion.wasLiveCard
-                                    ? Color.accentColor.opacity(0.75)
-                                    : Color.primary.opacity(0.15)
-
-                                PCodePeekRevealOverlay(
-                                    progress: revealProgress,
-                                    borderColor: borderColor,
-                                    surfaceBackground: ghostty.config.backgroundColor,
-                                    showsOuterVeil: !activePromotion.wasTerminalPane,
-                                    softInnerVeil: !activePromotion.wasLiveCard,
-                                    startInsets: startInsets,
-                                    startCornerRadius: startRadius,
-                                    reduceMotion: reduceMotion
-                                )
-                                .frame(width: mainProxy.size.width, height: mainProxy.size.height)
-                            }
+                            let bgNSColor = NSColor(ghostty.config.backgroundColor)
+                            let isDark = !bgNSColor.isLightColor
+                            let borderNSColor: NSColor = activePromotion.wasLiveCard
+                                ? NSColor.controlAccentColor.withAlphaComponent(0.75)
+                                : (isDark ? NSColor.white : NSColor.black).withAlphaComponent(0.15)
+                            PCodePeekRevealOverlay(
+                                token: activePromotion.token,
+                                detailWidth: workspace.detailSize.width,
+                                wasTerminalPane: activePromotion.wasTerminalPane,
+                                borderColor: borderNSColor,
+                                surfaceBackground: bgNSColor,
+                                showsOuterVeil: !activePromotion.wasTerminalPane,
+                                startCornerRadius: activePromotion.wasTerminalPane ? 4 : 12,
+                                reduceMotion: reduceMotion,
+                                onComplete: {
+                                    workspace.clearPeekPromotion(token: activePromotion.token)
+                                }
+                            )
                             .allowsHitTesting(false)
                         }
                     }
@@ -7857,39 +7822,6 @@ struct PCodeWorkspaceView: View {
                 .onAppear { workspace.detailSize = proxy.size }
                 .onChange(of: proxy.size) { workspace.detailSize = $0 }
         })
-        .onChange(of: workspace.peekPromotion) { promotion in
-            peekRevealCleanupWork?.cancel()
-            peekRevealCleanupWork = nil
-            guard let promotion else {
-                animatedPeekPromotionToken = nil
-                peekRevealProgress = 1
-                return
-            }
-            var snap = Transaction()
-            snap.disablesAnimations = true
-            withTransaction(snap) {
-                animatedPeekPromotionToken = promotion.token
-                peekRevealProgress = 0
-            }
-            DispatchQueue.main.async {
-                guard animatedPeekPromotionToken == promotion.token else { return }
-                withAnimation(PCodeMotion.peekExpand(reduceMotion: reduceMotion)) {
-                    peekRevealProgress = 1
-                }
-                let cleanup = DispatchWorkItem {
-                    guard animatedPeekPromotionToken == promotion.token else { return }
-                    peekRevealCleanupWork = nil
-                    workspace.clearPeekPromotion(token: promotion.token)
-                }
-                peekRevealCleanupWork = cleanup
-                let delay = PCodeMotion.scaled(PCodeMotion.peekExpandDuration) + 0.08
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: cleanup)
-            }
-        }
-        .onDisappear {
-            peekRevealCleanupWork?.cancel()
-            peekRevealCleanupWork = nil
-        }
     }
 
     private var sidebarBackground: Color {

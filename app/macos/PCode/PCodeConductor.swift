@@ -1416,6 +1416,7 @@ struct PCodeConductorOverlay: View {
                     .onTapGesture { workspace.dismissConductor() }
                     .transition(.opacity)
 
+                let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
                 PCodeConductorCardBody(
                     workspace: workspace,
                     pane: pane,
@@ -1424,18 +1425,23 @@ struct PCodeConductorOverlay: View {
                     cardBackground: cardBackground
                 )
                 .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(shape)
                 .overlay(
                     PCodeConductorCardBorder(pane: pane, isDark: theme.isDark)
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                .background(
+                    shape
+                        .fill(cardBackground)
+                        .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
+                )
                 .padding(.horizontal, 20)
                 .padding(.vertical, 14)
-                .transition(PCodeMotion.peekTransition(reduceMotion: reduceMotion))
+                .transition(PCodeMotion.modalTransition(reduceMotion: reduceMotion))
             }
         }
-        .animation(PCodeMotion.peek(isOpen: visible, reduceMotion: reduceMotion), value: visible)
+        .allowsHitTesting(visible)
+        .animation(PCodeMotion.overlay(isOpen: visible, reduceMotion: reduceMotion), value: visible)
         .background(
             PCodeConductorEscapeMonitor(
                 shouldDismiss: { window in canDismissOnEscape(in: window) },

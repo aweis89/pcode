@@ -354,6 +354,7 @@ private struct PCodeBtwInputEditor: NSViewRepresentable {
 /// mini-composer, and a subtle `>>` close button.
 struct PCodeBtwSideChatCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var session: PCodeComposerSession
     @ObservedObject var drawer: PCodeDrawer
     @ObservedObject var model: PCodeBtwThreadModel
@@ -535,11 +536,15 @@ struct PCodeBtwSideChatCard: View {
                 .strokeBorder(cardBorder, lineWidth: 1)
                 .allowsHitTesting(false)
         )
-        .shadow(
-            color: Color.black.opacity(elevatedShadow ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
-            radius: elevatedShadow ? 22 : 12,
-            x: -2,
-            y: elevatedShadow ? 8 : 3
+        .background(
+            cardShape
+                .fill(cardSurface)
+                .shadow(
+                    color: Color.black.opacity(elevatedShadow ? (isDark ? 0.44 : 0.22) : (isDark ? 0.26 : 0.10)),
+                    radius: elevatedShadow ? 22 : 12,
+                    x: -2,
+                    y: elevatedShadow ? 8 : 3
+                )
         )
         .overlay(alignment: .leading) {
             resizeStrip
@@ -801,7 +806,7 @@ struct PCodeBtwSideChatCard: View {
                         lineWidth: 1
                     )
             )
-            .animation(PCodeMotion.micro(reduceMotion: false), value: inputFocused)
+            .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: inputFocused)
 
             composerPills
 

@@ -342,6 +342,7 @@ struct PCodePopupLayer: View {
                 if let slot = popup.slot ?? popup.closingSlot {
                     let size = Self.size(slot.layout, in: geometry.size)
                     let isClosing = popup.slot == nil
+                    let cardShape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                     VStack(spacing: 0) {
                         if !popup.title.isEmpty {
                             header(popup.title, fonts: PCodePickFonts(typography: typography.snapshot))
@@ -373,12 +374,16 @@ struct PCodePopupLayer: View {
                     .padding(Self.inset)
                     .frame(width: size.width, height: size.height)
                     .background(ghostty.config.backgroundColor)
-                    .clipShape(RoundedRectangle(cornerRadius: Self.cornerRadius))
+                    .clipShape(cardShape)
                     .overlay(
-                        RoundedRectangle(cornerRadius: Self.cornerRadius)
+                        cardShape
                             .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1)
                     )
-                    .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 6)
+                    .background(
+                        cardShape
+                            .fill(ghostty.config.backgroundColor)
+                            .shadow(color: .black.opacity(0.45), radius: 18, x: 0, y: 6)
+                    )
                     .opacity(popup.ready ? 1 : 0)
                     .scaleEffect(popup.ready || reduceMotion ? 1 : (isClosing ? 0.975 : 0.96))
                     .offset(y: popup.ready || reduceMotion ? 0 : (isClosing ? 4 : 8))
