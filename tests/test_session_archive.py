@@ -88,6 +88,18 @@ def test_archive_marks_and_restore_unmarks_bound_tasks(tmp_path):
     assert tasks[bound.id].done and not tasks[open_task.id].done
 
 
+def test_archive_survives_a_failing_task_store(tmp_path, monkeypatch):
+    root = tmp_path / "sessions"
+    identity = saved(tmp_path, root)
+
+    def broken(self, *args, **kwargs):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(TaskStore, "set_session_fields", broken)
+    assert archive_session(identity, root).archived_at
+    assert read_info(root / identity).archived_at
+
+
 def test_fork_of_an_archived_session_is_not_archived(tmp_path):
     root = tmp_path / "sessions"
     identity = saved(tmp_path, root)

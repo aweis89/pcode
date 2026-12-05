@@ -115,7 +115,7 @@ struct PCodeArchivedSessionsSheet: View {
             HStack {
                 Spacer()
                 Button("Done") { workspace.showingArchivedSessions = false }
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.cancelAction)
             }
         }
         .padding(16)

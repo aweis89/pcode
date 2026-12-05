@@ -5199,6 +5199,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         sys.exit(spawn_only(args))
     if args.compact and not args.sessions:
         parser.error("--compact applies to --sessions")
+    if args.archived and not args.sessions:
+        parser.error("--archived applies to --sessions")
     if args.json and not args.hosts:
         parser.error("--json applies to --hosts")
     if args.print:
@@ -5224,7 +5226,8 @@ def _run_cli(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
         root = args.session_dir or session_root()
         freed = 0
         for info in records:
-            line = f"{info.id}  {info.status}  {info.model}  {info.workspace}"
+            status = f"{info.status} (archived)" if info.archived_at else info.status
+            line = f"{info.id}  {status}  {info.model}  {info.workspace}"
             if args.compact:
                 before, after = compact_snapshots(root / info.id)
                 freed += before - after

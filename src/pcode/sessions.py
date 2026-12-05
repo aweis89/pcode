@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -240,7 +241,11 @@ def _set_archived(identity: str, root: Path | None, stamp: str | None) -> Sessio
 
 
 def _archive_tasks(info: SessionInfo, *, archived: bool) -> None:
-    """Mark (or unmark) the board tasks bound to a session `archived: true`."""
+    """Mark (or unmark) the board tasks bound to a session `archived: true`.
+
+    Best effort: the session itself is already archived (or restored), and
+    running the same command again catches the tasks up.
+    """
     from pcode.tasks import TaskError, TaskStore
 
     try:
@@ -249,7 +254,9 @@ def _archive_tasks(info: SessionInfo, *, archived: bool) -> None:
         )
     except (TaskError, OSError) as error:
         verb = "archive" if archived else "restore"
-        raise SessionError(f"Could not {verb} the session's tasks: {error}") from error
+        logging.getLogger(__name__).warning(
+            "Could not %s the tasks of session %s: %s", verb, info.id, error
+        )
 
 
 def forget_refs(info: SessionInfo) -> None:

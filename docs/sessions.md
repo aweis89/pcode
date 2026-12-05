@@ -333,7 +333,8 @@ pcode --unarchive-session SESSION_ID
 pcode --delete-session SESSION_ID            # permanent
 ```
 
-All three refuse a session open in another process. `--continue SESSION_ID`
+All three refuse a session open in another process. `/delete` still deletes
+the current session permanently. `--continue SESSION_ID`
 still opens an archived session, and it stays archived until you restore it.
 In Pcode.app, the archive button on a session row (or Archive Session in its
 menu) archives it at once, closing it first if it is open. **Archived** at the

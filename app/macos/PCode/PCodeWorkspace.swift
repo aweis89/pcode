@@ -2954,6 +2954,12 @@ final class PCodeWorkspace: ObservableObject {
                 guard let self, generation == self.historyGeneration else { return }
                 if all != self.allHistory { self.allHistory = all }
                 if archived != self.archivedHistory { self.archivedHistory = archived }
+                // Archived elsewhere (CLI, /resume) while dormant here: it leaves the sidebar too.
+                let archivedIDs = Set(archived.map(\.id))
+                if self.dormant.contains(where: { archivedIDs.contains($0.id) }) {
+                    self.dormant.removeAll { archivedIDs.contains($0.id) }
+                    self.saveOpen()
+                }
                 self.hostedAtLastLoad = hosted
                 if lockedRunning != self.lockedRunningIDs { self.lockedRunningIDs = lockedRunning }
                 if !gone.isEmpty {
@@ -5064,12 +5070,24 @@ final class PCodeWorkspace: ObservableObject {
         runSessionCommand(.archive, id: info.id, retries: wasDormant ? 10 : 0)
     }
 
-    /// Close an open pane, ending pcode in it, then archive its session.
+    /// Close an open pane, ending pcode in it, then archive its session. Only a
+    /// pane mid-turn asks first: one click would otherwise end a running agent.
     func archive(pane: PCodeSessionPane) {
         guard let id = pane.sessionID else { return }
-        close(pane)
-        // pcode lets go of the session a moment after its terminal closes.
-        runSessionCommand(.archive, id: id, retries: 10)
+        let go: () -> Void = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            self.close(pane)
+            // pcode lets go of the session a moment after its terminal closes.
+            self.runSessionCommand(.archive, id: id, retries: 10)
+        }
+        guard pane.activity == .running else { return go() }
+        let alert = NSAlert()
+        alert.messageText = "Archive “\(displayTitle(for: pane))”?"
+        alert.informativeText = "It is still running. Archiving closes it first, stopping pcode in it."
+        alert.addButton(withTitle: "Archive")
+        alert.addButton(withTitle: "Cancel")
+        guard let window = alertWindow else { return }
+        alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { go() } }
     }
 
     /// Put an archived session back in the sidebar.
@@ -5081,7 +5099,8 @@ final class PCodeWorkspace: ObservableObject {
     func presentArchivedSessions() {
         peek.dismiss(restoreFocus: false)
         showingDirectoryPicker = false
-        showingArchivedSessions = true
+        // Next tick, once anything being dismissed has gone.
+        DispatchQueue.main.async { self.showingArchivedSessions = true }
         reloadHistory()
     }
 
