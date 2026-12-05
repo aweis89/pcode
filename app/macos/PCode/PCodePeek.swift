@@ -1133,14 +1133,18 @@ private struct PCodePeekScrollShield: NSViewRepresentable {
 }
 
 /// Scrollable floating preview of a session, in a card beside the sidebar that is capped
-/// at `cardMaxWidth` so the selected session stays visible behind it:
+/// at `cardMaxWidth` so the selected session stays visible behind it. A session's card has a
+/// header row with its name and the open and close buttons:
 /// - For open (non-selected) sessions: mounts the live pane (does not switch selection or
 ///   mark unseen responses as read). Its transcript takes clicks so the per-turn actions
 ///   work; everything else in the pane is shielded. A terminal pane fills the detail area
-///   instead, since a smaller card would resize its PTY and reflow the hidden session.
+///   instead, since a smaller card would resize its PTY and reflow the hidden session; for
+///   the same reason it has no header row, and its name floats beside the buttons.
 /// - For closed (saved) sessions: renders the saved transcript, with per-turn fork actions.
 struct PCodePeekOverlay: View {
     static let cardMaxWidth: CGFloat = 780
+    /// Widest the name and buttons floating over a terminal Peek get, to cover little of it.
+    static let terminalTitleClusterMaxWidth: CGFloat = 300
 
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var workspace: PCodeWorkspace
@@ -1327,9 +1331,7 @@ struct PCodePeekOverlay: View {
                     HStack(spacing: 6) {
                         PCodeLivePeekTitle(pane: pane, workspace: workspace)
                             .padding(.horizontal, 9)
-                            .frame(maxWidth: 320)
                             .frame(height: 26)
-                            .fixedSize(horizontal: true, vertical: false)
                             .background(
                                 cardBackground,
                                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -1339,10 +1341,14 @@ struct PCodePeekOverlay: View {
                                     .strokeBorder(Color.primary.opacity(0.13), lineWidth: 1)
                             )
                         peekActionButtons(target: target)
+                            .fixedSize()
                     }
+                    // The name gives way first: it is cut off past this width, or sooner in a
+                    // narrow detail area, and the buttons keep their size.
+                    .frame(maxWidth: Self.terminalTitleClusterMaxWidth, alignment: .trailing)
                     .environment(\.colorScheme, transcriptColorScheme)
                     .padding(.top, 12)
-                    .padding(.trailing, 16)
+                    .padding(.horizontal, 16)
                 }
             }
         }
@@ -1607,7 +1613,7 @@ private struct PCodePeekSettledTranscriptView: NSViewRepresentable {
     }
 }
 
-/// The peeked session's name, on one line (the full name is the tooltip when it is cut off).
+/// The peeked session's name, on one line. The full name is its tooltip, for when it is cut off.
 private struct PCodePeekTitle: View {
     let title: String
 

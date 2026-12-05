@@ -3903,7 +3903,8 @@ final class PCodeWorkspace: ObservableObject {
     func peekTarget(for info: PCodeSessionInfo) -> PCodePeekTarget {
         PCodePeekTarget(
             sessionID: info.id,
-            title: info.label,
+            // As its sidebar row is titled: a host still holding the session may have a newer name.
+            title: Self.displayTitle(paneTitle: hostStatus(forSession: info.id)?.title ?? "", savedLabel: info.label),
             subtitle: info.worktreeName ?? Self.relativeTime(info.updatedDate),
             directory: info.workspace,
             turnsHint: info.turns,
