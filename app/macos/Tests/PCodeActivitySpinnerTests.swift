@@ -192,10 +192,18 @@ struct PCodeActivitySpinnerTests {
     }
 
     @Test func spinnerStylesAreTheMorphingSetPlusShimmerArc() {
-        #expect(PCodeActivitySpinnerStyle.allCases == [.adaptive, .nebula, .filament, .mercury, .glyphs, .shimmerArc])
+        #expect(
+            PCodeActivitySpinnerStyle.allCases == [
+                .adaptive, .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe, .shimmerArc,
+            ]
+        )
         #expect(PCodeActivitySpinnerStyle.allCases.filter { !$0.morphs } == [.shimmerArc])
-        // Canvas-drawn styles are exactly the four new ones.
-        #expect(PCodeActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [.nebula, .filament, .mercury, .glyphs])
+        // Canvas-drawn styles are the six morphing canvas designs.
+        #expect(
+            PCodeActivitySpinnerStyle.allCases.filter { $0.canvasDraw != nil } == [
+                .nebula, .filament, .mercury, .glyphs, .harmonicMatrix, .astrolabe,
+            ]
+        )
     }
 
     @Test func retiredSpinnerStylesResolveToTheDefault() {
@@ -245,6 +253,50 @@ struct PCodeActivitySpinnerTests {
                     #expect(drawn.count > 0, "\(style.label) was never drawn at weights \(w)")
                 }
             }
+        }
+    }
+
+    /// Covers both moving and Reduce Motion (`isStill`) poses for every settled
+    /// state, realistic epoch timestamps, and degenerate zero-size frames.
+    @MainActor @Test func canvasSpinnersHandleStillPosesEpochTimestampsAndZeroSize() {
+        let c1 = PCodeGyroSpinner.RGB(r: 0.36, g: 0.80, b: 0.98)
+        let c2 = PCodeGyroSpinner.RGB(r: 0.76, g: 0.56, b: 0.98)
+        let epochTime = 800_000_003.7
+
+        for style in PCodeActivitySpinnerStyle.allCases {
+            guard let draw = style.canvasDraw else { continue }
+            for stateIdx in 0..<4 {
+                var w = [0.0, 0.0, 0.0, 0.0]
+                w[stateIdx] = 1.0
+                for isStill in [false, true] {
+                    let drawn = DrawCount()
+                    let view = Canvas { gc, size in
+                        let frame = PCodeSpinFrame(
+                            size: size, t: epochTime, dt: isStill ? 0.0 : 1.0 / 30.0,
+                            w: w, c1: c1, c2: c2, isLight: false, isStill: isStill
+                        )
+                        draw(&gc, frame, PCodeSpinScratch())
+                        drawn.count += 1
+                    }
+                    .frame(width: 28, height: 22)
+                    #expect(ImageRenderer(content: view).cgImage != nil)
+                    #expect(drawn.count > 0)
+                }
+            }
+
+            // Degenerate zero/negative slot size (e.g. transient layout pass before bleed).
+            let drawnZero = DrawCount()
+            let zeroView = Canvas { gc, _ in
+                let frame = PCodeSpinFrame(
+                    size: .zero, t: epochTime, dt: 1.0 / 30.0,
+                    w: [0.0, 1.0, 0.0, 0.0], c1: c1, c2: c2, isLight: false, isStill: false
+                )
+                draw(&gc, frame, PCodeSpinScratch())
+                drawnZero.count += 1
+            }
+            .frame(width: 4, height: 4)
+            #expect(ImageRenderer(content: zeroView).cgImage != nil)
+            #expect(drawnZero.count > 0)
         }
     }
 }

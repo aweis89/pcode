@@ -3,9 +3,10 @@ import SwiftUI
 private typealias M = PCodeSpinMath
 private typealias V3 = PCodeSpinVec3
 
-// The morphing activity indicators. Adaptive 3D, Nebula, Filament, Mercury and
-// Glyphs are the app's own (the strip's click-to-cycle styles, drawn by the
-// app's code); Gem, Matrix and Pulse are candidates that live only here.
+// The morphing activity indicators. Adaptive 3D, Nebula, Filament, Mercury,
+// Glyphs, Harmonic Matrix and Astrolabe are the app's own (the strip's
+// click-to-cycle styles, drawn by the app's code); Gem, Matrix and Pulse are
+// candidates that live only here.
 
 let spinnerOptions: [SpinnerOption] = [
     SpinnerOption(
@@ -28,6 +29,20 @@ let spinnerOptions: [SpinnerOption] = [
         blurb: "Liquid metal: droplets that pool, split and re-merge.",
         forms: ["one drop", "orbiting drops", "chase ring", "stream"],
         kind: .custom(PCodeMercurySpinner.draw)
+    ),
+    SpinnerOption(
+        id: "harmonic-matrix",
+        name: "Harmonic Matrix",
+        blurb: "Nine micro-cells that breathe, link into synapses, step like a pipeline, then unfold into an equalizer.",
+        forms: ["3x3 dots", "synapse web", "pipeline blocks", "9-bar wave"],
+        kind: .custom(PCodeHarmonicMatrixSpinner.draw)
+    ),
+    SpinnerOption(
+        id: "astrolabe",
+        name: "Astrolabe",
+        blurb: "Watchmaking arcs that counter-rotate, tick in mechanical detents, and unroll into radar waves.",
+        forms: ["bezel + jewel", "astrolabe rings", "detent iris", "signal arcs"],
+        kind: .custom(PCodeAstrolabeSpinner.draw)
     ),
     SpinnerOption(
         id: "gem",

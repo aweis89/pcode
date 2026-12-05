@@ -770,3 +770,357 @@ enum PCodeGlyphsSpinner {
         }
     }
 }
+
+// MARK: - Harmonic Matrix
+
+enum PCodeHarmonicMatrixSpinner {
+    private static let cellCount = 9
+    /// Clocked perimeter-to-center traversal order for Executing.
+    private static let execOrder = [0, 1, 2, 5, 8, 7, 6, 3, 4]
+    private static let execSlotForCell: [Int] = {
+        var map = [Int](repeating: 0, count: cellCount)
+        for (slot, cell) in execOrder.enumerated() { map[cell] = slot }
+        return map
+    }()
+    private static let synapsePairs: [(Int, Int)] = [
+        (0, 1), (1, 2), (3, 4), (4, 5), (6, 7), (7, 8),
+        (0, 3), (3, 6), (1, 4), (4, 7), (2, 5), (5, 8),
+        (0, 4), (4, 8), (2, 4), (4, 6),
+    ]
+
+    private struct Cell {
+        let sx: Double
+        let sy: Double
+        let sw: Double
+        let sh: Double
+        let sr: Double
+        let alpha: Double
+        let mix: Double
+        let thinkPulse: Double
+    }
+
+    static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
+        let t = f.t
+        let s = f.s
+        guard s > 0 else { return }
+        let wWait = f.w[0]
+        let wThink = f.w[1]
+        let wExec = f.w[2]
+        let wResp = f.w[3]
+
+        // Reduced-period phases keep trigonometry crisp even at large epoch timestamps.
+        let waitPhase = M.fract(t / 2.75) * M.tau
+        let thinkPhase = M.fract(t / 1.75) * M.tau
+        let thinkDriftA = M.fract(t / 3.5) * M.tau
+        let thinkDriftB = M.fract(t / 3.9) * M.tau
+        let execStep = f.isStill ? 2.15 : M.fract(t / 1.06) * Double(cellCount)
+        let respFast = M.fract(t / 1.02) * M.tau
+        let respSlow = M.fract(t / 2.6) * M.tau
+
+        var cells: [Cell] = []
+        cells.reserveCapacity(cellCount)
+
+        for i in 0..<cellCount {
+            let col = i % 3
+            let row = i / 3
+            let gx = Double(col - 1) * 0.52
+            let gy = Double(row - 1) * 0.52
+            let distCenter = hypot(Double(col - 1), Double(row - 1))
+
+            // Waiting: calm 3x3 micro-dots breathing radially from the centre cell.
+            let wWave = f.isStill
+                ? (i == 4 ? 1.0 : (distCenter < 1.1 ? 0.55 : 0.25))
+                : 0.5 + 0.5 * sin(waitPhase - distCenter * 1.15)
+            let wx = gx * 0.90
+            let wy = gy * 0.90
+            let ww = 0.19 + 0.07 * wWave
+            let wh = ww
+            let wr = 0.5
+            let wa = 0.26 + 0.68 * (i == 4 ? (0.55 + 0.45 * wWave) : wWave * 0.68)
+            let wMix = distCenter / 1.42
+
+            // Thinking: expanded neural lattice pulsing diagonally with synapse edges.
+            let diag = Double(col + row) * 0.72
+            let tPulse = f.isStill
+                ? (0.38 + 0.62 * (0.5 + 0.5 * cos(Double(col + row - 2) * 1.15)))
+                : 0.5 + 0.5 * sin(thinkPhase - diag)
+            let driftX = f.isStill ? 0.0 : sin(thinkDriftA + Double(i)) * 0.038
+            let driftY = f.isStill ? 0.0 : cos(thinkDriftB + Double(i) * 1.3) * 0.038
+            let tx = gx * 1.08 + driftX
+            let ty = gy * 1.08 + driftY
+            let tw = 0.18 + 0.12 * tPulse
+            let th = tw
+            let tr = 0.5
+            let ta = 0.30 + 0.70 * tPulse
+            let tMix = Double(col + row) / 4.0
+
+            // Executing: sharp-cornered clocked execution pipeline blocks.
+            let orderIdx = Double(execSlotForCell[i])
+            let rawDelta = execStep - orderIdx
+            let delta = rawDelta >= 0 ? rawDelta : rawDelta + Double(cellCount)
+            let active = exp(-delta * 0.95)
+            let ex = gx * 0.96
+            let ey = gy * 0.96
+            let ew = 0.25 + 0.085 * active
+            let eh = ew
+            let er = 0.16
+            let ea = 0.24 + 0.76 * active
+            let eMix = M.lerp(0.78, 0.08, M.smooth((active - 0.20) / 0.50))
+
+            // Responding: all 9 cells unfold into 9 pill-shaped equalizer bars.
+            let frac = Double(i) / Double(cellCount - 1)
+            let rx = -1.00 + frac * 2.00
+            let ry = 0.0
+            let rw = 0.138
+            let env = 0.45 + 0.55 * sin(frac * .pi)
+            let voice = f.isStill
+                ? (0.5 + 0.5 * sin(frac * 5.2 - 1.1) * cos(frac * 2.1 - 0.5))
+                : 0.5 + 0.5 * sin(frac * 5.2 - respFast) * cos(frac * 2.1 - respSlow)
+            let rh = (0.30 + 1.18 * voice) * env
+            let rr = 0.5
+            let ra = 0.44 + 0.56 * voice
+            let rMix = frac
+
+            let x = wx * wWait + tx * wThink + ex * wExec + rx * wResp
+            let y = wy * wWait + ty * wThink + ey * wExec + ry * wResp
+            let cw = ww * wWait + tw * wThink + ew * wExec + rw * wResp
+            let ch = wh * wWait + th * wThink + eh * wExec + rh * wResp
+            let cr = wr * wWait + tr * wThink + er * wExec + rr * wResp
+            let alpha = wa * wWait + ta * wThink + ea * wExec + ra * wResp
+            let mix = wMix * wWait + tMix * wThink + eMix * wExec + rMix * wResp
+
+            let pt = f.pt(x, y)
+            cells.append(Cell(
+                sx: Double(pt.x),
+                sy: Double(pt.y),
+                sw: cw * s,
+                sh: ch * s,
+                sr: cr * min(cw, ch) * s,
+                alpha: M.clamp01(alpha),
+                mix: mix,
+                thinkPulse: tPulse
+            ))
+        }
+
+        // Thinking: synapse filaments connecting adjacent active nodes.
+        if wThink > 0.02 {
+            for (u, v) in synapsePairs {
+                let a = cells[u]
+                let b = cells[v]
+                let strength = a.thinkPulse * b.thinkPulse
+                guard strength > 0.08 else { continue }
+                let edgeFade = M.smooth((strength - 0.08) / 0.14)
+                var path = Path()
+                path.move(to: CGPoint(x: a.sx, y: a.sy))
+                path.addLine(to: CGPoint(x: b.sx, y: b.sy))
+                gc.stroke(
+                    path,
+                    with: .color(f.color(0.5 * (a.mix + b.mix), alpha: (0.14 + 0.54 * strength) * edgeFade * wThink)),
+                    style: StrokeStyle(lineWidth: max(0.75, (0.042 + 0.038 * strength) * s), lineCap: .round)
+                )
+            }
+        }
+
+        for cell in cells {
+            let litRGB = f.rgb(cell.mix, lit: 0.24 * cell.alpha)
+            if !f.isLight, cell.alpha > 0.55 {
+                let glowR = min(max(cell.sw, cell.sh) * 0.85, 0.48 * s)
+                let glowAlpha = ((cell.alpha - 0.55) / 0.45) * 0.28
+                f.glow(
+                    &gc,
+                    CGPoint(x: cell.sx, y: cell.sy),
+                    glowR,
+                    litRGB,
+                    glowAlpha
+                )
+            }
+            let rect = CGRect(
+                x: cell.sx - cell.sw * 0.5,
+                y: cell.sy - cell.sh * 0.5,
+                width: cell.sw,
+                height: cell.sh
+            )
+            let corner = min(cell.sr, min(cell.sw, cell.sh) * 0.5)
+            gc.fill(
+                Path(roundedRect: rect, cornerRadius: corner, style: .continuous),
+                with: .color(litRGB.color(opacity: cell.alpha))
+            )
+        }
+    }
+}
+
+// MARK: - Precision Astrolabe
+
+enum PCodeAstrolabeSpinner {
+    private static let arcCount = 6
+    private static let arcSamples = 14
+    private static let ringRadii = [0.38, 0.63, 0.86]
+    private static let ringSpeeds = [1.85, -1.25, 0.88]
+
+    /// Smooth Swiss mechanical detent: brisk ease-out jump then micro-settle hold.
+    private static func steppedDetent(ticks: Double) -> (angleSteps: Double, pulse: Double) {
+        let whole = floor(ticks)
+        let frac = ticks - whole
+        let eased = 1.0 - pow(1.0 - min(1.0, frac * 2.2), 3.0)
+        return (whole + eased, exp(-frac * 6.5))
+    }
+
+    static func draw(_ gc: inout GraphicsContext, _ f: PCodeSpinFrame, _ sc: PCodeSpinScratch) {
+        let t = f.t
+        let s = f.s
+        guard s > 0 else { return }
+        let wWait = f.w[0]
+        let wThink = f.w[1]
+        let wExec = f.w[2]
+        let wResp = f.w[3]
+
+        let peak = f.w.max() ?? 1.0
+        let morphEnergy = f.isStill ? 0.0 : M.clamp01(2.0 * (1.0 - peak))
+
+        let breathPhase = M.fract(t / 3.0) * M.tau
+        let breath = f.isStill ? 0.55 : (0.5 + 0.5 * sin(breathPhase))
+        let waitSpin = f.isStill ? 0.35 : M.fract(t / 16.5) * M.tau
+
+        // 6 ticks per full revolution (4.2 ticks/sec); wrap modulo 6 so the
+        // angle stays in [0, tau) even at large epoch timestamps.
+        let tickCycle = M.fract(t * 4.2 / 6.0) * 6.0
+        let (detentSteps, rawDetentPulse) = steppedDetent(ticks: f.isStill ? 0.55 : tickCycle)
+        let detentPulse = f.isStill ? 0.35 : rawDetentPulse
+        let respWaveShift = f.isStill ? 0.5 : M.fract(t * 2.6 / Double(arcCount)) * Double(arcCount)
+        let respJewelPulse = f.isStill ? 0.5 : (0.5 + 0.5 * sin(M.fract(t / 1.25) * M.tau))
+
+        let swirl = morphEnergy * 0.38
+        let cosSwirl = cos(swirl)
+        let sinSwirl = sin(swirl)
+
+        // Sample each of the 6 arcs in Cartesian space so morphs between circular
+        // rings and rightward radar wavefronts glide cleanly without angular unwinding.
+        for i in 0..<arcCount {
+            let pair = i / 2
+            let side = i % 2
+            let id = Double(i)
+
+            // Waiting: calm breathing watch bezel divided into 6 gentle segments.
+            let wRad = 0.64 + 0.045 * breath
+            let wAng = (id / Double(arcCount)) * M.tau + waitSpin
+            let wSweep = Double.pi * 0.24
+            let wThick = 0.088
+            let wAlpha = f.isStill ? 0.64 : (0.40 + 0.34 * (0.5 + 0.5 * sin(breathPhase + id)))
+            let wMix = (side == 0) ? 0.20 : 0.75
+
+            // Thinking: 3 concentric counter-rotating astrolabe rings.
+            let tRad = ringRadii[pair]
+            let speed = ringSpeeds[pair]
+            let tPeriod = M.tau / abs(speed)
+            let tSpin = f.isStill
+                ? Double(pair) * 0.8
+                : (speed >= 0 ? 1.0 : -1.0) * M.fract(t / tPeriod) * M.tau
+            let tAng = tSpin + Double(side) * .pi + Double(pair) * 0.7
+            let tSweep = pair == 0 ? 1.55 : (pair == 1 ? 1.25 : 1.05)
+            let tThick = pair == 1 ? 0.105 : 0.085
+            let tAlpha = pair == 2 ? 0.76 : 0.94
+            let tMix = Double(pair) / 2.0
+
+            // Executing: 6 interlocked escapement blades advancing in mechanical detents.
+            let eRad = 0.68 - 0.04 * detentPulse
+            let eAng = detentSteps * (.pi / 3.0) + (id / Double(arcCount)) * M.tau
+            let eSweep = 0.68
+            let eThick = 0.135
+            let eAlpha = (side == 0) ? 0.96 : 0.78
+            let eMix = (side == 0) ? 0.05 : 0.92
+
+            // Responding: rightward-propagating concentric radar/signal arcs from left emitter.
+            let waveFrac = M.fract((id + respWaveShift) / Double(arcCount))
+            let rOx = -0.82
+            let rRad = 0.24 + waveFrac * 1.62
+            let rAng = -0.58
+            let rSweep = 1.16
+            let rThick = 0.11 * (1.0 - waveFrac * 0.35)
+            let rAlpha = sin(waveFrac * .pi) * 0.95
+            let rMix = waveFrac
+
+            let thick = wThick * wWait + tThick * wThink + eThick * wExec + rThick * wResp
+            let alpha = M.clamp01(wAlpha * wWait + tAlpha * wThink + eAlpha * wExec + rAlpha * wResp)
+            let mix = wMix * wWait + tMix * wThink + eMix * wExec + rMix * wResp
+            let col = f.rgb(mix, lit: 0.18)
+
+            // When a radar wave wraps near waveFrac 0 or 1, its own alpha is 0,
+            // but mid-morph the other states still make the arc visible. Hand its
+            // position smoothly back to the other states near the wrap, and fade
+            // that handback out as `rest` approaches 0 so settling into Responding
+            // never distorts or snaps arcs in the wrap zone.
+            let rest = wWait + wThink + wExec
+            let wrapSmooth = M.smooth(min(waveFrac, 1.0 - waveFrac) / 0.12)
+            let pullFactor = M.lerp(1.0, wrapSmooth, M.smooth(rest / 0.15))
+            let respPull = rest > 0.001 ? wResp * pullFactor : 1.0
+            let otherScale = rest > 0.001 ? (1.0 - respPull) / rest : 0.0
+
+            var path = Path()
+            var tip = CGPoint.zero
+            for k in 0...arcSamples {
+                let u = Double(k) / Double(arcSamples)
+                let wa = wAng + u * wSweep
+                let ta = tAng + u * tSweep
+                let ea = eAng + u * eSweep
+                let ra = rAng + u * rSweep
+
+                let ox = (cos(wa) * wRad) * wWait
+                    + (cos(ta) * tRad) * wThink
+                    + (cos(ea) * eRad) * wExec
+                let oy = (sin(wa) * wRad) * wWait
+                    + (sin(ta) * tRad) * wThink
+                    + (sin(ea) * eRad) * wExec
+                var x = ox * otherScale + (rOx + cos(ra) * rRad) * respPull
+                var y = oy * otherScale + (sin(ra) * rRad) * respPull
+
+                if swirl > 0.002 {
+                    let nx = x * cosSwirl - y * sinSwirl
+                    let ny = x * sinSwirl + y * cosSwirl
+                    x = nx
+                    y = ny
+                }
+                let pt = f.pt(x, y)
+                if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                if k == arcSamples { tip = pt }
+            }
+
+            if alpha > 0.008 {
+                gc.stroke(
+                    path,
+                    with: .color(col.color(opacity: alpha)),
+                    style: StrokeStyle(lineWidth: max(0.9, thick * s), lineCap: .round, lineJoin: .round)
+                )
+
+                // Vernier jewel pip at the arc tip during Thinking & Executing.
+                let pipWeight = wThink * 0.90 + wExec * 0.65
+                if pipWeight > 0.05 {
+                    let pipR = (0.075 + 0.025 * wExec) * s
+                    let pipCol = f.rgb(mix, lit: 0.42)
+                    let pipAlpha = M.clamp01(alpha * pipWeight)
+                    if !f.isLight {
+                        f.glow(&gc, tip, pipR * 1.9, pipCol, pipAlpha * 0.35)
+                    }
+                    f.disc(&gc, tip, pipR, pipCol.color(opacity: pipAlpha))
+                }
+            }
+        }
+
+        // Centre watch jewel (glides left to anchor the radar emitter during Responding).
+        let jewelPt = f.pt(-0.82 * wResp, 0.0)
+        let jewelR = (0.17 + 0.04 * breath * wWait + 0.05 * detentPulse * wExec + 0.04 * respJewelPulse * wResp) * s
+        let jewelRGB = f.rgb(0.35, lit: 0.32 + 0.25 * detentPulse * wExec)
+        if !f.isLight {
+            f.glow(&gc, jewelPt, jewelR * 1.9, jewelRGB, 0.44)
+        }
+        f.disc(&gc, jewelPt, jewelR, jewelRGB.color(opacity: 0.94))
+        if !f.isLight {
+            let specR = jewelR * 0.40
+            f.disc(
+                &gc,
+                CGPoint(x: jewelPt.x - jewelR * 0.26, y: jewelPt.y - jewelR * 0.26),
+                specR,
+                Color.white.opacity(0.52)
+            )
+        }
+    }
+}
