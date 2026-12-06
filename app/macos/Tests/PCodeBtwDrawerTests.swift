@@ -535,6 +535,34 @@ struct PCodeBtwDrawerTests {
         #expect(externalCalls.count == 2)
         #expect(beeps == 1)
     }
+
+    @Test @MainActor func btwTranscriptHostMountsAnsweredThreadWhileClippedOffscreen() throws {
+        let aside = try #require(PCodeAsideState(json: Self.stateJSON([
+            "question": "Why did the build fail?",
+            "answer": "Because `visibleRect` was empty while the `/btw` card slid in inside a clipped container.",
+        ])))
+        let items = PCodeBtwThread.items(for: [aside], docked: false)
+        #expect(items.count >= 2)
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let host = PCodeBtwTranscriptHostView(typography: .shared, theme: theme)
+        // Exact sequence performed by `PCodeBtwTranscriptRepresentable.makeNSView`:
+        // items are applied while frame is still `.zero`.
+        host.scrollView.transcriptDocumentView.setItems(items, pinToBottom: true)
+
+        // Mount off-screen inside a clipped container (matching `.transition(.move(edge: .trailing))`
+        // + `.clipped()` in `PCodeInspectorSplit` when clicking the `/btw` pill).
+        let clipAncestor = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 600))
+        clipAncestor.clipsToBounds = true
+        host.frame = CGRect(x: 440, y: 0, width: 420, height: 600)
+        clipAncestor.addSubview(host)
+        clipAncestor.layoutSubtreeIfNeeded()
+
+        let doc = host.scrollView.transcriptDocumentView
+        #expect(doc.visibleRect.isEmpty)
+        #expect(!doc.pcodeClipViewportRect.isEmpty)
+        #expect(doc.subviews.count >= 2)
+    }
 }
 
 /// Collects events delivered on the main queue.

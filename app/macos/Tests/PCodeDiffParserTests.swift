@@ -566,4 +566,67 @@ struct PCodeDiffParserTests {
         #expect(catchUpSeconds < 0.7)
         #expect(streaming.remainingOffset > 900)
     }
+
+    @Test @MainActor func diffScrollViewMountsRowsWhileClippedOffscreen() {
+        var lines: [PCodeDiffLine] = []
+        for idx in 1...40 {
+            lines.append(PCodeDiffLine(
+                id: "l\(idx)",
+                kind: .added,
+                oldLineNumber: nil,
+                newLineNumber: idx,
+                text: "let value\(idx) = \(idx)"
+            ))
+        }
+        let file = PCodeFileDiff(
+            path: "src/Clipped.swift",
+            kind: .modified,
+            added: 40,
+            removed: 0,
+            hunks: [PCodeDiffHunk(id: "h1", header: "@@ -0,0 +1,40 @@", oldStart: 0, oldCount: 0, newStart: 1, newCount: 40, lines: lines)]
+        )
+        let theme = PCodeDiffTheme.make(
+            isDark: true,
+            surfaceBackground: .black,
+            foreground: .white,
+            codeFont: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        )
+        let syntaxStore = PCodeDiffSyntaxStore(highlighter: CountingSyntaxHighlighter())
+        let scrollView = PCodeDiffScrollView(theme: theme, syntaxStore: syntaxStore)
+        let snap = PCodeDiffLayoutSnapshot.build(
+            diffs: [file],
+            layout: .unified,
+            collapsedFiles: [],
+            expandedGaps: [:],
+            focusedFilePath: nil,
+            updatedUnseenFiles: [],
+            copiedPath: nil,
+            lineRowHeight: theme.lineRowHeight,
+            charAdvance: theme.charAdvance,
+            bottomPadding: 16
+        )
+        // Populate before layout, then lay out off-screen inside a clipped container.
+        scrollView.diffDocumentView.apply(
+            snapshot: snap,
+            layout: .unified,
+            selection: nil,
+            theme: theme,
+            followBottom: false,
+            allowSmoothGlide: false
+        )
+
+        let clipAncestor = NSView(frame: CGRect(x: 0, y: 0, width: 640, height: 320))
+        clipAncestor.clipsToBounds = true
+        scrollView.frame = CGRect(x: 700, y: 0, width: 640, height: 320)
+        clipAncestor.addSubview(scrollView)
+        clipAncestor.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.diffDocumentView
+        #expect(doc.visibleRect.isEmpty)
+        #expect(!doc.pcodeClipViewportRect.isEmpty)
+        #expect(doc.subviews.count > 5)
+
+        doc.prepareContent(in: .zero)
+        #expect(doc.subviews.count > 5)
+    }
 }
