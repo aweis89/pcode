@@ -5053,7 +5053,8 @@ struct PCodeTranscriptTests {
         doc.upsertItem(PCodeTranscriptItem(id: "tool-grow", payload: .tool(grownTool, isExpanded: true), spacingAfter: 6, revision: 1), reveal: false)
         #expect(scrollView.isJumpToBottomVisible)
 
-        // 4. Scrolling to the bottom of an unfocused split clears the pill while staying `.pausedAway`.
+        // 4. Scrolling to the bottom of an unfocused split clears the pill and re-pins: the
+        // reader asked to follow, so the next growth below the fold doesn't bring it back.
         let bottomY = PCodeStickyBottomState.bottomOriginY(
             documentHeight: doc.frame.height,
             clipHeight: clip.bounds.height)
@@ -5061,8 +5062,11 @@ struct PCodeTranscriptTests {
         clip.scroll(to: CGPoint(x: 0, y: bottomY))
         doc.handleBoundsDidChange()
         doc.handleDidEndLiveScroll()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
+        doc.setPaneActive(true)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        doc.setPaneActive(false)
 
         // 5. ScrollView observer wiring (`isPaneActiveProvider` + `viewDidHide`/`viewDidUnhide` + window attach).
         var providerActive = true
@@ -5085,6 +5089,132 @@ struct PCodeTranscriptTests {
         #expect(glide.remainingOffset == 400)
         glide.clampToRemaining(0)
         #expect(!glide.isActive)
+    }
+
+    @Test func transcriptPausePolicyPausesOnCoverageNotFocus() {
+        let uncovered = PCodeTranscriptPausePolicy.coverage(covered: false)
+        // Focus in a side panel, or in another app's window, doesn't matter while uncovered.
+        #expect(uncovered.paneIsActive(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: false))
+        #expect(uncovered.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false))
+        // Covered by an overlay or a window sheet, or off screen: paused.
+        #expect(!PCodeTranscriptPausePolicy.coverage(covered: true).paneIsActive(
+            onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true))
+        #expect(!uncovered.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: true, focusInPane: true))
+        #expect(!uncovered.paneIsActive(onScreen: false, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true))
+        // Side panes keep the focus rule.
+        let focus = PCodeTranscriptPausePolicy.focus
+        #expect(focus.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true))
+        #expect(!focus.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false))
+        #expect(!focus.paneIsActive(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: true))
+    }
+
+    private static func toolItem(_ index: Int, lines: Int, running: Bool, revision: UInt64) -> PCodeTranscriptItem {
+        let call = PCodePeekToolCall(
+            id: 900 + index, name: "shell", detail: "step \(index)", failed: false,
+            elapsedSeconds: running ? nil : 1, command: "step \(index)",
+            output: (0..<lines).map { "output line \($0)" }.joined(separator: "\n"), isRunning: running)
+        return PCodeTranscriptItem(
+            id: "probe-tool-\(index)", payload: .tool(call, isExpanded: running), spacingAfter: 6, revision: revision)
+    }
+
+    @Test @MainActor func coveragePolicyFollowsWithFocusInSidePanelAndPausesWhenCovered() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let clip = scrollView.contentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+
+        var focusInPane = true
+        scrollView.isPaneActiveProvider = { [unowned scrollView] in
+            scrollView.pausePolicy.paneIsActive(
+                onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: focusInPane)
+        }
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(doc.isPaneActive)
+
+        // Focus moves into the `/btw` panel or inspector beside the transcript: still following.
+        focusInPane = false
+        scrollView.refreshPaneActiveState()
+        #expect(doc.isPaneActive)
+        var revision: UInt64 = 0
+        for step in 1...4 {
+            revision += 1
+            doc.upsertItem(Self.toolItem(0, lines: step * 6, running: true, revision: revision), reveal: false)
+            #expect(doc.stickyBottom.mode == .pinnedToBottom)
+            #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+            #expect(!scrollView.isJumpToBottomVisible)
+        }
+
+        // An overlay covering the text pauses it: the viewport freezes and the pill shows.
+        scrollView.pausePolicy = .coverage(covered: true)
+        #expect(!doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        let frozenY = clip.bounds.origin.y
+        revision += 1
+        doc.upsertItem(Self.toolItem(1, lines: 30, running: true, revision: revision), reveal: false)
+        #expect(abs(clip.bounds.origin.y - frozenY) < 0.5)
+        #expect(scrollView.isJumpToBottomVisible)
+
+        // Uncovering resumes (after the usual dwell, since content arrived while covered).
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .resumingDwell)
+
+        // Side panes keep the focus rule: focus elsewhere pauses them.
+        doc.scrollToBottomAndPin()
+        scrollView.pausePolicy = .focus
+        #expect(!doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+    }
+
+    @Test @MainActor func jumpToBottomStaysPutWhilePausedAsBottomToolRowsChange() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+        doc.setPaneActive(false)
+
+        // Tool rows at the bottom start, grow and collapse while paused: once the pill shows,
+        // it stays, even when a collapse leaves nothing below the fold.
+        var revision: UInt64 = 0
+        var samples: [Bool] = []
+        for index in 0..<4 {
+            doc.upsertItem(Self.toolItem(index, lines: 1, running: true, revision: revision), reveal: false)
+            samples.append(scrollView.isJumpToBottomVisible)
+            for step in 1...3 {
+                revision += 1
+                doc.upsertItem(Self.toolItem(index, lines: step * 5, running: true, revision: revision), reveal: false)
+                samples.append(scrollView.isJumpToBottomVisible)
+            }
+            revision += 1
+            doc.upsertItem(Self.toolItem(index, lines: 15, running: false, revision: revision), reveal: false)
+            samples.append(scrollView.isJumpToBottomVisible)
+        }
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        guard let firstShown = samples.firstIndex(of: true) else {
+            Issue.record("the pill never showed while paused")
+            return
+        }
+        #expect(samples[firstShown...].allSatisfy { $0 }, "pill samples: \(samples)")
+
+        // Clicking it re-pins for real, so the next growth follows instead of bringing it back.
+        doc.scrollToBottomAndPin(byReader: true)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(!scrollView.isJumpToBottomVisible)
+        for step in 1...4 {
+            revision += 1
+            doc.upsertItem(Self.toolItem(9, lines: step * 6, running: true, revision: revision), reveal: false)
+            #expect(!scrollView.isJumpToBottomVisible)
+            #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+        }
+        // A later cover pauses it again.
+        doc.setPaneActive(true)
+        doc.setPaneActive(false)
+        #expect(doc.stickyBottom.mode == .pausedAway)
     }
 
     @Test @MainActor func hostNotesRenderWithMutedTypographyAndToneColors() {

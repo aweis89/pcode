@@ -1116,6 +1116,29 @@ struct PCodeJournalBranches {
 
 /// SwiftUI `NSViewRepresentable` hosting `PCodeTranscriptScrollView` connected to
 /// `PCodeLiveTranscriptController`.
+private struct PCodeTranscriptPausePolicyKey: EnvironmentKey {
+    static let defaultValue: PCodeTranscriptPausePolicy = .focus
+}
+
+/// Whether workspace-level surfaces (an overlay Conductor, Peek) cover the main session.
+private struct PCodeDetailCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// How live transcripts below decide they are paused (`PCodeTranscriptPausePolicy`).
+    var pcodeTranscriptPausePolicy: PCodeTranscriptPausePolicy {
+        get { self[PCodeTranscriptPausePolicyKey.self] }
+        set { self[PCodeTranscriptPausePolicyKey.self] = newValue }
+    }
+
+    /// Set by the workspace on its main session; `PCodeInspectorSplit` folds it into the policy.
+    var pcodeDetailCovered: Bool {
+        get { self[PCodeDetailCoveredKey.self] }
+        set { self[PCodeDetailCoveredKey.self] = newValue }
+    }
+}
+
 struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
     let sessionID: String?
     var hostID: String? = nil
@@ -1154,6 +1177,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
         if let position = paneResolver()()?.newDividerPosition {
             scrollView.transcriptDocumentView.showNewDivider(after: position, scroll: true)
         }
+        scrollView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: scrollView)
         wireWorkspaceRecovery()
         context.coordinator.lastTheme = theme
@@ -1179,6 +1203,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
 
         nsView.bottomContentInset = bottomContentInset
         nsView.extraBottomScrollPadding = extraBottomScrollPadding
+        nsView.pausePolicy = context.environment.pcodeTranscriptPausePolicy
         wireFocusHandlers(on: nsView)
         wireWorkspaceRecovery()
 
@@ -1458,20 +1483,7 @@ struct PCodeLiveTranscriptRepresentable: NSViewRepresentable {
             return false
         }
         scrollView.isPaneActiveProvider = { [weak scrollView] in
-            guard let scrollView,
-                  !scrollView.isHiddenOrHasHiddenAncestor,
-                  let window = scrollView.window,
-                  window.isKeyWindow,
-                  window.occlusionState.contains(.visible),
-                  let responder = window.firstResponder as? NSView
-            else { return false }
-            if responder === scrollView || responder.isDescendant(of: scrollView) {
-                return true
-            }
-            if let view = input(), responder === view || responder.isDescendant(of: view) {
-                return true
-            }
-            return false
+            scrollView?.evaluatePaneActive(input: input()) ?? false
         }
         scrollView.refreshPaneActiveState()
     }

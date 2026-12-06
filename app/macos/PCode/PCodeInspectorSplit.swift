@@ -357,6 +357,7 @@ struct PCodeInspectorSplit<MainContent: View>: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @Environment(\.pcodeWorkspace) private var workspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pcodeDetailCovered) private var detailCovered
     @ObservedObject var pane: PCodeSessionPane
     @ObservedObject var inspectorState: PCodeInspectorState
     @ObservedObject var changesStore: PCodeSessionChangesStore
@@ -546,9 +547,13 @@ struct PCodeInspectorSplit<MainContent: View>: View {
             let panelAnimation: Animation? = pane.id == lastPaneID
                 ? PCodeMotion.panel(reduceMotion: reduceMotion)
                 : nil
+            // Panels beside the transcript leave it following the bottom; ones over its text
+            // (overlay or expanded inspector, floating `/btw` card) pause it.
+            let transcriptCovered = detailCovered || isOverlay || isExpanded || btwIsFloatingOverlay
             return ZStack(alignment: .trailing) {
                 HStack(spacing: 0) {
                     mainContent()
+                        .environment(\.pcodeTranscriptPausePolicy, .coverage(covered: transcriptCovered))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .allowsHitTesting(!isExpanded)
                         .accessibilityHidden(isExpanded)

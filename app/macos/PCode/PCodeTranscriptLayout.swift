@@ -326,6 +326,30 @@ struct PCodeTranscriptLayoutEngine {
     }
 }
 
+/// What decides whether a live transcript counts as active (following the bottom) or
+/// `pausedAway`. Either way, a hidden transcript or one whose window is off screen is paused.
+enum PCodeTranscriptPausePolicy: Equatable {
+    /// Active only while its window is key and keyboard focus is in the transcript or its
+    /// composer: the docked Conductor's session and Peek cards, which sit beside the main one.
+    case focus
+    /// The workspace's main session transcript: active whenever its text is on screen, wherever
+    /// focus is, so side panels laid out beside it (inspector split, `/btw`, docked Conductor,
+    /// Usage card) never stop it following. Paused only while something covers the text: an
+    /// overlay or expanded inspector, a floating `/btw` card, an overlay Conductor, Peek, or a
+    /// window sheet.
+    case coverage(covered: Bool)
+
+    func paneIsActive(onScreen: Bool, isKeyWindow: Bool, hasAttachedSheet: Bool, focusInPane: Bool) -> Bool {
+        guard onScreen else { return false }
+        switch self {
+        case .focus:
+            return isKeyWindow && focusInPane
+        case .coverage(let covered):
+            return !covered && !hasAttachedSheet
+        }
+    }
+}
+
 /// Deterministic sticky-bottom state machine for live streaming transcripts.
 ///
 /// Unpins strictly on user intent (live scroll away from bottom, legacy wheel upward,
@@ -463,29 +487,27 @@ struct PCodeStickyBottomState: Equatable {
         }
     }
 
-    /// Re-pins near the bottom unless the gesture's last movement was upward.
-    mutating func didEndLiveScroll(distanceFromBottom: CGFloat, isPaneActive: Bool = true) {
+    /// Re-pins near the bottom unless the gesture's last movement was upward. The reader
+    /// scrolling back down is a re-pin even in a paused pane: staying `.pausedAway` there
+    /// cleared the pill only for the next row growing below the fold to bring it back.
+    mutating func didEndLiveScroll(distanceFromBottom: CGFloat) {
         isLiveScrolling = false
         if distanceFromBottom <= unpinThreshold
             || (distanceFromBottom <= bottomThreshold && !liveScrollLastMovedUpward)
         {
-            mode = isPaneActive ? .pinnedToBottom : .pausedAway
+            mode = .pinnedToBottom
         }
         liveScrollLastMovedUpward = false
     }
 
     /// Legacy mouse wheels do not always fire `willStartLiveScroll`/`didEndLiveScroll`.
     /// Report actual movements only; a no-op bounds change must not re-pin.
-    mutating func didLegacyWheelScroll(
-        distanceFromBottom: CGFloat,
-        movedUpward: Bool,
-        isPaneActive: Bool = true
-    ) {
+    mutating func didLegacyWheelScroll(distanceFromBottom: CGFloat, movedUpward: Bool) {
         if mode == .resumingDwell {
             if distanceFromBottom <= unpinThreshold
                 || (!movedUpward && distanceFromBottom <= bottomThreshold)
             {
-                mode = isPaneActive ? .pinnedToBottom : .pausedAway
+                mode = .pinnedToBottom
             } else {
                 mode = .userScrolledUp
             }
@@ -497,8 +519,9 @@ struct PCodeStickyBottomState: Equatable {
             || (!movedUpward && distanceFromBottom <= bottomThreshold)
         {
             // Landing on the bottom re-pins whatever the direction (e.g. AppKit clamping
-            // the origin up when the window grows while unpinned near the bottom).
-            mode = isPaneActive ? .pinnedToBottom : .pausedAway
+            // the origin up when the window grows while unpinned near the bottom), paused
+            // pane included (see `didEndLiveScroll`).
+            mode = .pinnedToBottom
         }
     }
 
@@ -508,7 +531,8 @@ struct PCodeStickyBottomState: Equatable {
         mode = .userScrolledUp
     }
 
-    /// Explicit re-pin (e.g. clicking "Jump to bottom" or submitting a new prompt).
+    /// Re-pin (e.g. clicking "Jump to bottom" or submitting a new prompt). Programmatic
+    /// re-pins of an inactive pane pass `isPaneActive: false` and stay `.pausedAway`.
     mutating func pinToBottom(isPaneActive: Bool = true) {
         mode = isPaneActive ? .pinnedToBottom : .pausedAway
     }

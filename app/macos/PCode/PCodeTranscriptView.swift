@@ -3184,11 +3184,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// Re-pin to bottom and scroll immediately (used by the floating "Jump to bottom" pill).
-    func scrollToBottomAndPin() {
+    /// Re-pin to bottom and scroll immediately. `byReader` (the floating "Jump to bottom"
+    /// pill) resumes following even in a paused pane, so the pill doesn't come straight back
+    /// with the next row that grows below the fold; programmatic calls leave it `.pausedAway`.
+    func scrollToBottomAndPin(byReader: Bool = false) {
         cancelResumingDwellTimer()
         resetSmoothGlide()
-        stickyBottom.pinToBottom(isPaneActive: isPaneActive)
+        stickyBottom.pinToBottom(isPaneActive: byReader || isPaneActive)
         setHasUnreadStreamingContent(false)
         settlingAtTrueBottom {
             applyDocumentHeight(layoutEngine.totalHeight, scrollOriginDelta: 0, pinIfNeeded: true, allowSmoothGlide: false)
@@ -3793,12 +3795,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     func handleDidEndLiveScroll() {
         guard let scrollView = enclosingScrollView else { return }
         let dist = distanceFromBottom(in: scrollView)
-        stickyBottom.didEndLiveScroll(
-            distanceFromBottom: dist,
-            isPaneActive: isPaneActive)
-        if stickyBottom.mode == .pinnedToBottom
-            || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
-        {
+        stickyBottom.didEndLiveScroll(distanceFromBottom: dist)
+        if stickyBottom.mode == .pinnedToBottom {
             setHasUnreadStreamingContent(false)
         } else {
             refreshJumpToBottomVisibility()
@@ -3827,17 +3825,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if stickyBottom.isLiveScrolling {
                 stickyBottom.didLiveScroll(distanceFromBottom: dist, movedUpward: movedUp)
             } else {
-                stickyBottom.didLegacyWheelScroll(
-                    distanceFromBottom: dist,
-                    movedUpward: movedUp,
-                    isPaneActive: isPaneActive)
+                stickyBottom.didLegacyWheelScroll(distanceFromBottom: dist, movedUpward: movedUp)
                 if !movedUp && smoothGlide.isActive {
                     smoothGlide.clampToRemaining(dist)
                     notifyGlideActiveIfNeeded()
                 }
-                if stickyBottom.mode == .pinnedToBottom
-                    || (stickyBottom.mode == .pausedAway && dist <= stickyBottom.bottomThreshold)
-                {
+                if stickyBottom.mode == .pinnedToBottom {
                     setHasUnreadStreamingContent(false)
                 }
             }
@@ -6226,10 +6219,33 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// Optional predicate gating `⌘F`/`⌘G`/`⌘⇧G` so the scroll view never steals shortcuts
     /// from overlays, `/btw` drawer, or the `⌘J` bottom shell.
     var canHandleFindShortcut: (() -> Bool)?
-    /// Whether this pane is currently the focused, visible pane in the key window.
+    /// Whether this pane is currently active (see `evaluatePaneActive`).
     /// When set, `PCodeTranscriptScrollView` observes window/responder/visibility changes
     /// and forwards active transitions to `transcriptDocumentView.setPaneActive(_:)`.
     var isPaneActiveProvider: (() -> Bool)?
+    /// What pauses this transcript's bottom-following: focus, or only being covered.
+    var pausePolicy: PCodeTranscriptPausePolicy = .focus {
+        didSet {
+            guard pausePolicy != oldValue else { return }
+            refreshPaneActiveState()
+        }
+    }
+
+    /// The standard active check for a session pane: on screen, then `pausePolicy`.
+    /// `input` is the pane's composer, which counts as focus inside the pane.
+    func evaluatePaneActive(input: NSView?) -> Bool {
+        guard !isHiddenOrHasHiddenAncestor, let window else { return false }
+        var focusInPane = false
+        if let responder = window.firstResponder as? NSView {
+            focusInPane = responder === self || responder.isDescendant(of: self)
+                || input.map { responder === $0 || responder.isDescendant(of: $0) } ?? false
+        }
+        return pausePolicy.paneIsActive(
+            onScreen: !window.isMiniaturized && window.occlusionState.contains(.visible),
+            isKeyWindow: window.isKeyWindow,
+            hasAttachedSheet: window.attachedSheet != nil,
+            focusInPane: focusInPane)
+    }
     /// Whether the docked composer has a selection of its own (it then keeps Cmd+C).
     var composerHasSelection: (() -> Bool)?
     /// Maps the app's typography before the rows use it (an inspector card draws smaller).
@@ -6428,6 +6444,12 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
                 self?.teardownWindowObservers()
                 self?.refreshPaneActiveState()
             })
+            // `attachedSheet` is only set once the sheet is up, so look again on the next turn.
+            for name in [NSWindow.willBeginSheetNotification, NSWindow.didEndSheetNotification] {
+                windowObservers.append(nc.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    self?.scheduleRefreshPaneActiveState()
+                })
+            }
             firstResponderObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] _, _ in
                 self?.scheduleRefreshPaneActiveState()
             }
@@ -6484,7 +6506,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     }
 
     @objc private func jumpToBottomPressed() {
-        transcriptDocumentView.scrollToBottomAndPin()
+        transcriptDocumentView.scrollToBottomAndPin(byReader: true)
         transcriptDocumentView.onUserScrolledToEnd?()
     }
 

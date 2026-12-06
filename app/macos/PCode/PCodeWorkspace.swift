@@ -8425,6 +8425,7 @@ struct PCodeWorkspaceView: View {
                                     }
                                 }
                             }
+                            .modifier(PCodeDetailCoverage(peek: workspace.peek, coveredByPanel: conductorIsOverlay))
                             .environment(\.pcodeWorkspace, workspace)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
@@ -11924,6 +11925,18 @@ private struct PCodeTitleBarLayout: Layout {
             anchor: .trailing,
             proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
         )
+    }
+}
+
+/// Tells the main session's transcript when workspace-level surfaces cover its text (an
+/// overlay Conductor with its scrim, or Peek over the detail area), so it pauses following
+/// the bottom. A split Conductor and the Usage card sit beside or above the text and don't.
+private struct PCodeDetailCoverage: ViewModifier {
+    @ObservedObject var peek: PCodePeekController
+    let coveredByPanel: Bool
+
+    func body(content: Content) -> some View {
+        content.environment(\.pcodeDetailCovered, coveredByPanel || peek.isShowing)
     }
 }
 
