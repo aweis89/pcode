@@ -768,7 +768,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     var onHasItemsChange: ((Bool) -> Void)?
     private(set) var layoutEngine = PCodeTranscriptLayoutEngine()
     private(set) var stickyBottom = PCodeStickyBottomState()
-    private(set) var selection: PCodeTranscriptSelection?
+    private(set) var selection: PCodeTranscriptSelection? {
+        didSet {
+            if selection != oldValue, window != nil {
+                NSAccessibility.post(element: self, notification: .selectedTextChanged)
+            }
+        }
+    }
     weak var textFinder: NSTextFinder?
     var cachedSearchIndex: PCodeTranscriptSearchIndex?
     var accessibilityRowProxies: [String: PCodeTranscriptAccessibilityRowElement] = [:]

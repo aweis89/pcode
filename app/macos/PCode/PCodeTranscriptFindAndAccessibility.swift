@@ -290,6 +290,14 @@ extension PCodeTranscriptDocumentView {
         "Conversation transcript"
     }
 
+    override func accessibilitySelectedText() -> String? {
+        selectedPlainText()
+    }
+
+    override func accessibilitySelectedTextRange() -> NSRange {
+        firstSelectedRange
+    }
+
     override func accessibilityChildren() -> [Any]? {
         guard !items.isEmpty else {
             accessibilityRowProxies.removeAll(keepingCapacity: false)
