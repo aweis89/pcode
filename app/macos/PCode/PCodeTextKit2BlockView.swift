@@ -377,6 +377,30 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
         return (height, totalSpan, initialLine ?? .zero, finalLine)
     }
 
+    /// Frames of the first `limit` laid-out lines in this view's flipped coordinates, and
+    /// whether any line follows them.
+    func lineFrames(limit: Int) -> (frames: [CGRect], hasMore: Bool) {
+        guard limit > 0, (textContentStorage.textStorage?.length ?? 0) > 0 else { return ([], false) }
+        var frames: [CGRect] = []
+        var hasMore = false
+        textLayoutManager.enumerateTextLayoutFragments(
+            from: textLayoutManager.documentRange.location,
+            options: [.ensuresLayout]
+        ) { fragment in
+            let origin = fragment.layoutFragmentFrame.origin
+            for line in fragment.textLineFragments {
+                if frames.count == limit {
+                    hasMore = true
+                    return false
+                }
+                let b = line.typographicBounds
+                frames.append(CGRect(x: origin.x + b.origin.x, y: origin.y + b.origin.y, width: b.width, height: b.height))
+            }
+            return true
+        }
+        return (frames, hasMore)
+    }
+
     private func inkSweepDirtyRect(from oldFrontier: CGFloat?, to newFrontier: CGFloat?) -> CGRect? {
         guard let oldF = oldFrontier, let newF = newFrontier else { return nil }
         let lo = min(oldF, newF) - inkSweepFeatherWidth - 4

@@ -417,7 +417,7 @@ final class PCodeBtwTranscriptHostView: NSView {
     var handlesCtrlQ = false
 
     init(typography: PCodeTypography, theme: PCodeTranscriptTheme) {
-        scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme)
+        scrollView = PCodeTranscriptScrollView(typography: typography, theme: theme, allowsNoteDemotion: false)
         super.init(frame: .zero)
         scrollView.autoresizingMask = [.width, .height]
         addSubview(scrollView)

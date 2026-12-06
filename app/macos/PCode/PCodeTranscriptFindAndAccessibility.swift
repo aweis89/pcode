@@ -347,7 +347,7 @@ extension PCodeTranscriptDocumentView {
         return accessibilityRowProxies[id] ?? self
     }
 
-    private func accessibilityMetadata(
+    func accessibilityMetadata(
         for item: PCodeTranscriptItem
     ) -> (role: NSAccessibility.Role, roleDescription: String, label: String, expandable: Bool) {
         switch item.payload {
@@ -383,6 +383,12 @@ extension PCodeTranscriptDocumentView {
             return (.staticText, "Turn continuation", kind.label, false)
         case .answerActions:
             return (.button, "Button", "Copy answer as Markdown", true)
+        case .narration(let note):
+            if note.isExpanded {
+                return (.button, "Button", "Collapse note", true)
+            }
+            let excerpt = note.excerpt.split(whereSeparator: \.isNewline).joined(separator: " ")
+            return (.staticText, "Note", "Note: \(excerpt) (collapsed)", true)
         }
     }
 }

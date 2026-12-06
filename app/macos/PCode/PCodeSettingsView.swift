@@ -241,6 +241,12 @@ struct PCodeSettingsView: View {
                         .controlSize(.small)
                 }
 
+                settingRow("Notes") {
+                    Toggle("Dim and shorten notes between tool calls", isOn: $transcriptPrefs.demoteNotes)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
                 Divider()
                     .padding(.vertical, 2)
 

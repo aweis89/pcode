@@ -86,6 +86,7 @@ final class PCodeTranscriptPreferences: ObservableObject {
 
     private enum Keys {
         static let groupTools = "PCodeTranscriptGroupTools"
+        static let demoteNotes = "PCodeTranscriptDemoteNotes"
         static let promptStyle = "PCodeTranscriptPromptStyle"
     }
 
@@ -97,6 +98,15 @@ final class PCodeTranscriptPreferences: ObservableObject {
         didSet {
             guard groupTools != oldValue else { return }
             defaults.set(groupTools, forKey: Keys.groupTools)
+        }
+    }
+
+    /// When `true` (default), an assistant message followed by a tool call in the same turn
+    /// shows dimmed and clamped to two lines, expandable in place; the turn's answer is untouched.
+    @Published var demoteNotes: Bool {
+        didSet {
+            guard demoteNotes != oldValue else { return }
+            defaults.set(demoteNotes, forKey: Keys.demoteNotes)
         }
     }
 
@@ -114,6 +124,11 @@ final class PCodeTranscriptPreferences: ObservableObject {
             self.groupTools = true
         } else {
             self.groupTools = defaults.bool(forKey: Keys.groupTools)
+        }
+        if defaults.object(forKey: Keys.demoteNotes) == nil {
+            self.demoteNotes = true
+        } else {
+            self.demoteNotes = defaults.bool(forKey: Keys.demoteNotes)
         }
         self.promptStyle = defaults.string(forKey: Keys.promptStyle)
             .flatMap(PCodePromptStyle.init(rawValue:)) ?? .defaultStyle
@@ -371,6 +386,8 @@ enum PCodeToolGrouper {
         let items: [PCodeTranscriptItem]
         /// Maps each folded raw item ID (e.g. `"call-123"`) to its owning `.toolGroup` item ID.
         let groupIDByRawItemID: [String: String]
+        /// Maps each row of a demoted message to the `.narration` row standing in for it.
+        var narrationIDByRawItemID: [String: String] = [:]
     }
 
     /// Active live rows a collapsed nested-call group shows while its parent is running.
@@ -400,6 +417,15 @@ enum PCodeToolGrouper {
         default:
             return false
         }
+    }
+
+    /// A sub-agent delegate call (not a background job): never groupable on its own, but
+    /// folds into its run's pill once it and every nested call under it have finished.
+    static func isFoldableDelegate(_ item: PCodeTranscriptItem) -> Bool {
+        if case .tool(let call, _) = item.payload {
+            return isDelegateTool(call.name) && !call.isBackgroundJob
+        }
+        return false
     }
 
     static func isActive(_ item: PCodeTranscriptItem) -> Bool {
@@ -443,6 +469,8 @@ enum PCodeToolGrouper {
             return ("code", "code run", "code runs")
         case "run_workflow":
             return ("workflow", "workflow", "workflows")
+        case "delegate_task", "delegate", "invoke_subagent":
+            return ("subagent", "sub-agent", "sub-agents")
         case "write_plan":
             return ("plan", "plan", "plans")
         case "search_sessions", "read_session":
@@ -463,114 +491,176 @@ enum PCodeToolGrouper {
     ///
     /// `heldOpenIDs` are settled items that keep their own card as if still running, so a
     /// call that finishes in milliseconds is readable before it folds into its group.
+    /// With `demoteNotes`, messages followed by a tool row in the same turn collapse into
+    /// one `.narration` row first (`PCodeNarration`), unless listed in `expandedNoteIDs`.
     static func project(
         rawItems: [PCodeTranscriptItem],
         groupTools: Bool,
         hideThinking: Bool = false,
         expandedGroupIDs: Set<String>,
         absorbPulses: [String: UInt64],
-        heldOpenIDs: Set<String> = []
+        heldOpenIDs: Set<String> = [],
+        demoteNotes: Bool = false,
+        expandedNoteIDs: Set<String> = []
     ) -> Projection {
-        let rawItems = hideThinking ? rawItems.filter { $0.kind != .thinking } : rawItems
+        var rawItems = hideThinking ? rawItems.filter { $0.kind != .thinking } : rawItems
+        var narrationMap: [String: String] = [:]
+        if demoteNotes {
+            let notes = PCodeNarration.project(rawItems: rawItems, expandedIDs: expandedNoteIDs)
+            rawItems = notes.items
+            narrationMap = notes.narrationIDByRawItemID
+        }
         guard groupTools else {
-            return Projection(items: rawItems, groupIDByRawItemID: [:])
+            return Projection(items: rawItems, groupIDByRawItemID: [:], narrationIDByRawItemID: narrationMap)
         }
 
         var out: [PCodeTranscriptItem] = []
         out.reserveCapacity(rawItems.count)
         var groupMap: [String: String] = [:]
 
-        func canGroup(at index: Int) -> Bool {
-            let candidate = rawItems[index]
-            guard isGroupable(candidate) else { return false }
-            // Any tool heading nested child calls (`depth > candidate.depth`) stays its own row
-            // so its children are never orphaned beneath a collapsed group pill.
-            if index + 1 < rawItems.count && rawItems[index + 1].depth > candidate.depth {
-                return false
+        /// One past the last nested child of the item at `index` (`index + 1` when it has none).
+        func blockEnd(_ index: Int) -> Int {
+            let depth = rawItems[index].depth
+            var end = index + 1
+            while end < rawItems.count && rawItems[end].depth > depth {
+                end += 1
             }
-            return true
+            return end
+        }
+
+        func isNestedToolOrDiff(_ item: PCodeTranscriptItem) -> Bool {
+            switch item.payload {
+            case .tool, .diff: return true
+            default: return false
+            }
+        }
+
+        /// One past the run member starting at `index`, or nil when it can't join a run.
+        /// A member is a groupable call or edit with no nested children, or a finished parent
+        /// (a sub-agent, a workflow) together with all its finished nested tool/diff calls.
+        /// A parent that is running, has a running child, or has non-tool nested children
+        /// stays its own row with its live window.
+        func memberEnd(at index: Int) -> Int? {
+            let candidate = rawItems[index]
+            let end = blockEnd(index)
+            if end == index + 1 {
+                if isGroupable(candidate) { return end }
+                return (isFoldableDelegate(candidate) && !isActive(candidate)) ? end : nil
+            }
+            guard case .tool(let call, _) = candidate.payload,
+                  !call.isBackgroundJob,
+                  !isActive(candidate),
+                  rawItems[(index + 1)..<end].allSatisfy({ isNestedToolOrDiff($0) && !isActive($0) })
+            else { return nil }
+            return end
+        }
+
+        /// A parent row and its nested window, as a parent shows outside any group,
+        /// shifted `depthShift` levels deeper (inside an expanded group).
+        func appendParentBlock(_ range: Range<Int>, depthShift: Int) {
+            let parent = rawItems[range.lowerBound].withDepth(rawItems[range.lowerBound].depth + depthShift)
+            let parentIsExpanded: Bool = {
+                if case .tool(_, let expanded) = parent.payload { return expanded }
+                return false
+            }()
+            // Tuck a collapsed parent's nested group tightly underneath it so the pair
+            // reads as one unit, separate from following siblings.
+            out.append(parent.withSpacingAfter(Self.parentSpacingAfter(isExpanded: parentIsExpanded)))
+            let children = rawItems[(range.lowerBound + 1)..<range.upperBound].map {
+                $0.withDepth($0.depth + depthShift)
+            }
+            appendNestedWindow(
+                children: children[...],
+                depth: parent.depth + 1,
+                parentIsActive: isActive(parent),
+                expandedGroupIDs: expandedGroupIDs,
+                into: &out,
+                groupMap: &groupMap)
+        }
+
+        func appendMember(_ range: Range<Int>, depthShift: Int) {
+            if range.count == 1 {
+                let item = rawItems[range.lowerBound]
+                out.append(item.withDepth(item.depth + depthShift))
+            } else {
+                appendParentBlock(range, depthShift: depthShift)
+            }
+        }
+
+        func setLastSpacing(_ spacing: CGFloat) {
+            guard let last = out.last else { return }
+            out[out.count - 1] = last.withSpacingAfter(spacing)
         }
 
         var i = 0
         while i < rawItems.count {
             let item = rawItems[i]
-            // A parent's nested calls (a sub-agent's, a workflow's) stream into one indented
-            // group below it: 1 steady active line while working so rows underneath never
-            // bounce per tool, collapsing to a single summary pill once the parent settles.
-            if i + 1 < rawItems.count && rawItems[i + 1].depth > item.depth {
-                let parentIsExpanded: Bool = {
-                    if case .tool(_, let expanded) = item.payload { return expanded }
-                    return false
-                }()
-                // Tuck a collapsed parent's nested group tightly underneath it so the pair
-                // reads as one unit, separate from following siblings.
-                out.append(item.withSpacingAfter(Self.parentSpacingAfter(isExpanded: parentIsExpanded)))
-                let parentIsActive = isActive(item)
-                i += 1
-                let childStart = i
-                while i < rawItems.count && rawItems[i].depth > item.depth {
+            guard memberEnd(at: i) != nil else {
+                let end = blockEnd(i)
+                if end > i + 1 {
+                    // A parent's nested calls (a sub-agent's, a workflow's) stream into one
+                    // indented group below it: 1 steady active line while working so rows
+                    // underneath never bounce per tool, collapsing to a single summary pill
+                    // once the parent settles.
+                    appendParentBlock(i..<end, depthShift: 0)
+                    i = end
+                } else {
+                    out.append(item)
                     i += 1
                 }
-                appendNestedWindow(
-                    children: rawItems[childStart..<i],
-                    depth: item.depth + 1,
-                    parentIsActive: parentIsActive,
-                    expandedGroupIDs: expandedGroupIDs,
-                    into: &out,
-                    groupMap: &groupMap)
-                continue
-            }
-            guard canGroup(at: i) else {
-                out.append(item)
-                i += 1
                 continue
             }
 
             let runDepth = item.depth
-            let runStart = i
-            while i < rawItems.count && canGroup(at: i) && rawItems[i].depth == runDepth {
-                i += 1
+            var members: [Range<Int>] = []
+            while i < rawItems.count, rawItems[i].depth == runDepth, let end = memberEnd(at: i) {
+                members.append(i..<end)
+                i = end
             }
-            let run = rawItems[runStart..<i]
-            let trailingSpacing = run.last?.spacingAfter ?? 5
-            let groupID = "tool-group-\(run[runStart].id)"
+            let trailingSpacing = rawItems[members[members.count - 1].upperBound - 1].spacingAfter
+            let groupID = "tool-group-\(rawItems[members[0].lowerBound].id)"
             let isExpanded = expandedGroupIDs.contains(groupID)
 
-            var settled: [PCodeTranscriptItem] = []
-            var active: [PCodeTranscriptItem] = []
-            for r in run {
+            var settled: [Range<Int>] = []
+            var active: [Range<Int>] = []
+            for member in members {
+                let head = rawItems[member.lowerBound]
                 // Once a group is expanded, its rows stay mounted in place at `depth + 1`,
                 // so held-open settled rows belong in `settled` immediately rather than
                 // lingering outside `payload.entries` until their hold timer expires.
-                if isActive(r) || (!isExpanded && heldOpenIDs.contains(r.id)) {
-                    active.append(r)
+                if isActive(head) || (!isExpanded && heldOpenIDs.contains(head.id)) {
+                    active.append(member)
                 } else {
-                    settled.append(r)
+                    settled.append(member)
                 }
             }
 
             // Only active items (nothing finished yet): show full active cards as-is.
             if settled.isEmpty {
-                out.append(contentsOf: active)
+                for member in active { appendMember(member, depthShift: 0) }
                 continue
             }
 
-            // Lone settled tool/edit: keep its own single line (even while another tool runs below).
+            // Lone settled call, edit or finished parent: keep its own row (even while
+            // another tool runs below).
             if settled.count == 1 {
-                out.append(settled[0])
-                out.append(contentsOf: active)
+                appendMember(settled[0], depthShift: 0)
+                for member in active { appendMember(member, depthShift: 0) }
                 continue
             }
 
             var entries: [PCodeToolGroupEntry] = []
             entries.reserveCapacity(settled.count)
-            for s in settled {
-                groupMap[s.id] = groupID
-                switch s.payload {
+            for member in settled {
+                // A folded parent's nested rows belong to the pill too, so revealing one
+                // expands the pill first.
+                for index in member { groupMap[rawItems[index].id] = groupID }
+                let head = rawItems[member.lowerBound]
+                switch head.payload {
                 case .tool(let call, _):
-                    entries.append(PCodeToolGroupEntry(id: s.id, content: .tool(call), depth: s.depth))
+                    entries.append(PCodeToolGroupEntry(id: head.id, content: .tool(call), depth: head.depth))
                 case .diff(let diff, _):
-                    entries.append(PCodeToolGroupEntry(id: s.id, content: .diff(diff), depth: s.depth))
+                    entries.append(PCodeToolGroupEntry(id: head.id, content: .diff(diff), depth: head.depth))
                 default:
                     break
                 }
@@ -599,30 +689,26 @@ enum PCodeToolGrouper {
                 depth: runDepth))
 
             if isExpanded {
-                for (idx, s) in settled.enumerated() {
+                for (idx, member) in settled.enumerated() {
                     let isLastInRun = (idx == settled.count - 1) && active.isEmpty
-                    out.append(PCodeTranscriptItem(
-                        id: s.id,
-                        payload: s.payload,
-                        spacingAfter: isLastInRun ? trailingSpacing : 4,
-                        revision: s.revision,
-                        depth: runDepth + 1))
+                    appendMember(member, depthShift: 1)
+                    if member.count == 1 || isLastInRun {
+                        setLastSpacing(isLastInRun ? trailingSpacing : 4)
+                    }
                 }
             }
 
-            let activeDepth = isExpanded ? runDepth + 1 : runDepth
-            for (idx, a) in active.enumerated() {
+            let activeShift = isExpanded ? 1 : 0
+            for (idx, member) in active.enumerated() {
                 let isLastInRun = (idx == active.count - 1)
-                out.append(PCodeTranscriptItem(
-                    id: a.id,
-                    payload: a.payload,
-                    spacingAfter: isLastInRun ? trailingSpacing : (isExpanded ? 4 : 5),
-                    revision: a.revision,
-                    depth: activeDepth))
+                appendMember(member, depthShift: activeShift)
+                if member.count == 1 || isLastInRun {
+                    setLastSpacing(isLastInRun ? trailingSpacing : (isExpanded ? 4 : 5))
+                }
             }
         }
 
-        return Projection(items: out, groupIDByRawItemID: groupMap)
+        return Projection(items: out, groupIDByRawItemID: groupMap, narrationIDByRawItemID: narrationMap)
     }
 
     /// Emit one nested group for a parent's `children`, showing 1 live preview line while
@@ -670,7 +756,7 @@ enum PCodeToolGrouper {
         }
         if isExpanded {
             let lastID = entries.last?.id
-            for child in children where groupMap[child.id] != nil {
+            for child in children where groupMap[child.id] == groupID {
                 out.append(PCodeTranscriptItem(
                     id: child.id,
                     payload: child.payload,

@@ -162,6 +162,7 @@ struct PCodeTranscriptItem: Identifiable {
         case status
         case continuation
         case answerActions
+        case narration
     }
 
     enum Payload {
@@ -189,6 +190,7 @@ struct PCodeTranscriptItem: Identifiable {
         case status(PCodePeekTurn.Status)
         case continuation(PCodeContinuationKind)
         case answerActions(copyMarkdown: String)
+        case narration(PCodeNarrationPayload)
     }
 
     let id: String
@@ -218,6 +220,7 @@ struct PCodeTranscriptItem: Identifiable {
         case .status: return .status
         case .continuation: return .continuation
         case .answerActions: return .answerActions
+        case .narration: return .narration
         }
     }
 
@@ -245,7 +248,7 @@ struct PCodeTranscriptItem: Identifiable {
     var usesWideMeasure: Bool {
         switch kind {
         case .codeBlock, .table, .diff: return true
-        case .prompt, .prose, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup: return false
+        case .prompt, .prose, .thinking, .note, .status, .continuation, .answerActions, .tool, .toolGroup, .narration: return false
         }
     }
 
@@ -285,6 +288,8 @@ struct PCodeTranscriptItem: Identifiable {
             return kind.label
         case .answerActions:
             return ""
+        case .narration(let note):
+            return note.isExpanded ? "" : note.excerpt
         }
     }
 
@@ -385,6 +390,14 @@ struct PCodeTranscriptItem: Identifiable {
             self.payload = .continuation(kind)
         case .answerActions:
             self.payload = .answerActions(copyMarkdown: plainText)
+        case .narration:
+            self.payload = .narration(PCodeNarrationPayload(
+                messageID: id,
+                markdown: plainText,
+                excerpt: plainText,
+                referenceDefinitions: "",
+                hasMore: false,
+                isExpanded: false))
         }
         self.depth = 0
         self.turnID = nil
@@ -398,6 +411,18 @@ struct PCodeTranscriptItem: Identifiable {
             spacingAfter: spacing,
             revision: revision,
             depth: depth,
+            turnID: turnID,
+            isMainTurnPrompt: isMainTurnPrompt)
+    }
+
+    func withDepth(_ newDepth: Int) -> PCodeTranscriptItem {
+        guard newDepth != depth else { return self }
+        return PCodeTranscriptItem(
+            id: id,
+            payload: payload,
+            spacingAfter: spacingAfter,
+            revision: revision,
+            depth: newDepth,
             turnID: turnID,
             isMainTurnPrompt: isMainTurnPrompt)
     }
@@ -797,6 +822,19 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 settlePresentationToggle: true)
         }
     }
+    /// When `true` (default), an assistant message followed by a tool row in the same turn
+    /// collapses to one dimmed, two-line `.narration` row that expands in place.
+    var demoteNotes: Bool = PCodeTranscriptPreferences.shared.demoteNotes {
+        didSet {
+            guard demoteNotes != oldValue else { return }
+            clearActiveFoldGhostLayers()
+            syncProjectedItems(
+                revealNewIDs: [],
+                foldSnapshot: nil,
+                animateShift: true,
+                settlePresentationToggle: true)
+        }
+    }
     /// Whether thinking rows show (pcode's `show_thinking`; a live pane follows its host).
     /// Hidden rows stay in `rawItems`, so showing them again needs no replay.
     private var animateShowThinkingChanges = true
@@ -851,6 +889,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private var rawItemIndexByID: [String: Int] = [:]
     private var itemIndexByID: [String: Int] = [:]
     private var expandedGroupIDs: Set<String> = []
+    /// `.narration` row IDs the user expanded back into the message's own rows.
+    private var expandedNoteIDs: Set<String> = []
+    /// Each row of a demoted message, mapped to the `.narration` row standing in for it.
+    private var narrationIDByRawItemID: [String: String] = [:]
     private var absorbPulseByGroupID: [String: UInt64] = [:]
     /// When each live tool/diff card started showing as active, so a fast one is held open.
     private var activeSinceByRawID: [String: CFTimeInterval] = [:]
@@ -1110,7 +1152,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         updateHover(at: point)
         let superPoint = superview?.convert(event.locationInWindow, from: nil) ?? point
         if let hit = super.hitTest(superPoint), hit is NSButton || hit is NSScroller {
-            NSCursor.arrow.set()
+            if let disclosure = hit as? PCodeDisclosureHeaderButton,
+               disclosure.linkURL(at: disclosure.convert(event.locationInWindow, from: nil)) != nil
+            {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
             return
         }
         if linkURL(at: point) != nil {
@@ -1162,6 +1210,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         notifySearchContentWillChange()
         lastTurnAnswer = nil
         expandedGroupIDs.removeAll(keepingCapacity: false)
+        expandedNoteIDs.removeAll(keepingCapacity: false)
         absorbPulseByGroupID.removeAll(keepingCapacity: false)
         activeSinceByRawID.removeAll(keepingCapacity: false)
         heldOpenTokens.removeAll(keepingCapacity: false)
@@ -1178,6 +1227,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         Self.normalizeStackedToolSpacings(&projectedItems)
         items = projectedItems
         groupIDByRawItemID = projection.groupIDByRawItemID
+        narrationIDByRawItemID = projection.narrationIDByRawItemID
         rebuildItemIndexMap()
         invalidateSearchIndex()
         accessibilityRowProxies.removeAll(keepingCapacity: false)
@@ -1811,8 +1861,14 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
         // Anything folded into a group (a window's nested delegate, say) re-projects, so the
         // group's summary sees the change even while its own row is shown expanded.
-        if (!groupTools && (insertAt == nil || showThinking))
-            || (!isGroupableItem && !hasRawNestedChildren && groupIDByRawItemID[item.id] == nil
+        // A new tool row can demote the message above it, and a sub-agent call can fold into
+        // its run's pill once it settles, so both always re-project.
+        let needsProjection = (demoteNotes && existingRawIdx == nil && (item.kind == .tool || item.kind == .diff))
+            || (groupTools && PCodeToolGrouper.isFoldableDelegate(item))
+        if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
+            || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
+                && groupIDByRawItemID[item.id] == nil
+                && narrationIDByRawItemID[item.id] == nil
                 && (existingRawIdx != nil ? itemIndexByID[item.id] != nil : insertAt == nil)) {
             let updatedItem = rawItems[finalRawIdx]
             return upsertDisplayItemDirectly(updatedItem, insertAt: groupTools ? nil : insertAt, reveal: reveal)
@@ -1857,13 +1913,43 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         var firstID = item.id
         var scan = idx - 1
+        var sawChild = false
+        var hadInvalidChild = false
         while scan >= 0 {
             let candidate = rawItems[scan]
             if !showThinking && candidate.kind == .thinking {
                 scan -= 1
                 continue
             }
-            guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
+            // Skip nested calls of a finished parent folded into the same run, mirroring `memberEnd`.
+            if candidate.depth > runDepth {
+                sawChild = true
+                let isToolOrDiff: Bool = {
+                    switch candidate.payload {
+                    case .tool, .diff: return true
+                    default: return false
+                    }
+                }()
+                if !isToolOrDiff || PCodeToolGrouper.isActive(candidate) {
+                    hadInvalidChild = true
+                }
+                scan -= 1
+                continue
+            }
+            guard candidate.depth == runDepth else { break }
+            if sawChild {
+                guard case .tool(let call, _) = candidate.payload,
+                      !call.isBackgroundJob,
+                      !PCodeToolGrouper.isActive(candidate),
+                      !hadInvalidChild
+                else { break }
+                sawChild = false
+                hadInvalidChild = false
+            } else {
+                let canJoin = PCodeToolGrouper.isGroupable(candidate)
+                    || (PCodeToolGrouper.isFoldableDelegate(candidate) && !PCodeToolGrouper.isActive(candidate))
+                guard canJoin else { break }
+            }
             firstID = candidate.id
             scan -= 1
         }
@@ -1877,7 +1963,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             hideThinking: !showThinking,
             expandedGroupIDs: expandedGroupIDs,
             absorbPulses: absorbPulseByGroupID,
-            heldOpenIDs: Set(heldOpenTokens.keys))
+            heldOpenIDs: Set(heldOpenTokens.keys),
+            demoteNotes: demoteNotes,
+            expandedNoteIDs: expandedNoteIDs)
     }
 
     /// Fold a held-open card into its group once its minimum time on screen is up.
@@ -2027,6 +2115,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         if case .toolGroup(let a) = lhs.payload, case .toolGroup(let b) = rhs.payload {
             return a == b
         }
+        if case .narration(let a) = lhs.payload, case .narration(let b) = rhs.payload {
+            return a == b
+        }
         return lhs.revision == rhs.revision
     }
 
@@ -2052,9 +2143,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
 
         let oldItems = items
+        let oldNarrationMap = narrationIDByRawItemID
         var newItems = projection.items
         Self.normalizeStackedToolSpacings(&newItems)
         groupIDByRawItemID = projection.groupIDByRawItemID
+        narrationIDByRawItemID = projection.narrationIDByRawItemID
 
         let oldCount = oldItems.count
         let newCount = newItems.count
@@ -2128,6 +2221,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 if let groupedID = groupIDByRawItemID[oldItem.id], survivingIDs.contains(groupedID) {
                     return groupedID
                 }
+                if let noteID = narrationIDByRawItemID[oldItem.id], survivingIDs.contains(noteID) {
+                    return noteID
+                }
                 if case .toolGroup(let group) = oldItem.payload {
                     for entry in group.entries where survivingIDs.contains(entry.id) {
                         return entry.id
@@ -2136,6 +2232,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         if let mergedGroupID = groupIDByRawItemID[entry.id], survivingIDs.contains(mergedGroupID) {
                             return mergedGroupID
                         }
+                    }
+                }
+                if case .narration = oldItem.payload {
+                    if let firstRaw = rawItems.first(where: { oldNarrationMap[$0.id] == oldItem.id && survivingIDs.contains($0.id) }) {
+                        return firstRaw.id
                     }
                 }
                 return nil
@@ -2204,10 +2305,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                     continue
                 }
                 if oldItem.id == newItem.id && oldItem.kind == newItem.kind {
-                    // Only `.toolGroup` (compared by payload equality, not revision) bumps its
-                    // revision locally; raw-backed items keep `newItem.revision` so `rawItems`
-                    // and `items` never drift and break minimal prefix/suffix diffing.
-                    let nextRevision: UInt64 = (newItem.kind == .toolGroup)
+                    // Only `.toolGroup` and `.narration` (compared by payload equality, not
+                    // revision) bump their revision locally; raw-backed items keep
+                    // `newItem.revision` so `rawItems` and `items` never drift and break
+                    // minimal prefix/suffix diffing.
+                    let nextRevision: UInt64 = (newItem.kind == .toolGroup || newItem.kind == .narration)
                         ? max(newItem.revision, oldItem.revision &+ 1)
                         : newItem.revision
                     items[idx] = PCodeTranscriptItem(
@@ -2500,7 +2602,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         activeSinceByRawID.removeValue(forKey: id)
         heldOpenTokens.removeValue(forKey: id)
-        if groupTools {
+        if groupTools || demoteNotes {
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             return
         }
@@ -2669,6 +2771,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 }
             }
 
+            var touchedDemotedRow = false
             for blockIndex in 0..<commonCount {
                 let expected = finalItems[blockIndex]
                 let itemID = expected.id
@@ -2680,9 +2783,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 case .identical:
                     continue
                 case .proseMetadataOnly:
+                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
                     applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: false)
                 case .contentChanged:
                     markContentMutation()
+                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
                     removeAttributedCache(for: itemID)
                     applyUpdate(rawIdx: rawIdx, displayIdx: idx, expected: expected, useExpectedSpacing: true)
                     if let idx {
@@ -2696,6 +2801,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 mutatedStructure = true
                 for blockIndex in (finalItems.count..<emittedCount).reversed() {
                     let itemID = Self.streamingItemID(messageID: finalStream.id, blockIndex: blockIndex)
+                    if narrationIDByRawItemID[itemID] != nil { touchedDemotedRow = true }
                     revealQueue.remove(itemID: itemID)
                     removeAttributedCache(for: itemID)
                     accessibilityRowProxies.removeValue(forKey: itemID)
@@ -2720,6 +2826,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             if mutatedStructure {
                 rebuildRawItemIndexMap()
                 rebuildItemIndexMap()
+            }
+            if touchedDemotedRow {
+                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
             }
             if mutatedContent {
                 invalidateSearchIndex()
@@ -3140,10 +3249,12 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         updateVisibleTurnIfNeeded()
     }
 
-    /// The displayed row the divider sits above: the first new row, or the group it folded into.
+    /// The displayed row the divider sits above: the first new row, or the group/note it folded into.
     private func newDividerRowIndex() -> Int? {
         guard let id = newDividerItemID else { return nil }
-        let index = itemIndexByID[id] ?? groupIDByRawItemID[id].flatMap { itemIndexByID[$0] }
+        let index = itemIndexByID[id]
+            ?? groupIDByRawItemID[id].flatMap { itemIndexByID[$0] }
+            ?? narrationIDByRawItemID[id].flatMap { itemIndexByID[$0] }
         guard let index, index > 0, layoutEngine.entries.indices.contains(index) else { return nil }
         return index
     }
@@ -3276,12 +3387,18 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         newDividerScrollPending = false
         newDividerWantsScroll = false
 
-        if rawItemIndexByID[targetID] != nil,
-           let groupID = groupIDByRawItemID[targetID],
-           !expandedGroupIDs.contains(groupID)
+        // A call inside a finished sub-agent folded into a pill sits two levels down: the
+        // pill opens onto the sub-agent's own nested group, which opens onto the call.
+        var expansions = 0
+        while itemIndexByID[targetID] == nil,
+              expansions < 3,
+              rawItemIndexByID[targetID] != nil,
+              let groupID = groupIDByRawItemID[targetID],
+              !expandedGroupIDs.contains(groupID)
         {
             expandedGroupIDs.insert(groupID)
             syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+            expansions += 1
         }
 
         guard let index = itemIndexByID[targetID] else { return false }
@@ -4061,7 +4178,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .diff(_, let isExpanded):
             return !isExpanded
         case .toolGroup(let payload):
-            return !payload.isExpanded
+            // A quiet pill has no fill to fuse with, so it keeps its gap like prose would.
+            return !payload.isExpanded && !PCodeToolGroupCardView.isQuiet(payload)
         default:
             return false
         }
@@ -4378,9 +4496,52 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 theme: theme,
                 selectedRange: localSel)
 
+        case (let view as PCodeNarrationRowView, .narration(let note)):
+            let attr = cachedNarrationAttributedString(for: item.id, payload: note)
+            let localSel = note.isExpanded ? nil : selection?.localRange(forItem: index, utf16Length: attr.length)
+            return view.configure(
+                payload: note,
+                attributedText: attr,
+                width: width,
+                typography: typography,
+                theme: theme,
+                selectedRange: localSel,
+                onToggle: { [weak self] in
+                    self?.toggleNarrationExpansion(id: item.id)
+                })
+
         default:
             return 0
         }
+    }
+
+    private func toggleNarrationExpansion(id: String) {
+        guard let index = itemIndexByID[id],
+              items.indices.contains(index),
+              case .narration(let note) = items[index].payload
+        else { return }
+        if !note.isExpanded, let mounted = mountedViews[id] as? PCodeNarrationRowView, !mounted.isExpandable {
+            return
+        }
+        if note.isExpanded {
+            expandedNoteIDs.remove(id)
+        } else {
+            unpinFromBottom()
+            expandedNoteIDs.insert(id)
+        }
+        // The note row keeps its ID across states, so it anchors the viewport while the
+        // message's own rows mount or unmount below it.
+        syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+        if let proxy = accessibilityRowProxies[id],
+           let updatedIdx = itemIndexByID[id],
+           items.indices.contains(updatedIdx)
+        {
+            let meta = accessibilityMetadata(for: items[updatedIdx])
+            proxy.setAccessibilityRole(meta.role)
+            proxy.setAccessibilityRoleDescription(meta.roleDescription)
+            proxy.setAccessibilityLabel(meta.label)
+        }
+        NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
     private func toggleToolGroupExpansion(id: String) {
@@ -4538,6 +4699,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .status: return PCodeStatusRowView()
         case .continuation: return PCodeContinuationRowView()
         case .answerActions: return PCodeAnswerActionsRowView()
+        case .narration: return PCodeNarrationRowView()
         }
     }
 
@@ -5114,10 +5276,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
            let textView = rowView.primaryTextView,
            let textRange = textView.textRange(fromUTF16: localRange)
         {
-            // Also clip to the text's own container (a scrolled code block, or a thinking
-            // row's streaming tail) so hidden lines never paint over neighbouring chrome.
+            // Also clip to the text's own bounds and container (a scrolled code block, a
+            // thinking row's streaming tail, or a clamped note) so hidden lines never paint over
+            // neighbouring chrome or row padding.
             let container = textView.superview ?? rowView
-            let rowClip = rowView.frame.intersection(self.convert(container.bounds, from: container))
+            let rowClip = rowView.frame
+                .intersection(self.convert(container.bounds, from: container))
+                .intersection(self.convert(textView.bounds, from: textView))
             var out: [CGRect] = []
             textView.textLayoutManager.enumerateTextSegments(
                 in: textRange,
@@ -5149,6 +5314,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             toggleToolGroupExpansion(id: id)
         case .diff:
             toggleDiffExpansion(id: id)
+        case .narration:
+            toggleNarrationExpansion(id: id)
         case .answerActions(let copyMarkdown):
             guard !copyMarkdown.isEmpty else { return }
             pasteboard.clearContents()
@@ -5179,8 +5346,52 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             },
             textForItem: { idx in
                 plainTextForCopy(at: idx)
+            },
+            wholeItemText: { idx in
+                if case .narration(let note) = items[idx].payload, !note.isExpanded {
+                    return fullPlainTextForNarration(id: items[idx].id, note: note)
+                }
+                return nil
             })
             .replacingOccurrences(of: "\u{2028}", with: "\n")
+    }
+
+    /// Plain text for a collapsed note's full message, matching what copying its expanded rows yields.
+    private func fullPlainTextForNarration(id: String, note: PCodeNarrationPayload) -> String? {
+        var out = ""
+        var prevCodeGroup: String?
+        var hasPart = false
+        for raw in rawItems where narrationIDByRawItemID[raw.id] == id {
+            let piece: String
+            let codeGroup: String?
+            switch raw.payload {
+            case .prose(let markdown, let refDefs, _, _, let indent, _):
+                piece = PCodeTranscriptMarkdown.attributedString(
+                    forProse: markdown,
+                    referenceDefinitions: refDefs,
+                    indent: indent,
+                    typography: typography,
+                    theme: theme).string
+                codeGroup = nil
+            case .codeBlock(_, let code, _, _, let groupID, _):
+                piece = code
+                codeGroup = groupID
+            case .table(let table):
+                piece = table.plainText
+                codeGroup = nil
+            default:
+                continue
+            }
+            if hasPart {
+                let sameCode = (prevCodeGroup != nil && prevCodeGroup == codeGroup)
+                out.append(sameCode ? "\n" : "\n\n")
+            }
+            out.append(piece)
+            prevCodeGroup = codeGroup
+            hasPart = true
+        }
+        if hasPart { return out }
+        return note.markdown.isEmpty ? nil : note.markdown
     }
 
     @objc func copy(_ sender: Any?) {
@@ -5400,6 +5611,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return copyMarkdown
         case .answerActions(let copyMarkdown):
             return copyMarkdown.isEmpty ? nil : copyMarkdown
+        case .narration(let note):
+            // A collapsed note copies the whole message, not just the lines it shows.
+            return (note.isExpanded || note.markdown.isEmpty) ? nil : note.markdown
         default:
             return nil
         }
@@ -5499,6 +5713,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             return kind.label
         case .answerActions:
             return ""
+        case .narration(let note):
+            return cachedNarrationAttributedString(for: item.id, payload: note).string
         }
     }
 
@@ -5585,7 +5801,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .tool: return 28
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count
-            guard rows > 0 else { return PCodeToolGroupCardView.rowHeight }
+            guard rows > 0 else {
+                return PCodeToolGroupCardView.isQuiet(payload)
+                    ? PCodeToolGroupCardView.quietRowHeight
+                    : PCodeToolGroupCardView.rowHeight
+            }
             return PCodeToolGroupCardView.windowHeight(rowCount: rows, lineHeight: PCodeToolGroupCardView.lineHeight(typography))
         case .note(let text, _):
             let newlineLines = text.split(separator: "\n", omittingEmptySubsequences: false).count
@@ -5595,6 +5815,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .status: return 24
         case .continuation: return PCodeContinuationRowView.estimatedHeight
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
+        case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
             let lines = max(1, min(12, text.count / 68 + 1))
             let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
@@ -5800,6 +6021,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         storeAttributedCache(built, for: id)
         return built
     }
+
+    private func cachedNarrationAttributedString(
+        for id: String,
+        payload: PCodeNarrationPayload
+    ) -> NSAttributedString {
+        if let cached = attributedCache[id] {
+            return cached
+        }
+        let built = PCodeNarrationRowView.attributedText(
+            for: payload,
+            typography: typography,
+            theme: theme)
+        storeAttributedCache(built, for: id)
+        return built
+    }
 }
 
 /// Floating capsule button shown at bottom-center when scrolled up during live streaming.
@@ -5919,6 +6155,7 @@ final class PCodeTranscriptScrollView: NSScrollView {
     private var pendingPaneActiveRefresh: Bool = false
     private var typographyCancellable: AnyCancellable?
     private var preferencesCancellable: AnyCancellable?
+    private var demoteNotesCancellable: AnyCancellable?
     private var promptStyleCancellable: AnyCancellable?
     private var bottomContentInsetValue: CGFloat = 0
     private var extraBottomScrollPaddingValue: CGFloat = 0
@@ -5974,10 +6211,17 @@ final class PCodeTranscriptScrollView: NSScrollView {
         transcriptDocumentView.refreshJumpToBottomVisibility()
     }
 
-    init(typography: PCodeTypography = .shared, theme: PCodeTranscriptTheme) {
+    init(
+        typography: PCodeTypography = .shared,
+        theme: PCodeTranscriptTheme,
+        allowsNoteDemotion: Bool = true
+    ) {
         self.transcriptDocumentView = PCodeTranscriptDocumentView(
             typography: typography.snapshot,
             theme: theme)
+        if !allowsNoteDemotion {
+            self.transcriptDocumentView.demoteNotes = false
+        }
         super.init(frame: .zero)
 
         hasVerticalScroller = true
@@ -6045,6 +6289,14 @@ final class PCodeTranscriptScrollView: NSScrollView {
             .sink { [weak self] grouped in
                 self?.transcriptDocumentView.groupTools = grouped
             }
+        if allowsNoteDemotion {
+            demoteNotesCancellable = PCodeTranscriptPreferences.shared.$demoteNotes
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] demote in
+                    self?.transcriptDocumentView.demoteNotes = demote
+                }
+        }
         promptStyleCancellable = PCodeTranscriptPreferences.shared.$promptStyle
             .dropFirst()
             .receive(on: DispatchQueue.main)
