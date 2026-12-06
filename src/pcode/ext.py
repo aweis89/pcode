@@ -516,6 +516,11 @@ def load_extension(
             # capabilities, so a broken tool schema fails at load rather than mid-turn.
             capability.get_instructions()
             capability.get_toolset()
+            if extension.scope != "bundled":
+                try:
+                    capability._pcode_user_extension = True
+                except AttributeError, TypeError:
+                    pass
         extension.capabilities = capabilities
         extension.commands = api.commands
         extension.subagents = api.subagents
@@ -596,6 +601,20 @@ class ExtensionCapabilities(list):
                 for name in tuple(sys.modules):
                     if any(name == root or name.startswith(root + ".") for root in module_names):
                         sys.modules.pop(name, None)
+
+
+def user_extension_tool_names(capabilities) -> frozenset[str]:
+    """Tool names registered by non-bundled user/project extension capabilities."""
+    names: set[str] = set()
+    for capability in capabilities or ():
+        if not getattr(capability, "_pcode_user_extension", False):
+            continue
+        getter = getattr(capability, "get_toolset", None)
+        toolset = getter() if callable(getter) else None
+        tools = getattr(toolset, "tools", None)
+        if isinstance(tools, dict):
+            names.update(k for k in tools if isinstance(k, str) and k)
+    return frozenset(names)
 
 
 @dataclass

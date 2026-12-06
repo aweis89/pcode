@@ -32,7 +32,7 @@ from pydantic_ai.tools import ToolDefinition
 from pcode import remote, remote_profile
 from pcode.aside import ASIDE_TIMEOUT_SECONDS
 from pcode.conversation_ids import base_conversation
-from pcode.gateway import older_send
+from pcode.gateway import send_nowait
 from pcode.host_protocol import HostEntry, host_dir, list_stopped
 from pcode.host_protocol import list_hosts as discover_hosts
 from pcode.remote import HostError
@@ -600,17 +600,13 @@ def setup(pcode) -> None:
             else ""
         )
 
+        prompt_source = "side" if is_self else "conductor"
+
         if not wait:
-            status = "sent"
             try:
-                try:
-                    await remote.request_host(entry, "send", cleaned, "steering", timeout=15.0)
-                except RemoteError as error:
-                    if not older_send(error):
-                        raise
-                    # A host older than the mode argument: it can only queue.
-                    await remote.request_host(entry, "send", cleaned, timeout=15.0)
-                    status = "queued"
+                status = await send_nowait(
+                    entry, cleaned, mode="steering", source=prompt_source, timeout=15.0
+                )
             except RemoteError as error:
                 if error.type_name == "PermissionError":
                     raise ToolFailed(_older_host_message(entry, "send")) from None
@@ -645,7 +641,7 @@ def setup(pcode) -> None:
                     cleaned,
                     on_queued=mark_queued,
                     mode="steering",
-                    source="side" if is_self else "",
+                    source=prompt_source,
                 ),
                 timeout=timeout,
             )

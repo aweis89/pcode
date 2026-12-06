@@ -25,6 +25,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pcode.remote as remote
 from pcode.host_protocol import HostEntry, find_host, socket_path
 from pcode.remote import HostError, RemoteController, exit_message, notify_host, spawn_host
 from pcode.remote_profile import LIMIT_PREFIX, RemoteProfile
@@ -265,6 +266,37 @@ async def submit(
     if on_queued is not None:
         on_queued()
     await view.finished.wait()
+
+
+async def send_nowait(
+    entry: HostEntry,
+    text: str,
+    *,
+    mode: str = "steering",
+    source: str = "",
+    timeout: float = 15.0,
+) -> str:
+    """Deliver a prompt to a running host without waiting for its turn to finish.
+
+    Falls back gracefully on hosts older than the ``source`` or ``mode`` argument.
+    Returns ``"sent"`` when the host accepted ``mode``, or ``"queued"`` when an
+    older host only accepted ``text``.
+    """
+    if source:
+        try:
+            await remote.request_host(entry, "send", text, mode, source, timeout=timeout)
+            return "sent"
+        except RemoteError as error:
+            if not older_send(error):
+                raise
+    try:
+        await remote.request_host(entry, "send", text, mode, timeout=timeout)
+        return "sent"
+    except RemoteError as error:
+        if not older_send(error):
+            raise
+        await remote.request_host(entry, "send", text, timeout=timeout)
+        return "queued"
 
 
 # The remote-control surface

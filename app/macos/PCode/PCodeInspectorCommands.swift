@@ -6,8 +6,8 @@ import SwiftUI
 
 // MARK: - Commands Store
 
-/// Per-session live store tracking shell tool calls, background jobs, and `!command` shell mode
-/// executions along with their streaming `commandOutput`.
+/// Per-session live store tracking shell commands, background jobs, `!command` shell mode
+/// executions, MCP calls, and allowlisted external tools shown in Activity.
 @MainActor
 final class PCodeInspectorCommandsStore: ObservableObject {
     @Published private(set) var commands: [PCodeInspectorCommandItem] = []
@@ -15,17 +15,52 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     /// surfaced in the status strip's jobs badge until acknowledged or a new turn begins.
     @Published private(set) var postTurnFailedJobIDs: [String] = []
 
-    /// Main-session commands (excluding commands executed inside delegated sub-agents).
+    /// Main-session tools/commands (excluding calls executed inside delegated sub-agents).
     var mainSessionCommands: [PCodeInspectorCommandItem] {
         commands.filter { $0.parentCallID.isEmpty }
     }
 
-    /// Number of commands belonging to delegated sub-agents.
+    /// Number of tools/commands belonging to delegated sub-agents.
     var workerCommandsCount: Int {
         commands.reduce(0) { $0 + ($1.parentCallID.isEmpty ? 0 : 1) }
     }
 
-    /// Number of currently running commands/jobs, used for the Inspector tab badge.
+    /// Count of tools matching a tool filter (and optional sub-agent inclusion).
+    func count(for toolFilter: PCodeActivityToolFilter, includeWorkerCommands: Bool) -> Int {
+        let base = includeWorkerCommands ? commands : mainSessionCommands
+        guard toolFilter != .all else { return base.count }
+        return base.reduce(0) { $0 + (toolFilter.matches($1) ? 1 : 0) }
+    }
+
+    /// Non-empty tool kinds present in the store (preserving canonical order).
+    func availableToolKinds(includeWorkerCommands: Bool) -> [PCodeActivityToolKind] {
+        let base = includeWorkerCommands ? commands : mainSessionCommands
+        let present = Set(base.map(\.toolKind))
+        return PCodeActivityToolKind.allCases.filter { present.contains($0) }
+    }
+
+    /// Distinct MCP servers invoked in the store with their call counts (most frequent first).
+    func availableMCPServers(includeWorkerCommands: Bool) -> [(server: String, count: Int)] {
+        let base = includeWorkerCommands ? commands : mainSessionCommands
+        var counts: [String: (display: String, count: Int)] = [:]
+        for item in base where item.toolKind == .mcp && !item.mcpServer.isEmpty {
+            let key = item.mcpServer.lowercased()
+            if var entry = counts[key] {
+                entry.count += 1
+                counts[key] = entry
+            } else {
+                counts[key] = (item.mcpServer, 1)
+            }
+        }
+        return counts.values
+            .sorted { lhs, rhs in
+                if lhs.count != rhs.count { return lhs.count > rhs.count }
+                return lhs.display.localizedCaseInsensitiveCompare(rhs.display) == .orderedAscending
+            }
+            .map { ($0.display, $0.count) }
+    }
+
+    /// Number of currently running commands/tools, used for the Inspector tab badge.
     var runningCount: Int {
         commands.reduce(0) { $0 + ($1.isRunning ? 1 : 0) }
     }
@@ -33,8 +68,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     private struct CommandRecord {
         let id: String
         var parentCallID: String
+        var toolName: String
+        var toolKind: PCodeActivityToolKind
+        var mcpServer: String
+        var mcpTool: String
         var command: String
         var detail: String
+        var arguments: String
         var output: String
         var status: PCodeInspectorCommandItem.Status
         var isBackgroundJob: Bool
@@ -54,8 +94,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             PCodeInspectorCommandItem(
                 id: id,
                 parentCallID: parentCallID,
+                toolName: toolName,
+                toolKind: toolKind,
+                mcpServer: mcpServer,
+                mcpTool: mcpTool,
                 command: command,
                 detail: detail,
+                arguments: arguments,
                 output: output,
                 status: status,
                 isBackgroundJob: isBackgroundJob,
@@ -148,35 +193,76 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let detail,
             let command,
             _,
+            let arguments,
             _,
             _,
             _,
-            _,
-            let isBackgroundJob
+            let isBackgroundJob,
+            let rawToolKind,
+            let rawMCPServer,
+            let rawMCPTool
         ):
             guard !callID.isEmpty,
-                  !PCodeToolGrouper.isDelegateTool(name),
-                  Self.isCommandTool(name: name, command: command)
+                  let toolKind = Self.classifyActivityTool(
+                      name: name,
+                      command: command,
+                      toolKind: rawToolKind,
+                      arguments: arguments,
+                      isBackgroundJob: isBackgroundJob
+                  )
             else { return }
 
-            if callID.hasPrefix("shell_mode_") {
+            let isShell = toolKind == .shell
+            if isShell && callID.hasPrefix("shell_mode_") {
                 activeShellModeCallID = callID
             }
 
             sequence = sequencer.next()
             let existing = recordsByID[callID]
             let resolvedParentCallID = !parentCallID.isEmpty ? parentCallID : (existing?.parentCallID ?? "")
-            let resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : detail)
+            let resolvedToolName = !name.isEmpty ? name : (existing?.toolName ?? "")
+            let resolvedToolKind: PCodeActivityToolKind = existing?.toolKind == .shell ? .shell : toolKind
+            let resolvedIsShell = resolvedToolKind == .shell
+            let resolvedCommand: String
+            if resolvedIsShell {
+                resolvedCommand = !command.isEmpty ? command : (existing?.command.isEmpty == false ? existing!.command : detail)
+            } else {
+                resolvedCommand = !command.isEmpty ? command : (existing?.command ?? "")
+            }
             let resolvedDetail = !detail.isEmpty ? detail : (existing?.detail ?? "")
-            let isBackground = isBackgroundJob
-                || (existing?.isBackgroundJob ?? false)
-                || Self.looksLikeBackgroundJob(name: name, callID: callID)
+            let resolvedArguments: String
+            if resolvedIsShell {
+                resolvedArguments = ""
+            } else if !arguments.isEmpty {
+                resolvedArguments = Self.boundedArguments(arguments)
+            } else {
+                resolvedArguments = existing?.arguments ?? ""
+            }
+            let mcpIdentity = resolvedToolKind == .mcp
+                ? Self.resolveMCPIdentity(
+                    name: resolvedToolName,
+                    detail: resolvedDetail,
+                    arguments: resolvedArguments,
+                    mcpServer: !rawMCPServer.isEmpty ? rawMCPServer : (existing?.mcpServer ?? ""),
+                    mcpTool: !rawMCPTool.isEmpty ? rawMCPTool : (existing?.mcpTool ?? "")
+                )
+                : (server: "", tool: "")
+            let isBackground = resolvedIsShell && (
+                isBackgroundJob
+                    || (existing?.isBackgroundJob ?? false)
+                    || Self.looksLikeBackgroundJob(name: name, callID: callID)
+            )
 
             recordsByID[callID] = CommandRecord(
                 id: callID,
                 parentCallID: resolvedParentCallID,
+                toolName: resolvedToolName,
+                toolKind: resolvedToolKind,
+                mcpServer: mcpIdentity.server,
+                mcpTool: mcpIdentity.tool,
                 command: resolvedCommand,
                 detail: resolvedDetail,
+                arguments: resolvedArguments,
                 output: existing?.output ?? "",
                 status: .running,
                 isBackgroundJob: isBackground,
@@ -186,7 +272,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 lastActivityAt: now,
                 sequence: sequence,
                 createdSequence: existing?.createdSequence ?? sequence,
-                jobID: existing?.jobID,
+                jobID: resolvedIsShell ? existing?.jobID : nil,
                 turnID: existing?.turnID ?? currentTurnID,
                 turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
                 turnTitle: existing?.turnTitle ?? currentTurnTitle
@@ -219,8 +305,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             recordsByID[callID] = CommandRecord(
                 id: callID,
                 parentCallID: existing?.parentCallID ?? "",
+                toolName: existing?.toolName ?? "shell",
+                toolKind: .shell,
+                mcpServer: "",
+                mcpTool: "",
                 command: resolvedCommand,
                 detail: resolvedDetail,
+                arguments: "",
                 output: output,
                 status: status,
                 isBackgroundJob: (existing?.isBackgroundJob ?? false) || Self.looksLikeBackgroundJob(name: "", callID: callID),
@@ -252,10 +343,19 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let result,
             let isBackgroundJob,
             let exitCode,
-            let isJobFinished
+            let isJobFinished,
+            let rawToolKind,
+            let rawMCPServer,
+            let rawMCPTool
         ):
             let isTracked = !callID.isEmpty && recordsByID[callID] != nil
-            guard isTracked || (!PCodeToolGrouper.isDelegateTool(name) && (Self.isCommandTool(name: name, command: command) || isBackgroundJob)) else {
+            let classified = Self.classifyActivityTool(
+                name: name,
+                command: command,
+                toolKind: rawToolKind,
+                isBackgroundJob: isBackgroundJob || isJobFinished
+            )
+            guard isTracked || classified != nil else {
                 return
             }
 
@@ -279,23 +379,34 @@ final class PCodeInspectorCommandsStore: ObservableObject {
 
             sequence = sequencer.next()
             let existing = recordsByID[key]
+            let resolvedKind: PCodeActivityToolKind = existing?.toolKind == .shell
+                ? .shell
+                : (classified ?? existing?.toolKind ?? .shell)
+            let isShell = resolvedKind == .shell
             let resolvedParentCallID = !parentCallID.isEmpty ? parentCallID : (existing?.parentCallID ?? "")
+            let resolvedToolName = !name.isEmpty ? name : (existing?.toolName ?? "")
             let resolvedCommand: String
-            if !command.isEmpty {
-                resolvedCommand = command
-            } else if let existingCommand = existing?.command, !existingCommand.isEmpty {
-                resolvedCommand = existingCommand
+            if isShell {
+                if !command.isEmpty {
+                    resolvedCommand = command
+                } else if let existingCommand = existing?.command, !existingCommand.isEmpty {
+                    resolvedCommand = existingCommand
+                } else {
+                    resolvedCommand = detail
+                }
             } else {
-                resolvedCommand = detail
+                resolvedCommand = !command.isEmpty ? command : (existing?.command ?? "")
             }
 
             let resolvedDetail: String
             if !detail.isEmpty {
                 resolvedDetail = detail
-            } else if !error.isEmpty {
+            } else if let existingDetail = existing?.detail, !existingDetail.isEmpty {
+                resolvedDetail = existingDetail
+            } else if isShell && !error.isEmpty {
                 resolvedDetail = error
             } else {
-                resolvedDetail = existing?.detail ?? ""
+                resolvedDetail = ""
             }
 
             let resolvedOutput: String
@@ -309,14 +420,14 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 resolvedOutput = ""
             }
 
-            let resolvedExitCode = exitCode
-                ?? existing?.exitCode
-                ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
+            let resolvedExitCode: Int? = isShell
+                ? (exitCode ?? existing?.exitCode ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput))
+                : nil
             // A call that handed back a still-running job (`background=true`, or a wait that
             // ended first) stays running until the job's own `JobFinished` settles it.
             // Only the call that launched the command: a `wait_for_job` that timed out reports
             // the same marker, but its own row is done, and the job's row is elsewhere.
-            let launchesJob = ["shell", "start_command", "run_command"].contains(name.lowercased())
+            let launchesJob = isShell && ["shell", "start_command", "run_command"].contains(name.lowercased())
             let leftRunningJobID = (callID.isEmpty || !resolvedParentCallID.isEmpty || failed || !launchesJob)
                 ? nil
                 : Self.runningJobID(in: result)
@@ -334,30 +445,49 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 resolvedElapsed = existing?.elapsedSeconds
             }
 
+            let resolvedArguments = isShell ? "" : (existing?.arguments ?? "")
+            let mcpIdentity = resolvedKind == .mcp
+                ? Self.resolveMCPIdentity(
+                    name: resolvedToolName,
+                    detail: resolvedDetail,
+                    arguments: resolvedArguments,
+                    mcpServer: !rawMCPServer.isEmpty ? rawMCPServer : (existing?.mcpServer ?? ""),
+                    mcpTool: !rawMCPTool.isEmpty ? rawMCPTool : (existing?.mcpTool ?? "")
+                )
+                : (server: "", tool: "")
+
             recordsByID[key] = CommandRecord(
                 id: key,
                 parentCallID: resolvedParentCallID,
+                toolName: resolvedToolName,
+                toolKind: resolvedKind,
+                mcpServer: mcpIdentity.server,
+                mcpTool: mcpIdentity.tool,
                 command: resolvedCommand,
                 detail: resolvedDetail,
+                arguments: resolvedArguments,
                 output: resolvedOutput,
                 status: resolvedStatus,
-                isBackgroundJob: isBackgroundJob
-                    || leftRunningJobID != nil
-                    || (existing?.isBackgroundJob ?? false)
-                    || Self.looksLikeBackgroundJob(name: name, callID: key),
+                isBackgroundJob: isShell && (
+                    isBackgroundJob
+                        || leftRunningJobID != nil
+                        || (existing?.isBackgroundJob ?? false)
+                        || Self.looksLikeBackgroundJob(name: name, callID: key)
+                ),
                 exitCode: leftRunningJobID != nil ? nil : resolvedExitCode,
                 startedAt: existing?.startedAt,
                 elapsedSeconds: resolvedElapsed,
                 lastActivityAt: now,
                 sequence: sequence,
                 createdSequence: existing?.createdSequence ?? sequence,
-                jobID: leftRunningJobID ?? existing?.jobID,
+                jobID: isShell ? (leftRunningJobID ?? existing?.jobID) : nil,
                 turnID: existing?.turnID ?? currentTurnID,
                 turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
                 turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
 
-            if !replayingHistory,
+            if isShell,
+               !replayingHistory,
                (isJobFinished || (callID.isEmpty && isBackgroundJob)),
                !turnActive,
                (resolvedStatus == .failed || resolvedStatus == .exitedNonZero),
@@ -389,8 +519,13 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             recordsByID[key] = CommandRecord(
                 id: key,
                 parentCallID: existing?.parentCallID ?? "",
+                toolName: existing?.toolName ?? "shell",
+                toolKind: .shell,
+                mcpServer: "",
+                mcpTool: "",
                 command: resolvedCommand,
                 detail: resolvedCommand.isEmpty ? (existing?.detail ?? "") : resolvedCommand,
+                arguments: "",
                 output: resolvedOutput,
                 status: failed ? .failed : .succeeded,
                 isBackgroundJob: false,
@@ -520,16 +655,234 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         }
     }
 
-    static func isCommandTool(name: String, command: String) -> Bool {
+    /// Tight fallback allowlist for older journals/hosts that omit `tool_kind`.
+    private nonisolated static let fallbackOtherToolNames: Set<String> = [
+        "web_search", "search_web", "web_fetch", "fetch_url", "get_page", "read_url_content",
+        "run_code", "run_workflow", "advisor",
+    ]
+
+    /// Job-control polling/stop tools excluded so background jobs stay in place on their launching row.
+    private nonisolated static let excludedJobControlTools: Set<String> = [
+        "check_command", "stop_command", "job_output", "stop_job",
+    ]
+
+    /// Strips Antigravity's `mcp_pcode_` bridge prefix (preserving original casing).
+    nonisolated static func unwrapAntigravityBridgeName(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "mcp_pcode_"
+        if trimmed.lowercased().hasPrefix(prefix), trimmed.count > prefix.count {
+            return String(trimmed.dropFirst(prefix.count))
+        }
+        return trimmed
+    }
+
+    nonisolated static func isCommandTool(name: String, command: String) -> Bool {
+        let inner = unwrapAntigravityBridgeName(name).lowercased()
+        if excludedJobControlTools.contains(inner) {
+            return false
+        }
         if !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return true
         }
-        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        switch inner {
         case "shell", "run_command", "bash", "start_command", "wait_for_job":
             return true
         default:
             return false
         }
+    }
+
+    /// Classify a tool call for the Activity tab, or return `nil` if it does not belong in Tools.
+    /// Trusts the host's explicit `toolKind` when present, falling back to a tight allowlist
+    /// for older saved journals and hosts.
+    nonisolated static func classifyActivityTool(
+        name: String,
+        command: String,
+        toolKind: String = "",
+        arguments: String = "",
+        isBackgroundJob: Bool = false
+    ) -> PCodeActivityToolKind? {
+        let inner = unwrapAntigravityBridgeName(name)
+        let lower = inner.lowercased()
+        if PCodeToolGrouper.isDelegateTool(inner) || PCodeToolGrouper.isDelegateTool(name) {
+            return nil
+        }
+        let trimmedKind = toolKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let explicit = PCodeActivityToolKind(rawValue: trimmedKind) {
+            return explicit
+        }
+        if excludedJobControlTools.contains(lower) {
+            return nil
+        }
+        if isCommandTool(name: name, command: command) || isBackgroundJob {
+            return .shell
+        }
+        guard !lower.isEmpty else { return nil }
+        if lower == "mcp_call" || lower == "mcp_search" || (lower.hasPrefix("mcp_") && inner.count > 4) {
+            return .mcp
+        }
+        if lower == "read_resource" || lower == "list_resources" {
+            let server = Self.mcpResourceServerName(in: arguments)
+            return !server.isEmpty && server.lowercased() != "pcode" ? .mcp : nil
+        }
+        if fallbackOtherToolNames.contains(lower) {
+            return .other
+        }
+        return nil
+    }
+
+    nonisolated private static func mcpResourceServerName(in arguments: String) -> String {
+        guard !arguments.isEmpty,
+              let data = arguments.data(using: .utf8),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return ""
+        }
+        let raw = (dict["serverName"] as? String) ?? (dict["ServerName"] as? String) ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated static func isActivityTool(
+        name: String,
+        command: String,
+        toolKind: String = "",
+        isBackgroundJob: Bool = false
+    ) -> Bool {
+        classifyActivityTool(
+            name: name,
+            command: command,
+            toolKind: toolKind,
+            isBackgroundJob: isBackgroundJob
+        ) != nil
+    }
+
+    /// Allowlisted non-shell Activity tools keep bounded `ToolStarted.arguments` for display.
+    nonisolated static func wantsToolArguments(
+        name: String,
+        command: String,
+        toolKind: String = "",
+        arguments: String = ""
+    ) -> Bool {
+        guard let kind = classifyActivityTool(
+            name: name,
+            command: command,
+            toolKind: toolKind,
+            arguments: arguments
+        ) else {
+            return false
+        }
+        return kind != .shell
+    }
+
+    /// Hard per-item memory cap for stored non-shell tool arguments.
+    nonisolated static let maxStoredArgumentChars = 16 * 1024
+
+    nonisolated static func boundedArguments(_ raw: String) -> String {
+        guard raw.count > maxStoredArgumentChars else { return raw }
+        return String(raw.prefix(maxStoredArgumentChars)) + "\n… [arguments truncated at 16 KiB]"
+    }
+
+    /// Derives `(server, tool)` for an MCP entry when the host didn't populate explicit fields
+    /// (for example when replaying a saved journal from before `mcp_server`/`mcp_tool` existed).
+    nonisolated static func resolveMCPIdentity(
+        name: String,
+        detail: String,
+        arguments: String,
+        mcpServer: String,
+        mcpTool: String
+    ) -> (server: String, tool: String) {
+        var server = mcpServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        var tool = mcpTool.trimmingCharacters(in: .whitespacesAndNewlines)
+        let unwrapped = unwrapAntigravityBridgeName(name)
+        let lower = unwrapped.lowercased()
+
+        if lower == "mcp_call" || lower == "mcp_search" {
+            if (server.isEmpty || (lower == "mcp_call" && tool.isEmpty)),
+               let data = arguments.data(using: .utf8),
+               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            {
+                if server.isEmpty, let s = dict["server"] as? String {
+                    server = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if lower == "mcp_call", tool.isEmpty, let t = dict["tool"] as? String {
+                    tool = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            if lower == "mcp_call", (server.isEmpty || tool.isEmpty), !detail.isEmpty {
+                let parts = detail.split(separator: "/", maxSplits: 1).map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if parts.count == 2 {
+                    if server.isEmpty { server = parts[0] }
+                    if tool.isEmpty { tool = parts[1] }
+                }
+            }
+            return (server, lower == "mcp_search" ? "" : tool)
+        }
+
+        if lower == "read_resource" || lower == "list_resources" {
+            if server.isEmpty {
+                server = Self.mcpResourceServerName(in: arguments)
+            }
+            if tool.isEmpty {
+                tool = lower
+            }
+            return (server, tool)
+        }
+
+        if server.isEmpty && tool.isEmpty, lower.hasPrefix("mcp_"), unwrapped.count > 4 {
+            let rest = String(unwrapped.dropFirst(4))
+            if let idx = rest.firstIndex(of: "_") {
+                let candidateServer = String(rest[..<idx])
+                let candidateTool = String(rest[rest.index(after: idx)...])
+                if !candidateServer.isEmpty && !candidateTool.isEmpty {
+                    server = candidateServer
+                    tool = candidateTool
+                } else {
+                    tool = rest
+                }
+            } else {
+                tool = rest
+            }
+        }
+        return (server, tool)
+    }
+
+    /// Pretty-prints JSON tool arguments on demand; returns empty for `{}` / whitespace.
+    /// When `unwrapMCPCall` is true, unwraps the inner `"arguments"` field of `mcp_call`.
+    nonisolated static func formattedArguments(_ raw: String, unwrapMCPCall: Bool = false) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard let data = trimmed.data(using: .utf8),
+              var json = try? JSONSerialization.jsonObject(with: data)
+        else {
+            return trimmed
+        }
+        if unwrapMCPCall, let dict = json as? [String: Any] {
+            guard let inner = dict["arguments"], !(inner is NSNull) else {
+                return ""
+            }
+            json = inner
+        }
+        if let dict = json as? [String: Any], dict.isEmpty {
+            return ""
+        }
+        if let arr = json as? [Any], arr.isEmpty {
+            return ""
+        }
+        if JSONSerialization.isValidJSONObject(json),
+           let prettyData = try? JSONSerialization.data(
+               withJSONObject: json,
+               options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+           ),
+           let pretty = String(data: prettyData, encoding: .utf8)
+        {
+            return pretty
+        }
+        if let str = json as? String {
+            return str.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return trimmed
     }
 
     /// Host `WATCHED_PREFIX` prepended to watched background job `CommandOutput` call IDs (e.g. `"job:j3"`).
@@ -663,13 +1016,12 @@ extension PCodeInspectorActivityView {
 
     // MARK: - Composer Reference Formatting
 
-    /// Builds a clean summary + excerpt of a command and its output for `⌘L` composer injection.
+    /// Builds a clean summary + excerpt of a command or tool call and its output for `⌘L` composer injection.
     static func promptReference(
         for item: PCodeInspectorCommandItem,
         maxLines: Int = 30,
         maxCharacters: Int = 1500
     ) -> String {
-        let title = item.command.isEmpty ? item.displayTitle : item.command
         var statusParts: [String] = []
         switch item.status {
         case .running:
@@ -690,7 +1042,20 @@ extension PCodeInspectorActivityView {
         }
 
         let headerSuffix = statusParts.isEmpty ? "" : " (\(statusParts.joined(separator: ", ")))"
-        let header = "Command `\(title)`\(headerSuffix):"
+        let header: String
+        if item.isShell {
+            let title = item.command.isEmpty ? item.displayTitle : item.command
+            header = "Command `\(title)`\(headerSuffix):"
+        } else {
+            let prefix = item.toolKind == .mcp ? "MCP tool" : "Tool"
+            let subject: String
+            if let subtitle = item.displaySubtitle {
+                subject = "\(item.displayTitle) — \(subtitle)"
+            } else {
+                subject = item.displayTitle
+            }
+            header = "\(prefix) `\(subject)`\(headerSuffix):"
+        }
 
         let trimmedOutput = item.output.trimmingCharacters(in: .newlines)
         guard !trimmedOutput.isEmpty else {
@@ -774,9 +1139,16 @@ extension PCodeInspectorActivityView {
         let isCopied = copiedCommandID == item.id
         let fullCommand = Self.fullCommand(item)
         let isCommandCopied = copiedCommandLineID == item.id
-        let showExpandedCommand = fullCommand.contains("\n")
-            || fullCommand.count > 64
-            || fullCommand != item.displayTitle
+        let showExpandedCommand = item.isShell && (
+            fullCommand.contains("\n")
+                || fullCommand.count > 64
+                || fullCommand != item.displayTitle
+        )
+        let formattedArgs = item.isShell
+            ? ""
+            : PCodeInspectorCommandsStore.formattedArguments(
+                item.arguments, unwrapMCPCall: item.isMCPProxyCall
+            )
         let showStatusPill = item.status != .succeeded || item.isBackgroundJob || item.jobID != nil
         let isFollowingTail = followingTailCommandIDs.contains(item.id)
         let followBinding = Binding<Bool>(
@@ -832,6 +1204,12 @@ extension PCodeInspectorActivityView {
                         .help("Copy command")
                         .accessibilityLabel("Copy command")
                     }
+                } else if !item.isShell && !formattedArgs.isEmpty {
+                    toolArgumentsSection(
+                        itemID: item.id,
+                        formattedArgs: formattedArgs,
+                        isCopied: isCommandCopied
+                    )
                 }
 
                 HStack(spacing: 5) {
@@ -856,7 +1234,7 @@ extension PCodeInspectorActivityView {
                     .controlSize(.mini)
                     .help(state.wrapCommandOutput ? "Disable line wrapping" : "Wrap long output lines")
 
-                    if item.isRunning && !isFollowingTail {
+                    if item.isShell && item.isRunning && !isFollowingTail {
                         Button {
                             followingTailCommandIDs.insert(item.id)
                             scrollToBottomTokens[item.id, default: 0] &+= 1
@@ -869,7 +1247,7 @@ extension PCodeInspectorActivityView {
                         .help("Resume auto-scrolling output")
                     }
 
-                    if item.isRunning && item.isBackgroundJob {
+                    if item.isShell && item.isRunning && item.isBackgroundJob {
                         Button(role: .destructive) {
                             actions.stopJob(item.jobID ?? PCodeInspectorCommandsStore.registryJobID(for: item.id))
                         } label: {
@@ -882,7 +1260,7 @@ extension PCodeInspectorActivityView {
                         .help("Stop running background job")
                     }
 
-                    if !showExpandedCommand {
+                    if item.isShell && !showExpandedCommand {
                         Button {
                             actions.copyToClipboard(fullCommand)
                             copiedCommandLineID = item.id
@@ -909,13 +1287,16 @@ extension PCodeInspectorActivityView {
                             }
                         }
                     } label: {
-                        Label(isCopied ? "Copied" : "Copy Output", systemImage: isCopied ? "checkmark" : "doc.on.doc")
+                        Label(
+                            isCopied ? "Copied" : (item.isShell ? "Copy Output" : "Copy Result"),
+                            systemImage: isCopied ? "checkmark" : "doc.on.doc"
+                        )
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                     .disabled(rawOutput.isEmpty)
-                    .help("Copy command output")
+                    .help(item.isShell ? "Copy command output" : "Copy tool result")
 
                     Button {
                         actions.insertIntoComposer(Self.promptReference(for: item))
@@ -925,7 +1306,7 @@ extension PCodeInspectorActivityView {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
-                    .help("Reference command and output in prompt")
+                    .help(item.isShell ? "Reference command and output in prompt" : "Reference tool call and output in prompt")
 
                     Button {
                         actions.revealInTranscript(item.id)
@@ -952,11 +1333,11 @@ extension PCodeInspectorActivityView {
                     if item.isRunning {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Waiting for output…")
+                        Text(item.isShell ? "Waiting for output…" : "Waiting for result…")
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                     } else {
-                        Text("No output")
+                        Text(item.isShell ? "No output" : "No result")
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                     }
@@ -1020,6 +1401,71 @@ extension PCodeInspectorActivityView {
                     .background(Color.primary.opacity(isDark ? 0.03 : 0.02))
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func toolArgumentsSection(
+        itemID: String,
+        formattedArgs: String,
+        isCopied: Bool
+    ) -> some View {
+        let lineCount = formattedArgs.reduce(1) { $0 + ($1 == "\n" ? 1 : 0) }
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text("Arguments")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button {
+                    actions.copyToClipboard(formattedArgs)
+                    copiedCommandLineID = itemID
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if copiedCommandLineID == itemID {
+                            copiedCommandLineID = nil
+                        }
+                    }
+                } label: {
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(isCopied ? AnyShapeStyle(.green) : AnyShapeStyle(.secondary))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Copy arguments")
+                .accessibilityLabel("Copy arguments")
+            }
+
+            let codeText = Text(formattedArgs)
+                .font(Font(resolvedCodeFont as CTFont))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Group {
+                if lineCount > 7 || formattedArgs.count > 360 {
+                    ScrollView {
+                        codeText
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 5)
+                    }
+                    .frame(maxHeight: 132)
+                } else {
+                    codeText
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(isDark ? 0.045 : 0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(isDark ? 0.08 : 0.06), lineWidth: 1)
+            )
         }
     }
 

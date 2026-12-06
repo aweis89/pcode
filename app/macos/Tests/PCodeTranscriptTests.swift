@@ -1998,7 +1998,7 @@ struct PCodeTranscriptTests {
             command: "make e2e",
             output: "checks: 1/12\nchecks: 2/12",
             isRunning: true,
-            startedAt: Date(),
+            startedAt: Date().addingTimeInterval(-(PCodePeekToolCall.liveOutputDelaySeconds + 0.5)),
             purpose: "watching CI")
 
         let compact = PCodeToolCardView.attributedText(for: call, isExpanded: false, typography: snap, theme: theme)
@@ -2360,7 +2360,12 @@ struct PCodeTranscriptTests {
             #expect(streamingCall.isRunning)
             #expect(expanded)
             #expect(streamingCall.output.contains("line 2"))
-            let collapsedLive = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme)
+            // Within liveOutputDelaySeconds, collapsed row stays single-line (no height flash).
+            let collapsedEarly = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme)
+            #expect(!collapsedEarly.string.contains("live · 2 lines"))
+            // Once past liveOutputDelaySeconds, the newest output line streams beneath the command.
+            let afterDelay = Date().addingTimeInterval(PCodePeekToolCall.liveOutputDelaySeconds + 0.1)
+            let collapsedLive = PCodeToolCardView.attributedText(for: streamingCall, isExpanded: false, typography: snap, theme: theme, now: afterDelay)
             #expect(collapsedLive.string.contains("live · 2 lines"))
         } else {
             Issue.record("Expected streaming tool item for call-c1")
@@ -3440,7 +3445,7 @@ struct PCodeTranscriptTests {
         let records = try #require(
             JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: [String: Any]])
         func decoded(_ key: String, kind: String = "ToolSummary") -> (failed: Bool, exitCode: Int?)? {
-            guard case .toolSummary(_, _, _, _, _, let failed, _, _, _, _, let exitCode, _)? =
+            guard case .toolSummary(_, _, _, _, _, let failed, _, _, _, _, let exitCode, _, _, _, _)? =
                 PCodeHostEventDecoder.decodeRuntimeEvent(kind: kind, fields: records[key] ?? [:])
             else { return nil }
             return (failed, exitCode)
@@ -5053,7 +5058,8 @@ struct PCodeTranscriptTests {
         doc.upsertItem(PCodeTranscriptItem(id: "tool-grow", payload: .tool(grownTool, isExpanded: true), spacingAfter: 6, revision: 1), reveal: false)
         #expect(scrollView.isJumpToBottomVisible)
 
-        // 4. Scrolling to the bottom of an unfocused split clears the pill while staying `.pausedAway`.
+        // 4. Scrolling to the bottom of an unfocused split clears the pill and re-pins: the
+        // reader asked to follow, so the next growth below the fold doesn't bring it back.
         let bottomY = PCodeStickyBottomState.bottomOriginY(
             documentHeight: doc.frame.height,
             clipHeight: clip.bounds.height)
@@ -5061,8 +5067,11 @@ struct PCodeTranscriptTests {
         clip.scroll(to: CGPoint(x: 0, y: bottomY))
         doc.handleBoundsDidChange()
         doc.handleDidEndLiveScroll()
-        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
         #expect(!scrollView.isJumpToBottomVisible)
+        doc.setPaneActive(true)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        doc.setPaneActive(false)
 
         // 5. ScrollView observer wiring (`isPaneActiveProvider` + `viewDidHide`/`viewDidUnhide` + window attach).
         var providerActive = true
@@ -5085,6 +5094,297 @@ struct PCodeTranscriptTests {
         #expect(glide.remainingOffset == 400)
         glide.clampToRemaining(0)
         #expect(!glide.isActive)
+    }
+
+    @Test func transcriptPausePolicyPausesOnCoverageNotFocus() {
+        let uncovered = PCodeTranscriptPausePolicy.coverage(covered: false)
+        // Focus in a side panel, or in another app's window, doesn't matter while uncovered.
+        #expect(uncovered.evaluate(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: false)
+            == PCodePaneActivity(isActive: true, isOnScreen: true, isCovered: false))
+        #expect(uncovered.paneIsActive(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false))
+        // Covered by an overlay or a window sheet, or off screen: paused.
+        #expect(PCodeTranscriptPausePolicy.coverage(covered: true).evaluate(
+            onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: true))
+        #expect(uncovered.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: true, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: true))
+        #expect(uncovered.evaluate(onScreen: false, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false))
+        // Side panes keep the focus rule, and still report sheet coverage.
+        let focus = PCodeTranscriptPausePolicy.focus
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: true, isOnScreen: true, isCovered: false))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: false)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: false))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: false, hasAttachedSheet: false, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: false))
+        #expect(focus.evaluate(onScreen: true, isKeyWindow: true, hasAttachedSheet: true, focusInPane: true)
+            == PCodePaneActivity(isActive: false, isOnScreen: true, isCovered: true))
+    }
+
+    private static func toolItem(_ index: Int, lines: Int, running: Bool, revision: UInt64) -> PCodeTranscriptItem {
+        let call = PCodePeekToolCall(
+            id: 900 + index, name: "shell", detail: "step \(index)", failed: false,
+            elapsedSeconds: running ? nil : 1, command: "step \(index)",
+            output: (0..<lines).map { "output line \($0)" }.joined(separator: "\n"), isRunning: running)
+        return PCodeTranscriptItem(
+            id: "probe-tool-\(index)", payload: .tool(call, isExpanded: running), spacingAfter: 6, revision: revision)
+    }
+
+    @Test @MainActor func coveragePolicyFollowsWithFocusInSidePanelAndPausesWhenCovered() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let clip = scrollView.contentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+
+        var focusInPane = true
+        scrollView.paneActivityProvider = { [unowned scrollView] in
+            scrollView.pausePolicy.evaluate(
+                onScreen: true, isKeyWindow: true, hasAttachedSheet: false, focusInPane: focusInPane)
+        }
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(doc.isPaneActive)
+
+        // Focus moves into the `/btw` panel or inspector beside the transcript: still following.
+        focusInPane = false
+        scrollView.refreshPaneActiveState()
+        #expect(doc.isPaneActive)
+        var revision: UInt64 = 0
+        for step in 1...4 {
+            revision += 1
+            doc.upsertItem(Self.toolItem(0, lines: step * 6, running: true, revision: revision), reveal: false)
+            #expect(doc.stickyBottom.mode == .pinnedToBottom)
+            #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+            #expect(!scrollView.isJumpToBottomVisible)
+        }
+
+        // An overlay covering the text pauses it: the viewport freezes and the pill shows.
+        scrollView.pausePolicy = .coverage(covered: true)
+        #expect(!doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        let frozenY = clip.bounds.origin.y
+        revision += 1
+        doc.upsertItem(Self.toolItem(1, lines: 30, running: true, revision: revision), reveal: false)
+        #expect(abs(clip.bounds.origin.y - frozenY) < 0.5)
+        #expect(scrollView.isJumpToBottomVisible)
+
+        // Uncovering resumes (after the usual dwell, since content arrived while covered).
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .resumingDwell)
+
+        // Side panes keep the focus rule: focus elsewhere pauses them.
+        doc.scrollToBottomAndPin()
+        scrollView.pausePolicy = .focus
+        #expect(!doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+    }
+
+    @Test @MainActor func jumpToBottomStaysPutWhilePausedAsBottomToolRowsChange() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+        doc.setPaneActive(false)
+
+        // Tool rows at the bottom start, grow and collapse while paused: once the pill shows,
+        // it stays, even when a collapse leaves nothing below the fold.
+        var revision: UInt64 = 0
+        var samples: [Bool] = []
+        for index in 0..<4 {
+            doc.upsertItem(Self.toolItem(index, lines: 1, running: true, revision: revision), reveal: false)
+            samples.append(scrollView.isJumpToBottomVisible)
+            for step in 1...3 {
+                revision += 1
+                doc.upsertItem(Self.toolItem(index, lines: step * 5, running: true, revision: revision), reveal: false)
+                samples.append(scrollView.isJumpToBottomVisible)
+            }
+            revision += 1
+            doc.upsertItem(Self.toolItem(index, lines: 15, running: false, revision: revision), reveal: false)
+            samples.append(scrollView.isJumpToBottomVisible)
+        }
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        guard let firstShown = samples.firstIndex(of: true) else {
+            Issue.record("the pill never showed while paused")
+            return
+        }
+        #expect(samples[firstShown...].allSatisfy { $0 }, "pill samples: \(samples)")
+
+        // Clicking the pill button re-pins for real and notifies `onUserScrolledToEnd`, so the
+        // next growth follows instead of bringing the pill back.
+        var scrolledToEndCalls = 0
+        doc.onUserScrolledToEnd = { scrolledToEndCalls += 1 }
+        scrollView.jumpToBottomButton.performClick(nil)
+        #expect(scrolledToEndCalls == 1)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(!scrollView.isJumpToBottomVisible)
+        for step in 1...4 {
+            revision += 1
+            doc.upsertItem(Self.toolItem(9, lines: step * 6, running: true, revision: revision), reveal: false)
+            #expect(!scrollView.isJumpToBottomVisible)
+            #expect(doc.contentDistanceFromBottom(in: scrollView) <= 1)
+        }
+        // A later cover pauses it again.
+        doc.setPaneActive(true)
+        doc.setPaneActive(false)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+    }
+
+    @Test @MainActor func rePinnedInactivePanePausesAgainWhenHiddenOrCovered() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scrollView
+        window.orderFrontRegardless()
+        defer { window.close() }
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+
+        var onScreen = true
+        var hasAttachedSheet = false
+        let focusInPane = false
+        scrollView.paneActivityProvider = { [unowned scrollView] in
+            scrollView.pausePolicy.evaluate(
+                onScreen: onScreen,
+                isKeyWindow: true,
+                hasAttachedSheet: hasAttachedSheet,
+                focusInPane: focusInPane)
+        }
+        scrollView.pausePolicy = .focus
+        scrollView.refreshPaneActiveState()
+        #expect(!doc.isPaneActive)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+
+        // New content arrives below the fold while unfocused; clicking the pill re-pins.
+        doc.upsertItem(Self.toolItem(0, lines: 25, running: true, revision: 1), reveal: false)
+        #expect(scrollView.isJumpToBottomVisible)
+        scrollView.jumpToBottomButton.performClick(nil)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        #expect(!doc.isPaneActive)
+
+        // Focus churn while still on screen and uncovered leaves the reader's re-pin alone.
+        scrollView.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+
+        // Smooth glide starts the display link when content grows while reader-pinned.
+        doc.upsertItem(Self.toolItem(1, lines: 30, running: true, revision: 2), reveal: false)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+
+        // Going off screen (window minimized/occluded or view hidden) must pause it and stop
+        // the display link even though `isPaneActive` was already false.
+        onScreen = false
+        scrollView.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+
+        // Same when a sheet opens over a reader-pinned unfocused pane.
+        onScreen = true
+        scrollView.refreshPaneActiveState()
+        scrollView.jumpToBottomButton.performClick(nil)
+        #expect(doc.stickyBottom.mode == .pinnedToBottom)
+        doc.upsertItem(Self.toolItem(2, lines: 30, running: true, revision: 3), reveal: false)
+        hasAttachedSheet = true
+        scrollView.refreshPaneActiveState()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+        #expect(!doc.isDisplayLinkRunningForTesting)
+    }
+
+    @Test @MainActor func nonReaderBoundsClampDoesNotRePinPausedPane() {
+        var state = PCodeStickyBottomState()
+        state.didLeavePane()
+        #expect(state.mode == .pausedAway)
+        state.didLegacyWheelScroll(distanceFromBottom: 0, movedUpward: false, isPaneActive: false)
+        #expect(state.mode == .pausedAway)
+        state.didLegacyWheelScroll(distanceFromBottom: 0, movedUpward: false, isPaneActive: true)
+        #expect(state.mode == .pinnedToBottom)
+
+        // At the document view level, an AppKit clip clamp (no scroll wheel event) while
+        // paused must keep `.pausedAway` rather than re-pinning behind a cover or unfocused split.
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let clip = scrollView.contentView
+        PCodeTranscriptEventReducer(documentView: doc).loadHistory(Self.sampleHistory(turns: 20))
+        doc.setPaneActive(false)
+        doc.upsertItem(Self.toolItem(0, lines: 25, running: true, revision: 1), reveal: false)
+        #expect(doc.stickyBottom.mode == .pausedAway)
+
+        let bottomY = PCodeStickyBottomState.bottomOriginY(
+            documentHeight: doc.frame.height,
+            clipHeight: clip.bounds.height)
+        clip.scroll(to: CGPoint(x: 0, y: bottomY))
+        doc.handleBoundsDidChange()
+        #expect(doc.stickyBottom.mode == .pausedAway)
+    }
+
+    @Test @MainActor func evaluatePaneActivityChecksHiddenAndResponderHierarchy() {
+        let theme = PCodeTranscriptTheme.make(background: .white, foreground: .black)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 300))
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = NSRect(x: 0, y: 0, width: 500, height: 240)
+        let composer = NSTextField(frame: NSRect(x: 0, y: 240, width: 500, height: 60))
+        let sidePanel = NSTextField(frame: NSRect(x: 500, y: 0, width: 300, height: 300))
+        container.addSubview(scrollView)
+        container.addSubview(composer)
+        container.addSubview(sidePanel)
+
+        // Detached from any window: off screen and inactive.
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false))
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = container
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        // Hidden view is off screen regardless of policy.
+        scrollView.isHidden = true
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: false, isOnScreen: false, isCovered: false))
+        scrollView.isHidden = false
+
+        let visible = !window.isMiniaturized && window.occlusionState.contains(.visible)
+        // Focus in sibling side panel: `.coverage(covered: false)` stays active whenever visible.
+        window.makeFirstResponder(sidePanel)
+        scrollView.pausePolicy = .coverage(covered: false)
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: visible, isOnScreen: visible, isCovered: false))
+
+        // Covering overlay pauses it.
+        scrollView.pausePolicy = .coverage(covered: true)
+        #expect(scrollView.evaluatePaneActivity(input: composer)
+            == PCodePaneActivity(isActive: false, isOnScreen: visible, isCovered: true))
+
+        // Focus policy pauses when focus sits in the sibling side panel.
+        scrollView.pausePolicy = .focus
+        #expect(!scrollView.evaluatePaneActivity(input: composer).isActive)
+
+        // When the test window can become key, focus in the composer activates `.focus`.
+        if window.isKeyWindow {
+            window.makeFirstResponder(composer)
+            #expect(scrollView.evaluatePaneActivity(input: composer).isActive == visible)
+        }
     }
 
     @Test @MainActor func hostNotesRenderWithMutedTypographyAndToneColors() {
@@ -5190,6 +5490,7 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
+        doc.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         func tuckLayers() -> [CALayer] {
@@ -5683,6 +5984,7 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
+        doc.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         // Overflow the 300pt viewport, then open 6 running tools while pinned at bottom.
@@ -5734,6 +6036,7 @@ struct PCodeTranscriptTests {
         let doc = scrollView.transcriptDocumentView
         doc.groupTools = true
         doc.minimumLiveCardSeconds = 0
+        doc.minimumRunningLookSeconds = 0
         let reducer = PCodeTranscriptEventReducer(documentView: doc)
 
         reducer.apply(.turnStarted(prompt: "Inspect repo", isSide: false, runID: "r1"), reveal: false)
@@ -6767,6 +7070,672 @@ struct PCodeTranscriptTests {
         // Side-origin prompts never consume the user's own un-echoed local pending stand-in.
         #expect(PCodeLiveTranscriptController.echoedPrompt(rpcTurn!) == nil)
         #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
+    }
+
+    @Test @MainActor func conductorPromptSourcePropagatesAndRendersCompactMarkdown() {
+        let rpcTurn = PCodeHostEventDecoder.decodeRPCCall(
+            method: "turn_started",
+            args: ["### Context\n- Check `src/pcode/task_prompt.py`\n- **Bold** item\n\n> Rule\n\nLine 1\nLine 2"],
+            kwargs: ["echo": true, "source": "conductor"])
+        #expect(rpcTurn == .turnStarted(
+            prompt: "### Context\n- Check `src/pcode/task_prompt.py`\n- **Bold** item\n\n> Rule\n\nLine 1\nLine 2",
+            isSide: false,
+            runID: "",
+            continuation: nil,
+            source: "conductor"))
+
+        let rpcSteer = PCodeHostEventDecoder.decodeRPCCall(
+            method: "user",
+            args: ["Follow up with `PCodeNarration`"],
+            kwargs: ["source": "conductor"])
+        #expect(rpcSteer == .user(text: "Follow up with `PCodeNarration`", source: "conductor"))
+
+        // Conductor-origin prompts never consume a local composer stand-in.
+        #expect(PCodeLiveTranscriptController.echoedPrompt(rpcTurn!) == nil)
+        #expect(PCodeLiveTranscriptController.echoedPrompt(rpcSteer!) == nil)
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(rpcTurn!, reveal: false)
+        reducer.apply(rpcSteer!, reveal: false)
+        doc.reconcilePromptTurnIDs(["t-cond-1"])
+
+        #expect(doc.items.count == 2)
+        #expect(doc.items[0].promptSource == "conductor")
+        #expect(doc.items[0].fromSide == false)
+        #expect(doc.items[0].turnID == "t-cond-1")
+        if case .prompt(let label, _, _) = doc.items[0].payload {
+            #expect(label == "From Conductor")
+        } else {
+            Issue.record("Expected conductor prompt item")
+        }
+        #expect(doc.items[1].promptSource == "conductor")
+        if case .prompt(let label, _, _) = doc.items[1].payload {
+            #expect(label == "From Conductor")
+        } else {
+            Issue.record("Expected conductor steering prompt item")
+        }
+
+        // Peek parser + flatten preserve `promptSource == "conductor"`.
+        let peekJSONL = """
+        {"kind": "turn_started", "prompt": "### Goal\\nDo `work`.", "run_id": "c1", "source": "conductor"}
+        {"kind": "steering", "run_id": "c1", "prompt": "Also **verify**.", "source": "conductor"}
+        {"kind": "Message", "run_id": "c1", "markdown": "Done."}
+        {"kind": "turn_completed", "run_id": "c1"}
+        """
+        let peekTurns = PCodeTranscriptLoader.parseTranscript(Data(peekJSONL.utf8))
+        let flattened = PCodeTranscriptItem.flatten(turns: peekTurns)
+        let peekPrompts = flattened.filter { $0.kind == .prompt }
+        #expect(peekPrompts.count == 2)
+        #expect(peekPrompts[0].promptSource == "conductor")
+        #expect(peekPrompts[1].promptSource == "conductor")
+        if case .prompt(let label, _, _) = peekPrompts[0].payload { #expect(label == "From Conductor") }
+        if case .prompt(let label, _, _) = peekPrompts[1].payload { #expect(label == "From Conductor") }
+
+        // Compact Markdown rendering for agent prompts: headings scaled down, bold + inline code + softbreaks preserved.
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
+        let promptAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "# Title\n- Check `src/pcode/task_prompt.py`\n- **Bold** item\n\nLine 1\nLine 2",
+            typography: typography,
+            theme: theme)
+        let proseH1Attr = PCodeTranscriptMarkdown.attributedString(
+            forProse: "# Title",
+            typography: typography,
+            theme: theme)
+        let promptH1Font = promptAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let proseH1Font = proseH1Attr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        #expect((promptH1Font?.pointSize ?? 0) < (proseH1Font?.pointSize ?? 0))
+        #expect(!promptAttr.string.contains("**Bold**"))
+        #expect(promptAttr.string.contains("Bold item"))
+        #expect(promptAttr.string.contains("Line 1\u{2028}Line 2"))
+
+        let pathRange = (promptAttr.string as NSString).range(of: "src/pcode/task_prompt.py")
+        #expect(pathRange.location != NSNotFound)
+        #expect(promptAttr.attribute(.pcodeInlineCodeFill, at: pathRange.location, effectiveRange: nil) != nil)
+        #expect(promptAttr.attribute(.link, at: pathRange.location, effectiveRange: nil) != nil)
+    }
+
+    @Test @MainActor func humanPromptHighlightsOnlyBalancedSingleLineBackticks() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
+        let input = "Look at `src/pcode/ui.py` and ``a`b`` — keep **bold**, ```fence```, and `   ` literal.\nunclosed `tick on its own line\nopen `line1\nline2` close"
+        let attr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: input,
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+
+        #expect(attr.string.contains("**bold**"))
+        #expect(attr.string.contains("unclosed `tick on its own line"))
+        #expect(attr.string.contains("```fence```"))
+        #expect(attr.string.contains("`   `"))
+        #expect(attr.string.contains("open `line1\nline2` close"))
+
+        let pathRange = (attr.string as NSString).range(of: "src/pcode/ui.py")
+        #expect(pathRange.location != NSNotFound)
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: pathRange.location, effectiveRange: nil) != nil)
+        #expect(attr.attribute(.link, at: pathRange.location, effectiveRange: nil) != nil)
+
+        let doubleRange = (attr.string as NSString).range(of: "a`b")
+        #expect(doubleRange.location != NSNotFound)
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: doubleRange.location, effectiveRange: nil) != nil)
+
+        let boldRange = (attr.string as NSString).range(of: "**bold**")
+        #expect(boldRange.location != NSNotFound)
+        #expect(attr.attribute(.pcodeInlineCodeFill, at: boldRange.location, effectiveRange: nil) == nil)
+
+        // CRLF lines never bridge backticks across lines, nor kern onto `\r\n`.
+        let crlfInput = "open `here\r\nclose` there\r\n`code` after crlf"
+        let crlfAttr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: crlfInput,
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+        #expect(crlfAttr.string.contains("open `here\r\nclose` there"))
+        let crlfCodeRange = (crlfAttr.string as NSString).range(of: "code")
+        #expect(crlfCodeRange.location != NSNotFound)
+        #expect(crlfAttr.attribute(.pcodeInlineCodeFill, at: crlfCodeRange.location, effectiveRange: nil) != nil)
+        #expect(crlfAttr.attribute(.kern, at: crlfCodeRange.location - 1, effectiveRange: nil) == nil)
+
+        // Surrogate-pair emoji kerning and CommonMark single-space trimming.
+        let emojiAttr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: "🚀`code`🎉 and `🚀` and ` spaced ` and `` ` ``",
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+        #expect(emojiAttr.string == "🚀code🎉 and 🚀 and spaced and `")
+
+        // Bold contrast stays stronger than prose even when `.band`/`.bar` bumps weight at `.semibold`.
+        let semiboldTypo = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .semibold, codeFamilyAvailable: false)
+        let bumpedWeight = PCodePromptStyle.band.bodyWeight(base: semiboldTypo.weight)
+        let contrastAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "plain **bold**",
+            typography: semiboldTypo,
+            theme: theme,
+            baseWeight: bumpedWeight)
+        let plainFont = contrastAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let boldWordRange = (contrastAttr.string as NSString).range(of: "bold")
+        let boldFont = contrastAttr.attribute(.font, at: boldWordRange.location, effectiveRange: nil) as? NSFont
+        let plainWeight = NSFontManager.shared.weight(of: plainFont!)
+        let boldWeight = NSFontManager.shared.weight(of: boldFont!)
+        #expect(boldWeight > plainWeight)
+
+        // `.rightPill` accounts for fenced code block negative tailIndent so short lines don't char-wrap.
+        let codePromptAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "```\nabcdefghijklmnopqrstuvwx\n```",
+            typography: typography,
+            theme: theme)
+        let pillRow = PCodePromptRowView()
+        _ = pillRow.configure(
+            attributedText: codePromptAttr,
+            isSidePrompt: false,
+            style: .rightPill,
+            width: 720,
+            theme: theme,
+            selectedRange: nil)
+        let wideRow = PCodePromptRowView()
+        _ = wideRow.configure(
+            attributedText: codePromptAttr,
+            isSidePrompt: false,
+            style: .band,
+            width: 720,
+            theme: theme,
+            selectedRange: nil)
+        #expect(abs(pillRow.textView.frame.height - wideRow.textView.frame.height) < 1.0)
+    }
+
+    @MainActor
+    private func waitForMainCondition(
+        maxAttempts: Int = 60,
+        stepNanoseconds: UInt64 = 50_000_000,
+        _ condition: () -> Bool
+    ) async throws {
+        for _ in 0..<maxAttempts {
+            if condition() { return }
+            try await Task.sleep(nanoseconds: stepNanoseconds)
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                DispatchQueue.main.async { cont.resume() }
+            }
+        }
+    }
+
+    @Test @MainActor func fastToolHoldsRunningLookWithFrozenClockBeforeSettling() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.35
+        doc.minimumLiveCardSeconds = 0.35
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Check file", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolSummary(callID: "t0", parentCallID: "", name: "read_file", detail: "seed.swift", command: "", failed: false, elapsedSeconds: 0.1, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "fast.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "fast.swift", command: "", failed: false, elapsedSeconds: 0.02, error: "", result: nil, isBackgroundJob: false), reveal: true)
+
+        // Still within minimumRunningLookSeconds: drawn as running with clock frozen at its real duration.
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool])
+        if case .tool(let call, _) = doc.items[2].payload {
+            #expect(call.isRunning == true)
+            #expect(call.isClockFrozen == true)
+            #expect(call.elapsedSeconds == 0.02)
+        } else {
+            Issue.record("Expected held running tool row for t1")
+        }
+
+        // Wait until t1 settles in place (still held before batch fold, or already folded if slow).
+        var sawSettledBeforeFold = false
+        try await waitForMainCondition {
+            if doc.items.count == 3, case .tool(let call, _) = doc.items[2].payload, !call.isRunning {
+                #expect(call.isClockFrozen == false)
+                sawSettledBeforeFold = true
+                return true
+            }
+            return doc.items.map(\.kind) == [.prompt, .toolGroup]
+        }
+        // After the quiet hold expires, t0 and t1 fold into one group.
+        try await waitForMainCondition {
+            doc.items.map(\.kind) == [.prompt, .toolGroup]
+        }
+        #expect(sawSettledBeforeFold || doc.items.map(\.kind) == [.prompt, .toolGroup])
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+    }
+
+    @Test @MainActor func batchFoldFoldsMultipleSettledToolsInOneMotion() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0
+        doc.minimumLiveCardSeconds = 0.45
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Inspect files", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolStarted(callID: "t3", parentCallID: "", name: "read_file", detail: "c.swift", command: "", purpose: ""), reveal: true)
+
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.02, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.03, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolSummary(callID: "t3", parentCallID: "", name: "read_file", detail: "c.swift", command: "", failed: false, elapsedSeconds: 0.04, error: "", result: nil, isBackgroundJob: false), reveal: true)
+
+        // All three stay open together as a single batch until the shared fold timer fires.
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .tool])
+
+        // Once the batch timer fires, all three fold together in a single pulse.
+        try await waitForMainCondition {
+            doc.items.map(\.kind) == [.prompt, .toolGroup]
+        }
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup])
+        if case .toolGroup(let payload) = doc.items[1].payload {
+            #expect(payload.totalCount == 3)
+            #expect(payload.absorbPulse == 1)
+        } else {
+            Issue.record("Expected all three tools folded together into one group")
+        }
+    }
+
+    @Test @MainActor func proseArrivingRespectsMinimumRunningLookThenFoldsBatchOnce() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.35
+        doc.minimumLiveCardSeconds = 1.5
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Read two", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+
+        // Prose arrives immediately while both fast tools are still in their running look.
+        doc.beginStreamingMessage(id: "m1")
+        doc.appendStreamingDelta("Here is what I found.\n\n")
+
+        // Prose does NOT cut short the running look.
+        #expect(doc.items.map(\.kind) == [.prompt, .tool, .tool, .prose])
+        if case .tool(let c1, _) = doc.items[1].payload, case .tool(let c2, _) = doc.items[2].payload {
+            #expect(c1.isRunning == true)
+            #expect(c2.isRunning == true)
+        } else {
+            Issue.record("Expected both tools still showing running look above prose")
+        }
+
+        // Once both running looks expire, both fold in ONE pulse right away (no extra 1.5s wait).
+        try await waitForMainCondition {
+            doc.items.map(\.kind) == [.prompt, .toolGroup, .prose]
+        }
+        #expect(doc.items.map(\.kind) == [.prompt, .toolGroup, .prose])
+        if case .toolGroup(let payload) = doc.items[1].payload {
+            #expect(payload.totalCount == 2)
+            #expect(payload.absorbPulse == 1)
+        } else {
+            Issue.record("Expected both tools folded in a single batch above prose")
+        }
+    }
+
+    @Test @MainActor func editPreviewMorphsIntoCallRowWithoutVanishingAndHandlesFailure() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.25
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Edit file", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.editPreview(callID: "edit-preview:0", path: "a.swift", text: "+hello", kind: "edit"), reveal: true)
+        #expect(doc.items.map(\.id) == [doc.items[0].id, "call-edit-preview:0"])
+
+        // Clear with successor keeps the row on screen (no vanishing gap).
+        reducer.apply(.editPreview(callID: "edit-preview:0", path: "", text: "", kind: "edit", successor: "e1"), reveal: true)
+        #expect(doc.items.count == 2)
+        #expect(doc.items[1].id == "call-edit-preview:0")
+
+        // ToolStarted adopts the preview row in place under call-e1.
+        reducer.apply(.toolStarted(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        #expect(doc.items.count == 2)
+        #expect(doc.items[1].id == "call-e1")
+        if case .diff(let payload, _) = doc.items[1].payload {
+            #expect(payload.isPreview == true)
+            #expect(payload.callID == "e1")
+            #expect(payload.path == "a.swift")
+        } else {
+            Issue.record("Expected adopted preview diff row")
+        }
+
+        // Fast EditCompleted + ToolSummary keep the preview look until minimumRunningLookSeconds elapses.
+        reducer.apply(.editCompleted(callID: "e1", parentCallID: "", path: "a.swift", operation: "edit", patch: "@@ -1 +1 @@\n-old\n+hello\n", added: 1, removed: 1, truncated: false), reveal: true)
+        reducer.apply(.toolSummary(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.03, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        if case .diff(let payload, _) = doc.items[1].payload {
+            #expect(payload.isPreview == true)
+        } else {
+            Issue.record("Expected preview look held for minimumRunningLookSeconds")
+        }
+
+        try await waitForMainCondition {
+            if case .diff(let payload, _) = doc.items[1].payload { return !payload.isPreview }
+            return false
+        }
+        if case .diff(let payload, _) = doc.items[1].payload {
+            #expect(payload.isPreview == false)
+            #expect(payload.added == 1)
+            #expect(payload.elapsedSeconds == 0.03)
+        } else {
+            Issue.record("Expected settled diff row after minimumRunningLookSeconds")
+        }
+
+        // Failed edit (no EditCompleted): adopted preview becomes a plain failed tool row.
+        doc.minimumRunningLookSeconds = 0
+        reducer.apply(.editPreview(callID: "edit-preview:1", path: "b.swift", text: "+bad", kind: "edit"), reveal: true)
+        reducer.apply(.editPreview(callID: "edit-preview:1", path: "", text: "", kind: "edit", successor: "e2"), reveal: true)
+        reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "e2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", failed: true, elapsedSeconds: 0.05, error: "target not found", result: nil, isBackgroundJob: false), reveal: true)
+        if let rawIdx = doc.indexOfRawItem(id: "call-e2") {
+            let raw = doc.rawItems[rawIdx]
+            #expect(raw.kind == .tool)
+            if case .tool(let call, _) = raw.payload {
+                #expect(call.failed == true)
+                #expect(call.isRunning == false)
+            }
+        } else {
+            Issue.record("Expected failed edit row call-e2")
+        }
+    }
+
+    @Test @MainActor func nestedDelegateTickerDwellsAndSkipsIntermediateCalls() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.25
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Delegate work", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "d1", parentCallID: "", name: "delegate_task", detail: "investigate", command: "", purpose: "investigate"), reveal: true)
+        reducer.apply(.toolStarted(callID: "n1", parentCallID: "d1", name: "read_file", detail: "first.swift", command: "", purpose: ""), reveal: true)
+
+        func delegateRow() -> PCodePeekToolCall? {
+            for item in doc.items where item.id == "call-d1" {
+                if case .tool(let call, _) = item.payload { return call }
+            }
+            return nil
+        }
+
+        let firstTicker = delegateRow()?.nestedSummary?.activeTicker
+        #expect(firstTicker?.contains("first.swift") == true)
+
+        // Rapidly start n2 and n3 inside the dwell window: ticker stays on first.swift while count updates.
+        reducer.apply(.toolSummary(callID: "n1", parentCallID: "d1", name: "read_file", detail: "first.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolStarted(callID: "n2", parentCallID: "d1", name: "read_file", detail: "middle.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "n2", parentCallID: "d1", name: "read_file", detail: "middle.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolStarted(callID: "n3", parentCallID: "d1", name: "read_file", detail: "latest.swift", command: "", purpose: ""), reveal: true)
+
+        let heldCall = delegateRow()
+        #expect(heldCall?.nestedSummary?.totalCount == 3)
+        #expect(heldCall?.nestedSummary?.activeTicker == firstTicker)
+
+        // Once the dwell expires, the ticker jumps straight to latest.swift (skipping middle.swift).
+        try await waitForMainCondition {
+            delegateRow()?.nestedSummary?.activeTicker?.contains("latest.swift") == true
+        }
+        #expect(delegateRow()?.nestedSummary?.activeTicker?.contains("latest.swift") == true)
+    }
+
+    @Test func liveShellOutputLineWaitsForDelayAndSuppressesFrozenClock() {
+        let now = Date()
+        let fresh = PCodePeekToolCall(
+            id: 1, name: "shell", detail: "git status", failed: false, elapsedSeconds: nil,
+            command: "git status", output: "On branch master\n", isRunning: true,
+            startedAt: now.addingTimeInterval(-0.3))
+        #expect(fresh.showsLiveOutput(now: now) == false)
+        #expect(PCodeToolCardView.latestOutputLine(for: fresh, now: now) == nil)
+
+        let longRunning = PCodePeekToolCall(
+            id: 2, name: "shell", detail: "pytest", failed: false, elapsedSeconds: nil,
+            command: "pytest", output: "running tests...\n", isRunning: true,
+            startedAt: now.addingTimeInterval(-(PCodePeekToolCall.liveOutputDelaySeconds + 0.2)))
+        #expect(longRunning.showsLiveOutput(now: now) == true)
+        #expect(PCodeToolCardView.latestOutputLine(for: longRunning, now: now) == "running tests...")
+
+        let frozen = longRunning.withFrozenClock(elapsedSeconds: 0.4)
+        #expect(frozen.isClockFrozen == true)
+        #expect(frozen.showsLiveOutput(now: now) == false)
+        #expect(PCodeToolCardView.latestOutputLine(for: frozen, now: now) == nil)
+    }
+
+    @Test @MainActor func turnEndedFlushesDeferredSettlesSoNothingStaysSpinning() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 5.0
+        doc.minimumLiveCardSeconds = 5.0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Quick check", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        // Still spinning while turn is active.
+        if case .tool(let call, _) = doc.items[1].payload {
+            #expect(call.isRunning == true)
+        } else {
+            Issue.record("Expected t1 held in running look")
+        }
+
+        // Turn cancelled / ended: everything settles immediately.
+        reducer.apply(.turnEnded(status: .cancelled, error: nil), reveal: true)
+        if case .tool(let call, _) = doc.items[1].payload {
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected t1 settled when turn ended")
+        }
+    }
+
+    @Test @MainActor func adoptedEditPreviewCancelledBecomesFailedToolAndDeferredFailureHoldsRunningLook() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.25
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // 1) Adopted edit preview fails via ToolSummary while minimumRunningLookSeconds > 0:
+        // holds preview look, then morphs from .diff to plain failed .tool.
+        reducer.apply(.turnStarted(prompt: "Try edit", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.editPreview(callID: "edit-preview:0", path: "a.swift", text: "+bad", kind: "edit"), reveal: true)
+        reducer.apply(.editPreview(callID: "edit-preview:0", path: "", text: "", kind: "edit", successor: "e1"), reveal: true)
+        reducer.apply(.toolStarted(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", failed: true, elapsedSeconds: 0.02, error: "no match", result: nil, isBackgroundJob: false), reveal: true)
+
+        if case .diff(let payload, _) = doc.items[1].payload {
+            #expect(payload.isPreview == true)
+        } else {
+            Issue.record("Expected adopted preview held during minimumRunningLookSeconds")
+        }
+
+        try await waitForMainCondition {
+            doc.items.count > 1 && doc.items[1].kind == .tool
+        }
+        if case .tool(let call, _) = doc.items[1].payload {
+            #expect(call.failed == true)
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected deferred failure to morph preview into failed .tool row")
+        }
+
+        // 2) Adopted edit preview interrupted by turnEnded(.cancelled) never freezes as a settled .diff.
+        reducer.apply(.editPreview(callID: "edit-preview:1", path: "b.swift", text: "+unapplied", kind: "edit"), reveal: true)
+        reducer.apply(.editPreview(callID: "edit-preview:1", path: "", text: "", kind: "edit", successor: "e2"), reveal: true)
+        reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.turnEnded(status: .cancelled, error: nil), reveal: true)
+
+        if let rawIdx = doc.indexOfRawItem(id: "call-e2") {
+            let raw = doc.rawItems[rawIdx]
+            #expect(raw.kind == .tool)
+            if case .tool(let call, _) = raw.payload {
+                #expect(call.failed == true)
+                #expect(call.isRunning == false)
+                #expect(call.detail == "b.swift")
+            }
+        } else {
+            Issue.record("Expected cancelled adopted preview to settle as a plain failed tool row")
+        }
+    }
+
+    @Test @MainActor func turnStartedAndNonLiveSettleFlushDeferredSettles() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 5.0
+        doc.minimumLiveCardSeconds = 5.0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // 1) A non-live settle (`reveal: false`) bypasses an existing deferred settle immediately.
+        reducer.apply(.turnStarted(prompt: "Turn 1", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        if case .tool(let call, _) = doc.items[1].payload { #expect(call.isRunning == true) }
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        if case .tool(let call, _) = doc.items[1].payload {
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected non-live settle to settle deferred t1 immediately")
+        }
+
+        // 2) Starting a new turn without a prior turnEnded flushes deferred settles above the new prompt.
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.turnStarted(prompt: "Turn 2", isSide: false, runID: "r2"), reveal: true)
+        if let rawIdx = doc.indexOfRawItem(id: "call-t2"), case .tool(let call, _) = doc.rawItems[rawIdx].payload {
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected turnStarted to flush deferred settle for t2")
+        }
+    }
+
+    @Test @MainActor func nestedWorkflowWindowDwellsAndSkipsIntermediateCalls() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.25
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Run workflow", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "wf1", parentCallID: "", name: "run_workflow", detail: "audit", command: "", purpose: "audit"), reveal: true)
+        reducer.apply(.toolStarted(callID: "c1", parentCallID: "wf1", name: "read_file", detail: "one.swift", command: "", purpose: ""), reveal: true)
+
+        func nestedWindowEntryID() -> String? {
+            for item in doc.items {
+                if case .toolGroup(let group) = item.payload, group.windowRows == 1 {
+                    return group.windowEntries.first?.id
+                }
+            }
+            return nil
+        }
+
+        #expect(nestedWindowEntryID() == "call-c1")
+
+        // Rapidly advance to c2 and c3 inside the dwell window: window stays pinned on c1.
+        reducer.apply(.toolSummary(callID: "c1", parentCallID: "wf1", name: "read_file", detail: "one.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolStarted(callID: "c2", parentCallID: "wf1", name: "read_file", detail: "two.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "c2", parentCallID: "wf1", name: "read_file", detail: "two.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolStarted(callID: "c3", parentCallID: "wf1", name: "read_file", detail: "three.swift", command: "", purpose: ""), reveal: true)
+        #expect(nestedWindowEntryID() == "call-c1")
+
+        // Once dwell expires, window jumps straight to call-c3 (skipping call-c2).
+        try await waitForMainCondition {
+            nestedWindowEntryID() == "call-c3"
+        }
+        #expect(nestedWindowEntryID() == "call-c3")
     }
 }
 

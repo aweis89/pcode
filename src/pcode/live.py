@@ -2028,6 +2028,8 @@ class AgentRuntime:
         # Relative edit paths resolve from the workspace, whatever `root_dir` bounds.
         writable = any(isinstance(c, FileSystem) and not c.read_only for c in capabilities)
         edit_preview = StreamingEditPreview(self._workspace_dir()) if writable else None
+        from pcode.ext import user_extension_tool_names
+
         return EventTranslator(
             self,
             context,
@@ -2035,6 +2037,7 @@ class AgentRuntime:
             plan_preview=plan_preview,
             edit_preview=edit_preview,
             provider_continuation=provider_continuation,
+            extension_tools=user_extension_tool_names(capabilities),
         )
 
     async def _stream(

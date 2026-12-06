@@ -627,6 +627,30 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         CATransaction.commit()
     }
 
+    /// `NSAttributedString.boundingRect` ignores negative `tailIndent` (such as code block
+    /// right padding) and strips any shared leading indent when every paragraph is indented,
+    /// so shrink-wrapped prompt styles add both back before clamping.
+    private static func horizontalIndentPadding(in attributedText: NSAttributedString) -> CGFloat {
+        guard attributedText.length > 0 else { return 0 }
+        var minHead: CGFloat = .greatestFiniteMagnitude
+        var maxTail: CGFloat = 0
+        var sawParagraph = false
+        attributedText.enumerateAttribute(
+            .paragraphStyle,
+            in: NSRange(location: 0, length: attributedText.length),
+            options: []
+        ) { value, _, _ in
+            sawParagraph = true
+            let style = value as? NSParagraphStyle
+            let head = min(style?.firstLineHeadIndent ?? 0, style?.headIndent ?? 0)
+            minHead = min(minHead, max(0, head))
+            if let tail = style?.tailIndent, tail < 0 {
+                maxTail = max(maxTail, -tail)
+            }
+        }
+        return (sawParagraph ? minHead : 0) + maxTail
+    }
+
     func configure(
         attributedText: NSAttributedString,
         isSidePrompt: Bool,
@@ -653,6 +677,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         var contentMinX: CGFloat = 0
         var contentMaxX: CGFloat = width
 
+        let indentPadding = Self.horizontalIndentPadding(in: attributedText)
         switch style {
         case .rightPill:
             let padX: CGFloat = min(15, floor(width * 0.25))
@@ -661,7 +686,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
             let naturalWidth = ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]).width) + 4
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let pillWidth = min(width, textWidth + padX * 2)
             let pillX = max(0, width - pillWidth)
@@ -681,7 +706,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             let maxTextWidth = max(1, width - padX * 2)
             let naturalWidth = ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]).width) + 4
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).width + indentPadding) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let pillWidth = min(width, textWidth + padX * 2)
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)
@@ -2911,9 +2936,12 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
     /// The last non-blank line a running shell-like call has printed, bounded for one row;
     /// nil for delegates, background jobs (whose height must stay a fixed single line), any
-    /// other call, or before output.
-    static func latestOutputLine(for call: PCodePeekToolCall) -> String? {
-        guard call.isRunning, call.isShellLike, !call.isDelegate, !call.isBackgroundJob else { return nil }
+    /// other call, before output, or before the call has run long enough to be worth a
+    /// second line (`PCodePeekToolCall.showsLiveOutput`).
+    static func latestOutputLine(for call: PCodePeekToolCall, now: Date = Date()) -> String? {
+        guard call.isRunning, call.isShellLike, !call.isDelegate, !call.isBackgroundJob,
+              call.showsLiveOutput(now: now)
+        else { return nil }
         guard let line = call.output.split(separator: "\n").last(where: {
             !$0.trimmingCharacters(in: .whitespaces).isEmpty
         }) else { return nil }
@@ -2938,7 +2966,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         for call: PCodePeekToolCall,
         isExpanded: Bool,
         typography: PCodeTypographySnapshot,
-        theme: PCodeTranscriptTheme
+        theme: PCodeTranscriptTheme,
+        now: Date = Date()
     ) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let lineHeight = typography.lineHeight(scale: 0.84)
@@ -3144,7 +3173,7 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             let lineCount = expandableLineCount(for: call)
             if call.isRunning {
                 let lines = lineCount == 1 ? "1 line" : "\(lineCount) lines"
-                if let latest = latestOutputLine(for: call) {
+                if let latest = latestOutputLine(for: call, now: now) {
                     // A running command's newest line, on a line of its own so a long
                     // command on the header can't push it (or the count) out of view:
                     // the stream is visible without expanding the card.
@@ -3244,6 +3273,8 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
         self.lastTheme = theme
         self.lastIsExpanded = isExpanded
         self.lastStackPosition = stackPosition
+        // The same call going from running to settled: fade between the two looks.
+        let settlesInPlace = currentCall.map { $0.id == call.id && Self.isEffectivelyRunning($0) } ?? false
         self.currentCall = call
         self.textToCopy = !call.output.isEmpty ? call.output : call.summaryText
 
@@ -3253,6 +3284,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
 
         let running = Self.isEffectivelyRunning(call)
         let quiet = Self.isQuiet(call, isExpanded: isExpanded)
+        if settlesInPlace && !running {
+            PCodeMotion.crossfadeSettle(self)
+        }
         if running {
             iconView.isHidden = true
             spinnerView.isHidden = false
@@ -3276,8 +3310,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             }
         }
 
-        let showLiveElapsed = running && call.startedAt != nil
-        let settledElapsedText: String? = running ? nil : call.formattedElapsed
+        // A call held in its running look after it finished shows the time it took.
+        let showLiveElapsed = running && call.startedAt != nil && !call.isClockFrozen
+        let settledElapsedText: String? = (running && !call.isClockFrozen) ? nil : call.formattedElapsed
         let showsElapsed = showLiveElapsed || settledElapsedText != nil
         let copyWidth: CGFloat = showCopy ? max(64, ceil(copyButton.frame.width)) : 0
         let inspectWidth: CGFloat = showInspect ? 20 : 0
@@ -3339,7 +3374,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = call.isDelegate
                 ? "Open agent in Inspector"
-                : (PCodeReadFileReference.isInspectableFileTool(call.name) ? "Open file in Inspector" : "Open command in Inspector")
+                : (PCodeReadFileReference.isInspectableFileTool(call.name)
+                    ? "Open file in Inspector"
+                    : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector"))
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(x: max(leftPad, inspectX), y: 3, width: inspectWidth, height: 20)
         }
@@ -3358,7 +3395,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
             updateLiveElapsed()
         } else if let settledElapsedText {
             elapsedLabel.stringValue = settledElapsedText
-            PCodeToolRowColumns.styleElapsedLabel(elapsedLabel, color: PCodeToolRowColumns.settledElapsedColor(theme))
+            PCodeToolRowColumns.styleElapsedLabel(
+                elapsedLabel,
+                color: running ? theme.accent.withAlphaComponent(0.85) : PCodeToolRowColumns.settledElapsedColor(theme))
             elapsedLabel.isHidden = false
             elapsedLabel.frame = elapsedFrame
         } else {
@@ -4528,6 +4567,8 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
     private var lastIsExpanded: Bool = false
     private var lastHovered: Bool = false
     private var lastStackPosition: PCodeToolStackPosition = .standalone
+    /// The edit this row is previewing, so settling that same edit can fade in place.
+    private var previewingCallID: String?
 
     var primaryTextView: PCodeTextKit2BlockView? { scrollView.isHidden ? nil : textView }
     var selectableTextLength: Int { scrollView.isHidden ? 0 : (textView.textContentStorage.attributedString?.length ?? 0) }
@@ -4627,6 +4668,7 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         lastHovered = false
         lastIsExpanded = false
         lastStackPosition = .standalone
+        previewingCallID = nil
         setSelectedRange(nil)
         setCurtainRevealProgress(nil)
         textView.inkSweepFrontier = nil
@@ -4753,6 +4795,11 @@ final class PCodeDiffCardView: NSView, PCodeTranscriptRowHosting {
         let iconFrame = CGRect(x: 9, y: floor((Self.headerHeight - 12) * 0.5), width: 12, height: 12)
         iconView.frame = iconFrame
         spinnerView.frame = iconFrame
+        // The same edit going from preview to applied: fade between the two looks.
+        if !payload.isPreview, previewingCallID == payload.callID {
+            PCodeMotion.crossfadeSettle(self)
+        }
+        previewingCallID = payload.isPreview ? payload.callID : nil
         if payload.isPreview {
             iconView.isHidden = true
             spinnerView.isHidden = false

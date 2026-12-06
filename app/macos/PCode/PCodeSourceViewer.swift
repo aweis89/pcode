@@ -20,6 +20,7 @@ struct PCodeSourceViewer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var editorStatesByPath: [String: SourceEditorState] = [:]
     @State private var jumpCoordinator = PCodeSourceEditorJumpCoordinator()
+    @State private var clipCoordinator = PCodeSourceEditorClipCoordinator()
     @State private var lastAppliedJumpToken: UUID?
 
     private var isDark: Bool {
@@ -264,7 +265,7 @@ struct PCodeSourceViewer: View {
                     language: language,
                     configuration: config,
                     state: stateBinding,
-                    coordinators: [jumpCoordinator],
+                    coordinators: [jumpCoordinator, clipCoordinator],
                     // Owned by the store's LSP manager; the editor holds them weakly.
                     completionDelegate: store.lsp.completionProvider(forPath: buffer.path),
                     jumpToDefinitionDelegate: store.lsp.definitionProvider(forPath: buffer.path)
@@ -1537,6 +1538,19 @@ private final class PCodeSourceEditorJumpCoordinator: TextViewCoordinator {
         } else {
             pendingJump = (path: path, positions: positions)
         }
+    }
+}
+
+/// Clips the editor's scroll view to its bounds. `CodeEditSourceEditor` adds the gutter as a
+/// horizontal floating subview sized to the whole document, and since macOS 14 `NSView` no
+/// longer clips by default, so without this the line numbers scroll over the views above.
+/// `scrollView` only exists after `loadView`, which is why this waits for `viewDidAppear`.
+@MainActor
+private final class PCodeSourceEditorClipCoordinator: TextViewCoordinator {
+    func prepareCoordinator(controller: TextViewController) {}
+
+    func controllerDidAppear(controller: TextViewController) {
+        controller.scrollView?.clipsToBounds = true
     }
 }
 

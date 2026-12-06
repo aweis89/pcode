@@ -97,6 +97,14 @@ struct PCodeDelegateNestedSummary: Equatable {
     /// Single-line ticker for the active (or latest) nested tool while the sub-agent runs,
     /// e.g. `"read PCodeNarration.swift"` or `"$ pytest"`. Nil once settled.
     let activeTicker: String?
+
+    func withActiveTicker(_ ticker: String?) -> PCodeDelegateNestedSummary {
+        PCodeDelegateNestedSummary(
+            totalCount: totalCount,
+            failedCount: failedCount,
+            runningCount: runningCount,
+            activeTicker: ticker)
+    }
 }
 
 /// One tool call (running or settled) summarized in a session transcript.
@@ -119,6 +127,8 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let exitCode: Int?
     /// Optional human-readable purpose (`ToolStarted.purpose`, e.g. for `wait_for_job`).
     let purpose: String
+    /// Host Activity classification (`"shell"`, `"mcp"`, `"other"`, or `""`).
+    let toolKind: String
     /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
     let nestedSummary: PCodeDelegateNestedSummary?
 
@@ -136,6 +146,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         isJobFinished: Bool = false,
         exitCode: Int? = nil,
         purpose: String = "",
+        toolKind: String = "",
         nestedSummary: PCodeDelegateNestedSummary? = nil
     ) {
         self.id = id
@@ -151,6 +162,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.isJobFinished = isJobFinished
         self.exitCode = exitCode
         self.purpose = purpose
+        self.toolKind = toolKind
         self.nestedSummary = nestedSummary
     }
 
@@ -169,7 +181,48 @@ struct PCodePeekToolCall: Identifiable, Equatable {
             isJobFinished: isJobFinished,
             exitCode: exitCode,
             purpose: purpose,
+            toolKind: toolKind,
             nestedSummary: summary)
+    }
+
+    /// The same running call with its clock stopped at `elapsedSeconds`: how a call that has
+    /// already settled is drawn while its running look is held (`isClockFrozen`).
+    func withFrozenClock(elapsedSeconds: Double) -> PCodePeekToolCall {
+        PCodePeekToolCall(
+            id: id,
+            name: name,
+            detail: detail,
+            failed: failed,
+            elapsedSeconds: elapsedSeconds,
+            command: command,
+            output: output,
+            isRunning: isRunning,
+            startedAt: startedAt,
+            isBackgroundJob: isBackgroundJob,
+            isJobFinished: isJobFinished,
+            exitCode: exitCode,
+            purpose: purpose,
+            nestedSummary: nestedSummary)
+    }
+
+    /// A running call that already has its final duration: it finished, and is only still
+    /// drawn as running so its running look lasts long enough to register
+    /// (`PCodeTranscriptDocumentView.minimumRunningLookSeconds`). Its clock shows that
+    /// duration rather than counting on past it.
+    var isClockFrozen: Bool { isRunning && elapsedSeconds != nil }
+
+    /// How long a shell-like call must have been running before its row grows a second line
+    /// for its newest output. Most commands (`git status`, `grep`, `ls`) finish well inside
+    /// this, and a row that grew for their output only to shrink again when they settled
+    /// read as a flash. The output is on the settled row either way.
+    static let liveOutputDelaySeconds: TimeInterval = 1.0
+
+    /// Whether this running call has been going long enough to show its newest output line.
+    /// A call with no clock (replayed, not live) has no start to measure from and shows it.
+    func showsLiveOutput(now: Date = Date()) -> Bool {
+        guard isRunning, !isClockFrozen else { return false }
+        guard let startedAt else { return true }
+        return now.timeIntervalSince(startedAt) >= Self.liveOutputDelaySeconds
     }
 
     /// Ran and exited non-zero in the ordinary way (grep found nothing, tests failed):
@@ -342,6 +395,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     func liveElapsedText(now: Date = Date()) -> String? {
         if isRunning {
+            if isClockFrozen { return formattedElapsed }
             guard let startedAt else { return nil }
             let elapsed = max(0, now.timeIntervalSince(startedAt))
             guard elapsed >= 0.2 else { return nil }
@@ -366,7 +420,7 @@ enum PCodePeekBlock: Identifiable {
     case markdown(id: Int, text: String)
     case tool(PCodePeekToolCall)
     /// A mid-turn steering message delivered during the turn.
-    case steering(id: Int, text: String, fromSide: Bool = false)
+    case steering(id: Int, text: String, source: String = "")
 
     var id: String {
         switch self {
@@ -395,8 +449,10 @@ struct PCodePeekTurn: Identifiable {
     /// The `/tree` node to fork from to keep this whole turn: its `run_id`, or the last
     /// continuation's. Nil for `/btw` side turns and transcripts without run IDs.
     var turnID: String? = nil
+    /// Origin of this main turn's prompt (`""` for user, `"side"` for `/btw`, `"conductor"` for Conductor).
+    var promptSource: String = ""
     /// True when this main turn originated from a side thread (`source == "side"`).
-    var fromSide: Bool = false
+    var fromSide: Bool { promptSource == "side" }
 }
 
 /// Lock-free, cached reader for `~/.local/state/pcode/sessions/<id>/transcript.jsonl`.
@@ -553,7 +609,7 @@ final class PCodeTranscriptLoader {
                 }
 
                 let idx = turns.count
-                let fromSide = !isSide && ((record["source"] as? String) == "side")
+                let promptSource = isSide ? "" : ((record["source"] as? String) ?? "")
                 turns.append(PCodePeekTurn(
                     id: idx,
                     prompt: prompt,
@@ -561,7 +617,7 @@ final class PCodeTranscriptLoader {
                     status: .running,
                     side: isSide,
                     turnID: isSide ? nil : treeID,
-                    fromSide: fromSide))
+                    promptSource: promptSource))
                 if let runID { byRun[runID] = idx }
                 if !isSide { currentIndex = idx }
                 continue
@@ -573,8 +629,8 @@ final class PCodeTranscriptLoader {
             switch kind {
             case "steering":
                 if let prompt = record["prompt"] as? String, !prompt.isEmpty {
-                    let fromSide = (record["source"] as? String) == "side"
-                    turns[idx].blocks.append(.steering(id: nextBlockID, text: prompt, fromSide: fromSide))
+                    let source = (record["source"] as? String) ?? ""
+                    turns[idx].blocks.append(.steering(id: nextBlockID, text: prompt, source: source))
                     nextBlockID += 1
                 }
             case "Message":

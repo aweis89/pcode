@@ -7435,6 +7435,7 @@ final class PCodeWorkspace: ObservableObject {
             fresh.inspectorState.fileListFilter = pane.inspectorState.fileListFilter
             fresh.inspectorState.viewerMode = pane.inspectorState.viewerMode
             fresh.inspectorState.activityFilter = pane.inspectorState.activityFilter
+            fresh.inspectorState.activityToolFilter = pane.inspectorState.activityToolFilter
             fresh.inspectorState.diffScope = pane.inspectorState.diffScope
             fresh.inspectorState.diffLayout = pane.inspectorState.diffLayout
             fresh.inspectorState.splitFraction = pane.inspectorState.splitFraction
@@ -8439,6 +8440,11 @@ struct PCodeWorkspaceView: View {
                                     }
                                 }
                             }
+                            .modifier(PCodeDetailCoverage(
+                                peek: workspace.peek,
+                                coveredByPanel: conductorIsOverlay
+                                    || workspace.showingDirectoryPicker
+                                    || workspace.showingQuickAddTask))
                             .environment(\.pcodeWorkspace, workspace)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         } else {
@@ -11997,6 +12003,19 @@ private struct PCodeTitleBarLayout: Layout {
             anchor: .trailing,
             proposal: ProposedViewSize(width: p.trailingWidth, height: bounds.height)
         )
+    }
+}
+
+/// Tells the main session's transcript when workspace-level surfaces cover its text (an
+/// overlay Conductor with its scrim, Peek over the detail area, or full-window modal overlays
+/// like the directory picker and Quick Add Task), so it pauses following the bottom. A split
+/// Conductor and the Usage card sit beside or above the text and don't.
+private struct PCodeDetailCoverage: ViewModifier {
+    @ObservedObject var peek: PCodePeekController
+    let coveredByPanel: Bool
+
+    func body(content: Content) -> some View {
+        content.environment(\.pcodeDetailCovered, coveredByPanel || peek.isShowing)
     }
 }
 
