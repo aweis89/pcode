@@ -126,11 +126,16 @@ final class PCodeComposerCompletion: ObservableObject {
 
     /// Escape: close until the text changes.
     func dismiss() {
+        generation += 1
         dismissed = last?.text
         show([])
     }
 
-    func close() { show([]) }
+    func close() {
+        generation += 1
+        dismissed = nil
+        show([])
+    }
 
     /// The row Tab or Ctrl+L takes: the selected one, else the first.
     var offered: Row? { selected.map { rows[$0] } ?? rows.first }

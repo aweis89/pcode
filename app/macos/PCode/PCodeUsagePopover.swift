@@ -21,6 +21,16 @@ enum PCodeUsageStyle {
         }
     }
 
+    /// Higher-contrast numeric value color for the side-rail Usage panel so percentages
+    /// stay crisp and scannable in peripheral vision while sessions run.
+    static func panelValueColor(for window: PCodeUsageWindow, now: Date) -> Color {
+        switch pace(for: window, now: now) {
+        case .wellOver: return .red.opacity(0.92)
+        case .over: return .orange.opacity(0.92)
+        case .onTrack: return .primary.opacity(0.9)
+        }
+    }
+
     static func barFillColor(for window: PCodeUsageWindow, now: Date) -> Color {
         switch pace(for: window, now: now) {
         case .wellOver: return .red.opacity(0.85)
@@ -101,7 +111,18 @@ struct PCodeTitleBarUsageButton: View {
             .padding(.vertical, 2.5)
             .background(
                 Capsule(style: .continuous)
-                    .fill(Color.primary.opacity(isHovered || isPopoverPresented ? 0.11 : 0.06))
+                    .fill(
+                        isPopoverPresented
+                            ? Color.accentColor.opacity(isHovered ? 0.18 : 0.14)
+                            : Color.primary.opacity(isHovered ? 0.11 : 0.06)
+                    )
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isPopoverPresented ? Color.accentColor.opacity(0.32) : Color.clear,
+                        lineWidth: 1
+                    )
             )
             .contentShape(Capsule())
         }
@@ -178,32 +199,199 @@ struct PCodeTitleBarUsageButton: View {
     }
 }
 
-/// Plan usage as an in-window card anchored under the titlebar pill: an overlay rather
-/// than an `NSPopover`, so it follows the terminal's theme and works cleanly under
-/// `.fullSizeContentView` without a popover window's quirks.
+/// Placement and sizing for the persistent, non-modal right-margin Plan Usage panel.
+///
+/// When the session transcript has enough clear right-side padding beside its centered
+/// reading column, the panel docks quietly inside that margin so it never covers the
+/// conversation. When the window is narrower or another right-hand panel is open
+/// (Inspector, Conductor, `/btw`, Global Browser, Task Board), it floats cleanly near
+/// the top-right without stealing focus or blocking hover/clicks elsewhere.
+enum PCodeUsagePanelLayout {
+    struct Placement: Equatable {
+        /// Panel width in points.
+        let width: CGFloat
+        /// Distance from the top of the detail area.
+        let topInset: CGFloat
+        /// Distance from the trailing edge of the detail area.
+        let trailingInset: CGFloat
+        /// Maximum scrollable body height before internal scrolling kicks in.
+        let maxBodyHeight: CGFloat
+        /// True when the panel fits cleanly in the empty right padding beside the
+        /// centered reading column (ambient rail chrome); false when it floats over
+        /// content or another right-side panel (elevated card chrome).
+        let isDockedInMargin: Bool
+    }
+
+    static let minWidth: CGFloat = 228
+    static let idealWidth: CGFloat = 248
+    static let maxWidth: CGFloat = 256
+    static let trailingInset: CGFloat = 14
+    static let defaultTopInset: CGFloat = 12
+    /// Top inset when a right-side panel with its own top header bar (Inspector,
+    /// Conductor, `/btw`, Global Browser, Task Board) is visible, keeping its header
+    /// actions uncovered and clickable (Conductor and `/btw` headers run to y ≈ 51pt).
+    static let clearPanelHeaderTopInset: CGFloat = 58
+    static let bottomInset: CGFloat = 14
+    /// Minimum visual breathing space between the transcript column's right edge
+    /// and the usage panel when docked in the right margin.
+    static let columnGap: CGFloat = 14
+    /// Approximate combined height of the panel header, optional all-time total row,
+    /// and status footer outside the scrollable provider list.
+    static let chromeHeight: CGFloat = 122
+    static let minBodyHeight: CGFloat = 140
+
+    static func resolve(
+        detailSize: CGSize,
+        proseRightPadding: CGFloat?,
+        hasRightSidePanel: Bool,
+        hasRightPanelHeader: Bool = false
+    ) -> Placement {
+        let totalWidth = detailSize.width.isFinite && detailSize.width > 0 ? detailSize.width : 0
+        let totalHeight = detailSize.height.isFinite && detailSize.height > 0 ? detailSize.height : 0
+        let topInset = hasRightPanelHeader ? clearPanelHeaderTopInset : defaultTopInset
+        let maxPanelWidth = totalWidth > 0 ? max(0, totalWidth - trailingInset * 2) : idealWidth
+
+        let width: CGFloat
+        let isDockedInMargin: Bool
+
+        if !hasRightSidePanel,
+           totalWidth > 0,
+           let rawPadding = proseRightPadding,
+           rawPadding.isFinite
+        {
+            let clampedPadding = min(max(0, rawPadding), totalWidth)
+            let availableMargin = clampedPadding - trailingInset - columnGap
+            if min(maxPanelWidth, availableMargin) >= minWidth {
+                width = min(maxPanelWidth, min(maxWidth, availableMargin))
+                isDockedInMargin = true
+            } else {
+                width = min(maxPanelWidth, idealWidth)
+                isDockedInMargin = false
+            }
+        } else {
+            width = min(maxPanelWidth, idealWidth)
+            isDockedInMargin = false
+        }
+
+        let effectiveHeight = totalHeight > 0 ? totalHeight : 600
+        let maxBodyHeight = max(minBodyHeight, effectiveHeight - topInset - bottomInset - chromeHeight)
+
+        return Placement(
+            width: width,
+            topInset: topInset,
+            trailingInset: trailingInset,
+            maxBodyHeight: maxBodyHeight,
+            isDockedInMargin: isDockedInMargin
+        )
+    }
+}
+
+/// Persistent, non-modal Plan Usage panel docked in the right margin (or floating near
+/// the top-right on narrow windows / beside right-side panels). Follows the terminal's
+/// theme and adapts its surface elevation so it stays calm and readable while sessions run.
 struct PCodeUsageCard: View {
     @EnvironmentObject var ghostty: Ghostty.App
     @ObservedObject var usageStore: PCodeUsageStore
     let activeModel: String
     let directory: String
+    var width: CGFloat = PCodeUsagePanelLayout.idealWidth
+    var isDockedInMargin: Bool = true
     var maxBodyHeight: CGFloat? = nil
     let dismiss: () -> Void
 
+    private var isDark: Bool {
+        !NSColor(ghostty.config.backgroundColor).isLightColor
+    }
+
+    private var surfaceColor: Color {
+        let base = NSColor(ghostty.config.backgroundColor)
+        let tint: NSColor = isDark ? .white : .black
+        let fraction: CGFloat
+        if isDockedInMargin {
+            fraction = isDark ? 0.032 : 0.02
+        } else {
+            fraction = isDark ? 0.055 : 0.015
+        }
+        return Color(nsColor: base.blended(withFraction: fraction, of: tint) ?? base)
+    }
+
+    private var borderColor: Color {
+        if isDockedInMargin {
+            return isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
+        }
+        return ghostty.config.splitDividerColor
+    }
+
+    private var shadowColor: Color {
+        if isDockedInMargin {
+            return .black.opacity(isDark ? 0.14 : 0.05)
+        }
+        return .black.opacity(isDark ? 0.36 : 0.14)
+    }
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         PCodeUsagePopoverView(
             usageStore: usageStore,
             activeModel: activeModel,
             directory: directory,
+            width: width,
             maxBodyHeight: maxBodyHeight,
             dismiss: dismiss)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(ghostty.config.backgroundColor)
-                    .shadow(color: .black.opacity(0.35), radius: 14, x: 0, y: 4))
+            .background(surfaceColor)
+            .clipShape(shape)
             .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(ghostty.config.splitDividerColor, lineWidth: 1))
-            .environment(\.colorScheme, NSColor(ghostty.config.backgroundColor).isLightColor ? .light : .dark)
+                shape
+                    .strokeBorder(borderColor, lineWidth: 1)
+                    .allowsHitTesting(false)
+            )
+            .background(
+                shape
+                    .fill(surfaceColor)
+                    .shadow(
+                        color: shadowColor,
+                        radius: isDockedInMargin ? 8 : 16,
+                        x: 0,
+                        y: isDockedInMargin ? 2 : 5)
+            )
+            .environment(\.colorScheme, isDark ? .dark : .light)
+    }
+}
+
+/// Quiet ghost icon button used inside the Usage panel header and provider rows.
+private struct PCodeUsageIconButton: View {
+    let systemImage: String
+    let label: String
+    var help: String? = nil
+    var iconSize: CGFloat = 10.5
+    var iconWeight: Font.Weight = .medium
+    var buttonSize: CGSize = CGSize(width: 22, height: 20)
+    var foregroundOpacity: Double = 0.85
+    var isDisabled: Bool = false
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    var body: some View {
+        let isDark = colorScheme == .dark
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: iconSize, weight: iconWeight))
+                .foregroundStyle(Color.secondary.opacity(foregroundOpacity))
+                .frame(width: buttonSize.width, height: buttonSize.height)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.primary.opacity(isHovered && !isDisabled ? (isDark ? 0.09 : 0.06) : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.45 : 1)
+        .onHover { isHovered = $0 }
+        .help(help ?? label)
+        .accessibilityLabel(label)
     }
 }
 
@@ -211,13 +399,19 @@ struct PCodeUsageCard: View {
 struct PCodeUsagePopoverView: View {
     @ObservedObject var usageStore: PCodeUsageStore
     @ObservedObject private var profileStore = PCodeProfileStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pcodeWindowOnScreen) private var windowOnScreen
     let activeModel: String
     let directory: String
+    var width: CGFloat = PCodeUsagePanelLayout.idealWidth
     var maxBodyHeight: CGFloat? = nil
     let dismiss: () -> Void
 
     @State private var clock = Date()
     private static let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+
+    private var isDark: Bool { colorScheme == .dark }
 
     private var activeProvider: String? {
         PCodeUsageStore.provider(forModel: activeModel)
@@ -232,36 +426,73 @@ struct PCodeUsagePopoverView: View {
         usageStore.popoverProviders
     }
 
+    private var hairlineColor: Color {
+        Color.primary.opacity(isDark ? 0.07 : 0.08)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
 
-            Divider()
+            Rectangle()
+                .fill(hairlineColor)
+                .frame(height: 1)
 
-            let list = VStack(alignment: .leading, spacing: 12) {
-                ForEach(Array(providers.enumerated()), id: \.element) { index, provider in
-                    if index > 0 {
-                        Divider()
-                    }
+            let list = VStack(alignment: .leading, spacing: 8) {
+                ForEach(providers, id: \.self) { provider in
                     providerSection(provider)
                 }
             }
-            .padding(14)
+            .padding(10)
 
             if let maxBodyHeight {
                 ScrollView(.vertical) {
                     list
                 }
+                .scrollIndicators(.automatic)
                 .frame(maxHeight: maxBodyHeight)
                 .fixedSize(horizontal: false, vertical: true)
             } else {
                 list
             }
+
+            if let total = usageStore.totalUsage, let amount = total.formattedAmount {
+                Rectangle()
+                    .fill(hairlineColor)
+                    .frame(height: 1)
+
+                totalFooter(total, amount: amount)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            } else if usageStore.totalUsage == nil, usageStore.isLoadingTotal {
+                Rectangle()
+                    .fill(hairlineColor)
+                    .frame(height: 1)
+
+                HStack(spacing: 6) {
+                    Text("All-time API value")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+
+            Rectangle()
+                .fill(hairlineColor)
+                .frame(height: 1)
+
+            footer
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
         }
-        .frame(width: 320)
+        .frame(width: width)
         .onAppear {
             clock = Date()
             usageStore.refreshAll(directory: directory, force: false)
@@ -270,23 +501,38 @@ struct PCodeUsagePopoverView: View {
             clock = Date()
             usageStore.refreshAll(directory: directory, force: false)
         }
+        .onChange(of: windowOnScreen) { onScreen in
+            if onScreen {
+                clock = Date()
+                usageStore.refreshAll(directory: directory, force: false)
+            }
+        }
         .onReceive(Self.clockTimer) { _ in
+            guard windowOnScreen else { return }
             clock = Date()
+            usageStore.refreshAll(directory: directory, force: false)
         }
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
+            Image(systemName: "gauge.medium")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary.opacity(0.85))
+
             Text("Plan Usage")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.primary)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.92))
+                .lineLimit(1)
+                .layoutPriority(1)
 
             let profile = profileStore.profile(forProject: directory)
             if !profile.isDefault {
                 Text(profile.name)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5.5)
                     .padding(.vertical, 1.5)
                     .background(
                         Capsule(style: .continuous)
@@ -294,53 +540,60 @@ struct PCodeUsagePopoverView: View {
                     )
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 4)
 
-            if usageStore.isRefreshingAny {
-                Text("Updating…")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            } else if let updated = PCodeUsageStyle.relativeUpdatedText(from: usageStore.latestUpdate, now: clock) {
-                Text(updated)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
-
-            Button {
+            PCodeUsageIconButton(
+                systemImage: "arrow.clockwise",
+                label: "Refresh all providers",
+                help: "Refresh all providers",
+                iconSize: 10.5,
+                iconWeight: .medium,
+                isDisabled: usageStore.isRefreshingAny
+            ) {
                 clock = Date()
                 usageStore.refreshAll(directory: directory, force: true)
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(0.06))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             }
-            .buttonStyle(.plain)
-            .disabled(usageStore.isRefreshingAny)
-            .opacity(usageStore.isRefreshingAny ? 0.5 : 1)
-            .help("Refresh all providers")
-            .accessibilityLabel("Refresh all providers")
 
-            Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(0.06))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            PCodeUsageIconButton(
+                systemImage: "xmark",
+                label: "Close",
+                help: "Close (⌘⇧U)",
+                iconSize: 9.5,
+                iconWeight: .semibold,
+                action: dismiss
+            )
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 5) {
+            if usageStore.isRefreshingAny {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.6)
+                    .frame(width: 10, height: 10)
+                Text("Updating…")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary.opacity(0.8))
+            } else if let updated = PCodeUsageStyle.relativeUpdatedText(from: usageStore.latestUpdate, now: clock) {
+                Circle()
+                    .fill(Color.secondary.opacity(0.42))
+                    .frame(width: 4.5, height: 4.5)
+                Text(updated)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary.opacity(0.76))
+                    .lineLimit(1)
+            } else {
+                Text("Auto-refreshes")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary.opacity(0.65))
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.cancelAction)
-            .help("Close (Esc)")
-            .accessibilityLabel("Close")
+
+            Spacer(minLength: 6)
+
+            Text("⌘⇧U")
+                .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                .foregroundStyle(.secondary.opacity(0.45))
         }
     }
 
@@ -350,52 +603,68 @@ struct PCodeUsagePopoverView: View {
         let isLoading = usageStore.loadingProviders.contains(provider)
         let usage = usageStore.usageByProvider[provider]
         let error = usageStore.errorByProvider[provider]
+        let cardShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        let cardFill: Color = isActive
+            ? Color.accentColor.opacity(isDark ? 0.075 : 0.05)
+            : Color.primary.opacity(isDark ? 0.032 : 0.025)
+        let cardBorder: Color = isActive
+            ? Color.accentColor.opacity(isDark ? 0.24 : 0.18)
+            : Color.primary.opacity(isDark ? 0.055 : 0.06)
 
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    if isActive {
+                        Circle()
+                            .fill(Color.accentColor)
+                            .frame(width: 5.5, height: 5.5)
+                    }
+
                     Text(PCodeUsageStore.displayName(for: provider))
                         .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(isHidden ? .secondary : .primary)
+                        .foregroundStyle(isHidden ? Color.secondary : Color.primary.opacity(0.92))
+                        .lineLimit(1)
 
                     if isActive {
                         Text("Active")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
                             .background(
                                 Capsule(style: .continuous)
                                     .fill(Color.accentColor.opacity(0.14))
                             )
                     }
 
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 6)
 
                     if isLoading {
                         ProgressView()
                             .controlSize(.mini)
-                            .scaleEffect(0.75)
+                            .scaleEffect(0.7)
                     }
 
-                    Button {
+                    PCodeUsageIconButton(
+                        systemImage: isHidden ? "eye.slash" : "eye",
+                        label: isHidden
+                            ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar"
+                            : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar",
+                        help: isHidden ? "Show in titlebar" : "Hide from titlebar",
+                        iconSize: 10,
+                        iconWeight: .regular,
+                        buttonSize: CGSize(width: 20, height: 18),
+                        foregroundOpacity: isHidden ? 0.55 : 0.8
+                    ) {
                         usageStore.toggleHidden(provider)
-                    } label: {
-                        Image(systemName: isHidden ? "eye.slash" : "eye")
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundStyle(isHidden ? Color.secondary.opacity(0.55) : Color.secondary.opacity(0.85))
-                            .frame(width: 20, height: 18)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .help(isHidden ? "Show in titlebar" : "Hide from titlebar")
-                    .accessibilityLabel(isHidden ? "Show \(PCodeUsageStore.displayName(for: provider)) in titlebar" : "Hide \(PCodeUsageStore.displayName(for: provider)) from titlebar")
                 }
 
                 if let email = usageStore.email(forProvider: provider) {
                     Text(email)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(isHidden ? Color.secondary.opacity(0.75) : Color.secondary)
+                        .font(.system(size: 10))
+                        .foregroundStyle(isHidden ? Color.secondary.opacity(0.68) : Color.secondary.opacity(0.78))
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .help(email)
@@ -404,12 +673,12 @@ struct PCodeUsagePopoverView: View {
 
             if let usage {
                 if provider == "antigravity", let groups = usage.groups, !groups.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 9) {
                         ForEach(groups) { group in
-                            VStack(alignment: .leading, spacing: 5) {
+                            VStack(alignment: .leading, spacing: 6) {
                                 Text(group.name)
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(.secondary)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary.opacity(0.85))
                                 ForEach(group.windows) { window in
                                     windowRow(window)
                                 }
@@ -417,97 +686,150 @@ struct PCodeUsagePopoverView: View {
                         }
                     }
                 } else if !usage.windows.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 8) {
                         ForEach(usage.windows) { window in
                             windowRow(window)
                         }
                     }
                 } else {
                     Text("No limits reported for this login.")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
 
                 if let error, !error.isEmpty {
                     Text("Refresh failed: \(error)")
-                        .font(.system(size: 10))
+                        .font(.system(size: 9.5))
                         .foregroundStyle(.secondary.opacity(0.8))
                         .lineLimit(2)
                 }
             } else if isLoading {
                 Text("Checking usage…")
-                    .font(.system(size: 11))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             } else if let error, !error.isEmpty {
                 Text(error)
-                    .font(.system(size: 11))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             } else {
                 Text("No usage data yet.")
-                    .font(.system(size: 11))
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(cardShape.fill(cardFill))
+        .overlay(
+            cardShape
+                .strokeBorder(cardBorder, lineWidth: 1)
+                .allowsHitTesting(false)
+        )
+        .opacity(isHidden ? 0.72 : 1.0)
     }
 
     private func windowRow(_ window: PCodeUsageWindow) -> some View {
         let ratio = window.fillRatio
-        return VStack(alignment: .leading, spacing: 4) {
+        let resetText = window.resetDescription(now: clock)
+        let detailText = window.spendDescription ?? window.apiEquivalentDescription(now: clock)
+
+        return VStack(alignment: .leading, spacing: 4.5) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(window.popoverLabel)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.primary.opacity(0.9))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.84))
+                    .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                if let reset = window.resetDescription(now: clock) {
-                    Text(reset)
-                        .font(.system(size: 10, weight: .regular).monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(0.85))
-                }
-
                 Text("\(window.usedPercent)%")
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(PCodeUsageStyle.accentColor(for: window, now: clock))
-                    .frame(minWidth: 30, alignment: .trailing)
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(PCodeUsageStyle.panelValueColor(for: window, now: clock))
             }
 
             GeometryReader { geo in
-                let width = geo.size.width
-                let fillWidth = ratio > 0 ? max(3, width * ratio) : 0
+                let barWidth = geo.size.width
+                let fillWidth = ratio > 0 ? max(3, barWidth * ratio) : 0
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.10))
+                        .fill(Color.primary.opacity(isDark ? 0.11 : 0.09))
                     if fillWidth > 0 {
                         Capsule(style: .continuous)
                             .fill(PCodeUsageStyle.barFillColor(for: window, now: clock))
                             .frame(width: fillWidth)
+                            .animation(PCodeMotion.disclosure(reduceMotion: reduceMotion), value: ratio)
                     }
                     // Where even spending would be by now: fill short of the tick is
                     // headroom, fill past it is burning faster than the window allows.
                     if let expected = window.evenPacePercent(now: clock) {
                         Capsule(style: .continuous)
-                            .fill(Color.primary.opacity(0.7))
-                            .frame(width: 1.5, height: 10)
-                            .offset(x: min(width - 1.5, max(0, width * expected / 100 - 0.75)))
+                            .fill(Color.primary.opacity(0.68))
+                            .frame(width: 1.5, height: 9)
+                            .offset(x: min(barWidth - 1.5, max(0, barWidth * expected / 100 - 0.75)))
                     }
                 }
                 .frame(height: geo.size.height)
             }
-            .frame(height: 4)
+            .frame(height: 5)
 
-            if let subtitle = window.spendDescription ?? window.apiEquivalentDescription(now: clock) {
-                Text(subtitle)
-                    .font(.system(size: 10, weight: .regular).monospacedDigit())
-                    .foregroundStyle(.secondary.opacity(0.85))
-                    .padding(.top, 2)
+            if resetText != nil || detailText != nil {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    if let resetText {
+                        Text(resetText)
+                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                            .foregroundStyle(.secondary.opacity(0.76))
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                    }
+                    if resetText != nil && detailText != nil {
+                        Spacer(minLength: 6)
+                    }
+                    if let detailText {
+                        Text(detailText)
+                            .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                            .foregroundStyle(.secondary.opacity(0.76))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
             }
         }
-        // On the whole row: the 4pt bar alone is too thin a hover target.
+        // On the whole row: the 5pt bar alone is too thin a hover target.
         .contentShape(Rectangle())
         .help(window.rowTooltip(now: clock))
         .accessibilityElement(children: .combine)
         .accessibilityHint(window.rowTooltip(now: clock))
+    }
+
+    private func totalFooter(_ total: PCodeUsageTotal, amount: String) -> some View {
+        let tip = total.tooltip()
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("All-time API value")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.84))
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Text(amount)
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(1)
+            }
+
+            if let subtitle = total.subtitle() {
+                Text(subtitle)
+                    .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.76))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(tip)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(tip)
     }
 }

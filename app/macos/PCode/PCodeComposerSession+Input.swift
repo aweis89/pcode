@@ -118,6 +118,7 @@ extension PCodeComposerSession {
         }
         if snapshot != completion.catalog.snapshot {
             completion.catalog = PCodeCommandCatalog(snapshot: snapshot)
+            refreshBtwCompletionCatalog()
             if let text = textView?.string { updateDraftIndicators(for: text) }
             let store = catalogStore
             let workspace = (session["workspace"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? directory
