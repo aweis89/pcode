@@ -249,7 +249,7 @@ final class PCodeTranscriptAccessibilityRowElement: NSAccessibilityElement {
         var localRect = CGRect(x: span.x, y: entry.yOffset, width: span.width, height: entry.height)
         // Clip to unobstructed visible viewport so VoiceOver focus boxes never cover PCodeDockCard.
         if let scrollView = doc.enclosingScrollView {
-            var vis = doc.visibleRect
+            var vis = doc.pcodeClipViewportRect
             let bottomInset = scrollView.contentInsets.bottom
             if bottomInset > 0 {
                 vis.size.height = max(0, vis.size.height - bottomInset)
@@ -295,7 +295,7 @@ extension PCodeTranscriptDocumentView {
             accessibilityRowProxies.removeAll(keepingCapacity: false)
             return []
         }
-        let range = layoutEngine.visibleRange(in: visibleRect)
+        let range = layoutEngine.visibleRange(in: pcodeClipViewportRect)
         let indices: Range<Int> = range.isEmpty ? (0..<min(items.count, 16)) : range
         var activeIDs = Set<String>()
         activeIDs.reserveCapacity(indices.count)

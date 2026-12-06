@@ -6412,6 +6412,110 @@ struct PCodeTranscriptTests {
         #expect(turns.first?.status == .complete)
         #expect(turns.first?.error == nil)
     }
+
+    @Test @MainActor func clipViewportRectIgnoresAncestorClippingAndGuardsDisjointBounds() {
+        final class FlippedDocView: NSView {
+            override var isFlipped: Bool { true }
+        }
+
+        let clipAncestor = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 600))
+        clipAncestor.clipsToBounds = true
+
+        let scrollView = NSScrollView(frame: CGRect(x: 500, y: 0, width: 420, height: 600))
+        let doc = FlippedDocView(frame: CGRect(x: 0, y: 0, width: 420, height: 2400))
+        scrollView.documentView = doc
+        // Parked completely off-screen to the right (like `.transition(.move(edge: .trailing))`
+        // inside `.clipped()` or `PCodeDrawer`'s off-screen `.offset(x:)`).
+        clipAncestor.addSubview(scrollView)
+        clipAncestor.layoutSubtreeIfNeeded()
+
+        scrollView.contentView.scroll(to: CGPoint(x: 0, y: 1200))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        #expect(doc.visibleRect.isEmpty)
+        let viewport = doc.pcodeClipViewportRect
+        #expect(!viewport.isEmpty)
+        #expect(abs(viewport.minY - 1200) <= 0.5)
+        #expect(abs(viewport.height - 600) <= 0.5)
+
+        // Effective prepare rect for `.zero` must preserve the scrolled viewport without stretching to y = 0.
+        let prepared = doc.pcodeEffectivePrepareRect(for: .zero)
+        #expect(prepared == viewport)
+
+        // Disjoint clip and view bounds must clamp to `.zero`, never `CGRect.null`.
+        let offscreenChild = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 100))
+        doc.addSubview(offscreenChild)
+        let disjoint = offscreenChild.pcodeClipViewportRect
+        #expect(!disjoint.isNull)
+        #expect(disjoint == .zero)
+
+        // Standalone view outside an NSScrollView falls back to visibleRect.
+        let standalone = NSView(frame: CGRect(x: 0, y: 0, width: 200, height: 150))
+        #expect(standalone.pcodeClipViewportRect == standalone.visibleRect)
+    }
+
+    @Test @MainActor func transcriptMountsRowsWhileAncestorClippedOffscreenBeforeSlideIn() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let clipAncestor = NSView(frame: CGRect(x: 0, y: 0, width: 420, height: 500))
+        clipAncestor.clipsToBounds = true
+
+        // Mirror SwiftUI's makeNSView -> layout order: populate at zero frame, then lay out
+        // off-screen inside a clipped ancestor (so `visibleRect` stays `.zero`).
+        for pinToBottom in [true, false] {
+            let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+            let doc = scrollView.transcriptDocumentView
+            let items = (0..<24).map { idx in
+                PCodeTranscriptItem(
+                    id: "row-\(idx)",
+                    payload: .prose(
+                        markdown: "Paragraph \(idx) with enough text to wrap across lines in a narrow side card.",
+                        referenceDefinitions: "",
+                        copyMarkdown: nil),
+                    spacingAfter: 12)
+            }
+            doc.setItems(items, pinToBottom: pinToBottom)
+            #expect(doc.subviews.isEmpty)
+
+            scrollView.frame = CGRect(x: 480, y: 0, width: 420, height: 500)
+            clipAncestor.addSubview(scrollView)
+            clipAncestor.layoutSubtreeIfNeeded()
+
+            #expect(doc.visibleRect.isEmpty)
+            #expect(!doc.pcodeClipViewportRect.isEmpty)
+            #expect(!doc.subviews.isEmpty)
+
+            // AppKit calling `prepareContent(in: .zero)` while still ancestor-clipped must not
+            // unmount the viewport rows or expand the mounting band all the way to y = 0.
+            let mountedBefore = doc.subviews.count
+            doc.prepareContent(in: .zero)
+            #expect(!doc.subviews.isEmpty)
+            #expect(doc.subviews.count <= mountedBefore + 4)
+
+            scrollView.removeFromSuperview()
+        }
+    }
+
+    @Test @MainActor func transcriptReconcilesWhenHeightGainsSizeWithoutWidthChangeOrPin() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 420, height: 0)
+        scrollView.layoutSubtreeIfNeeded()
+
+        let doc = scrollView.transcriptDocumentView
+        let items = (0..<6).map { idx in
+            PCodeTranscriptItem(
+                id: "item-\(idx)",
+                payload: .prose(markdown: "Line \(idx)", referenceDefinitions: "", copyMarkdown: nil),
+                spacingAfter: 10)
+        }
+        doc.setItems(items, pinToBottom: false)
+        #expect(doc.subviews.isEmpty)
+
+        // Growing height alone (width unchanged, not pinned) must mount rows via layout().
+        scrollView.frame.size.height = 400
+        scrollView.layoutSubtreeIfNeeded()
+        #expect(doc.subviews.count == items.count)
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers
