@@ -450,6 +450,7 @@ class RemoteController:
             self.registry = CommandRegistry()
             for command in commands:
                 self.registry.register(_proxy(command, self))
+        self.registry.target_completer = self.aside_completions
         if self.runtime is not None:
             self.runtime.follow(state)
 

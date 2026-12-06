@@ -297,7 +297,7 @@ struct PCodeHostStateTests {
         var holdNext = false
         let store = PCodeUsageStore(
             ttl: 180,
-            turnRefreshCooldown: 60,
+            syncCooldown: 60,
             failureBackoff: 120,
             cacheDefaults: nil
         ) { provider, _, done in
@@ -319,24 +319,24 @@ struct PCodeHostStateTests {
         #expect(store.windows(forModel: "claude:claude-sonnet").map(\.label) == ["5h", "wk"])
         #expect(store.errorByProvider["claude"] == nil)
 
-        // Within TTL (and within turnRefreshCooldown), does not refetch.
+        // Within TTL, does not refetch, even after a turn: estimates cover turns between syncs.
         store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(30))
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(30))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(90))
         #expect(fetches.count == 1)
 
-        // After a turn past turnRefreshCooldown (60s), refetches; if it fails, enforces failureBackoff (120s).
+        // Past TTL, refetches; if it fails, enforces failureBackoff (120s).
         nextResult = .failure("Timed out")
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(90))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(190))
         #expect(fetches.count == 2)
         #expect(store.errorByProvider["claude"] == "Timed out")
-        // Must back off for 120s after the failed refresh even though prior success is >60s old.
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(150))
+        // Must back off for 120s after the failed refresh even though the prior success is past TTL.
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(250))
         #expect(fetches.count == 2)
 
         // Once failureBackoff elapses, refetches and deduplicates while in-flight.
         holdNext = true
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(220))
-        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(221))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(320))
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", now: t0.addingTimeInterval(321))
         #expect(fetches.count == 3)
         #expect(store.loadingProviders.contains("claude"))
         pendingCompletion?(.failure(nil))

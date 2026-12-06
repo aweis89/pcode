@@ -406,7 +406,8 @@ final class PCodeComposerSession: ObservableObject {
             )
             : PCodeDraftStore()
         self.history = history ?? PCodePromptHistory(drafts: defaultDraftStore)
-        let initialCatalog = catalogStore.catalog(workspace: directory)
+        let excludedCommands = isConductor ? PCodeCommandCatalog.conductorExcludedCommands : []
+        let initialCatalog = catalogStore.catalog(workspace: directory, excludedCommands: excludedCommands)
         let files = PCodeFileIndex.shared(for: directory)
         completion = PCodeComposerCompletion(catalog: initialCatalog, files: files)
         btwCompletion = PCodeComposerCompletion(
@@ -883,10 +884,12 @@ final class PCodeComposerSession: ObservableObject {
         startDebugPlanFeed()
         asides = [:]
         asideOrder = []
-        for aside in (welcome["asides"] as? [[String: Any]]) ?? [] {
-            if let id = aside["id"] as? String {
-                asides[id] = aside
-                asideOrder.append(id)
+        if !isConductor {
+            for aside in (welcome["asides"] as? [[String: Any]]) ?? [] {
+                if let id = aside["id"] as? String {
+                    asides[id] = aside
+                    asideOrder.append(id)
+                }
             }
         }
         next.applyAsides(asides)
@@ -1071,6 +1074,7 @@ final class PCodeComposerSession: ObservableObject {
             next.plan = PCodePlanItem.decode(args.first)
             setState(next)
         case "aside_changed", "aside_answered":
+            guard !isConductor else { return }
             guard let aside = args.first as? [String: Any], let id = aside["id"] as? String else { return }
             if asides[id] == nil { asideOrder.append(id) }
             asides[id] = aside
@@ -1234,6 +1238,10 @@ final class PCodeComposerSession: ObservableObject {
                 showToast("Fix the startup error before starting a new conversation.")
                 return false
             }
+        }
+        if isConductor, Self.isBtwCommand(text) {
+            showToast("/btw is not supported in Conductor.")
+            return false
         }
         if pendingPromptAfterReset != nil {
             showToast("Starting a new conversation — wait a moment or press Ctrl+C.")
