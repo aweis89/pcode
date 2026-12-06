@@ -1042,6 +1042,18 @@ def _is_empty_session(session) -> bool:
     )
 
 
+def _reopened_elsewhere(session) -> bool:
+    """Whether another process holds `session` that this one has let go of."""
+    if session is None:
+        return False
+    lock = getattr(session, "lock", None)
+    if lock is not None and lock.is_locked:
+        return False  # Still ours: nobody else can hold it.
+    from pcode.sessions import is_open
+
+    return is_open(session.directory)
+
+
 def leave_worktree(
     workspace: Path,
     session,
@@ -1139,6 +1151,12 @@ def leave_worktree(
         state = "is still open in" if running else "still works in"
         notify(f"worktree: kept; session {other} {state} {linked.path}")
         return False
+    # A host lets go of its session before tidying up, so a successor (a
+    # Pcode.app pane reopening it, a resume) may already be working here.
+    # `sharing` above skips this session's own ID, so ask directly.
+    if _reopened_elsewhere(session):
+        notify(f"worktree: kept; session {session.info.id} is open again in {linked.path}")
+        return False
     resume = f"`pcode -C {linked.path} -c` resumes there"
 
     def repoint():
@@ -1155,14 +1173,9 @@ def leave_worktree(
 
     try:
         if hibernate:
-            from pcode.sessions import is_open
-
             # A fork's branch holds its original's unmerged commits, which a
-            # restore from the mainline would not bring back. And Pcode.app
-            # stops waiting for this host after a while: a woken pane may
-            # already be resuming here.
-            reopened = session is not None and is_open(session.directory)
-            if untouched and not abandoned_fork and not reopened:
+            # restore from the mainline would not bring back.
+            if untouched and not abandoned_fork:
                 remove(linked)
                 delete_branch(linked, force=abandoned_fork)
                 forget()

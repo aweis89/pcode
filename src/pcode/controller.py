@@ -670,6 +670,8 @@ class SessionController:
         self.session_dir: Path | None = None
         # `/worktree remove` or `finish` took this workspace away on purpose.
         self.workspace_removed = False
+        # A side question and the main turn may both find it deleted at once.
+        self._restoring_workspace = asyncio.Lock()
         self.save_sessions = False
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -5760,28 +5762,33 @@ class SessionController:
             )
         self.mcp_defaults_requested = True
 
-    async def restore_workspace(self) -> None:
+    async def restore_workspace(self, *, show_status: bool = True) -> None:
         """Recreate this session's worktree if it was deleted from elsewhere.
 
-        Otherwise every turn fails on the missing directory (`WorkspaceGuard`)
-        until the session is resumed somewhere else.
+        Otherwise every turn, side questions included, fails on the missing
+        directory (`WorkspaceGuard`) until the session is resumed somewhere
+        else. A side question passes `show_status=False`: the status line is
+        the main turn's.
         """
-        if self.workspace.is_dir() or self.workspace_removed:
-            return
-        session = getattr(self.runtime, "session", None)
-        if session is not None and session.info.workspace != str(self.workspace):
-            return  # Repointed on purpose (it was left or removed here).
-        from pcode.worktree import restore
+        async with self._restoring_workspace:
+            if self.workspace.is_dir() or self.workspace_removed:
+                return
+            session = getattr(self.runtime, "session", None)
+            if session is not None and session.info.workspace != str(self.workspace):
+                return  # Repointed on purpose (it was left or removed here).
+            from pcode.worktree import restore
 
-        info = session.info if session is not None else None
-        owners = (self.worktree_owner, *self._session_ids(info))
-        self.activity.status = "Recreating workspace…"
-        try:
-            note = await asyncio.to_thread(restore, self.workspace, owners, io.StringIO())
-        finally:
-            self.activity.status = "Waiting for model…"
-        if note:
-            self.view.note(f"Workspace {note}")
+            info = session.info if session is not None else None
+            owners = (self.worktree_owner, *self._session_ids(info))
+            if show_status:
+                self.activity.status = "Recreating workspace…"
+            try:
+                note = await asyncio.to_thread(restore, self.workspace, owners, io.StringIO())
+            finally:
+                if show_status:
+                    self.activity.status = "Waiting for model…"
+            if note:
+                self.view.note(f"Workspace {note}")
 
     @staticmethod
     def _session_ids(info) -> tuple[str, ...]:
@@ -6117,6 +6124,7 @@ class SessionController:
             def report(answer: str, activity: str) -> None:
                 self.asides.update(aside, answer=answer, activity=activity)
 
+            await self.restore_workspace(show_status=False)
             chosen = options
             temporary_after = None
             if follows is not None:

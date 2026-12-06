@@ -216,6 +216,23 @@ def test_hibernating_keeps_a_worktree_its_session_was_reopened_in(repo, tmp_path
     reopened.close()
 
 
+@pytest.mark.parametrize("turns", [0, 2])
+def test_a_stopping_host_keeps_a_worktree_its_successor_reopened(repo, tmp_path, turns):
+    """A host lets go of its session before tidying; a pane may resume it in between."""
+    created, session, _ = make(repo, tmp_path, turns=turns)
+    session.close()
+    successor = SavedSession.open(session.info.id, tmp_path / "sessions")
+    notes = []
+    worktree.leave_worktree(created.path, session, ask=None, notify=notes.append)
+    try:
+        assert "is open again" in " ".join(notes)
+        assert created.path.is_dir()
+        assert session.directory.exists()
+        assert successor.info.workspace == str(created.path), "not repointed under it"
+    finally:
+        successor.close()
+
+
 def test_hibernating_keeps_a_fork_built_on_its_originals_unmerged_work(repo, tmp_path):
     created, session, _ = make(repo, tmp_path, turns=1)
     commit(created.path, "original.txt")
@@ -617,6 +634,27 @@ def test_a_turn_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_path):
         assert any("recreated it on branch pcode-abc" in note for note in notes)
         owners = worktree.owners_of(worktree.describe(created.path))
         assert owners == {"owner-id", session.info.id}
+    finally:
+        session.close()
+
+
+def test_a_side_question_recreates_a_workspace_deleted_from_elsewhere(repo, tmp_path):
+    """`/btw` runs tools in the workspace too, so it must not fail on a missing one."""
+    created, session, app = make(repo, tmp_path)
+    seen = []
+
+    class AsideRuntime(FakeRuntime):
+        async def aside(self, question, report, **_):
+            seen.append(created.path.is_dir())
+            return "answer"
+
+    app.runtime = AsideRuntime(session)
+    worktree.remove(created, force=True)
+    app.controller.activity.status = "main turn"
+    try:
+        assert asyncio.run(app.controller._aside_work("q", {})(None)) == "answer"
+        assert seen == [True]
+        assert app.controller.activity.status == "main turn", "the status line is the main turn's"
     finally:
         session.close()
 
