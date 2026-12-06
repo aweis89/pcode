@@ -711,10 +711,12 @@ final class PCodeTextKit2BlockView: NSView, NSTextLayoutManagerDelegate {
             } else {
                 url = nil
             }
-            guard let url, PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
-                return nil
+            guard let url else { return nil }
+            if PCodePathLink.isMarker(url) {
+                // A path written as text: a link only while it names an existing file.
+                return PCodePathLink.resolvedLinkURL(url, in: self)
             }
-            return url
+            return PCodeTranscriptMarkdown.isAllowedLinkURL(url) ? url : nil
         }
         return nil
     }

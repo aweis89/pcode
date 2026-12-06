@@ -827,6 +827,8 @@ struct PCodeInspectorActivityView: View {
     let foregroundColor: NSColor?
     /// The inspector's opaque background; sub-agent reports derive their Markdown theme from it.
     let surfaceBackground: Color?
+    /// The session's working directory, which relative paths in sub-agent reports resolve against.
+    let sessionDirectory: String?
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -870,7 +872,8 @@ struct PCodeInspectorActivityView: View {
         actions: PCodeInspectorActions = .noop,
         codeFont: NSFont? = nil,
         foregroundColor: NSColor? = nil,
-        surfaceBackground: Color? = nil
+        surfaceBackground: Color? = nil,
+        sessionDirectory: String? = nil
     ) {
         self.state = state
         self.agentsStore = agentsStore
@@ -880,6 +883,7 @@ struct PCodeInspectorActivityView: View {
         self.codeFont = codeFont
         self.foregroundColor = foregroundColor
         self.surfaceBackground = surfaceBackground
+        self.sessionDirectory = sessionDirectory
     }
 
     var isDark: Bool { colorScheme == .dark }

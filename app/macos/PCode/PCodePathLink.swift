@@ -1,0 +1,225 @@
+import AppKit
+
+/// Makes file paths the model writes as plain text (`src/app.py:42`, `` `README.md` ``) clickable.
+///
+/// Rendering only marks path-shaped spans with a `pcode-path:` link and never touches the disk,
+/// so streaming stays cheap and no session directory has to reach the Markdown renderer. The
+/// marker is resolved against the hosting view's base directories when the pointer is over it
+/// or it is clicked (`resolvedLinkURL(_:in:)`): an existing file becomes an ordinary `file://`
+/// URL (with an `#L12-L30` fragment for a line suffix), and anything else is no link at all.
+enum PCodePathLink {
+    static let scheme = "pcode-path"
+
+    struct Candidate: Equatable {
+        let path: String
+        let startLine: Int?
+        let endLine: Int?
+    }
+
+    /// A rendering-time marker for `text` when it looks like a file path, else `nil`.
+    static func markerURL(forPathText text: String) -> URL? {
+        guard let candidate = candidate(in: text) else { return nil }
+        var components = URLComponents()
+        components.scheme = scheme
+        components.path = candidate.path
+        if let start = candidate.startLine {
+            components.fragment = candidate.endLine.map { "L\(start)-L\($0)" } ?? "L\(start)"
+        }
+        return components.url
+    }
+
+    static func isMarker(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == scheme
+    }
+
+    /// `text` without path markers, for SwiftUI `Text`, which would draw them as dead links.
+    static func removingMarkers(from text: NSAttributedString) -> NSAttributedString {
+        let copy = NSMutableAttributedString(attributedString: text)
+        copy.enumerateAttribute(.link, in: NSRange(location: 0, length: copy.length)) { value, range, _ in
+            if let url = value as? URL, isMarker(url) {
+                copy.removeAttribute(.link, range: range)
+            }
+        }
+        return copy
+    }
+
+    // MARK: Detection
+
+    private static let suffixRegex = try! NSRegularExpression(
+        pattern: #"(?::(\d+)(?::\d+)?(?:-(\d+))?|#L(\d+)(?:C\d+)?(?:-L?(\d+)(?:C\d+)?)?)$"#)
+    private static let pathRegex = try! NSRegularExpression(
+        pattern: #"^(?:~/|\.{1,2}/|/)?[A-Za-z0-9_@+.][A-Za-z0-9._@+\-/]*$"#)
+    private static let extensionRegex = try! NSRegularExpression(
+        pattern: #"\.[A-Za-z0-9]{0,9}[A-Za-z][A-Za-z0-9]{0,9}$"#)
+
+    /// Parses `text` (one inline-code span or one whitespace-free word) as a path with an
+    /// optional `:line`, `:line:col`, `:start-end` or `#Lstart-Lend` suffix. A path must contain
+    /// a `/` or end in a file extension; whether it exists is decided later, at hover time.
+    static func candidate(in text: String) -> Candidate? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 512,
+              !trimmed.contains(where: \.isWhitespace),
+              !trimmed.contains("://")
+        else { return nil }
+
+        var path = trimmed
+        var startLine: Int?
+        var endLine: Int?
+        let ns = trimmed as NSString
+        if let match = suffixRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) {
+            func group(_ index: Int) -> Int? {
+                let range = match.range(at: index)
+                return range.location == NSNotFound ? nil : Int(ns.substring(with: range))
+            }
+            startLine = group(1) ?? group(3)
+            endLine = group(2) ?? group(4)
+            path = ns.substring(to: match.range.location)
+        }
+        if let start = startLine {
+            guard start >= 1 else { return nil }
+            if let end = endLine, end < start { endLine = nil }
+        }
+
+        let pathNS = path as NSString
+        let fullRange = NSRange(location: 0, length: pathNS.length)
+        guard !path.isEmpty,
+              !path.hasPrefix("//"),
+              !path.contains("//"),
+              pathRegex.firstMatch(in: path, range: fullRange) != nil
+        else { return nil }
+        let lastComponent = (path as NSString).lastPathComponent
+        let hasExtension = extensionRegex.firstMatch(
+            in: lastComponent, range: NSRange(location: 0, length: (lastComponent as NSString).length)) != nil
+        // `a/b` style words ("and/or", "I/O") pass here and fail the existence check later.
+        guard path.contains("/") || hasExtension else { return nil }
+        // A bare `.md` or `...` is punctuation, not a file.
+        guard lastComponent.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        return Candidate(path: path, startLine: startLine, endLine: endLine)
+    }
+
+    /// Splits plain prose into path-shaped words and the text between them. Wrapping brackets,
+    /// quotes and trailing sentence punctuation stay outside the link.
+    static func pathRanges(in text: String) -> [(range: NSRange, url: URL)] {
+        let ns = text as NSString
+        guard ns.length > 0, text.contains("/") || text.contains(".") else { return [] }
+        var results: [(NSRange, URL)] = []
+        let leading = CharacterSet(charactersIn: "([{<\"'`")
+        let trailing = CharacterSet(charactersIn: ")]}>\"'`.,;:!?")
+        var location = 0
+        while location < ns.length {
+            let whitespace = ns.rangeOfCharacter(
+                from: .whitespacesAndNewlines,
+                range: NSRange(location: location, length: ns.length - location))
+            let end = whitespace.location == NSNotFound ? ns.length : whitespace.location
+            var start = location
+            var stop = end
+            while start < stop, let scalar = UnicodeScalar(ns.character(at: start)), leading.contains(scalar) {
+                start += 1
+            }
+            while stop > start, let scalar = UnicodeScalar(ns.character(at: stop - 1)), trailing.contains(scalar) {
+                stop -= 1
+            }
+            if stop > start {
+                let range = NSRange(location: start, length: stop - start)
+                if let url = markerURL(forPathText: ns.substring(with: range)) {
+                    results.append((range, url))
+                }
+            }
+            location = whitespace.location == NSNotFound ? ns.length : whitespace.location + whitespace.length
+        }
+        return results
+    }
+
+    // MARK: Resolution
+
+    /// The `file://` URL for a marker whose path names an existing regular file (absolute,
+    /// `~/`, or relative to the first of `baseDirectories` that has it), else `nil`.
+    static func resolve(
+        _ marker: URL,
+        baseDirectories: [String],
+        isRegularFile: (String) -> Bool = PCodePathLink.isRegularFile
+    ) -> URL? {
+        guard isMarker(marker) else { return nil }
+        // URLComponents reads a host-less `pcode-path:src/a.py` path reliably; URL.path may not.
+        guard let raw = URLComponents(url: marker, resolvingAgainstBaseURL: false)?.path,
+              !raw.isEmpty, !raw.contains("\0") else { return nil }
+
+        let candidates: [String]
+        if raw.hasPrefix("/") {
+            candidates = [raw]
+        } else if raw.hasPrefix("~/") {
+            candidates = [NSHomeDirectory() + String(raw.dropFirst())]
+        } else {
+            candidates = baseDirectories
+                .filter { $0.hasPrefix("/") }
+                .map { ($0 as NSString).appendingPathComponent(raw) }
+        }
+        for candidate in candidates {
+            let standardized = (candidate as NSString).standardizingPath
+            guard isRegularFile(standardized) else { continue }
+            var string = URL(fileURLWithPath: standardized).absoluteString
+            if let fragment = marker.fragment, !fragment.isEmpty {
+                string += "#" + fragment
+            }
+            return URL(string: string)
+        }
+        return nil
+    }
+
+    static func isRegularFile(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
+
+    /// `url` unchanged unless it is a marker; a marker resolves against the nearest enclosing
+    /// `PCodePathLinkResolving` view's base directories (or only as an absolute path), with
+    /// recent answers cached because the pointer asks on every mouse move.
+    static func resolvedLinkURL(_ url: URL, in view: NSView) -> URL? {
+        guard isMarker(url) else { return url }
+        var bases: [String] = []
+        var ancestor: NSView? = view
+        while let current = ancestor {
+            if let resolver = current as? PCodePathLinkResolving {
+                bases = resolver.pathLinkBaseDirectories
+                break
+            }
+            ancestor = current.superview
+        }
+        return cache.resolve(url, baseDirectories: bases)
+    }
+
+    private static let cache = ResolutionCache()
+
+    private final class ResolutionCache: @unchecked Sendable {
+        private struct Entry {
+            let resolved: URL?
+            let at: Date
+        }
+
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+        private let lifetime: TimeInterval = 3
+
+        func resolve(_ marker: URL, baseDirectories: [String]) -> URL? {
+            let key = baseDirectories.joined(separator: "\n") + "\0" + marker.absoluteString
+            let now = Date()
+            lock.lock()
+            if let entry = entries[key], now.timeIntervalSince(entry.at) < lifetime {
+                lock.unlock()
+                return entry.resolved
+            }
+            lock.unlock()
+            let resolved = PCodePathLink.resolve(marker, baseDirectories: baseDirectories)
+            lock.lock()
+            if entries.count > 512 { entries.removeAll(keepingCapacity: true) }
+            entries[key] = Entry(resolved: resolved, at: now)
+            lock.unlock()
+            return resolved
+        }
+    }
+}
+
+/// A view that knows which directories relative paths in its text are relative to.
+protocol PCodePathLinkResolving: AnyObject {
+    var pathLinkBaseDirectories: [String] { get }
+}

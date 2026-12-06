@@ -238,7 +238,9 @@ struct PCodeSourceViewer: View {
                     },
                     onOpenFileLink: { path, startLine, endLine in
                         actions.openSource(path, startLine, endLine)
-                    }
+                    },
+                    pathBaseDirectories: Self.markdownPathBases(
+                        filePath: buffer.path, sessionDirectory: store.sessionDirectory)
                 )
                 .id("reader:\(buffer.path)#\(store.reloadGeneration)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -419,6 +421,16 @@ struct PCodeSourceViewer: View {
         let startLine = first.start.line
         let endLine = max(startLine, first.end?.line ?? startLine)
         store.updateSelection(startLine...endLine, for: path)
+    }
+
+    /// A Markdown file's relative paths resolve against its own folder first (as links in it
+    /// would), then the session root (as paths the model wrote into it usually are).
+    nonisolated static func markdownPathBases(filePath: String, sessionDirectory: String) -> [String] {
+        let absolute = filePath.hasPrefix("/")
+            ? filePath
+            : (sessionDirectory as NSString).appendingPathComponent(filePath)
+        let folder = (absolute as NSString).deletingLastPathComponent
+        return folder == sessionDirectory ? [folder] : [folder, sessionDirectory]
     }
 
     /// `⌘L`: the open file, or its selected lines, as an `@path` reference in the composer.
@@ -673,6 +685,8 @@ struct PCodeMarkdownReaderView: View {
     var emptyMessage: String = "Empty Markdown file"
     let onCopyCode: (String) -> Void
     var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
+    /// Directories that relative paths written as text resolve against, in order.
+    var pathBaseDirectories: [String] = []
 
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
@@ -888,6 +902,7 @@ struct PCodeMarkdownReaderView: View {
         PCodeTextKit2ProseView(
             attributedText: nsAttr,
             isDark: isDark,
+            pathBaseDirectories: pathBaseDirectories,
             onOpenURL: handleLinkURL
         )
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -899,15 +914,18 @@ struct PCodeMarkdownReaderView: View {
 private struct PCodeTextKit2ProseView: NSViewRepresentable {
     let attributedText: NSAttributedString
     let isDark: Bool
+    var pathBaseDirectories: [String] = []
     let onOpenURL: (URL) -> Void
 
     func makeNSView(context: Context) -> PCodeSelectableProseView {
         let view = PCodeSelectableProseView()
+        view.pathLinkBaseDirectories = pathBaseDirectories
         view.update(attributedText: attributedText, isDark: isDark, onOpenURL: onOpenURL)
         return view
     }
 
     func updateNSView(_ nsView: PCodeSelectableProseView, context: Context) {
+        nsView.pathLinkBaseDirectories = pathBaseDirectories
         nsView.update(attributedText: attributedText, isDark: isDark, onOpenURL: onOpenURL)
     }
 
@@ -919,7 +937,8 @@ private struct PCodeTextKit2ProseView: NSViewRepresentable {
     }
 }
 
-private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations {
+private final class PCodeSelectableProseView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving {
+    var pathLinkBaseDirectories: [String] = []
     private let blockView = PCodeTextKit2BlockView()
     private let measureView = PCodeTextKit2BlockView()
     private var attributedText = NSAttributedString()
@@ -1366,13 +1385,13 @@ private struct PCodeMarkdownReaderTableBlock: View {
 
     @ViewBuilder
     private func tableCell(_ markdown: String, isHeader: Bool, alignment: Alignment) -> some View {
-        let nsAttr = PCodeTranscriptMarkdown.attributedString(
+        let nsAttr = PCodePathLink.removingMarkers(from: PCodeTranscriptMarkdown.attributedString(
             forInlineCell: markdown,
             typography: typography,
             theme: theme,
             scale: 0.92,
             weight: isHeader ? .semibold : nil
-        )
+        ))
         Group {
             if let swiftAttr = try? AttributedString(nsAttr, including: \.appKit) {
                 Text(swiftAttr)

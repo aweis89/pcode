@@ -2231,7 +2231,8 @@ private final class PCodeTableGridView: NSView {
             guard index < storage.length else { return nil }
             let raw = storage.attribute(.link, at: index, effectiveRange: nil)
             let url = (raw as? URL) ?? (raw as? String).flatMap(URL.init(string:))
-            guard let url, PCodeTranscriptMarkdown.isAllowedLinkURL(url) else { return nil }
+            guard let url, PCodeTranscriptMarkdown.isAllowedLinkURL(url) || PCodePathLink.isMarker(url)
+            else { return nil }
             return url
         }
     }
@@ -2348,8 +2349,10 @@ private final class PCodeTableGridView: NSView {
     }
 
     func linkURL(at point: CGPoint) -> URL? {
-        guard bounds.contains(point), let (cell, origin) = cell(near: point) else { return nil }
-        return cell.linkURL(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        guard bounds.contains(point), let (cell, origin) = cell(near: point),
+              let url = cell.linkURL(at: CGPoint(x: point.x - origin.x, y: point.y - origin.y))
+        else { return nil }
+        return PCodePathLink.resolvedLinkURL(url, in: self)
     }
 }
 

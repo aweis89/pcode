@@ -2162,7 +2162,10 @@ extension PCodeInspectorActivityView {
                     onCopyCode: { code in actions.copyToClipboard(code) },
                     onOpenFileLink: { path, startLine, endLine in
                         actions.openSource(path, startLine, endLine)
-                    }
+                    },
+                    // A worker's relative paths name files in the session's checkout (an
+                    // isolated worker's branch has the same layout).
+                    pathBaseDirectories: sessionDirectory.map { [$0] } ?? []
                 )
                     .padding(9)
                     .frame(maxWidth: .infinity, alignment: .leading)

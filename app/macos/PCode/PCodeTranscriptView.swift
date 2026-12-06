@@ -555,7 +555,7 @@ private final class PCodeDisplayLinkProxy: NSObject {
 /// Flipped, virtualized AppKit document view supporting responsive scrolling (`prepareContent(in:)`),
 /// bare TextKit 2 rendering, rich Markdown blocks, model-owned cross-item selection, and
 /// frame-coalesced streaming.
-final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
+final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCodePathLinkResolving {
     static let horizontalPadding: CGFloat = 24
     /// Reference transcript width the dock and composer cards size against. The reading
     /// column itself follows the font (`columnMetrics(forAvailableWidth:typography:)`).
@@ -776,6 +776,10 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations {
     var onReturnFocusToComposer: (() -> Void)?
     var onInspectDiff: ((_ callID: String, _ path: String) -> Void)?
     var onInspectFile: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)?
+    /// Directories that relative paths written in the transcript resolve against (the
+    /// session's working directory); with none, only absolute and `~/` paths become links.
+    var pathLinkBaseDirectoriesProvider: (() -> [String])?
+    var pathLinkBaseDirectories: [String] { pathLinkBaseDirectoriesProvider?() ?? [] }
     var onInspectAgent: ((_ callID: String) -> Void)?
     var onInspectCommand: ((_ callID: String, _ command: String) -> Void)?
     /// In the `/btw` drawer, `q` hands focus back to the composer without forwarding `q` (`btw_tail`).
