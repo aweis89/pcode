@@ -25,6 +25,7 @@ extension PCodeComposerSession {
     /// `read_asides`: show `wanted` or the newest thread (Ctrl+\ steps to the others).
     /// With no thread at all it opens on `newBtwThread`, ready for a first question.
     func openBtw(thread wanted: String? = nil, focusInput: Bool = true) {
+        guard !isConductor else { return }
         let current = asideList
         guard let host = hostID ?? existingHostID else {
             return showToast("The side chat opens once the session connects.")
@@ -65,6 +66,13 @@ extension PCodeComposerSession {
     static func isBareBtw(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed == "/btw" || trimmed == "/side"
+    }
+
+    /// Any `/btw` (or `/side`) command, bare or with arguments.
+    static func isBtwCommand(_ text: String) -> Bool {
+        guard let first = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(maxSplits: 1, whereSeparator: \.isWhitespace).first else { return false }
+        return first == "/btw" || first == "/side"
     }
 
     /// The `$PROVIDER:MODEL[+EFFORT]` or `+EFFORT` word the side chat's model and
@@ -111,6 +119,10 @@ extension PCodeComposerSession {
 
     /// Ctrl+Q or clicking the activity strip pill: toggle the side chat open/closed.
     func toggleBtw() {
+        guard !isConductor else {
+            showToast("/btw is not supported in Conductor.")
+            return
+        }
         if btwDrawer.isOpen {
             closeBtw()
             focus()
@@ -130,7 +142,7 @@ extension PCodeComposerSession {
 
     /// Ctrl+\: the next older thread (newest first, wrapping), matching `btw_view.next_thread`.
     func nextBtwThread() -> Bool {
-        guard btwDrawer.isOpen, let current = btwDrawer.thread?.thread else { return false }
+        guard !isConductor, btwDrawer.isOpen, let current = btwDrawer.thread?.thread else { return false }
         let newestFirst = Array(Self.threads(asideList).reversed())
         // From a new thread, even a single existing one is somewhere to go.
         guard newestFirst.count > 1 || (current == Self.newBtwThread && !newestFirst.isEmpty) else { return true }
@@ -147,6 +159,7 @@ extension PCodeComposerSession {
     /// A side question changed: keep the shown thread marked read, and open the side chat
     /// for a fresh answer (when `btw_auto_open` is on) without stealing the main composer's focus.
     func asideChanged(_ aside: [String: Any], answered: Bool) {
+        guard !isConductor else { return }
         guard let thread = aside["thread"] as? String else { return }
         if btwDrawer.isOpen, btwDrawer.thread?.thread == thread {
             markThreadRead(thread)

@@ -723,6 +723,7 @@ class PreviewApp:
         for command in owned.commands:
             if self.registry.find(command.name) is not command:
                 self.registry.replace(command)
+        self.registry.target_completer = owned.target_completer
         self._session_commands = {command.name for command in owned.commands}
 
     def conversation_reset(self, title: str) -> None:

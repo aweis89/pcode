@@ -601,7 +601,7 @@ struct PCodeUsagePopoverView: View {
         let isActive = provider == activeProvider
         let isHidden = usageStore.isHidden(provider)
         let isLoading = usageStore.loadingProviders.contains(provider)
-        let usage = usageStore.usageByProvider[provider]
+        let usage = usageStore.displayUsage(forProvider: provider)
         let error = usageStore.errorByProvider[provider]
         let cardShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
@@ -743,7 +743,7 @@ struct PCodeUsagePopoverView: View {
 
                 Spacer(minLength: 4)
 
-                Text("\(window.usedPercent)%")
+                Text(window.isEstimated ? "~\(window.usedPercent)%" : "\(window.usedPercent)%")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(PCodeUsageStyle.panelValueColor(for: window, now: clock))
             }
