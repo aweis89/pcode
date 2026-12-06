@@ -7126,21 +7126,15 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Turn the sidebar into session search (`/resume`, ⌘⇧O, the sidebar's magnifier),
     /// scoped to the selected session's project. Again while open, it just refocuses the field.
-    /// A folder header's magnifier passes `projectPath` to search that folder instead,
-    /// rescoping a search already open.
+    /// A folder header's magnifier passes `projectPath` to search that folder instead.
     @MainActor
     func beginSessionSearch(projectPath: String? = nil) {
         if sidebarAutoHide {
             cancelSidebarHide()
             sidebarRevealed = true
         }
-        if let projectPath {
-            sessionSearch.begin(projectPath: Self.normalizePath(projectPath))
-            sessionSearchActive = true
-            return
-        }
         guard !sessionSearchActive else { return sessionSearch.focus() }
-        sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
+        sessionSearch.begin(projectPath: (projectPath ?? selectedPane?.projectPath).map(Self.normalizePath))
         sessionSearchActive = true
     }
 
@@ -10182,8 +10176,8 @@ private struct PCodeFolderHeader: View {
                 .opacity(hovering ? 0 : 1)
                 .frame(minWidth: 18, alignment: .trailing)
         }
-        // Keep both hover buttons mounted in a trailing overlay so hovering never shifts
-        // the header layout and VoiceOver can always discover both actions.
+        // Keep the hover buttons mounted in a trailing overlay so hovering never shifts
+        // the header layout and VoiceOver can always discover their actions.
         .overlay(alignment: .trailing) {
             HStack(spacing: 2) {
                 hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
