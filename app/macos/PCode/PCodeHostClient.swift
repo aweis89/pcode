@@ -116,7 +116,10 @@ enum PCodeHostEvent: Equatable {
         agent: String = "",
         task: String = "",
         activity: String = "",
-        isBackgroundJob: Bool = false)
+        isBackgroundJob: Bool = false,
+        toolKind: String = "",
+        mcpServer: String = "",
+        mcpTool: String = "")
     case toolSummary(
         callID: String,
         parentCallID: String,
@@ -129,7 +132,10 @@ enum PCodeHostEvent: Equatable {
         result: String?,
         isBackgroundJob: Bool,
         exitCode: Int? = nil,
-        isJobFinished: Bool = false)
+        isJobFinished: Bool = false,
+        toolKind: String = "",
+        mcpServer: String = "",
+        mcpTool: String = "")
     case commandOutput(callID: String, command: String, output: String)
     case editPreview(callID: String, path: String, text: String, kind: String)
     case editCompleted(
@@ -560,8 +566,12 @@ enum PCodeHostEventDecoder {
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
             let name = (fields["name"] as? String) ?? ""
+            let command = (fields["command"] as? String) ?? ""
+            let toolKind = (fields["tool_kind"] as? String) ?? ""
             let keepArguments = PCodeSessionChangesStore.isSynthesizableEditTool(name)
                 || PCodeToolGrouper.isDelegateTool(name)
+                || PCodeInspectorCommandsStore.wantsToolArguments(
+                    name: name, command: command, toolKind: toolKind)
             let arguments: String = keepArguments
                 ? ((fields["arguments"] as? String) ?? "")
                 : ""
@@ -570,13 +580,16 @@ enum PCodeHostEventDecoder {
                 parentCallID: (fields["parent_call_id"] as? String) ?? "",
                 name: name,
                 detail: (fields["detail"] as? String) ?? "",
-                command: (fields["command"] as? String) ?? "",
+                command: command,
                 purpose: (fields["purpose"] as? String) ?? "",
                 arguments: arguments,
                 agent: (fields["agent"] as? String) ?? "",
                 task: (fields["task"] as? String) ?? "",
                 activity: (fields["activity"] as? String) ?? "",
-                isBackgroundJob: (fields["execution"] as? String) == "background")
+                isBackgroundJob: (fields["execution"] as? String) == "background",
+                toolKind: toolKind,
+                mcpServer: (fields["mcp_server"] as? String) ?? "",
+                mcpTool: (fields["mcp_tool"] as? String) ?? "")
         case "ToolSummary", "JobFinished":
             let callID = (fields["call_id"] as? String) ?? ""
             return .toolSummary(
@@ -591,7 +604,10 @@ enum PCodeHostEventDecoder {
                 result: fields["result"] as? String,
                 isBackgroundJob: kind == "JobFinished" || (fields["execution"] as? String) == "background",
                 exitCode: PCodePeekToolCall.exitCode(from: fields["exit_code"]),
-                isJobFinished: kind == "JobFinished")
+                isJobFinished: kind == "JobFinished",
+                toolKind: (fields["tool_kind"] as? String) ?? (kind == "JobFinished" ? "shell" : ""),
+                mcpServer: (fields["mcp_server"] as? String) ?? "",
+                mcpTool: (fields["mcp_tool"] as? String) ?? "")
         case "CommandOutput":
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
@@ -824,7 +840,7 @@ final class PCodeTranscriptEventReducer {
                 in: doc,
                 reveal: reveal)
 
-        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _, let isBackgroundJob):
+        case .toolStarted(let callID, let parentCallID, let name, let detail, let command, let purpose, _, _, _, _, let isBackgroundJob, let toolKind, _, _):
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 // A retried request can skip the `Thinking` marker; never leave a block pulsing.
                 settleActiveThinking(in: doc, reveal: reveal)
@@ -848,7 +864,8 @@ final class PCodeTranscriptEventReducer {
                 isRunning: true,
                 startedAt: existing?.startedAt ?? (liveClock ? Date() : nil),
                 isBackgroundJob: resolvedBackground,
-                purpose: purpose.isEmpty ? (existing?.purpose ?? "") : purpose)
+                purpose: purpose.isEmpty ? (existing?.purpose ?? "") : purpose,
+                toolKind: toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind)
             toolCallsByID[callID] = call
             let depth = parentCallID.isEmpty ? 0 : 1
             toolDepthByID[callID] = depth
@@ -861,7 +878,7 @@ final class PCodeTranscriptEventReducer {
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
             flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode, let isJobFinished):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode, let isJobFinished, let toolKind, _, _):
             // A delayed `JobFinished` notice updates the launching shell row in place and never
             // appends a new row beneath later transcript content or the final answer.
             if isJobFinished || (callID.isEmpty && isBackgroundJob) {
@@ -988,7 +1005,8 @@ final class PCodeTranscriptEventReducer {
                 isBackgroundJob: isBackgroundJob || stillRunningBackgroundJob || (existing?.isBackgroundJob ?? false),
                 isJobFinished: false,
                 exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
-                purpose: existing?.purpose ?? "")
+                purpose: existing?.purpose ?? "",
+                toolKind: toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind)
             toolCallsByID[key] = call
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = PCodeTranscriptItem(

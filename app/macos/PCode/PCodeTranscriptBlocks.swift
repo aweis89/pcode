@@ -3311,7 +3311,9 @@ final class PCodeToolCardView: NSView, PCodeTranscriptRowHosting {
                 .withSymbolConfiguration(symCfg)
             inspectButton.toolTip = call.isDelegate
                 ? "Open agent in Inspector"
-                : (PCodeReadFileReference.isInspectableFileTool(call.name) ? "Open file in Inspector" : "Open command in Inspector")
+                : (PCodeReadFileReference.isInspectableFileTool(call.name)
+                    ? "Open file in Inspector"
+                    : (call.isShellLike ? "Open command in Inspector" : "Open tool in Inspector"))
             inspectButton.contentTintColor = theme.secondaryForeground
             inspectButton.frame = CGRect(x: max(leftPad, inspectX), y: 3, width: inspectWidth, height: 20)
         }

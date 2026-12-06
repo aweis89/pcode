@@ -5,6 +5,7 @@ import json
 import re
 import signal
 from collections import Counter
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -463,6 +464,7 @@ def session_name(session_id: str) -> str:
 
 def target(name: str, args: dict, source: str = "") -> str:
     """`source` names the tool whose stored output a `SPILL_READERS` call reads."""
+    name, _ = unwrap_antigravity_bridge_name(name)
     if name in {"run_code", "run_workflow"}:
         code = args.get("code")
         return code_preview(code) if isinstance(code, str) else "code unavailable"
@@ -991,6 +993,123 @@ COMMAND_TOOLS = frozenset(
 
 # Tools whose success is already told by a diff, so a summary row would repeat it.
 EDIT_TOOLS = frozenset({"write_file", "edit_file"})
+
+# Sub-agent delegation tools (shown under Sub-agents in Activity, never Tools).
+DELEGATE_TOOLS = frozenset({"delegate_task", "delegate", "invoke_subagent"})
+
+# Job-control polling/stop tools that act on a background job already tracked in place.
+JOB_CONTROL_EXCLUDED_TOOLS = frozenset({"check_command", "stop_command", "job_output", "stop_job"})
+
+# Shell tools surfaced in Activity as `shell` entries.
+ACTIVITY_SHELL_TOOLS = frozenset({"shell", "run_command", "start_command", "bash", "wait_for_job"})
+
+# Tight allowlist of high-signal non-shell, non-MCP tools surfaced in Activity as `other`.
+ACTIVITY_OTHER_TOOLS = frozenset(
+    {
+        "web_search",
+        "search_web",
+        "web_fetch",
+        "fetch_url",
+        "get_page",
+        "read_url_content",
+        "run_code",
+        "run_workflow",
+        "advisor",
+    }
+)
+
+_ANTIGRAVITY_PCODE_PREFIX = "mcp_pcode_"
+
+
+def unwrap_antigravity_bridge_name(name: str) -> tuple[str, bool]:
+    """Strip Antigravity's `mcp_pcode_` bridge prefix, returning `(unwrapped, was_bridged)`."""
+    stripped = name.strip()
+    if stripped.lower().startswith(_ANTIGRAVITY_PCODE_PREFIX) and len(stripped) > len(
+        _ANTIGRAVITY_PCODE_PREFIX
+    ):
+        return stripped[len(_ANTIGRAVITY_PCODE_PREFIX) :], True
+    return stripped, False
+
+
+def parse_mcp_tool_name(name: str, enabled_mcp_servers: Sequence[str] = ()) -> tuple[str, str]:
+    """Split a direct `mcp_<server>_<tool>` name into `(server, tool)`.
+
+    When `enabled_mcp_servers` is supplied, longest matching server name wins so
+    servers containing underscores (e.g. `google_calendar`) split accurately.
+    """
+    stripped = name.strip()
+    if not stripped.lower().startswith("mcp_") or len(stripped) <= 4:
+        return "", stripped
+    rest = stripped[4:]
+    rest_lower = rest.lower()
+    for server in sorted(
+        (s.strip() for s in enabled_mcp_servers if isinstance(s, str) and s.strip()),
+        key=len,
+        reverse=True,
+    ):
+        prefix = f"{server}_"
+        if rest_lower.startswith(prefix.lower()) and len(rest) > len(prefix):
+            return server, rest[len(prefix) :]
+    if "_" in rest:
+        server, tool = rest.split("_", 1)
+        if server and tool:
+            return server, tool
+    return "", rest
+
+
+def classify_activity_tool(
+    name: str,
+    args: dict | None = None,
+    *,
+    command: str = "",
+    enabled_mcp_servers: Sequence[str] = (),
+    extension_tools: Collection[str] = (),
+    is_background_job: bool = False,
+) -> tuple[str, str, str]:
+    """Classify a tool call for the Inspector Activity tab.
+
+    Returns `(tool_kind, mcp_server, mcp_tool)` where `tool_kind` is one of
+    `"shell"`, `"mcp"`, `"other"`, or `""` when the tool does not belong in Tools.
+    """
+    raw = name.strip() if isinstance(name, str) else ""
+    cmd = command.strip() if isinstance(command, str) else ""
+    if not raw and not cmd and not is_background_job:
+        return "", "", ""
+
+    inner, _ = unwrap_antigravity_bridge_name(raw)
+    lower = inner.lower()
+
+    if lower in DELEGATE_TOOLS:
+        return "", "", ""
+    if lower in JOB_CONTROL_EXCLUDED_TOOLS:
+        return "", "", ""
+    if is_background_job or lower in ACTIVITY_SHELL_TOOLS or cmd:
+        return "shell", "", ""
+
+    args_dict = args if isinstance(args, dict) else {}
+    if lower == "mcp_call":
+        server = str(args_dict.get("server") or "").strip()
+        tool = str(args_dict.get("tool") or "").strip()
+        return "mcp", server, tool
+    if lower == "mcp_search":
+        server = str(args_dict.get("server") or "").strip()
+        return "mcp", server, ""
+    if lower in {"list_resources", "read_resource"}:
+        server = str(args_dict.get("serverName") or args_dict.get("ServerName") or "").strip()
+        if server and server.lower() != "pcode":
+            return "mcp", server, lower
+        return "", "", ""
+    if lower.startswith("mcp_") and len(inner) > 4:
+        server, tool = parse_mcp_tool_name(inner, enabled_mcp_servers)
+        return "mcp", server, tool
+
+    if lower in ACTIVITY_OTHER_TOOLS:
+        return "other", "", ""
+    if extension_tools and (
+        inner in extension_tools or lower in {t.lower() for t in extension_tools}
+    ):
+        return "other", "", ""
+    return "", "", ""
 
 
 # Harness's `[exit code: N]` trailer, which a `max_file_bytes` note may follow.

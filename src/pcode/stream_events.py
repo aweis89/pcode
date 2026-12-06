@@ -76,6 +76,7 @@ from pcode.tool_display import (
     JOB_HANDLE_TOOLS,
     SPILL_READERS,
     assignment,
+    classify_activity_tool,
     command_error,
     command_exit_code,
     delegation_detail,
@@ -150,11 +151,13 @@ class EventTranslator:
         plan_preview: StreamingPlanPreview | None,
         edit_preview: StreamingEditPreview | None,
         provider_continuation: bool = False,
+        extension_tools: frozenset[str] = frozenset(),
     ) -> None:
         self.runtime = runtime
         self.context = context
         self.run_id = context.run_id
         self.provider_continuation = provider_continuation
+        self.extension_tools = extension_tools
         # The plan as last published; a settled tool republishes it on change.
         self.plan_items = plan_items
         self.plan_preview = plan_preview
@@ -183,6 +186,31 @@ class EventTranslator:
         self.settled_detached: set[str] = set()
         self.shell_preview = ShellPreview()
         self.shell_ends: dict[str, CommandFinishedEvent] = {}
+
+    def _classify_tool(
+        self,
+        name: str,
+        args: dict | None,
+        *,
+        command: str = "",
+        is_background_job: bool = False,
+    ) -> tuple[str, str, str]:
+        from pcode.mcp_notice import enabled_server_names
+
+        servers = enabled_server_names()
+        if not servers:
+            mcp_state = getattr(self.runtime, "mcp", None)
+            raw_servers = getattr(mcp_state, "servers", None)
+            if isinstance(raw_servers, dict):
+                servers = list(raw_servers)
+        return classify_activity_tool(
+            name,
+            args,
+            command=command,
+            enabled_mcp_servers=servers,
+            extension_tools=self.extension_tools,
+            is_background_job=is_background_job,
+        )
 
     async def translate(self, event: Any) -> AsyncIterator[Event]:
         """Yield the pcode events for one upstream event, in display order."""
@@ -338,6 +366,9 @@ class EventTranslator:
                     parent_call_id=child.parent_call_id,
                     command=child.command,
                     purpose=child.purpose,
+                    tool_kind=child.tool_kind,
+                    mcp_server=child.mcp_server,
+                    mcp_tool=child.mcp_tool,
                 )
                 del self.child_tools[call_id]
 
@@ -478,6 +509,8 @@ class EventTranslator:
         provider = part.provider_name or ""
         detail, failed = native_result_detail(name, args, part.content, part.outcome, provider)
         projected = native_result_projection(part.content, provider)
+        command = invocation(name, args)
+        tool_kind, mcp_server, mcp_tool = self._classify_tool(name, args, command=command)
         yield ToolSummary(
             name,
             detail,
@@ -487,9 +520,12 @@ class EventTranslator:
             run_id=self.run_id,
             outcome=part.outcome if not failed else "error",
             elapsed_seconds=max(0, monotonic() - started),
-            command=invocation(name, args),
+            command=command,
             purpose=stated_purpose(args),
             error=command_error(projected) if failed and name in COMMAND_TOOLS else "",
+            tool_kind=tool_kind,
+            mcp_server=mcp_server,
+            mcp_tool=mcp_tool,
         )
         yield self.activity()
 
@@ -537,6 +573,14 @@ class EventTranslator:
             self.tools[call_id] = (part.tool_name, args, started)
             self.native_calls[call_id] = (part.tool_name, args, raw, started_at)
         agent, task = assignment(part.tool_name, args)
+        command = invocation(part.tool_name, args)
+        execution = execution_mode(part.tool_name, args)
+        tool_kind, mcp_server, mcp_tool = self._classify_tool(
+            part.tool_name,
+            args,
+            command=command,
+            is_background_job=execution == "background",
+        )
         yield ToolStarted(
             part.tool_name,
             target(part.tool_name, args),
@@ -544,11 +588,14 @@ class EventTranslator:
             arguments=capture(raw),
             run_id=self.run_id,
             started_at=started_at,
-            command=invocation(part.tool_name, args),
+            command=command,
             purpose=stated_purpose(args),
-            execution=execution_mode(part.tool_name, args),
+            execution=execution,
             agent=agent,
             task=task,
+            tool_kind=tool_kind,
+            mcp_server=mcp_server,
+            mcp_tool=mcp_tool,
         )
         yield self.activity()
 
@@ -563,6 +610,13 @@ class EventTranslator:
         self.called[event.part.tool_call_id] = event.part.tool_name
         agent, task = assignment(event.part.tool_name, args)
         command, purpose = subject(event.part.tool_name, args, self.runtime.jobs)
+        execution = execution_mode(event.part.tool_name, args)
+        tool_kind, mcp_server, mcp_tool = self._classify_tool(
+            event.part.tool_name,
+            args,
+            command=command,
+            is_background_job=execution == "background",
+        )
         start = ToolStarted(
             event.part.tool_name,
             target(event.part.tool_name, args, self.spill_source(event.part.tool_name, args)),
@@ -573,9 +627,12 @@ class EventTranslator:
             process_id=capture(args.get("command_id", "")),
             command=command,
             purpose=purpose,
-            execution=execution_mode(event.part.tool_name, args),
+            execution=execution,
             agent=agent,
             task=task,
+            tool_kind=tool_kind,
+            mcp_server=mcp_server,
+            mcp_tool=mcp_tool,
         )
         if event.part.tool_name == "delegate_task":
             self.delegates[event.part.tool_call_id] = start
@@ -623,6 +680,8 @@ class EventTranslator:
         if items != self.plan_items:
             self.plan_items = items
             yield PlanUpdated(items)
+        summary_command = invocation(name, args)
+        tool_kind, mcp_server, mcp_tool = self._classify_tool(name, args, command=summary_command)
         yield ToolSummary(
             name,
             detail,
@@ -641,7 +700,7 @@ class EventTranslator:
                 else capture(args.get("command_id", ""))
             ),
             elapsed_seconds=max(0, monotonic() - started),
-            command=invocation(name, args),
+            command=summary_command,
             purpose=stated_purpose(args),
             error=(
                 command_error(event.part.content)
@@ -649,6 +708,9 @@ class EventTranslator:
                 else ""
             ),
             exit_code=exit_code,
+            tool_kind=tool_kind,
+            mcp_server=mcp_server,
+            mcp_tool=mcp_tool,
         )
         yield self.activity()
 

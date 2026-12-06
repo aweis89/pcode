@@ -58,6 +58,7 @@ from pcode.runtime import ToolStarted, ToolSummary
 from pcode.tool_display import (
     COMMAND_TOOLS,
     assignment,
+    classify_activity_tool,
     command_error,
     command_exit_code,
     execution_mode,
@@ -566,6 +567,16 @@ async def stream_child_activity(_ctx, events):
             # Resolved here, in the child's context, so an isolated worker's
             # job ids are looked up among its own jobs, not the parent's.
             command, purpose = subject(part.tool_name, args, registry())
+            execution = execution_mode(part.tool_name, args)
+            from pcode.mcp_notice import enabled_server_names
+
+            tool_kind, mcp_server, mcp_tool = classify_activity_tool(
+                part.tool_name,
+                args,
+                command=command,
+                enabled_mcp_servers=enabled_server_names(),
+                is_background_job=execution == "background",
+            )
             child = ToolStarted(
                 part.tool_name,
                 target(part.tool_name, args, stored_source(args, called)),
@@ -576,9 +587,12 @@ async def stream_child_activity(_ctx, events):
                 parent_call_id=parent_id,
                 command=command,
                 purpose=purpose,
-                execution=execution_mode(part.tool_name, args),
+                execution=execution,
                 agent=agent,
                 task=task,
+                tool_kind=tool_kind,
+                mcp_server=mcp_server,
+                mcp_tool=mcp_tool,
             )
             activity = "Working"
         elif isinstance(event, FunctionToolResultEvent):
@@ -600,13 +614,22 @@ async def stream_child_activity(_ctx, events):
             exit_code = (
                 command_exit_code(name, event.part.content) if outcome == "success" else None
             )
+            summary_command = invocation(name, args)
+            from pcode.mcp_notice import enabled_server_names
+
+            tool_kind, mcp_server, mcp_tool = classify_activity_tool(
+                name,
+                args,
+                command=summary_command,
+                enabled_mcp_servers=enabled_server_names(),
+            )
             child = ToolSummary(
                 name,
                 detail,
                 failed=failed,
                 call_id=f"{parent_id}:{event.tool_call_id}",
                 elapsed_seconds=max(0, monotonic() - started),
-                command=invocation(name, args),
+                command=summary_command,
                 purpose=stated_purpose(args),
                 error=(
                     command_error(event.part.content)
@@ -618,6 +641,9 @@ async def stream_child_activity(_ctx, events):
                 run_id=parent.run_id or "",
                 outcome=outcome,
                 parent_call_id=parent_id,
+                tool_kind=tool_kind,
+                mcp_server=mcp_server,
+                mcp_tool=mcp_tool,
             )
             activity = "Working" if tools else "Waiting for model"
         elif isinstance(event, PartEndEvent) and isinstance(event.part, NativeToolCallPart):
@@ -631,6 +657,17 @@ async def stream_child_activity(_ctx, events):
                 args = {}
             tools[part.tool_call_id] = (part.tool_name, args, monotonic())
             agent, task = assignment(part.tool_name, args)
+            child_command = invocation(part.tool_name, args)
+            child_execution = execution_mode(part.tool_name, args)
+            from pcode.mcp_notice import enabled_server_names
+
+            tool_kind, mcp_server, mcp_tool = classify_activity_tool(
+                part.tool_name,
+                args,
+                command=child_command,
+                enabled_mcp_servers=enabled_server_names(),
+                is_background_job=child_execution == "background",
+            )
             child = ToolStarted(
                 part.tool_name,
                 target(part.tool_name, args),
@@ -639,11 +676,14 @@ async def stream_child_activity(_ctx, events):
                 run_id=parent.run_id or "",
                 started_at=datetime.now(timezone.utc).isoformat(),
                 parent_call_id=parent_id,
-                command=invocation(part.tool_name, args),
+                command=child_command,
                 purpose=stated_purpose(args),
-                execution=execution_mode(part.tool_name, args),
+                execution=child_execution,
                 agent=agent,
                 task=task,
+                tool_kind=tool_kind,
+                mcp_server=mcp_server,
+                mcp_tool=mcp_tool,
             )
             activity = "Working"
         elif isinstance(event, PartStartEvent) and isinstance(event.part, NativeToolReturnPart):
@@ -654,19 +694,31 @@ async def stream_child_activity(_ctx, events):
             provider = part.provider_name or ""
             detail, failed = native_result_detail(name, args, part.content, part.outcome, provider)
             projected = native_result_projection(part.content, provider)
+            child_command = invocation(name, args)
+            from pcode.mcp_notice import enabled_server_names
+
+            tool_kind, mcp_server, mcp_tool = classify_activity_tool(
+                name,
+                args,
+                command=child_command,
+                enabled_mcp_servers=enabled_server_names(),
+            )
             child = ToolSummary(
                 name,
                 detail,
                 failed=failed,
                 call_id=f"{parent_id}:{part.tool_call_id}",
                 elapsed_seconds=max(0, monotonic() - started),
-                command=invocation(name, args),
+                command=child_command,
                 purpose=stated_purpose(args),
                 error=command_error(projected) if failed and name in COMMAND_TOOLS else "",
                 result=capture(projected),
                 run_id=parent.run_id or "",
                 outcome=part.outcome if not failed else "error",
                 parent_call_id=parent_id,
+                tool_kind=tool_kind,
+                mcp_server=mcp_server,
+                mcp_tool=mcp_tool,
             )
             activity = "Working" if tools else "Waiting for model"
         elif isinstance(event, PartStartEvent):

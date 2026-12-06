@@ -1010,3 +1010,109 @@ def test_tool_summary_rejects_a_non_int_exit_code(value):
     from pcode.runtime import ToolSummary
 
     assert ToolSummary("shell", "x", exit_code=value).exit_code is None
+
+
+def test_classify_activity_tool_allowlist_and_antigravity_bridge():
+    from pcode.tool_display import classify_activity_tool
+
+    # Shell launchers vs excluded job-control helpers (even with command populated).
+    assert classify_activity_tool("shell", {"command": "pytest"}, command="pytest") == (
+        "shell",
+        "",
+        "",
+    )
+    assert classify_activity_tool("run_command", {"command": "ls"}, command="ls") == (
+        "shell",
+        "",
+        "",
+    )
+    assert classify_activity_tool("job_output", {"job_id": "j1"}, command="pytest") == ("", "", "")
+    assert classify_activity_tool("stop_job", {"job_id": "j1"}, command="pytest") == ("", "", "")
+    assert classify_activity_tool("check_command") == ("", "", "")
+    assert classify_activity_tool("stop_command") == ("", "", "")
+
+    # Direct MCP (including underscored server names matched via enabled_mcp_servers).
+    assert classify_activity_tool("mcp_github_get_issue", {"number": 42}) == (
+        "mcp",
+        "github",
+        "get_issue",
+    )
+    assert classify_activity_tool(
+        "mcp_google_calendar_list_events",
+        enabled_mcp_servers=["google", "google_calendar"],
+    ) == ("mcp", "google_calendar", "list_events")
+
+    # Proxied MCP.
+    assert classify_activity_tool(
+        "mcp_call", {"server": "linear", "tool": "list_issues", "arguments": {}}
+    ) == ("mcp", "linear", "list_issues")
+    assert classify_activity_tool("mcp_search", {"server": "github", "query": "pr"}) == (
+        "mcp",
+        "github",
+        "",
+    )
+
+    # Antigravity bridged external MCP tools (double-prefixed under `mcp_pcode_`).
+    assert classify_activity_tool(
+        "mcp_pcode_mcp_github_get_issue", enabled_mcp_servers=["github"]
+    ) == ("mcp", "github", "get_issue")
+    assert classify_activity_tool(
+        "mcp_pcode_mcp_call", {"server": "datadog", "tool": "query_metrics"}
+    ) == ("mcp", "datadog", "query_metrics")
+    assert classify_activity_tool("mcp_pcode_mcp_search", {"server": "datadog"}) == (
+        "mcp",
+        "datadog",
+        "",
+    )
+
+    # Antigravity native MCP resources (external server vs internal pcode bridge).
+    assert classify_activity_tool("read_resource", {"ServerName": "github", "Uri": "x"}) == (
+        "mcp",
+        "github",
+        "read_resource",
+    )
+    assert classify_activity_tool("list_resources", {"ServerName": "pcode"}) == ("", "", "")
+
+    # Antigravity internal `mcp_pcode_*` and harness tools stay out of Activity.
+    for internal in (
+        "mcp_pcode_delegate_task",
+        "mcp_pcode_manage_worker",
+        "mcp_pcode_task_worktree",
+        "mcp_pcode_read_tool_result",
+        "mcp_pcode_grep_tool_result",
+        "mcp_pcode_list_hosts",
+        "mcp_pcode_inspect_host",
+        "mcp_pcode_notify_user",
+        "mcp_pcode_search_sessions",
+        "schedule",
+        "swarm",
+        "manage_task",
+        "ask_question",
+        "read_file",
+        "edit_file",
+        "delegate_task",
+        "invoke_subagent",
+    ):
+        assert classify_activity_tool(internal) == ("", "", ""), internal
+
+    # Curated Other allowlist + user extensions (including bridged).
+    assert classify_activity_tool("web_search", {"query": "pcode"}) == ("other", "", "")
+    assert classify_activity_tool("run_workflow", {"code": "x"}) == ("other", "", "")
+    assert classify_activity_tool("mcp_pcode_advisor") == ("other", "", "")
+    assert classify_activity_tool("deploy_preview", extension_tools={"deploy_preview"}) == (
+        "other",
+        "",
+        "",
+    )
+    assert classify_activity_tool(
+        "mcp_pcode_deploy_preview", extension_tools={"deploy_preview"}
+    ) == ("other", "", "")
+
+
+def test_target_unwraps_antigravity_pcode_bridge_prefix():
+    assert target("mcp_pcode_mcp_call", {"server": "github", "tool": "get_issue"}) == (
+        "github/get_issue"
+    )
+    assert target("mcp_pcode_mcp_search", {"server": "github", "query": "issues"}) == (
+        "github: issues"
+    )

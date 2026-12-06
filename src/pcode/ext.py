@@ -516,6 +516,11 @@ def load_extension(
             # capabilities, so a broken tool schema fails at load rather than mid-turn.
             capability.get_instructions()
             capability.get_toolset()
+            if extension.scope != "bundled":
+                try:
+                    capability._pcode_user_extension = True
+                except AttributeError:
+                    pass
         extension.capabilities = capabilities
         extension.commands = api.commands
         extension.subagents = api.subagents
@@ -540,6 +545,29 @@ class ExtensionCapabilities(list):
     def __init__(self, extensions: list[Extension]) -> None:
         super().__init__(c for extension in extensions for c in extension.capabilities)
         self._extensions = tuple(extension for extension in extensions if extension.loaded)
+
+    def user_tool_names(self) -> frozenset[str]:
+        """Tool names registered by non-bundled (user/project) extensions."""
+        return user_extension_tool_names(
+            capability
+            for extension in self._extensions
+            if extension.scope != "bundled"
+            for capability in extension.capabilities
+        )
+
+
+def user_extension_tool_names(capabilities) -> frozenset[str]:
+    """Tool names registered by non-bundled user/project extension capabilities."""
+    names: set[str] = set()
+    for capability in capabilities or ():
+        if not getattr(capability, "_pcode_user_extension", False):
+            continue
+        getter = getattr(capability, "get_toolset", None)
+        toolset = getter() if callable(getter) else None
+        tools = getattr(toolset, "tools", None)
+        if isinstance(tools, dict):
+            names.update(k for k in tools if isinstance(k, str) and k)
+    return frozenset(names)
 
     @asynccontextmanager
     async def for_workspace(self, workspace: Path) -> AsyncIterator["ExtensionCapabilities"]:

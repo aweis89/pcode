@@ -3644,6 +3644,81 @@ def test_observer_history_keeps_delegate_task_arguments_and_worker_status(tmp_pa
     assert history[3]["question"] == "Continue?" and history[3]["tokens"] == 420
 
 
+def test_observer_history_caps_activity_tool_arguments_and_drops_internal_tools(tmp_path):
+    from types import SimpleNamespace
+
+    from pcode.host import OBSERVER_ACTIVITY_ARGUMENT_LIMIT, observer_history
+
+    huge_mcp_args = json.dumps({"query": "x" * (OBSERVER_ACTIVITY_ARGUMENT_LIMIT + 500)})
+    huge_edit_args = json.dumps(
+        {"path": "a.py", "content": "y" * (OBSERVER_ACTIVITY_ARGUMENT_LIMIT + 500)}
+    )
+    small_mcp_args = '{"owner":"aweis89","repo":"pcode","issue_number":42}'
+    records = [
+        {"version": 1, "kind": "turn_started", "prompt": "inspect"},
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "mcp-small",
+            "name": "mcp_github_get_issue",
+            "tool_kind": "mcp",
+            "mcp_server": "github",
+            "mcp_tool": "get_issue",
+            "arguments": small_mcp_args,
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "mcp-huge",
+            "name": "mcp_pcode_mcp_github_search",
+            "arguments": huge_mcp_args,
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "edit-huge",
+            "name": "write_file",
+            "arguments": huge_edit_args,
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "agy-internal",
+            "name": "mcp_pcode_list_hosts",
+            "arguments": '{"state":"all"}',
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "agy-schedule",
+            "name": "schedule",
+            "arguments": '{"Prompt":"ping"}',
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "shell-cmd",
+            "name": "shell",
+            "command": "pytest",
+            "arguments": '{"command":"pytest"}',
+        },
+    ]
+    (tmp_path / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    journal = SimpleNamespace(directory=tmp_path, tree=SimpleNamespace(nodes={}))
+
+    by_id = {r["call_id"]: r for r in observer_history(journal) if r.get("kind") == "ToolStarted"}
+    assert by_id["mcp-small"]["arguments"] == small_mcp_args
+    assert "arguments" in by_id["mcp-huge"]
+    assert by_id["mcp-huge"]["arguments"].endswith("… [arguments truncated at 8 KiB]")
+    assert len(by_id["mcp-huge"]["arguments"]) < len(huge_mcp_args)
+    # Edit tools keep full arguments for diff synthesis.
+    assert by_id["edit-huge"]["arguments"] == huge_edit_args
+    # Internal Antigravity / pcode bridge / shell tools drop arguments.
+    assert "arguments" not in by_id["agy-internal"]
+    assert "arguments" not in by_id["agy-schedule"]
+    assert "arguments" not in by_id["shell-cmd"]
+
+
 def test_host_buffer_coalesces_child_text():
     from types import SimpleNamespace
 

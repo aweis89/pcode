@@ -2026,4 +2026,175 @@ struct PCodeInspectorTabsTests {
         #expect(PCodeAgentSubtreeChip.summary(count: 2, isFolded: true, rollup: .failed)
             == "2 sub-agents, with a failure (hidden)")
     }
+
+    @Test @MainActor
+    func activityTracksMCPAndOtherToolsWithAllowlistAndServerFiltering() {
+        let store = PCodeInspectorCommandsStore()
+        let t0 = Date(timeIntervalSince1970: 9_000)
+
+        // Internal pcode bridge, workspace reads, and job-control helpers stay out of Activity.
+        for excluded in [
+            ("e1", "read_file", "", ""),
+            ("e2", "mcp_pcode_list_hosts", "", ""),
+            ("e3", "mcp_pcode_read_tool_result", "", ""),
+            ("e4", "mcp_pcode_manage_worker", "", ""),
+            ("e5", "schedule", "", ""),
+            ("e6", "job_output", "pytest", ""),
+            ("e7", "stop_job", "pytest", ""),
+            ("e8", "check_command", "", ""),
+        ] {
+            store.apply(
+                .toolStarted(
+                    callID: excluded.0, parentCallID: "", name: excluded.1,
+                    detail: "", command: excluded.2, purpose: "",
+                    arguments: "{\"x\":1}", toolKind: excluded.3
+                ),
+                now: t0
+            )
+        }
+        #expect(store.commands.isEmpty)
+
+        // Shell command
+        store.apply(
+            .toolStarted(
+                callID: "sh1", parentCallID: "", name: "shell", detail: "pytest",
+                command: "pytest", purpose: "", toolKind: "shell"
+            ),
+            now: t0
+        )
+        store.apply(
+            .toolSummary(
+                callID: "sh1", parentCallID: "", name: "shell", detail: "pytest",
+                command: "pytest", failed: false, elapsedSeconds: 0.4, error: "",
+                result: "ok", isBackgroundJob: false, exitCode: 0, toolKind: "shell"
+            ),
+            now: t0.addingTimeInterval(0.4)
+        )
+
+        // Direct MCP via Antigravity double-prefix (legacy fallback without explicit toolKind too)
+        store.apply(
+            .toolStarted(
+                callID: "mcp1", parentCallID: "", name: "mcp_pcode_mcp_github_get_issue",
+                detail: "", command: "", purpose: "",
+                arguments: #"{"issue_number":42,"repo":"pcode"}"#
+            ),
+            now: t0.addingTimeInterval(1)
+        )
+        store.apply(
+            .toolSummary(
+                callID: "mcp1", parentCallID: "", name: "mcp_pcode_mcp_github_get_issue",
+                detail: "", command: "", failed: false, elapsedSeconds: 0.3, error: "",
+                // Output containing a CI exit-code string must NOT mark an MCP call exitedNonZero.
+                result: "CI failed [exit code: 1]", isBackgroundJob: false, exitCode: 1
+            ),
+            now: t0.addingTimeInterval(1.3)
+        )
+
+        // Proxied MCP call (`mcp_call`) on a second server
+        store.apply(
+            .toolStarted(
+                callID: "mcp2", parentCallID: "", name: "mcp_pcode_mcp_call",
+                detail: "linear/list_issues", command: "", purpose: "",
+                arguments: #"{"server":"linear","tool":"list_issues","arguments":{"team":"ENG"}}"#,
+                toolKind: "mcp", mcpServer: "linear", mcpTool: "list_issues"
+            ),
+            now: t0.addingTimeInterval(2)
+        )
+        store.apply(
+            .toolSummary(
+                callID: "mcp2", parentCallID: "", name: "mcp_pcode_mcp_call",
+                detail: "linear/list_issues", command: "", failed: false, elapsedSeconds: 0.2,
+                error: "", result: "3 issues", isBackgroundJob: false,
+                toolKind: "mcp", mcpServer: "linear", mcpTool: "list_issues"
+            ),
+            now: t0.addingTimeInterval(2.2)
+        )
+
+        // Explicit `tool_kind: "other"` (e.g. user extension)
+        store.apply(
+            .toolStarted(
+                callID: "ext1", parentCallID: "", name: "deploy_preview",
+                detail: "staging", command: "", purpose: "",
+                arguments: #"{"env":"staging"}"#, toolKind: "other"
+            ),
+            now: t0.addingTimeInterval(3)
+        )
+
+        #expect(store.commands.count == 4)
+        #expect(store.availableToolKinds(includeWorkerCommands: false) == [.shell, .mcp, .other])
+        #expect(store.availableMCPServers(includeWorkerCommands: false).map(\.server) == ["github", "linear"])
+
+        let githubItem = store.command(for: "mcp1")!
+        #expect(githubItem.toolKind == .mcp)
+        #expect(githubItem.mcpServer == "github")
+        #expect(githubItem.mcpTool == "get_issue")
+        #expect(githubItem.displayTitle == "github / get_issue")
+        #expect(githubItem.status == .succeeded)
+        #expect(githubItem.exitCode == nil)
+
+        let linearItem = store.command(for: "mcp2")!
+        #expect(linearItem.displayTitle == "linear / list_issues")
+        #expect(linearItem.displaySubtitle == nil)
+        #expect(
+            PCodeInspectorCommandsStore.formattedArguments(
+                linearItem.arguments, unwrapMCPCall: linearItem.isMCPProxyCall
+            ) == "{\n  \"team\" : \"ENG\"\n}"
+        )
+
+        // Filtering in Tools view vs unfiltered All view
+        let mcpOnly = PCodeActivityEntry.merged(
+            agents: [], commands: store.commands, filter: .commands, toolFilter: .kind(.mcp)
+        )
+        #expect(Set(mcpOnly.map(\.itemID)) == Set(["mcp1", "mcp2"]))
+
+        let githubOnly = PCodeActivityEntry.merged(
+            agents: [], commands: store.commands, filter: .commands, toolFilter: .mcpServer("github")
+        )
+        #expect(githubOnly.map(\.itemID) == ["mcp1"])
+
+        let allEntries = PCodeActivityEntry.merged(
+            agents: [], commands: store.commands, filter: .all, toolFilter: .kind(.mcp)
+        )
+        #expect(allEntries.count == 4)
+    }
+
+    @Test
+    func hostEventDecoderDecodesToolMetadataAndAllowlistsArguments() {
+        let mcpEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ToolStarted",
+            fields: [
+                "call_id": "m1",
+                "name": "mcp_github_get_issue",
+                "tool_kind": "mcp",
+                "mcp_server": "github",
+                "mcp_tool": "get_issue",
+                "arguments": #"{"number":7}"#,
+            ]
+        )
+        guard case .toolStarted(
+            let callID, _, _, _, _, _, let args, _, _, _, _, let kind, let server, let tool
+        )? = mcpEvent else {
+            Issue.record("Expected toolStarted event")
+            return
+        }
+        #expect(callID == "m1")
+        #expect(kind == "mcp")
+        #expect(server == "github")
+        #expect(tool == "get_issue")
+        #expect(args == #"{"number":7}"#)
+
+        let internalEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ToolStarted",
+            fields: [
+                "call_id": "i1",
+                "name": "mcp_pcode_list_hosts",
+                "arguments": #"{"state":"all"}"#,
+            ]
+        )
+        guard case .toolStarted(_, _, _, _, _, _, let internalArgs, _, _, _, _, _, _, _)? = internalEvent else {
+            Issue.record("Expected internal toolStarted event")
+            return
+        }
+        #expect(internalArgs.isEmpty)
+    }
 }
