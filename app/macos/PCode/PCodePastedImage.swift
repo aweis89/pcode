@@ -110,10 +110,24 @@ enum PCodePastedImage {
         url.isFileURL && url.path.contains("/TemporaryItems/NSIRD_")
     }
 
-    /// `urls` with the bytes of each transient one, read in this process (a
-    /// plain read, so no xattr comes along). Cheap enough for main.
+    /// Image types a transient file is read for; a screen recording shares the
+    /// thumbnail's folder and is left as its path.
+    static let transientImageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "tiff", "tif", "heic"]
+    /// Larger than any screenshot (a 6K Retina PNG is ~30 MB), so reading on main stays quick.
+    static let maxTransientBytes = 64 * 1024 * 1024
+
+    /// `urls` with the bytes of each transient image, read in this process (a
+    /// plain read, so no xattr comes along). Images only, and capped, so this
+    /// stays cheap enough for main.
     private static func readTransient(_ urls: [URL]) -> [(url: URL, data: Data?)] {
-        urls.map { url in (url, isTransient(url) ? try? Data(contentsOf: url) : nil) }
+        urls.map { url in
+            guard isTransient(url),
+                  transientImageExtensions.contains(url.pathExtension.lowercased()),
+                  let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                  size <= maxTransientBytes
+            else { return (url, nil) }
+            return (url, try? Data(contentsOf: url))
+        }
     }
 
     /// A reference per file: transient bytes saved as a paste, anything else

@@ -191,4 +191,24 @@ struct PCodePastedImageTests {
         let gone = PCodePastedImage.paste(from: board, directory: directory)
         #expect(gone == [PCodePastedImage.Pasted(reference: PCodePastedImage.reference(shot), savedPath: nil, unsendable: nil)])
     }
+
+    /// A screen recording shares the thumbnail's folder; it is not read, just named.
+    @Test func transientRecordingKeepsItsPath() throws {
+        let directory = temporaryDirectory()
+        let source = temporaryDirectory().appendingPathComponent("TemporaryItems/NSIRD_screencaptureui_test")
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: source.deletingLastPathComponent().deletingLastPathComponent())
+        }
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        let movie = source.appendingPathComponent("Recording.mov")
+        try png(width: 3, height: 2).write(to: movie)
+        let board = NSPasteboard(name: .init("pcode-test-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.writeObjects([movie as NSURL])
+        let pasted = PCodePastedImage.paste(from: board, directory: directory)
+        #expect(pasted == [PCodePastedImage.Pasted(reference: PCodePastedImage.reference(movie), savedPath: nil, unsendable: nil)])
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
 }
