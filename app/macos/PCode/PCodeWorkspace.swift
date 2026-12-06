@@ -2265,6 +2265,10 @@ final class PCodeWorkspace: ObservableObject {
                 if composer.transcript.dismissFindBar() {
                     return .consumed
                 }
+                if composer.btwCompletion.isOpen {
+                    composer.btwCompletion.dismiss()
+                    return .consumed
+                }
                 if composer.btwPopoverOpen {
                     return .passThrough
                 }

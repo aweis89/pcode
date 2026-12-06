@@ -154,10 +154,25 @@ struct PCodeBtwDrawerTests {
         #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .shift) == .newline)
         #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .option) == .newline)
         #expect(PCodeBtwInputTextView.action(keyCode: 38, characters: "j", modifiers: .control) == .newline)
+        #expect(PCodeBtwInputTextView.action(keyCode: 48, characters: "\t", modifiers: []) == .complete)
         #expect(PCodeBtwInputTextView.action(keyCode: 53, characters: nil, modifiers: []) == .close)
         #expect(PCodeBtwInputTextView.action(keyCode: 12, characters: "q", modifiers: .control) == .close)
         #expect(PCodeBtwInputTextView.action(keyCode: 13, characters: "w", modifiers: .command) == .close)
         #expect(PCodeBtwInputTextView.action(keyCode: 42, characters: "\\", modifiers: .control) == .nextThread)
+        #expect(PCodeBtwInputTextView.action(keyCode: 126, characters: nil, modifiers: []) == nil)
+        #expect(PCodeBtwInputTextView.action(keyCode: 125, characters: nil, modifiers: []) == nil)
+    }
+
+    @Test func miniChatInputMapsCompletionKeysWhenMenuIsOpen() {
+        #expect(PCodeBtwInputTextView.action(keyCode: 48, characters: "\t", modifiers: [], menuOpen: true) == .menuAccept)
+        #expect(PCodeBtwInputTextView.action(keyCode: 37, characters: "l", modifiers: .control, menuOpen: true) == .menuAccept)
+        #expect(PCodeBtwInputTextView.action(keyCode: 126, characters: nil, modifiers: [], menuOpen: true) == .menuPrevious)
+        #expect(PCodeBtwInputTextView.action(keyCode: 35, characters: "p", modifiers: .control, menuOpen: true) == .menuPrevious)
+        #expect(PCodeBtwInputTextView.action(keyCode: 125, characters: nil, modifiers: [], menuOpen: true) == .menuNext)
+        #expect(PCodeBtwInputTextView.action(keyCode: 45, characters: "n", modifiers: .control, menuOpen: true) == .menuNext)
+        #expect(PCodeBtwInputTextView.action(keyCode: 53, characters: nil, modifiers: [], menuOpen: true) == .menuClose)
+        // Enter still routes to submit so a selected row is accepted and an unselected menu sends.
+        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: [], menuOpen: true) == .submit)
     }
 
     // MARK: - Aside → transcript items

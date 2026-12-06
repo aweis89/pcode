@@ -275,6 +275,8 @@ final class PCodeComposerSession: ObservableObject {
     /// The `/` and `@` menu. Its catalog starts from the saved snapshot so it works
     /// on the first frame, and the host's live `session_state` replaces it.
     let completion: PCodeComposerCompletion
+    /// The `/btw` drawer's completion menu: side commands, `$model`/`+effort`, and `@` files.
+    let btwCompletion: PCodeComposerCompletion
     let catalogStore: PCodeCatalogStore
     /// Up/Down recall and draft files, shared with the terminal editor's `drafts.py`.
     let history: PCodePromptHistory
@@ -404,9 +406,12 @@ final class PCodeComposerSession: ObservableObject {
             )
             : PCodeDraftStore()
         self.history = history ?? PCodePromptHistory(drafts: defaultDraftStore)
-        completion = PCodeComposerCompletion(
-            catalog: catalogStore.catalog(workspace: directory),
-            files: PCodeFileIndex.shared(for: directory))
+        let initialCatalog = catalogStore.catalog(workspace: directory)
+        let files = PCodeFileIndex.shared(for: directory)
+        completion = PCodeComposerCompletion(catalog: initialCatalog, files: files)
+        btwCompletion = PCodeComposerCompletion(
+            catalog: PCodeCommandCatalog.btw(hasThread: false, models: initialCatalog.snapshot.models),
+            files: files)
         let resolvedSeed = seed ?? PCodeSessionSeed.load(directory: directory, projectPath: projectPath)
         sendMode = Self.sendModes.contains(resolvedSeed.sendMode) ? resolvedSeed.sendMode : "steering"
         initialSandbox = resolvedSeed.sandbox

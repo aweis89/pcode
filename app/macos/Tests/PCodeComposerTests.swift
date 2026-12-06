@@ -895,6 +895,50 @@ struct PCodeComposerTests {
         #expect(S.btwTargeted("is $foo: set", target: "+high") == "+high is $foo: set")
     }
 
+    @MainActor
+    @Test func btwCompletionCatalogSyncsWithThreadAndModels() {
+        let session = PCodeComposerSession(
+            directory: FileManager.default.temporaryDirectory.path,
+            resumeSessionID: nil,
+            launchHostID: "deadbeef",
+            existingHostID: "deadbeef")
+        defer { session.stop() }
+        session.asideOrder = ["a1"]
+        session.asides = ["a1": ["id": "a1", "thread": "t1", "question": "Why?", "status": "answered", "read": true]]
+
+        // New side thread: thread-only commands aren't offered yet.
+        session.startNewBtwThread()
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.rows.map(\.display) == ["/stop", "/close", "/btw"])
+        session.btwCompletion.update(text: "/su", caret: 3)
+        #expect(session.btwCompletion.rows.isEmpty)
+
+        // Switching to a real thread closes any open menu and unlocks thread commands.
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.isOpen)
+        session.openBtw(thread: "t1", focusInput: false)
+        #expect(!session.btwCompletion.isOpen)
+        session.btwCompletion.update(text: "/su", caret: 3)
+        #expect(session.btwCompletion.rows.map(\.display) == ["/summarize"])
+        session.btwCompletion.update(text: "/me", caret: 3)
+        #expect(session.btwCompletion.rows.map(\.display) == ["/merge"])
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.rows.map(\.display) == [
+            "/merge", "/summarize", "/copy", "/stop", "/close", "/btw",
+        ])
+
+        // Model list updates flow into `/btw` completion too.
+        session.catalogChanged([
+            "commands": [],
+            "models": ["anthropic:claude-opus", "openai:gpt-5"],
+        ])
+        session.btwCompletion.update(text: "explain $gpt", caret: 12)
+        #expect(session.btwCompletion.rows.map(\.insertion) == ["$openai:gpt-5"])
+
+        session.closeBtw()
+        #expect(!session.btwCompletion.isOpen)
+    }
+
     // MARK: Blank pane
 
     @Test func newPaneWithNothingSentIsBlank() {
