@@ -2472,8 +2472,10 @@ final class PCodeWorkspace: ObservableObject {
         dead.forEach(close)
         hibernateIdlePanes(now: now)
         // Nobody sees the sidebar while the window is hidden; `syncOcclusion`
-        // reloads when it shows again.
-        if windowVisibility.onScreen, now.timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
+        // reloads when it shows again. Keep polling while unhosted CLI locks are
+        // held so Keep Awake releases promptly once they finish with the display off.
+        if (windowVisibility.onScreen || !lockedRunningIDs.isEmpty),
+           now.timeIntervalSince(lastHistoryReload) >= Self.historyReconcileInterval {
             reloadHistory()
         }
     }
@@ -2569,7 +2571,6 @@ final class PCodeWorkspace: ObservableObject {
             self.dormant.append(info)
             self.peek.clearHover(paneID: pane.id)
             self.panes.remove(at: index)
-            self.syncKeepAwake()
             // As `close` lets go of a pane, but leaving its host to `release`.
             // Out of `panes` first: a terminal's close notification finds no pane.
             if let surface = pane.surface { PCode.retire(surface) }
@@ -3151,15 +3152,16 @@ final class PCodeWorkspace: ObservableObject {
                 completion(result)
             }
         }
+        pane.onActivityChange = { [weak self] in
+            self?.syncKeepAwake()
+        }
         conductorCancellable = Publishers.Merge(
             pane.objectWillChange,
             session.objectWillChange
         )
         .receive(on: DispatchQueue.main)
         .sink { [weak self] _ in
-            guard let self else { return }
-            self.syncKeepAwake()
-            self.objectWillChange.send()
+            self?.objectWillChange.send()
         }
         conductorPane = pane
         session.start()
@@ -6381,7 +6383,6 @@ final class PCodeWorkspace: ObservableObject {
         }
         let initialKey = PCodeUnread.key(sessionID: pane.sessionID, paneID: pane.id)
         activityTracker.record(key: initialKey, activity: activity(for: .pane(pane)))
-        syncKeepAwake()
         pane.onTurnStarted = { [weak self, weak pane] in
             guard let self, let pane else { return }
             self.clearAcknowledgedFailure(for: pane)
@@ -7501,7 +7502,6 @@ final class PCodeWorkspace: ObservableObject {
             cancelDwell()
         }
         panes.remove(at: index)
-        syncKeepAwake()
         let shouldStopHost = stopHost && !restarting
         let hostID = pane.hostID ?? pane.lastHostID ?? pane.hostStatus?.hostID ?? pane.launchHostID
         let sessionID = pane.sessionID

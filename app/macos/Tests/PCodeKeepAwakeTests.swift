@@ -28,12 +28,20 @@ struct PCodeKeepAwakeTests {
         private(set) var startCount = 0
         private(set) var stopCount = 0
         private(set) var isRunning = false
+        var startShouldSucceed = true
         private var handler: (@MainActor () -> Void)?
 
-        func start(onChange: @escaping @MainActor () -> Void) {
+        @discardableResult
+        func start(onChange: @escaping @MainActor () -> Void) -> Bool {
             startCount += 1
+            guard startShouldSucceed else {
+                isRunning = false
+                handler = nil
+                return false
+            }
             isRunning = true
             handler = onChange
+            return true
         }
 
         func stop() {
@@ -259,18 +267,127 @@ struct PCodeKeepAwakeTests {
         #expect(manager.problem == "IOKit denied")
         #expect(manager.statusCaption == "IOKit denied")
 
-        // Next reconcile after error clears succeeds.
+        // Turning off clears the error cleanly.
+        manager.mode = .off
+        #expect(manager.problem == nil)
+
+        // Error recurs while enabled, then clears when backend recovers.
+        manager.mode = .always
+        #expect(manager.problem == "IOKit denied")
         backend.nextError = nil
         manager.apply()
         #expect(manager.isAsserting)
         #expect(manager.problem == nil)
     }
 
-    @Test func realIOKitBackendAcquiresAndReleasesCleanly() {
+    @Test func corruptedDefaultsFallBackToOff() {
+        let scratch = PCodeScratchDefaults("keep-awake-corrupt")
+        defer { scratch.remove() }
+
+        scratch.defaults.set("not-a-valid-mode", forKey: PCodeKeepAwake.modeDefaultsKey)
+        let manager = PCodeKeepAwake(
+            defaults: scratch.defaults,
+            backend: MockBackend(),
+            powerMonitor: MockPowerMonitor(),
+            isOnACPowerReader: { true }
+        )
+        #expect(manager.mode == .off)
+    }
+
+    @Test func stalePowerStateRefreshesWhenEnablingOnlyOnACPower() {
+        let scratch = PCodeScratchDefaults("keep-awake-stale-ac")
+        defer { scratch.remove() }
+
+        var onAC = true
+        let backend = MockBackend()
+        let monitor = MockPowerMonitor()
+        let manager = PCodeKeepAwake(
+            defaults: scratch.defaults,
+            backend: backend,
+            powerMonitor: monitor,
+            isOnACPowerReader: { onAC }
+        )
+
+        manager.mode = .always
+        #expect(manager.isAsserting)
+        #expect(!monitor.isRunning)
+
+        // User unplugs while monitor is inactive, then enables "Only while plugged in".
+        onAC = false
+        manager.onlyOnACPower = true
+        #expect(!manager.isOnACPower)
+        #expect(!manager.isAsserting)
+        #expect(manager.isPausedForBattery)
+        #expect(backend.releaseCount == 1)
+        #expect(monitor.isRunning)
+    }
+
+    @Test func powerMonitorFailureRetriesOnNextReconcile() {
+        let scratch = PCodeScratchDefaults("keep-awake-monitor-retry")
+        defer { scratch.remove() }
+
+        let monitor = MockPowerMonitor()
+        monitor.startShouldSucceed = false
+        let manager = PCodeKeepAwake(
+            defaults: scratch.defaults,
+            backend: MockBackend(),
+            powerMonitor: monitor,
+            isOnACPowerReader: { true }
+        )
+        manager.mode = .always
+        manager.onlyOnACPower = true
+        #expect(!monitor.isRunning)
+        #expect(monitor.startCount == 1)
+
+        monitor.startShouldSucceed = true
+        manager.apply()
+        #expect(monitor.isRunning)
+        #expect(monitor.startCount == 2)
+    }
+
+    @Test func terminatePreventsLateReacquisition() {
+        let scratch = PCodeScratchDefaults("keep-awake-terminate")
+        defer { scratch.remove() }
+
+        let backend = MockBackend()
+        let monitor = MockPowerMonitor()
+        let manager = PCodeKeepAwake(
+            defaults: scratch.defaults,
+            backend: backend,
+            powerMonitor: monitor,
+            isOnACPowerReader: { true }
+        )
+        manager.mode = .always
+        manager.onlyOnACPower = true
+        manager.setWorkspaceWorking(true)
+        #expect(manager.isAsserting)
+        #expect(monitor.isRunning)
+
+        manager.terminate()
+        #expect(!manager.isAsserting)
+        #expect(!monitor.isRunning)
+        #expect(backend.releaseCount == 1)
+
+        // Late teardown callbacks after `terminate()` must not re-acquire or restart monitoring.
+        manager.setWorkspaceWorking(false)
+        manager.setWorkspaceWorking(true)
+        manager.apply()
+        #expect(!manager.isAsserting)
+        #expect(!monitor.isRunning)
+        #expect(backend.acquiredReasons.count == 1)
+    }
+
+    @Test func realIOKitBackendAndPowerMonitorSmokeTest() {
         let backend = PCodeIOKitSleepAssertionBackend()
         #expect(backend.acquire(reason: "PcodeKeepAwakeTests smoke check") == nil)
         #expect(backend.acquire(reason: "PcodeKeepAwakeTests updated reason") == nil)
         backend.release()
         _ = PCodeKeepAwake.currentIsOnACPower()
+
+        let monitor = PCodeIOKitPowerSourceMonitor()
+        #expect(monitor.start(onChange: {}))
+        #expect(monitor.start(onChange: {}))
+        monitor.stop()
+        monitor.stop()
     }
 }

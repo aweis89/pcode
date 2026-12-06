@@ -12,6 +12,8 @@ final class PCodeAppHooksImpl: NSObject, PCodeAppHooks {
 
     func configureMainMenu(_ menu: NSMenu) {
         PCodeMenu.configureMainMenu(menu)
+        // Start Keep Awake unconditionally on launch so it restores in non-workspace mode too.
+        MainActor.assumeIsolated { PCodeKeepAwake.shared.start() }
     }
 
     func configureDockMenu(_ menu: NSMenu) {

@@ -31,22 +31,28 @@ final class PCodeIOKitSleepAssertionBackend: PCodeSleepAssertionBackend {
     func acquire(reason: String) -> String? {
         if let id = assertionID {
             if activeReason != reason {
-                _ = IOPMAssertionSetProperty(
+                let updateStatus = IOPMAssertionSetProperty(
                     id,
                     kIOPMAssertionNameKey as CFString,
                     reason as CFString
                 )
-                let nextToken = ProcessInfo.processInfo.beginActivity(
-                    options: .userInitiatedAllowingIdleSystemSleep,
-                    reason: reason
-                )
-                if let oldToken = activityToken {
-                    ProcessInfo.processInfo.endActivity(oldToken)
+                if updateStatus == kIOReturnSuccess {
+                    let nextToken = ProcessInfo.processInfo.beginActivity(
+                        options: .userInitiatedAllowingIdleSystemSleep,
+                        reason: reason
+                    )
+                    if let oldToken = activityToken {
+                        ProcessInfo.processInfo.endActivity(oldToken)
+                    }
+                    activityToken = nextToken
+                    activeReason = reason
+                    return nil
                 }
-                activityToken = nextToken
-                activeReason = reason
+                // Assertion was invalidated (e.g. powerd restarted): drop it and recreate below.
+                release()
+            } else {
+                return nil
             }
-            return nil
         }
 
         var newID: IOPMAssertionID = 0
@@ -84,7 +90,8 @@ final class PCodeIOKitSleepAssertionBackend: PCodeSleepAssertionBackend {
 /// Observes macOS AC/battery power-source transitions.
 @MainActor
 protocol PCodePowerSourceMonitor: AnyObject {
-    func start(onChange: @escaping @MainActor () -> Void)
+    @discardableResult
+    func start(onChange: @escaping @MainActor () -> Void) -> Bool
     func stop()
 }
 
@@ -109,17 +116,19 @@ final class PCodeIOKitPowerSourceMonitor: PCodePowerSourceMonitor {
         }
     }
 
-    func start(onChange: @escaping @MainActor () -> Void) {
+    @discardableResult
+    func start(onChange: @escaping @MainActor () -> Void) -> Bool {
         stop()
         self.onChange = onChange
         let context = Unmanaged.passUnretained(self).toOpaque()
         guard let source = IOPSNotificationCreateRunLoopSource(Self.powerSourceCallback, context)?
             .takeRetainedValue() else {
             self.onChange = nil
-            return
+            return false
         }
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        return true
     }
 
     func stop() {
@@ -191,8 +200,15 @@ final class PCodeKeepAwake: ObservableObject {
     private var activeReason: String?
     private var isMonitoringPower = false
     private var started = false
+    private var terminated = false
     private var hostWatcherSubscription: AnyCancellable?
     private var terminationObserver: NSObjectProtocol?
+
+    deinit {
+        if let observer = terminationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     var hasWorkingSessions: Bool {
         hasWorkingHosts || hasWorkspaceWorking
@@ -243,6 +259,7 @@ final class PCodeKeepAwake: ObservableObject {
 
     /// Wire live host statuses and app termination cleanup. Idempotent.
     func start() {
+        guard !terminated else { return }
         guard !started else {
             apply()
             return
@@ -260,10 +277,16 @@ final class PCodeKeepAwake: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.stop()
+                self?.terminate()
             }
         }
         apply()
+    }
+
+    /// Permanently tear down on app exit so late teardown callbacks cannot re-acquire assertions.
+    func terminate() {
+        terminated = true
+        stop()
     }
 
     /// Reconcile the sleep assertion and power-source monitor to match current settings and activity.
@@ -274,6 +297,8 @@ final class PCodeKeepAwake: ObservableObject {
     /// Release any held assertion and detach system observers.
     func stop() {
         started = false
+        hasWorkingHosts = false
+        hasWorkspaceWorking = false
         hostWatcherSubscription?.cancel()
         hostWatcherSubscription = nil
         if let observer = terminationObserver {
@@ -348,6 +373,7 @@ final class PCodeKeepAwake: ObservableObject {
     }
 
     private func reconcile() {
+        guard !terminated else { return }
         if mode != .off && onlyOnACPower {
             startPowerMonitoringIfNeeded()
         } else {
@@ -388,8 +414,7 @@ final class PCodeKeepAwake: ObservableObject {
         if onAC != isOnACPower {
             isOnACPower = onAC
         }
-        isMonitoringPower = true
-        powerMonitor.start { [weak self] in
+        isMonitoringPower = powerMonitor.start { [weak self] in
             self?.refreshPowerSource()
         }
     }

@@ -122,10 +122,12 @@ struct PCodeSettingsView: View {
     }
 
     private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            previewCard
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    previewCard
 
-            VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 12) {
                 settingRow("Style") {
                     Picker("", selection: $typography.style) {
                         ForEach(PCodeTypography.Style.allCases) { option in
@@ -412,7 +414,11 @@ struct PCodeSettingsView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                    }
+                }
+                .padding(20)
             }
+            .frame(height: 620)
 
             Divider()
 
@@ -430,8 +436,9 @@ struct PCodeSettingsView: View {
                     }
                 }
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(20)
         .frame(width: 480)
         .onAppear {
             keepAwake.start()
