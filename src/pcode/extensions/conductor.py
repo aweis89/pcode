@@ -6,8 +6,8 @@ historical sessions:
   discovering open/stopped hosts and reading live plan, job, and busy state.
 - `ask_host` (headless `/btw`) for asking a session a side question against
   its full context without mutating its main thread or waiting behind a turn.
-- `send_to_host` / `wait_for_hosts` / `stop_host` for actively driving or
-  closing other sessions.
+- `send_to_host` / `wait_for_hosts` / `stop_host` / `start_session` for
+  actively driving, spawning, or closing other sessions.
 
 `ask_host` and `send_to_host` accept either a running host ID or a saved
 session ID, resuming a stopped or historical session in its original workspace
@@ -47,7 +47,8 @@ PARENT_INSTRUCTIONS = (
     "context without mutating its main thread (ask it to inspect/report only if you want no "
     "workspace edits, as side questions still have normal workspace tools), send_to_host "
     "(with wait=False + wait_for_hosts for parallel fan-out) to send work or steer a session "
-    "mid-turn, and stop_host to close finished idle sessions."
+    "mid-turn, start_session to spin up a new session (in this or another project), "
+    "and stop_host to close finished idle sessions."
 )
 
 WORKER_INSTRUCTIONS = (
@@ -55,7 +56,9 @@ WORKER_INSTRUCTIONS = (
     "activity, busy reason) alongside read_session for saved turns."
 )
 
-PARENT_ONLY_TOOLS = frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host"})
+PARENT_ONLY_TOOLS = frozenset(
+    {"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"}
+)
 
 StateFilter = Literal["all", "working", "idle", "stopped"]
 WaitMode = Literal["all", "any"]
@@ -208,7 +211,7 @@ async def _resume_session_host(
     from pcode.conductor_tools import conductor_state_dir
 
     try:
-        cond_dir = conductor_state_dir().resolve()
+        cond_dir = conductor_state_dir(create=False).resolve()
         sess_ws = Path(info.workspace).resolve()
         if sess_ws == cond_dir or cond_dir in sess_ws.parents:
             raise ModelRetry("Cannot target the global Conductor session.")
@@ -291,20 +294,30 @@ async def _resume_session_host(
         return entry, True
 
 
+def _in_interactive_aside(ctx: RunContext) -> bool:
+    from pcode.aside_guard import AsideGuard
+
+    capabilities = getattr(ctx, "capabilities", None) or {}
+    return any(isinstance(c, AsideGuard) and not c.headless for c in capabilities.values())
+
+
 async def _ensure_host(
     target: str,
     *,
     session_dir: Path | None,
     my_session: str,
     directory: Path | None = None,
+    self_hint: str = "",
 ) -> tuple[HostEntry, bool]:
     """Return `(entry, resumed)` for a running host ID or saved session ID."""
     selector = target.strip()
     if not selector:
         raise ModelRetry("Provide a host_id or session_id.")
+    if selector.lower() == "self":
+        raise ModelRetry(self_hint or "Cannot target the current session.")
     if entry := _find_running(selector, directory):
         if _is_self(entry, my_session):
-            raise ModelRetry("Cannot target the current session.")
+            raise ModelRetry(self_hint or "Cannot target the current session.")
         return entry, False
     return await _resume_session_host(
         selector, session_dir=session_dir, my_session=my_session, directory=directory
@@ -439,7 +452,16 @@ def setup(pcode) -> None:
         if not cleaned:
             raise ModelRetry("Provide a non-empty question.")
         my_session = _self_session(ctx)
-        entry, resumed = await _ensure_host(target, session_dir=session_dir, my_session=my_session)
+        self_hint = (
+            "Cannot target the current session by host_id; inside /btw, call "
+            "send_to_host(target='self', prompt=..., wait=False) to send a summary "
+            "to this conversation."
+            if _in_interactive_aside(ctx)
+            else ""
+        )
+        entry, resumed = await _ensure_host(
+            target, session_dir=session_dir, my_session=my_session, self_hint=self_hint
+        )
         try:
             reply = await remote.request_host(
                 entry,
@@ -493,7 +515,16 @@ def setup(pcode) -> None:
         if not 1 <= timeout <= 1800:
             raise ModelRetry("Provide timeout between 1 and 1800 seconds.")
         my_session = _self_session(ctx)
-        entry, resumed = await _ensure_host(target, session_dir=session_dir, my_session=my_session)
+        self_hint = (
+            "Cannot target the current session by host_id; inside /btw, call "
+            "send_to_host(target='self', prompt=..., wait=False) to send a summary "
+            "to this conversation."
+            if _in_interactive_aside(ctx)
+            else ""
+        )
+        entry, resumed = await _ensure_host(
+            target, session_dir=session_dir, my_session=my_session, self_hint=self_hint
+        )
 
         env_note = (
             "Resumed in another workspace; the host inherited this conductor's environment."
@@ -796,6 +827,19 @@ def setup(pcode) -> None:
         pcode.add_capability(Capability(id=pcode.id, tools=tools, instructions=WORKER_INSTRUCTIONS))
         return
 
+    from pcode.conductor_tools import build_start_session_tool, conductor_state_dir
+
+    cond_dir = conductor_state_dir(create=False).resolve()
+    resolved_own = own_workspace.resolve()
+    default_workspace = (
+        None if resolved_own == cond_dir or cond_dir in resolved_own.parents else resolved_own
+    )
+    start_session_tool = build_start_session_tool(
+        workspace_action=getattr(getattr(pcode, "ui", None), "_workspace_action", None),
+        session_dir=session_dir,
+        default_workspace=default_workspace,
+    )
+
     tools = [
         Tool(list_hosts, takes_ctx=True),
         Tool(inspect_host, takes_ctx=True),
@@ -803,6 +847,7 @@ def setup(pcode) -> None:
         Tool(send_to_host, takes_ctx=True),
         Tool(wait_for_hosts, takes_ctx=True),
         Tool(stop_host, takes_ctx=True),
+        start_session_tool,
     ]
 
     def _instructions(ctx: RunContext) -> str:

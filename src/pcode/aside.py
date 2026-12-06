@@ -48,7 +48,7 @@ ASIDE_FRAMING = (
     "and is not added to it, so do not address the main agent, continue its task, "
     "or promise work. Tools work normally, but the plan and delegation tools are "
     "unavailable here. If the user asks to send this thread, or its gist, to the main "
-    "conversation, call send_summary_to_conversation. "
+    "conversation, call send_to_host(target='self', prompt=...) with wait=False. "
     # A side agent once quoted the main agent's thinking as a reply the user
     # had been given, and wrote a bug report on that premise.
     "The user may not see thinking, so don't assume they did."
@@ -60,7 +60,8 @@ ASIDE_FRAMING = (
 FOLLOW_UP_FRAMING = (
     "[Side question follow-up] The user is following up on their side question above. "
     "The same rules apply: answer only this, briefly; it is not added to the conversation "
-    "unless the user asks you to send it there with send_summary_to_conversation."
+    "unless the user asks you to send it there with "
+    "send_to_host(target='self', prompt=...) and wait=False."
 )
 
 
@@ -119,7 +120,7 @@ class SideReply:
     `model` and `settings` are what it ran with, opaque here: a follow-up asks
     the same model the same way even after /model or /effort changed the
     conversation's. `summary` is what the run asked to send to the
-    conversation (`pcode.extensions.side_summary`), empty if nothing.
+    conversation via `send_to_host(target="self", ...)`, empty if nothing.
     """
 
     answer: str

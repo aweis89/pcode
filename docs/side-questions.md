@@ -254,12 +254,19 @@ prompt cache therefore covers everything but the question itself, so a side
 question costs little more than the question.
 
 Tools work as they do in a turn. The model can read files, search the web, use
-MCP tools, and run shell commands or edit files if the question calls for it,
-with the usual permission checks. The exceptions are the tools that change the
-conversation itself: the plan (`write_plan`, `add_task`, `update_task_statuses`
-and the rest; `read_plan` is fine) and delegation (`delegate_task`, and anything
-but listing in `task_worktree` and `manage_worker`). A call to one is refused, and the model
-carries on answering. If the answer implies work, send it as a normal message.
+MCP tools, run shell commands or edit files, and use conductor tools to query,
+steer, stop, or start other sessions (`ask_host`, `send_to_host`,
+`wait_for_hosts`, `stop_host`, `start_session`, plus Conductor's workspace tools
+when inside Conductor) with the usual permission checks. The exceptions are the
+tools that change this conversation's own turn state: the plan (`write_plan`,
+`add_task`, `update_task_statuses` and the rest; `read_plan` is fine),
+delegation (`delegate_task`, and anything but listing in `task_worktree` and
+`manage_worker`), `advisor`, and `notify_user`. Headless side questions started
+by `ask_host` also refuse cross-session conductor controls and workspace
+mutations so they cannot recurse across hosts. A call to a refused tool fails
+and the model carries on answering. If the answer implies work in this
+conversation, send it as a normal message or ask `/btw` to send its summary to
+main.
 
 Nothing about a side question joins the conversation:
 

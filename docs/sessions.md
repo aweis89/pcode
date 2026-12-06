@@ -523,7 +523,7 @@ Recall uses the same session storage location as the rest of pcode.
 ## Conductor: orchestrating other sessions
 
 The bundled `conductor` extension is enabled by default and lets one session
-inspect, side-query, drive, and stop other open or recently stopped `/attach`
+inspect, side-query, drive, start, and stop other open or recently stopped `/attach`
 hosts. Tools that talk to a session (`ask_host` and `send_to_host`) also accept
 a saved session ID and automatically resume that historical session in its
 original workspace (inheriting the conductor's environment).
@@ -536,6 +536,7 @@ original workspace (inheriting the conductor's environment).
 | `send_to_host` | Parent only | Sends a prompt to another host's main conversation (or auto-resumes a saved session). If the host is mid-turn, the prompt steers that turn, joining at its next model request the way your own Enter does; otherwise it starts a turn. `wait=False` (the default) returns once queued so you can fan work out in parallel and then call `wait_for_hosts`; `wait=True` waits up to `timeout` seconds (1–1800, default 120) and returns the reply of the turn the prompt landed in. |
 | `wait_for_hosts` | Parent only | Waits for one or more running hosts to finish their active and queued turns, with `mode="all"` (every host) or `mode="any"` (return as soon as one finishes), up to `timeout` seconds (1–1800, default 120). |
 | `stop_host` | Parent only | Stops another running host. With `force=False` (the default), refuses atomically on the host if it is busy or has an attached terminal; `force=True` stops it anyway. Never deletes the session's worktree. |
+| `start_session` | Parent only | Spawns a new session host in this project (when `project` is omitted) or another project directory/name, with optional `prompt`, `model`/`effort` overrides, `task_id` link, `worktree`, and `wait`. |
 
 Conductor tools cannot target the current session, and cannot auto-resume a
 session that is currently open in an unhosted local terminal or whose workspace

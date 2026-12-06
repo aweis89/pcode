@@ -93,6 +93,7 @@ WORKER_EXCLUDED_TOOLS = (
             "send_to_host",
             "wait_for_hosts",
             "stop_host",
+            "start_session",
         }
     )
     | WORKSPACE_MUTATING_TOOLS
@@ -414,13 +415,26 @@ def _capability_instructions(capability: Any, ctx: RunContext[Any]) -> list[str]
     return _extract_instruction_texts(getter(), ctx)
 
 
-def _excluded_tools(*, side: bool = False, worker: bool = False) -> frozenset[str]:
+def _is_headless_side_ctx(ctx: RunContext[Any] | None) -> bool:
+    """Whether `ctx` is running a headless side question (`ask_host`, `/rename`, `/summarize`)."""
+    if ctx is None:
+        return False
+    from pcode.aside_guard import AsideGuard
+
+    return any(isinstance(c, AsideGuard) and c.headless for c in (ctx.capabilities or {}).values())
+
+
+def _excluded_tools(
+    *, side: bool = False, worker: bool = False, headless_side: bool = False
+) -> frozenset[str]:
     """Tool names excluded from the ACP bridge for a side question or worker."""
     excluded: set[str] = set()
     if side:
-        from pcode.aside_guard import REFUSED_TOOLS
+        from pcode.aside_guard import HEADLESS_REFUSED_TOOLS, REFUSED_TOOLS
 
         excluded.update(REFUSED_TOOLS)
+        if headless_side:
+            excluded.update(HEADLESS_REFUSED_TOOLS)
         excluded.add("ask_parent")
     if worker:
         excluded.update(WORKER_EXCLUDED_TOOLS)
@@ -457,15 +471,12 @@ def _exposed_names(
     manager = ctx.tool_manager
     if manager is None:
         return []
-    from pcode.aside_guard import SIDE_ONLY_TOOLS, AsideGuard
-
     effective_worker = worker or _in_worker_ctx(ctx)
-    excluded = _excluded_tools(side=side, worker=effective_worker)
-    # Unlike pcode's own runs, `agy` sessions share no cache with side
-    # questions, so a tool that would only refuse is not offered at all. Judged
-    # by the run, not `side`: a borrowed `$antigravity:` main turn is side too.
-    if not any(isinstance(c, AsideGuard) for c in (ctx.capabilities or {}).values()):
-        excluded |= SIDE_ONLY_TOOLS
+    excluded = _excluded_tools(
+        side=side,
+        worker=effective_worker,
+        headless_side=side and _is_headless_side_ctx(ctx),
+    )
     candidates: list[str] = list(CORE_TOOLS)
     for cap_id, capability in (ctx.capabilities or {}).items():
         if not _is_bridged_capability(cap_id, capability):

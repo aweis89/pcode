@@ -56,7 +56,7 @@ Once you have several background hosts running, you don't need to hop between
 tabs to check on them. Open one session and ask it to coordinate the rest: the
 built-in **Conductor** gives the agent `list_hosts`, `inspect_host`,
 `ask_host` (a side query against another session's full context without
-interrupting its turn), `send_to_host`, `wait_for_hosts`, and `stop_host`.
+interrupting its turn), `send_to_host`, `wait_for_hosts`, `stop_host`, and `start_session`.
 That lets one session fan out prompts across multiple worktrees, collect status
 or answers, and wait for them to finish. See
 [conductor](../sessions.md#conductor-orchestrating-other-sessions).

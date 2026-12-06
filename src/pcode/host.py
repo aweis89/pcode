@@ -1373,7 +1373,7 @@ class SessionHost:
                     target = controller.qualified(SideTarget(name, effort))
                     controller.check_effort(target)
                     options = await controller.target_options(target)
-                reply = await runtime.aside(cleaned, **options)
+                reply = await runtime.aside(cleaned, headless=True, **options)
         finally:
             self._host_asides -= 1
         self.active_at = time.monotonic()

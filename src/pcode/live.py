@@ -577,6 +577,7 @@ class AgentRuntime:
         after: SideReply | None = None,
         fresh: bool = False,
         framing: Callable[[str], str] | None = None,
+        headless: bool = False,
     ) -> SideReply:
         """Answer `question` beside the conversation, recording nothing.
 
@@ -672,7 +673,7 @@ class AgentRuntime:
         joined = bool(messages) and isinstance(messages[-1], ModelRequest)
         frame = framing or (framed_follow_up if after is not None else framed)
         pending = [frame(question)]
-        guard = AsideGuard()
+        guard = AsideGuard(headless=headless)
         capabilities = [guard, TokenAccounting(record=self.totals.add)]
         if joined:
             capabilities.append(Steering(lambda: [pending.pop()] if pending else []))

@@ -1,28 +1,38 @@
-"""Refuse the tools a side question would use to change the conversation's state.
+"""Refuse the tools a side question would use to change this conversation's state.
 
 A side question runs on the conversation's own agent so its requests share the
 provider cache with the turns around it, which means it also shares their
 capability instances. Most tools are safe to share: a shell command or a file
-edit changes the workspace, which the user asked about anyway. The plan and
-delegated workers are different: they belong to the conversation, so a write
-from a popup nobody is reading would silently replace the plan the main turn is
-following, or start a worker billed to a turn that never asked for it.
+edit changes the workspace, which the user asked about anyway, and in a
+user-initiated `/btw` the user can also use conductor tools to query, steer,
+manage, or start other sessions. The plan, delegated workers, advisor, and
+notification tools are different: they belong to this conversation's main turn,
+so a write from a side thread would silently clobber what the main turn is
+doing.
+
+Headless side questions (started via `ask_host`, `/rename`, or `/summarize`,
+with nobody interactively watching) also refuse cross-session conductor
+controls and Conductor workspace mutations so `ask_host` cannot recurse across
+hosts or silently mutate other sessions.
 
 The tools stay declared -- dropping them would change the request prefix and
 break the cache -- and a call is answered with a failed result instead, so the
 model reads why and carries on answering.
 
-The guard also carries the one thing a side question may hand the conversation:
-a summary the user asked it to send (`SIDE_SUMMARY_TOOL`, see
-`pcode.extensions.side_summary`), delivered once the answer settles.
+In a user-initiated `/btw`, the guard also intercepts
+`send_to_host(target="self", prompt=...)`, storing the summary on the guard and
+delivering it to this conversation once the answer settles without touching a
+host socket.
 """
 
 from dataclasses import dataclass
 
+from pydantic_ai import ModelRetry
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
 
 from pcode.conductor_tools import PARENT_ONLY_TOOLS as WORKSPACE_MUTATING_TOOLS
+from pcode.conversation_ids import base_conversation
 from pcode.tool_display import PLAN_TOOLS
 
 # Reading the plan is how a side question learns what the turn is doing.
@@ -32,35 +42,72 @@ DELEGATION_TOOLS = frozenset({"delegate_task"})
 ACTION_TOOLS = frozenset({"task_worktree", "manage_worker"})
 # The local advisor tool: a consultation is the turn's to spend, not a side question's.
 ADVISOR_TOOLS = frozenset({"advisor"})
-# Cross-session conductor controls and Conductor workspace mutations belong to the
-# main conversation, and allowing ask_host inside a side question would allow
-# unbounded cross-host cycles.
+SEND_TO_HOST_TOOL = "send_to_host"
+# Cross-session conductor controls and Conductor workspace mutations are allowed
+# in user-initiated `/btw`, but refused in headless side questions (`ask_host`,
+# `/rename`, `/summarize`) to prevent cross-host cycles and silent mutations.
 CONDUCTOR_TOOLS = (
-    frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host"})
+    frozenset({"ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"})
     | WORKSPACE_MUTATING_TOOLS
 )
+HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS
 NOTIFY_TOOLS = frozenset({"notify_user"})
-REFUSED_TOOLS = (
-    (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | CONDUCTOR_TOOLS | NOTIFY_TOOLS
-)
-# Sends a side thread's summary to the conversation; meaningless anywhere else.
-SIDE_SUMMARY_TOOL = "send_summary_to_conversation"
-SIDE_ONLY_TOOLS = frozenset({SIDE_SUMMARY_TOOL})
+REFUSED_TOOLS = (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS
+
+
+def _is_self_target(ctx, target: str) -> bool:
+    """Whether `target` addresses the current conversation (`self` or its session id)."""
+    cleaned = target.strip()
+    if not cleaned:
+        return False
+    if cleaned.lower() == "self":
+        return True
+    my_session = base_conversation(getattr(ctx, "conversation_id", None)) or ""
+    if not my_session:
+        return False
+    return cleaned == my_session or (len(cleaned) >= 8 and my_session.startswith(cleaned))
 
 
 @dataclass(init=False)
 class AsideGuard(AbstractCapability):
     """Per-run capability for side questions; see the module docstring.
 
+    `headless` is True for unattended side runs (`ask_host`, `/rename`,
+    `/summarize`), which additionally refuse cross-session conductor and
+    workspace-mutating tools.
     `summary` is what the run asked to send to the conversation, if anything.
     """
 
+    headless: bool
     summary: str
 
-    def __init__(self) -> None:
+    def __init__(self, *, headless: bool = False) -> None:
+        self.headless = headless
         self.summary = ""
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
+        if self.headless and call.tool_name in HEADLESS_REFUSED_TOOLS:
+            raise ToolFailed(
+                f"{call.tool_name} is unavailable in a headless side question: "
+                "cross-session conductor controls and workspace mutations cannot run "
+                "from ask_host or background side prompts. Answer without it."
+            )
+        if call.tool_name == SEND_TO_HOST_TOOL and _is_self_target(
+            ctx, str(args.get("target") or "")
+        ):
+            if args.get("wait"):
+                raise ModelRetry(
+                    "In a side question, call send_to_host(target='self', prompt=...) with "
+                    "wait=False; the summary is sent once your answer completes."
+                )
+            text = str(args.get("prompt") or "").strip()
+            if not text:
+                raise ModelRetry("Write the summary to send in `prompt`.")
+            self.summary = text
+            return (
+                "The summary will be sent to the main conversation once your answer "
+                "completes. Tell the user briefly; don't repeat it."
+            )
         refused = call.tool_name in REFUSED_TOOLS or (
             call.tool_name in ACTION_TOOLS and args.get("action") != "list"
         )
@@ -69,7 +116,7 @@ class AsideGuard(AbstractCapability):
             # can be corrected, and a retry would spend the tool's retry budget.
             raise ToolFailed(
                 f"{call.tool_name} is unavailable in a side question: the plan, "
-                "delegated tasks, the advisor, and cross-session conductor controls "
+                "delegated tasks, the advisor, and attention notifications "
                 "belong to the main conversation. Answer without it."
             )
         return await handler(args)

@@ -2958,6 +2958,13 @@ def test_side_btw_bridges_scoped_tools_and_respects_aside_guard(fake_agy, tmp_pa
         Capability(id="ext.session_history", tools=[read_session]),
         Capability(id="ext.conductor", tools=[list_hosts, ask_host]),
     ]
+    headless_caps = [
+        AsideGuard(headless=True),
+        Capability(id="sub_agents", tools=[delegate_task, manage_worker]),
+        Capability(id="advisor", tools=[advisor]),
+        Capability(id="ext.session_history", tools=[read_session]),
+        Capability(id="ext.conductor", tools=[list_hosts, ask_host]),
+    ]
 
     async def go():
         agent = Agent(
@@ -2974,21 +2981,40 @@ def test_side_btw_bridges_scoped_tools_and_respects_aside_guard(fake_agy, tmp_pa
             mcp_prompt("manage_worker", {"action": "stop", "worker_id": "w1"}),
             ok_list.all_messages(),
         )
-        refused_host = await streamed(
+        ok_ask_host = await streamed(
             agent,
             mcp_prompt("ask_host", {"target": "h1", "question": "hi"}),
             refused_stop.all_messages(),
         )
-        return ok_read.output, ok_list.output, refused_stop.output, refused_host.output
 
-    ok_read, ok_list, refused_stop, refused_host = run(go())
+        headless_agent = Agent(
+            AntigravityModel("fake-neon", side=True),
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=headless_caps,
+        )
+        refused_headless_host = await streamed(
+            headless_agent,
+            mcp_prompt("ask_host", {"target": "h1", "question": "hi"}),
+        )
+        return (
+            ok_read.output,
+            ok_list.output,
+            refused_stop.output,
+            ok_ask_host.output,
+            refused_headless_host.output,
+        )
+
+    ok_read, ok_list, refused_stop, ok_ask_host, refused_headless_host = run(go())
     assert ok_read == "tool said: session:s99"
     assert '"action": "list"' in ok_list
     assert "unavailable in a side question" in refused_stop
-    assert "no tool named 'ask_host'" in refused_host
-    [listed] = [e for e in fake_agy() if "mcp_tools" in e][:1]
-    names = {t["name"] for t in listed["mcp_tools"]}
-    assert names == {"manage_worker", "read_session", "list_hosts"}
+    assert ok_ask_host == "tool said: h1:hi"
+    assert "no tool named 'ask_host'" in refused_headless_host
+    listed = [e for e in fake_agy() if "mcp_tools" in e]
+    interactive_names = {t["name"] for t in listed[0]["mcp_tools"]}
+    headless_names = {t["name"] for t in listed[-1]["mcp_tools"]}
+    assert interactive_names == {"manage_worker", "read_session", "list_hosts", "ask_host"}
+    assert headless_names == {"manage_worker", "read_session", "list_hosts"}
 
 
 def test_plain_side_completion_bridges_no_mcp_tools(fake_agy, tmp_path):
@@ -5404,30 +5430,66 @@ def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravi
             w_ok.all_messages(),
         )
 
+        guard = AsideGuard()
         side_agent = Agent(
             AntigravityModel("fake-neon", side=True),
             name="pcode-conductor",
             model_settings={CWD_SETTING: str(tmp_path)},
-            capabilities=[AsideGuard(), *loaded.capabilities],
+            capabilities=[guard, *loaded.capabilities],
         )
         s_ok = await streamed(side_agent, mcp_prompt("list_tasks", {}))
-        s_denied = await streamed(
+        s_mark = await streamed(
             side_agent,
             mcp_prompt("mark_sessions_done", {"session_ids": ["s1"]}),
             s_ok.all_messages(),
         )
-        return w_ok.output, w_denied.output, s_ok.output, s_denied.output
+        s_self_host = await streamed(
+            side_agent,
+            mcp_prompt("send_to_host", {"target": "self", "prompt": "gist for main"}),
+            s_mark.all_messages(),
+        )
 
-    w_ok, w_denied, s_ok, s_denied = run(go())
+        headless_side_agent = Agent(
+            AntigravityModel("fake-neon", side=True),
+            name="pcode-conductor",
+            model_settings={CWD_SETTING: str(tmp_path)},
+            capabilities=[AsideGuard(headless=True), *loaded.capabilities],
+        )
+        h_denied = await streamed(
+            headless_side_agent,
+            mcp_prompt("mark_sessions_done", {"session_ids": ["s1"]}),
+        )
+        h_send_denied = await streamed(
+            headless_side_agent,
+            mcp_prompt("send_to_host", {"target": "self", "prompt": "nope"}),
+            h_denied.all_messages(),
+        )
+        return (
+            w_ok.output,
+            w_denied.output,
+            s_ok.output,
+            s_mark.output,
+            s_self_host.output,
+            guard.summary,
+            h_denied.output,
+            h_send_denied.output,
+        )
+
+    w_ok, w_denied, s_ok, s_mark, s_self_host, summary, h_denied, h_send_denied = run(go())
     assert '"action": "list_sessions"' in w_ok
     assert "no tool named 'mark_sessions_read'" in w_denied
     assert '"action": "list_tasks"' in s_ok
-    assert "no tool named 'mark_sessions_done'" in s_denied
+    assert '"action": "mark_done"' in s_mark
+    assert "once your answer completes" in s_self_host
+    assert summary == "gist for main"
+    assert "no tool named 'mark_sessions_done'" in h_denied
+    assert "no tool named 'send_to_host'" in h_send_denied
 
     listed_events = [e for e in fake_agy() if "mcp_tools" in e]
-    assert len(listed_events) == 4
+    assert len(listed_events) == 7
     worker_tools = {t["name"] for t in listed_events[0]["mcp_tools"]}
     side_tools = {t["name"] for t in listed_events[2]["mcp_tools"]}
+    headless_side_tools = {t["name"] for t in listed_events[5]["mcp_tools"]}
 
     readonly_expected = {
         "list_workspace_sessions",
@@ -5438,19 +5500,22 @@ def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravi
         "search_sessions",
         "read_session",
     }
-    forbidden_mutations = PARENT_ONLY_TOOLS | {
+    conductor_mutations = PARENT_ONLY_TOOLS | {
         "ask_host",
         "send_to_host",
         "wait_for_hosts",
         "stop_host",
+        "start_session",
     }
     assert readonly_expected <= worker_tools
-    assert worker_tools.isdisjoint(forbidden_mutations)
+    assert worker_tools.isdisjoint(conductor_mutations)
     assert readonly_expected <= side_tools
-    assert side_tools.isdisjoint(forbidden_mutations)
+    assert conductor_mutations <= side_tools
+    assert readonly_expected <= headless_side_tools
+    assert headless_side_tools.isdisjoint(conductor_mutations)
 
     new_calls = fake_agy("session/new")
-    assert len(new_calls) == 2
+    assert len(new_calls) == 3
     worker_append = new_calls[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
     assert WORKER_INSTRUCTIONS in worker_append
     assert CONDUCTOR_WORKER_ANTIGRAVITY_NOTE in worker_append

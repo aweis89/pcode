@@ -589,16 +589,17 @@ def test_app_spawn_conductor_recovers_from_deleted_saved_session(
 
 
 @pytest.mark.anyio
-async def test_conductor_context_skipped_and_mutations_refused_during_aside() -> None:
+async def test_conductor_context_skipped_and_mutations_scoped_during_aside() -> None:
     from pydantic_ai.exceptions import ToolFailed
 
     from pcode.antigravity_tools import BRIDGED_CAPABILITIES, WORKER_EXCLUDED_TOOLS
-    from pcode.aside_guard import REFUSED_TOOLS, AsideGuard
+    from pcode.aside_guard import HEADLESS_REFUSED_TOOLS, REFUSED_TOOLS, AsideGuard
 
     assert WorkspaceControlCapability.bridge_to_acp is True
     assert "conductor_workspace" in BRIDGED_CAPABILITIES
     assert PARENT_ONLY_TOOLS <= WORKER_EXCLUDED_TOOLS
-    assert PARENT_ONLY_TOOLS <= REFUSED_TOOLS
+    assert PARENT_ONLY_TOOLS <= HEADLESS_REFUSED_TOOLS
+    assert PARENT_ONLY_TOOLS.isdisjoint(REFUSED_TOOLS)
 
     state = {"scope": "project", "project_name": "pcode", "unread_count": 2}
     cap = WorkspaceControlCapability(context_provider=lambda: state)
@@ -614,14 +615,26 @@ async def test_conductor_context_skipped_and_mutations_refused_during_aside() ->
     assert len(out.messages[0].parts) == 1
     assert "<conductor-context>" not in str(out.messages[0].parts[0].content)
 
-    guard = AsideGuard()
-
     async def allow(args):
         return {"allowed": args}
 
+    # Interactive /btw allows Conductor workspace mutations as well as reads.
+    interactive_guard = AsideGuard()
+    for tool_name in (*sorted(PARENT_ONLY_TOOLS), "list_workspace_sessions", "list_tasks"):
+        res = await interactive_guard.wrap_tool_execute(
+            ctx,
+            call=SimpleNamespace(tool_name=tool_name),
+            tool_def=None,
+            args={"project": "pcode"},
+            handler=allow,
+        )
+        assert res == {"allowed": {"project": "pcode"}}
+
+    # Headless side questions (e.g. ask_host) refuse Conductor workspace mutations, keep reads.
+    headless_guard = AsideGuard(headless=True)
     for mutating in sorted(PARENT_ONLY_TOOLS):
-        with pytest.raises(ToolFailed):
-            await guard.wrap_tool_execute(
+        with pytest.raises(ToolFailed, match="headless side question"):
+            await headless_guard.wrap_tool_execute(
                 ctx,
                 call=SimpleNamespace(tool_name=mutating),
                 tool_def=None,
@@ -630,7 +643,7 @@ async def test_conductor_context_skipped_and_mutations_refused_during_aside() ->
             )
 
     for readonly in ("list_workspace_sessions", "get_workspace_context", "list_tasks"):
-        res = await guard.wrap_tool_execute(
+        res = await headless_guard.wrap_tool_execute(
             ctx,
             call=SimpleNamespace(tool_name=readonly),
             tool_def=None,
@@ -983,8 +996,19 @@ def test_fallback_sessions_and_tasks_filter_by_active_conductor_profile(
     assert work_tasks["ok"] is True
 
 
-def _start_session_tool(cap: WorkspaceControlCapability):
-    return cap.get_toolset().tools["start_session"]
+def _start_session_tool(
+    *,
+    workspace_action=None,
+    session_dir: Path | None = None,
+    default_workspace: Path | None = None,
+):
+    from pcode.conductor_tools import build_start_session_tool
+
+    return build_start_session_tool(
+        workspace_action=workspace_action,
+        session_dir=session_dir,
+        default_workspace=default_workspace,
+    )
 
 
 @pytest.mark.anyio
@@ -1017,8 +1041,7 @@ async def test_start_session_schema_and_validation(
             }
         return {"ok": True}
 
-    cap = WorkspaceControlCapability(workspace_action=fake_action, session_dir=tmp_path / "sess")
-    tool = _start_session_tool(cap)
+    tool = _start_session_tool(workspace_action=fake_action, session_dir=tmp_path / "sess")
     schema_props = tool.tool_def.parameters_json_schema["properties"]
     for param in (
         "project",
@@ -1038,7 +1061,7 @@ async def test_start_session_schema_and_validation(
     worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"))
 
     # Refused inside workers.
-    with pytest.raises(ToolFailed, match="only available to Conductor"):
+    with pytest.raises(ToolFailed, match="not workers"):
         await fn(worker_ctx, project=str(proj_a))
 
     # Empty project, relative paths, and missing directory path.
@@ -1171,8 +1194,7 @@ async def test_start_session_model_effort_overrides_wait_and_open_pane(
                 return {"ok": True, "action": "opened_host_pane"}
             return {"ok": True}
 
-        cap = WorkspaceControlCapability(workspace_action=fake_action, session_dir=sessions_dir)
-        fn = _start_session_tool(cap).function
+        fn = _start_session_tool(workspace_action=fake_action, session_dir=sessions_dir).function
         ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
 
         try:
@@ -1222,10 +1244,9 @@ async def test_start_session_model_effort_overrides_wait_and_open_pane(
             assert spawned_calls[1]["effort"] == "medium"
 
             # 3. `+effort` syntax uses project default model with that effort, blank session.
-            detached_cap = WorkspaceControlCapability(
+            res3 = await _start_session_tool(
                 workspace_action=None, session_dir=sessions_dir
-            )
-            res3 = await _start_session_tool(detached_cap).function(
+            ).function(
                 ctx,
                 project=str(project),
                 model="+low",
@@ -1345,8 +1366,7 @@ async def test_start_session_links_kanban_task_and_handles_task_guards(
 
         monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_host)
 
-        cap = WorkspaceControlCapability(workspace_action=None, session_dir=sessions_dir)
-        fn = _start_session_tool(cap).function
+        fn = _start_session_tool(workspace_action=None, session_dir=sessions_dir).function
         ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
 
         try:
@@ -1515,8 +1535,7 @@ async def test_start_session_detached_name_bare_model_peek_effort_and_cancel_cle
 
         monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn_ok)
 
-        cap = WorkspaceControlCapability(workspace_action=None, session_dir=sessions_dir)
-        fn = _start_session_tool(cap).function
+        fn = _start_session_tool(workspace_action=None, session_dir=sessions_dir).function
         ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
 
         try:

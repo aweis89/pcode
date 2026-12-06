@@ -4828,7 +4828,7 @@ class SessionController:
             # every later /rename, and a host's idle stop, for good.
             async with asyncio.timeout(ASIDE_TIMEOUT_SECONDS):
                 # Sent as it is: the side question framing would ask for an answer.
-                reply = await self.runtime.aside(RENAME_REQUEST, framing=str)
+                reply = await self.runtime.aside(RENAME_REQUEST, framing=str, headless=True)
         except Exception as error:  # noqa: BLE001 - nobody else is waiting to report it.
             # The warning is redacted as a turn's is, so the frames go where a turn's do.
             agent = getattr(self.runtime, "agent", None)
@@ -5832,7 +5832,7 @@ class SessionController:
         self.record_aside(aside)
         if aside.status == "answered":
             self.view.aside_answered(aside)
-            # The user asked the thread to send itself (`side_summary` tool).
+            # The user asked the thread to send itself (`send_to_host` to self).
             if summary := getattr(aside.reply, "summary", ""):
                 if aside.fanout and aside.fanout in self._fanouts_summarized:
                     self.view.note(

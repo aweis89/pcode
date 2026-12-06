@@ -269,6 +269,7 @@ def test_conductor_worker_scoping_and_aside_guard(tmp_path):
         "send_to_host",
         "wait_for_hosts",
         "stop_host",
+        "start_session",
     }
 
     # Isolated worker (is_worker=True) gets only read-only tools.
@@ -276,7 +277,7 @@ def test_conductor_worker_scoping_and_aside_guard(tmp_path):
     assert set(worker_tools) == {"list_hosts", "inspect_host"}
 
     # Shared worker built by create_agent inherits parent capabilities, so
-    # _ConductorCapability.prepare_tools must strip the 4 parent-only tools.
+    # _ConductorCapability.prepare_tools must strip the 5 parent-only tools.
     agent = create_agent("test", tmp_path, extensions=loaded.capabilities)
     cap = loaded.capabilities[0]
     all_defs = [ToolDefinition(name=name) for name in parent_tools]
@@ -299,25 +300,52 @@ def test_conductor_worker_scoping_and_aside_guard(tmp_path):
             ("send_to_host", ("h1", "hi")),
             ("wait_for_hosts", (["h1"],)),
             ("stop_host", ("h1",)),
+            ("start_session", (str(tmp_path),)),
         ):
             with pytest.raises(ToolFailed, match="not workers"):
                 await parent_tools[name](worker_ctx, *args)
 
-        # AsideGuard refuses mutating/recursive conductor tools, allows read-only ones.
-        guard = AsideGuard()
-        for blocked in ("ask_host", "send_to_host", "wait_for_hosts", "stop_host"):
-            with pytest.raises(ToolFailed):
-                await guard.wrap_tool_execute(
+        # User-initiated /btw allows all conductor tools (other hosts and start_session).
+        interactive_guard = AsideGuard()
+        for allowed in (
+            "list_hosts",
+            "inspect_host",
+            "ask_host",
+            "send_to_host",
+            "wait_for_hosts",
+            "stop_host",
+            "start_session",
+        ):
+            handler = AsyncMock(return_value="ok")
+            args = {"target": "other-host", "prompt": "hi"} if allowed == "send_to_host" else {}
+            assert (
+                await interactive_guard.wrap_tool_execute(
                     parent_ctx,
-                    call=ToolCallPart(tool_name=blocked, args={}),
+                    call=ToolCallPart(tool_name=allowed, args=args),
+                    tool_def=ToolDefinition(name=allowed),
+                    args=args,
+                    handler=handler,
+                )
+                == "ok"
+            )
+
+        # Headless /btw (ask_host / background) refuses mutating/recursive conductor tools,
+        # allowing only read-only ones.
+        headless_guard = AsideGuard(headless=True)
+        for blocked in ("ask_host", "send_to_host", "wait_for_hosts", "stop_host", "start_session"):
+            args = {"target": "self", "prompt": "hi"} if blocked == "send_to_host" else {}
+            with pytest.raises(ToolFailed, match="headless side question"):
+                await headless_guard.wrap_tool_execute(
+                    parent_ctx,
+                    call=ToolCallPart(tool_name=blocked, args=args),
                     tool_def=ToolDefinition(name=blocked),
-                    args={},
+                    args=args,
                     handler=AsyncMock(return_value="ok"),
                 )
         for allowed in ("list_hosts", "inspect_host"):
             handler = AsyncMock(return_value="ok")
             assert (
-                await guard.wrap_tool_execute(
+                await headless_guard.wrap_tool_execute(
                     parent_ctx,
                     call=ToolCallPart(tool_name=allowed, args={}),
                     tool_def=ToolDefinition(name=allowed),
@@ -933,5 +961,121 @@ def test_resume_timeout_terminates_child_and_fork_mismatch_stops_host(tmp_path):
                         timeout=2.0,
                     )
                 stop_mock.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_normal_project_session_start_session_defaults_to_current_project(tmp_path, monkeypatch):
+    from pcode.preferences import save_preferences
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("PCODE_TASK_DIR", str(tmp_path / "tasks"))
+    save_preferences(model="anthropic:claude-sonnet-4-6")
+
+    project = tmp_path / "my-widget"
+    project.mkdir()
+    sessions_dir = tmp_path / "sessions"
+    _, tools = _load_conductor(project, session_dir=sessions_dir, is_worker=False)
+
+    async def run():
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw_hosts:
+            hosts_dir = Path(raw_hosts)
+            monkeypatch.setenv("PCODE_HOST_DIR", str(hosts_dir))
+            spawned: list[dict] = []
+            active_hosts: list[SessionHost] = []
+            loop = asyncio.get_running_loop()
+
+            def fake_spawn(**kwargs):
+                spawned.append(dict(kwargs))
+                identity = f"ns00000{len(spawned)}"
+
+                async def responder(messages, info):
+                    yield "ok"
+
+                agent = Agent(FunctionModel(stream_function=responder))
+                entry = HostEntry(
+                    id=identity,
+                    pid=os.getpid(),
+                    model=kwargs["model"],
+                    workspace=str(kwargs["workspace"]),
+                    state="idle",
+                )
+                host = SessionHost(entry, directory=hosts_dir)
+                host.controller.model = kwargs["model"]
+                host.controller.workspace = kwargs["workspace"]
+                host.controller.session_dir = sessions_dir
+                host.controller.runtime = AgentRuntime(agent)
+                active_hosts.append(host)
+
+                async def _boot():
+                    await host.serve()
+                    host.start()
+
+                loop.create_task(_boot())
+                proc = SimpleNamespace(pid=os.getpid(), poll=lambda: None, terminate=lambda: None)
+                return identity, proc, hosts_dir / f"{identity}.log"
+
+            monkeypatch.setattr("pcode.remote.spawn_host", fake_spawn)
+            ctx = _ctx("sess-parent")
+            try:
+                # Omitting `project` starts in the current project; open_pane degrades cleanly.
+                res_default = await tools["start_session"](ctx, open_pane=True)
+                assert res_default["ok"] is True
+                assert res_default["workspace"] == str(project.resolve())
+                assert res_default["pane_opened"] is False
+                assert "only available from Conductor" in res_default["pane_note"]
+
+                # Bare current project name resolves even with no prior host entry.
+                res_named = await tools["start_session"](ctx, project="my-widget")
+                assert res_named["ok"] is True
+                assert res_named["workspace"] == str(project.resolve())
+            finally:
+                for h in active_hosts:
+                    await h.close()
+
+    asyncio.run(run())
+
+
+def test_ask_host_headless_aside_refuses_recursive_conductor_calls(tmp_path):
+    from pydantic_ai.messages import ToolReturnPart
+    from pydantic_ai.models.function import DeltaToolCall
+
+    _, tools = _load_conductor(tmp_path, is_worker=False)
+
+    async def run():
+        seen_returns: list[str] = []
+
+        async def model(messages, info):
+            last = messages[-1].parts
+            returns = [p for p in last if isinstance(p, ToolReturnPart)]
+            if returns:
+                seen_returns.extend(str(p.content) for p in returns)
+                yield "done without recursion"
+                return
+            yield {
+                0: DeltaToolCall(
+                    name="ask_host",
+                    json_args='{"target": "other-host", "question": "recurse?"}',
+                )
+            }
+
+        loaded, _ = _load_conductor(tmp_path, is_worker=False)
+        agent = Agent(FunctionModel(stream_function=model), capabilities=loaded.capabilities)
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw:
+            directory = Path(raw)
+            entry = HostEntry(
+                id="h-headless",
+                pid=os.getpid(),
+                model="test",
+                workspace=str(tmp_path),
+                state="idle",
+            )
+            host = SessionHost(entry, directory=directory)
+            host.controller.model = "test"
+            host.controller.runtime = AgentRuntime(agent)
+            result = await host.ask_aside("Check the status")
+            assert result["answer"] == "done without recursion"
+            assert any("headless side question" in text for text in seen_returns)
 
     asyncio.run(run())
