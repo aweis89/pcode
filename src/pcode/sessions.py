@@ -59,6 +59,9 @@ class SessionInfo(BaseModel):
     turns: int = 0
     # Last settled request context label (e.g. "42k/200k") for instant UI preload.
     context: str | None = None
+    # Model this session auto-switched away from after hitting a rate limit; cleared
+    # when the user explicitly selects a model.
+    rate_limit_fallback_from: str | None = None
     input_tokens: int = 0
     output_tokens: int = 0
     # Defaulted, so a session written before cache accounting still loads.

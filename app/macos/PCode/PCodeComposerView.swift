@@ -541,6 +541,13 @@ struct PCodeNativeSessionPaneContent: View {
         !session.state.model.isEmpty ? session.state.model : pane.modelName
     }
 
+    private var activeRateLimitFallbackFrom: String {
+        if !session.state.model.isEmpty {
+            return session.state.rateLimitFallbackFrom
+        }
+        return pane.rateLimitFallbackFrom
+    }
+
     private var activeEffort: String {
         !session.state.effort.isEmpty ? session.state.effort : pane.modelEffort
     }
@@ -819,7 +826,14 @@ struct PCodeNativeSessionPaneContent: View {
             }
 
             if !modelParts.name.isEmpty {
+                let fallbackFrom = activeRateLimitFallbackFrom
+                let isRateLimitFallback = !fallbackFrom.isEmpty
                 let modelLabel = HStack(spacing: 3.5) {
+                    if isRateLimitFallback {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                    }
                     if let provider = modelParts.provider {
                         Text(provider)
                             .font(.system(size: 10.5, weight: .regular))
@@ -841,13 +855,33 @@ struct PCodeNativeSessionPaneContent: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
-                .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(
+                            isRateLimitFallback
+                                ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
+                                : Color.primary.opacity(0.055)
+                        )
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isRateLimitFallback
+                                ? Color.orange.opacity(theme.isDark ? 0.62 : 0.55)
+                                : Color.clear,
+                            lineWidth: isRateLimitFallback ? 0.85 : 0
+                        )
+                )
                 .contentShape(Capsule())
+
+                let modelHelp = isRateLimitFallback
+                    ? "Switched from \(fallbackFrom) due to rate limit — click to change model (⌘L / /model)"
+                    : "Switch model (⌘L / /model) — \(activeModel)"
 
                 if interactive {
                     Button { session.openModelPicker() } label: { modelLabel }
                         .buttonStyle(.plain)
-                        .help("Switch model (⌘L / /model) — \(activeModel)")
+                        .help(modelHelp)
                         .onAppear { session.modelPillAnchors += 1 }
                         .onDisappear {
                             session.modelPillAnchors -= 1
@@ -869,6 +903,11 @@ struct PCodeNativeSessionPaneContent: View {
                         }
                 } else {
                     modelLabel
+                        .help(
+                            isRateLimitFallback
+                                ? "Switched from \(fallbackFrom) due to rate limit"
+                                : activeModel
+                        )
                 }
             }
 
@@ -2442,8 +2481,14 @@ struct PCodeClosedSessionComposerTray: View {
                     .help("Insert a file reference (⌘⇧A)")
 
                     if !modelParts.name.isEmpty {
+                        let isRateLimitFallback = !seed.rateLimitFallbackFrom.isEmpty
                         Button { onWake(.openModelPicker) } label: {
                             HStack(spacing: 3.5) {
+                                if isRateLimitFallback {
+                                    Image(systemName: "arrow.turn.down.right")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(Color.orange.opacity(0.9))
+                                }
                                 if let provider = modelParts.provider {
                                     Text(provider)
                                         .font(.system(size: 10.5, weight: .regular))
@@ -2463,11 +2508,31 @@ struct PCodeClosedSessionComposerTray: View {
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3.5)
-                            .background(Capsule(style: .continuous).fill(Color.primary.opacity(0.055)))
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        isRateLimitFallback
+                                            ? Color.orange.opacity(theme.isDark ? 0.10 : 0.08)
+                                            : Color.primary.opacity(0.055)
+                                    )
+                            )
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .strokeBorder(
+                                        isRateLimitFallback
+                                            ? Color.orange.opacity(theme.isDark ? 0.62 : 0.55)
+                                            : Color.clear,
+                                        lineWidth: isRateLimitFallback ? 0.85 : 0
+                                    )
+                            )
                             .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
-                        .help("Switch model (⌘L / /model) — \(seed.model)")
+                        .help(
+                            isRateLimitFallback
+                                ? "Switched from \(seed.rateLimitFallbackFrom) due to rate limit — click to change model (⌘L / /model)"
+                                : "Switch model (⌘L / /model) — \(seed.model)"
+                        )
                     }
 
                     if let effortLabel {

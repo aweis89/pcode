@@ -1187,6 +1187,7 @@ class SessionHost:
             "title": self.entry.title,
             "workspace": self.entry.workspace,
             "model": self.controller.model or self.entry.model,
+            "rate_limit_fallback_from": self.controller.rate_limit_fallback_from or "",
             "effort": self.controller.current_effort(),
             "context": self.controller.context_label().removeprefix(" · "),
             "state": self.entry.state,
@@ -1551,6 +1552,7 @@ class SessionHost:
                 client.peer.notify("session_state", state)
         metadata = {
             "model": state.get("model") or "",
+            "rate_limit_fallback_from": state.get("rate_limit_fallback_from") or "",
             "effort": state.get("effort") or "",
             "context": (state.get("context") or "").removeprefix(" · "),
         }
@@ -2017,6 +2019,11 @@ def fork_worktree(saved, workspace: Path) -> Path:
 def plan_startup(controller: SessionController, model: str | None, saved) -> None:
     """What `SessionHost.boot` builds: the model's runtime, or a preview until /model."""
     controller.model = model
+    controller.rate_limit_fallback_from = (
+        saved.info.rate_limit_fallback_from
+        if saved is not None and saved.info.model == model
+        else None
+    )
     controller._saved_session = saved
     controller.resuming = saved is not None
     controller._needs_runtime = bool(model)

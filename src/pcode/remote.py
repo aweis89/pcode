@@ -265,6 +265,7 @@ class RemoteController:
         self.arguments: dict[str, list[str]] = {}
         self.state: dict = {}
         self.model: str | None = None
+        self.rate_limit_fallback_from: str | None = None
         self.workspace = Path.cwd()
         self.session_dir: Path | None = None
         self.save_sessions = True
@@ -431,6 +432,7 @@ class RemoteController:
     def apply_state(self, state: dict) -> None:
         self.state = state
         self.model = state.get("model")
+        self.rate_limit_fallback_from = state.get("rate_limit_fallback_from") or None
         self.workspace = Path(state.get("workspace") or self.workspace)
         was_pending = self.startup_pending
         self.startup_pending = bool(state.get("startup_pending"))

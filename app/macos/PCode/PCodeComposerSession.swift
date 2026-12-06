@@ -412,6 +412,7 @@ final class PCodeComposerSession: ObservableObject {
         initialSandbox = resolvedSeed.sandbox
         var initialState = PCodeHostClientState()
         initialState.model = resolvedSeed.model
+        initialState.rateLimitFallbackFrom = resolvedSeed.rateLimitFallbackFrom
         initialState.effort = resolvedSeed.effort
         initialState.context = resolvedSeed.context
         initialState.mcp = resolvedSeed.mcp
@@ -1100,6 +1101,7 @@ final class PCodeComposerSession: ObservableObject {
         sessionState = session
         let before = state.sessionID
         let previousModel = state.model
+        let previousRateLimitFallbackFrom = state.rateLimitFallbackFrom
         let previousEffort = state.effort
         let previousContext = state.context
         let previousMCP = state.mcp
@@ -1109,6 +1111,11 @@ final class PCodeComposerSession: ObservableObject {
         // (and preserve pending/in-flight model/effort picks until the host applies them).
         if next.startupPending {
             if next.model.isEmpty { next.model = previousModel }
+            if next.rateLimitFallbackFrom.isEmpty,
+               !previousRateLimitFallbackFrom.isEmpty,
+               next.model == previousModel {
+                next.rateLimitFallbackFrom = previousRateLimitFallbackFrom
+            }
             // `controller.current_effort()` returns `"default"` while `agent is None`;
             // keep the disk-seeded effort until runtime initialization completes.
             if !previousEffort.isEmpty, next.effort != "n/a",
@@ -1123,11 +1130,13 @@ final class PCodeComposerSession: ObservableObject {
         }
         if let pendingModel, !pendingModel.isEmpty {
             next.model = pendingModel
+            next.rateLimitFallbackFrom = ""
         } else if let awaiting = awaitingConfigModel {
             if !next.startupPending && next.model == awaiting {
                 awaitingConfigModel = nil
             } else {
                 next.model = awaiting
+                next.rateLimitFallbackFrom = ""
             }
         }
         if let pendingEffort, !pendingEffort.isEmpty {
@@ -1432,9 +1441,10 @@ final class PCodeComposerSession: ObservableObject {
     func selectModel(_ rawModel: String) {
         let choice = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !choice.isEmpty else { return }
-        guard choice != state.model || !state.startupError.isEmpty else { return }
+        guard choice != state.model || !state.startupError.isEmpty || !state.rateLimitFallbackFrom.isEmpty else { return }
         var next = state
         next.model = choice
+        next.rateLimitFallbackFrom = ""
         if isConductor {
             let ownEffort = PCodeConductor.loadEffort()
             next.effort = PCodeSessionSeed.supportsEffort(model: choice) ? ownEffort : "n/a"

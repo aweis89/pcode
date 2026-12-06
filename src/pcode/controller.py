@@ -674,6 +674,15 @@ class SessionController:
         # A started task's own effort (`effort:`): this session only, never saved,
         # and dropped by /effort or a switch to another model.
         self.session_effort: str | None = None
+        # When set, `self.model` was auto-switched away from this model spec because
+        # of a provider rate limit; cleared by any explicit model selection.
+        self.rate_limit_fallback_from: str | None = None
+        # Deferred `(from_spec, to_spec, previous_model)` recorded mid-turn when
+        # rate-limit failover succeeds, promoted into `runtime.agent` once `stream()` exits.
+        self._pending_failover_model: tuple[str, str, str | None] | None = None
+        # Monotonic guard so an explicit `/model` or `/resume` always beats an in-flight
+        # failover adoption.
+        self._model_generation: int = 0
         # True for the global Conductor host: file/shell tools for investigation, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
         self.conductor_mode = False
@@ -1133,6 +1142,7 @@ class SessionController:
                     arguments[command.name] = []
         return {
             "model": self.model,
+            "rate_limit_fallback_from": self.rate_limit_fallback_from or "",
             "effort": self.current_effort(),
             "context": self.context_label(),
             "workspace": str(self.workspace),
@@ -2415,6 +2425,24 @@ class SessionController:
 
         if hasattr(runtime, "retry_notice"):
             runtime.retry_notice = retry_notice
+        if hasattr(runtime, "failover_activated"):
+
+            def failover_activated(from_spec: str, to_spec: str) -> None:
+                if not to_spec or to_spec == self.model:
+                    return
+                previous = (
+                    self._pending_failover_model[2]
+                    if self._pending_failover_model is not None
+                    else self.model
+                )
+                self._pending_failover_model = (from_spec, to_spec, previous)
+                self.model = to_spec
+                self.session_effort = None
+                self.rate_limit_fallback_from = from_spec
+                self.view.session_changed()
+                self.view.redraw()
+
+            runtime.failover_activated = failover_activated
         if hasattr(runtime, "warning_notice"):
             runtime.warning_notice = self.view.warning
         if hasattr(runtime, "notice"):
@@ -2486,6 +2514,12 @@ class SessionController:
         # Abandoning a wait is the exception, not the rule: restore the safe
         # default so the next Ctrl+C-free cancellation cannot kill a command.
         self.set_cancel_policy("detach")
+        if self._pending_failover_model is not None:
+            from_spec, to_spec, previous_model = self._pending_failover_model
+            self._pending_failover_model = None
+            await self._adopt_failover_model(
+                to_spec, from_spec=from_spec, previous_model=previous_model
+            )
         outcome = "cancelled" if cancelled else "failed" if failure else "done"
         self.activity.finish_prompt(outcome)
         self.activity.turn_outcome = outcome
@@ -4078,6 +4112,10 @@ class SessionController:
         session = SavedSession.create(
             model or self.model, self.workspace, self.session_dir, identity=identity
         )
+        if self.rate_limit_fallback_from:
+            session.info.rate_limit_fallback_from = self.rate_limit_fallback_from
+            with suppress(OSError):
+                session.save_info(touch=False)
         if self.worktree_owner and session.info.id != self.worktree_owner:
             from pcode.worktree import adopt
 
@@ -4155,15 +4193,95 @@ class SessionController:
                 else f"The request in flight finishes on {previous}; the next one uses {model}."
             )
 
+    async def _adopt_failover_model(
+        self, model: str, *, from_spec: str, previous_model: str | None
+    ) -> None:
+        """Promote a rate-limit fallback model into the session's active agent.
+
+        Leaves the user's saved default preference (`preferences.json`) untouched while
+        updating the live runtime, `session.json`, and UI so subsequent prompts go
+        straight to the fallback model.
+        """
+        from pcode.agent import create_agent
+        from pcode.live import AgentRuntime
+
+        generation = self._model_generation
+        if self.extensions is None:
+            self.extensions = await asyncio.to_thread(self._load_extensions)
+        capabilities = self.extensions.capabilities if self.extensions else ()
+        subagents = self.extensions.subagents if self.extensions else ()
+        agent_kwargs = {"conductor_mode": True} if self.conductor_mode else {}
+        try:
+            agent = await asyncio.to_thread(
+                create_agent,
+                model,
+                self.workspace,
+                capabilities,
+                subagents,
+                self.advisor,
+                **agent_kwargs,
+            )
+        except Exception as error:  # noqa: BLE001 - adoption failure must not break a completed turn.
+            if self._model_generation != generation:
+                return
+            self.model = previous_model
+            self.rate_limit_fallback_from = None
+            self.view.warning(
+                f"Could not switch session to fallback model {model}: {error_message(error)}"
+            )
+            self.view.session_changed()
+            return
+        if self._model_generation != generation:
+            retire = getattr(agent.model, "retire", None)
+            if callable(retire):
+                retire()
+            return
+        apply_effort(agent, model, self.effort_for(model))
+        apply_thinking(agent, model, self.activity.thinking_mode)
+        save = self.save_sessions or getattr(self.runtime, "session_factory", None) is not None
+        factory = (lambda: self._create_session(model)) if save else None
+        if isinstance(self.runtime, AgentRuntime):
+            saved = self.runtime.session
+            if saved is not None:
+                prev_saved_model = saved.info.model
+                prev_saved_fallback = saved.info.rate_limit_fallback_from
+                saved.info.model = model
+                saved.info.rate_limit_fallback_from = from_spec
+                try:
+                    saved.save_info()
+                except OSError:
+                    saved.info.model = prev_saved_model
+                    saved.info.rate_limit_fallback_from = prev_saved_fallback
+            self.runtime.replace_agent(agent)
+            self.runtime.session_factory = factory
+            await self.runtime.refresh_context()
+        self.model = model
+        self.rate_limit_fallback_from = from_spec
+        self._persist_session_context()
+        self.view.session_changed()
+
     async def activate_model(self, model: str) -> None:
         from pcode.agent import create_agent
         from pcode.live import AgentRuntime
 
         recovering = self.startup_error is not None
         starting = recovering or (self.starts_on_model and not self.model)
-        if model == self.model and not recovering:
+        if model == self.model and not recovering and self._pending_failover_model is None:
+            self._model_generation += 1
+            was_fallback = self.rate_limit_fallback_from is not None
+            self.rate_limit_fallback_from = None
+            if was_fallback and isinstance(self.runtime, AgentRuntime):
+                saved = self.runtime.session
+                if saved is not None and saved.info.rate_limit_fallback_from is not None:
+                    saved.info.rate_limit_fallback_from = None
+                    with suppress(OSError):
+                        saved.save_info(touch=False)
             self.persist_defaults(model=model)
-            self.view.note(f"Already using {model}.")
+            if was_fallback:
+                self.view.session_changed()
+                self.view.note(f"Model: {model}.")
+            else:
+                self.view.note(f"Already using {model}.")
             return
         if starting and self.extensions is None:
             self.extensions = await asyncio.to_thread(self._load_extensions)
@@ -4190,11 +4308,14 @@ class SessionController:
             saved = self.runtime.session
             if saved is not None:
                 previous_model = saved.info.model
+                previous_fallback = saved.info.rate_limit_fallback_from
                 saved.info.model = model
+                saved.info.rate_limit_fallback_from = None
                 try:
                     saved.save_info()
                 except OSError:
                     saved.info.model = previous_model
+                    saved.info.rate_limit_fallback_from = previous_fallback
                     raise
             self.runtime.replace_agent(agent)
             self.runtime.session_factory = factory
@@ -4205,6 +4326,9 @@ class SessionController:
         # Picking the first model (a task with none and no saved default) keeps it.
         if self.model is not None and model != self.model:
             self.session_effort = None
+        self._model_generation += 1
+        self._pending_failover_model = None
+        self.rate_limit_fallback_from = None
         self.model = model
         await self.runtime.refresh_context()
         self._persist_session_context()
@@ -4219,6 +4343,7 @@ class SessionController:
                 self.view.session_changed()
                 self.view.replay_conversation()
                 self.conversation_shown = True
+        self.view.session_changed()
         self.view.note(f"Model: {model}. Continuing the current conversation.")
         self.show_startup_context()
         self.warn_without_credentials()
@@ -4236,8 +4361,12 @@ class SessionController:
     def current_effort(self) -> str:
         if not self.model:
             return "n/a"
-        from pcode.preferences import current_effort
+        from pcode.preferences import current_effort, effort_setting
 
+        if self._pending_failover_model is not None:
+            if effort_setting(self.model, None) is None:
+                return "n/a"
+            return self.effort_for(self.model) or "default"
         return current_effort(getattr(self.runtime, "agent", None), self.model)
 
     def effort(self, argument: str) -> None:
@@ -5435,6 +5564,13 @@ class SessionController:
         self.register_extension_commands()
         if self.resuming:
             await runtime.restore()
+            saved = getattr(runtime, "session", None)
+            if (
+                saved is not None
+                and self.rate_limit_fallback_from is None
+                and saved.info.model == self.model
+            ):
+                self.rate_limit_fallback_from = saved.info.rate_limit_fallback_from
             self._persist_session_context(only_if_missing=True, ignore_startup_pending=True)
             self.restore_side_threads()
             self._seen_stopped_host()
@@ -5533,7 +5669,12 @@ class SessionController:
         self._seen_stopped_host()
         self.restore_side_threads()
         self.session_effort = None  # a task's effort belongs to the conversation left
+        self._model_generation += 1
+        self._pending_failover_model = None
         self.model = saved.info.model
+        self.rate_limit_fallback_from = (
+            None if retired is not None else saved.info.rate_limit_fallback_from
+        )
         self._persist_session_context(only_if_missing=True)
         self.session_dir = saved.directory.parent
         self.activity.prompt = ""

@@ -5,6 +5,7 @@ import Foundation
 /// fully populated on frame 1 before `pcode --host` finishes booting.
 struct PCodeSessionSeed: Equatable {
     var model: String = ""
+    var rateLimitFallbackFrom: String = ""
     var effort: String = ""
     var context: String = ""
     var sandbox: PCodeSandboxState = PCodeSandboxState()
@@ -74,6 +75,7 @@ struct PCodeSessionSeed: Equatable {
             savedModel: info?.model,
             mergedPrefs: merged
         )
+        let rateLimitFallbackFrom = (info?.model == model) ? (info?.rateLimitFallbackFrom ?? "") : ""
         let effort = resolveEffort(
             forModel: model,
             userPrefs: userPrefs,
@@ -95,6 +97,7 @@ struct PCodeSessionSeed: Equatable {
 
         return PCodeSessionSeed(
             model: model,
+            rateLimitFallbackFrom: rateLimitFallbackFrom,
             effort: effort,
             context: context,
             sandbox: sandbox,

@@ -168,7 +168,7 @@ enum PCodeHostEvent: Equatable {
     /// `/show-thinking` changed on the host (`thinking_mode`); carries pcode's mode name.
     case thinkingMode(String)
     /// Model, effort, and context window usage for the native window titlebar (`session_metadata`).
-    case sessionMetadata(model: String, effort: String, context: String)
+    case sessionMetadata(model: String, effort: String, context: String, rateLimitFallbackFrom: String = "")
 }
 
 /// Parsing helpers for displaying `session_metadata` in the native title bar.
@@ -517,7 +517,12 @@ enum PCodeHostEventDecoder {
             let model = (dict["model"] as? String) ?? ""
             let effort = (dict["effort"] as? String) ?? ""
             let context = (dict["context"] as? String) ?? ""
-            return .sessionMetadata(model: model, effort: effort, context: context)
+            let fallbackFrom = (dict["rate_limit_fallback_from"] as? String) ?? ""
+            return .sessionMetadata(
+                model: model,
+                effort: effort,
+                context: context,
+                rateLimitFallbackFrom: fallbackFrom)
         default:
             // Terminal-only or unknown notifications are ignored safely.
             return nil
@@ -1306,6 +1311,7 @@ final class PCodeHostSocketClient {
         /// The host's `show_thinking` mode; nil from a host too old to report it.
         var showThinking: String? = nil
         var model: String = ""
+        var rateLimitFallbackFrom: String = ""
         var effort: String = ""
         var context: String = ""
         var queuedPrompts: [String] = []
@@ -1517,6 +1523,7 @@ final class PCodeHostSocketClient {
             pacedScrollback: pace,
             showThinking: obj["show_thinking"] as? String,
             model: (obj["model"] as? String) ?? "",
+            rateLimitFallbackFrom: (obj["rate_limit_fallback_from"] as? String) ?? "",
             effort: (obj["effort"] as? String) ?? "",
             context: (obj["context"] as? String) ?? "",
             queuedPrompts: (obj["queued_prompts"] as? [String]) ?? [],

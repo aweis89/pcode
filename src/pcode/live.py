@@ -257,6 +257,9 @@ class AgentRuntime:
         self.compaction_notice = lambda text: None
         self.retry_notice = lambda text: None
         self.warning_notice = lambda text: None
+        # Called when a non-borrowed turn switches to a fallback model because of a
+        # rate limit: (from_spec, to_spec).
+        self.failover_activated: Callable[[str, str], None] = lambda from_spec, to_spec: None
         # A plain transcript note, such as the images a prompt brought along.
         self.notice = lambda text: None
         # A note that survives redraws, for output a model sends between turns.
@@ -1256,6 +1259,9 @@ class AgentRuntime:
         )
         using_candidates = failover is not None
         profile_backups_loaded = False
+        rate_limit_failover = False
+        rate_limit_origin = ""
+        adopted_candidate_index: int | None = None
         ephemeral_models: list[object] = []
         candidate_index = 0
         try:
@@ -1315,6 +1321,18 @@ class AgentRuntime:
                         ) as turn:
                             async for event in turn:
                                 turn_had_events = True
+                                if (
+                                    rate_limit_failover
+                                    and not failover_borrowed
+                                    and using_candidates
+                                    and self.context.checkpoint.emitted_output
+                                    and adopted_candidate_index != candidate_index
+                                ):
+                                    adopted_candidate_index = candidate_index
+                                    self.failover_activated(
+                                        rate_limit_origin or candidates[0].spec,
+                                        candidates[candidate_index].spec,
+                                    )
                                 yield event
                 except Exception as error:
                     if provider_continuation:
@@ -1446,6 +1464,9 @@ class AgentRuntime:
                             next_idx, kind = nxt
                             failed_spec = candidates[candidate_index].spec
                             next_spec = candidates[next_idx].spec
+                            if not rate_limit_failover and is_rate_limit_error(error):
+                                rate_limit_failover = True
+                                rate_limit_origin = failed_spec
                             if self.context.checkpoint.messages is not None:
                                 send = None
                             continue_kind = "checkpoint" if send is None else "retry"
@@ -1470,6 +1491,17 @@ class AgentRuntime:
                     )
                     await asyncio.sleep(retries.RETRY_DELAY)
                 else:
+                    if (
+                        rate_limit_failover
+                        and not failover_borrowed
+                        and using_candidates
+                        and adopted_candidate_index != candidate_index
+                    ):
+                        adopted_candidate_index = candidate_index
+                        self.failover_activated(
+                            rate_limit_origin or candidates[0].spec,
+                            candidates[candidate_index].spec,
+                        )
                     return
         finally:
             for ephemeral in ephemeral_models:

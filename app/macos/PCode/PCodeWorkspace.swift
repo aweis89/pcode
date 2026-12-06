@@ -337,6 +337,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     let turns: Int
     /// Last recorded model (`provider:name`), for instant pre-attach and Peek display.
     let model: String?
+    /// Model this session auto-switched away from after hitting a rate limit, if any.
+    let rateLimitFallbackFrom: String?
     /// Last settled context meter label (e.g. "42k/200k"), when recorded by pcode.
     let context: String?
     /// Last recorded session status ("new", "running", "complete", "failed", "cancelled", "interrupted").
@@ -355,6 +357,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
 
     private enum CodingKeys: String, CodingKey {
         case id, workspace, created, updated, name, title, turns, model, context, status, project
+        case rateLimitFallbackFrom = "rate_limit_fallback_from"
         case forkedFrom = "forked_from"
         case archivedAt = "archived_at"
     }
@@ -369,6 +372,8 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         title = try c.decodeIfPresent(String.self, forKey: .title)
         turns = try c.decode(Int.self, forKey: .turns)
         model = (try c.decodeIfPresent(String.self, forKey: .model))
+            .flatMap { $0.isEmpty ? nil : $0 }
+        rateLimitFallbackFrom = (try c.decodeIfPresent(String.self, forKey: .rateLimitFallbackFrom))
             .flatMap { $0.isEmpty ? nil : $0 }
         context = (try c.decodeIfPresent(String.self, forKey: .context))
             .flatMap { $0.isEmpty ? nil : $0 }
@@ -399,6 +404,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
         title = row.title
         turns = row.turns
         model = row.model
+        rateLimitFallbackFrom = row.rateLimitFallbackFrom
         context = row.context
         status = row.status
         project = row.project
@@ -723,7 +729,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
     /// `session.json` stays the source of truth; the index is disposable.
     final class LoadCache {
         /// Bump whenever `Summary` or what it derives (paths, dates) changes.
-        static let indexVersion = 6
+        static let indexVersion = 7
 
         /// The app's instance: persisted only for the session root it was made
         /// for, so a test (or caller) loading another root never touches it.
@@ -748,6 +754,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
             let title: String?
             let turns: Int
             let model: String?
+            let rateLimitFallbackFrom: String?
             let context: String?
             let status: String
             let project: String?
@@ -767,6 +774,7 @@ struct PCodeSessionInfo: Identifiable, Hashable, Decodable {
                 title = info.title
                 turns = info.turns
                 model = info.model
+                rateLimitFallbackFrom = info.rateLimitFallbackFrom
                 context = info.context
                 status = info.status
                 project = info.project
@@ -1090,6 +1098,7 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
     /// Active model (`provider:name`), effort, and context usage (`used/limit`)
     /// streamed from the session host for the native window titlebar.
     @Published private(set) var modelName = ""
+    @Published private(set) var rateLimitFallbackFrom = ""
     @Published private(set) var modelEffort = ""
     @Published private(set) var contextUsage = ""
     /// The session host's entry while one holds this pane's session.
@@ -1176,8 +1185,9 @@ final class PCodeSessionPane: ObservableObject, Identifiable {
                 DispatchQueue.main.async { [weak self] in _ = self?.onScrollToTurn?(pending.id) }
             }
         }
-        if case .sessionMetadata(let model, let effort, let context) = event {
+        if case .sessionMetadata(let model, let effort, let context, let fallbackFrom) = event {
             if modelName != model { modelName = model }
+            if rateLimitFallbackFrom != fallbackFrom { rateLimitFallbackFrom = fallbackFrom }
             if modelEffort != effort { modelEffort = effort }
             if contextUsage != context { contextUsage = context }
             return
@@ -12090,7 +12100,13 @@ private struct PCodeActiveSessionTitleContent: View {
             }
 
             if showTitlebarModel {
+                let isRateLimitFallback = !pane.rateLimitFallbackFrom.isEmpty
                 HStack(spacing: 4) {
+                    if isRateLimitFallback {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(Color.orange.opacity(0.9))
+                    }
                     if let provider = modelParts.provider {
                         Text(provider)
                             .font(.system(size: 10.5, weight: .regular))
@@ -12116,7 +12132,19 @@ private struct PCodeActiveSessionTitleContent: View {
                 .padding(.vertical, 2.5)
                 .background(
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
+                        .fill(isRateLimitFallback ? Color.orange.opacity(0.10) : Color.primary.opacity(0.06))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(
+                            isRateLimitFallback ? Color.orange.opacity(0.58) : Color.clear,
+                            lineWidth: isRateLimitFallback ? 0.85 : 0
+                        )
+                )
+                .help(
+                    isRateLimitFallback
+                        ? "Switched from \(pane.rateLimitFallbackFrom) due to rate limit"
+                        : pane.modelName
                 )
                 .allowsHitTesting(false)
             }

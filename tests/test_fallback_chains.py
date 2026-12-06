@@ -1309,3 +1309,238 @@ def test_chain_backup_slash_command_and_completions(tmp_path, monkeypatch):
     app.handle("/chain backup clear")
     assert "Cleared rate-limit backups" in buffer.getvalue()
     assert profiles.active_profile_fallback_models() == []
+
+
+def test_rate_limit_failover_adopts_fallback_model_and_syncs_next_turn(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from pcode import profiles
+    from pcode.claude_sdk.errors import ClaudeHTTPError
+    from pcode.preferences import load_preferences, save_preferences
+    from pcode.sessions import SavedSession, read_info
+    from pcode.ui import TerminalOutput
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    save_preferences(model="claude:claude-opus-4-6")
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=[
+                        "claude:claude-opus-4-6",
+                        "antigravity:gemini-4-neon",
+                    ],
+                )
+            ]
+        )
+    )
+
+    calls: list[str] = []
+
+    async def fail_claude(_messages, _info):
+        calls.append("claude")
+        raise ClaudeHTTPError(
+            429,
+            "claude-opus-4-6",
+            {"type": "error", "error": {"type": "rate_limit", "message": "Rate limit reached"}},
+        )
+        yield ""
+
+    async def ok_agy(_messages, _info):
+        calls.append("antigravity")
+        yield "handled by agy"
+
+    claude_m = FunctionModel(stream_function=fail_claude, model_name="claude-opus-4-6")
+    claude_m._pcode_model_spec = "claude:claude-opus-4-6"  # type: ignore[attr-defined]
+    agy_m = FunctionModel(stream_function=ok_agy, model_name="gemini-4-neon")
+    agy_m._pcode_model_spec = "antigravity:gemini-4-neon"  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(
+        "pcode.agent.resolve_candidate_model",
+        lambda spec, *, side=False: agy_m if spec == "antigravity:gemini-4-neon" else claude_m,
+    )
+    monkeypatch.setattr(
+        "pcode.agent.create_agent",
+        lambda model, *_a, **_kw: Agent(
+            agy_m if model == "antigravity:gemini-4-neon" else claude_m
+        ),
+    )
+
+    sessions_root = tmp_path / "sessions"
+    saved = SavedSession.create("claude:claude-opus-4-6", tmp_path, sessions_root)
+    console = Console(file=StringIO(), color_system=None)
+    app = PreviewApp(model="claude:claude-opus-4-6", console=console)
+    app.output = TerminalOutput(console, SimpleNamespace(invalidate=lambda: None))
+    controller = app.controller
+    controller.workspace = tmp_path
+    controller.session_dir = sessions_root
+    controller.runtime = AgentRuntime(Agent(claude_m), saved)
+
+    seen_states: list[tuple[str | None, str | None]] = []
+    orig_session_changed = controller.view.session_changed
+
+    def record_session_changed():
+        seen_states.append((controller.model, controller.rate_limit_fallback_from))
+        orig_session_changed()
+
+    controller.view.session_changed = record_session_changed
+
+    # Turn 1: claude hits 429, falls back to antigravity, adopts it mid-turn and post-turn.
+    asyncio.run(controller.run_turn("first prompt"))
+    assert calls == ["claude", "antigravity"]
+    assert controller.model == "antigravity:gemini-4-neon"
+    assert controller.rate_limit_fallback_from == "claude:claude-opus-4-6"
+    assert ("antigravity:gemini-4-neon", "claude:claude-opus-4-6") in seen_states
+    assert controller.session_state()["model"] == "antigravity:gemini-4-neon"
+    assert controller.session_state()["rate_limit_fallback_from"] == "claude:claude-opus-4-6"
+
+    # Session manifest updated, global default preference untouched.
+    disk_info = read_info(saved.directory)
+    assert disk_info.model == "antigravity:gemini-4-neon"
+    assert disk_info.rate_limit_fallback_from == "claude:claude-opus-4-6"
+    assert load_preferences().get("model") == "claude:claude-opus-4-6"
+
+    # Turn 2: goes straight to the adopted fallback model without hitting claude again.
+    asyncio.run(controller.run_turn("second prompt"))
+    assert calls == ["claude", "antigravity", "antigravity"]
+
+    # Explicitly confirming the fallback model clears the rate-limit indicator
+    # and persists defaults.
+    asyncio.run(controller.activate_model("antigravity:gemini-4-neon"))
+    assert controller.model == "antigravity:gemini-4-neon"
+    assert controller.rate_limit_fallback_from is None
+    assert controller.session_state()["rate_limit_fallback_from"] == ""
+    assert read_info(saved.directory).rate_limit_fallback_from is None
+    assert load_preferences().get("model") == "antigravity:gemini-4-neon"
+
+
+def test_rate_limit_failover_clears_on_switching_to_another_model_and_restores_on_resume(
+    tmp_path, monkeypatch
+):
+    from pcode.host import plan_startup
+    from pcode.sessions import SavedSession, read_info
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+
+    m_agy = FunctionModel(
+        stream_function=lambda _m, _i: _yield_once("agy"), model_name="gemini-4-neon"
+    )
+    m_claude = FunctionModel(
+        stream_function=lambda _m, _i: _yield_once("claude"), model_name="claude-opus-4-6"
+    )
+    monkeypatch.setattr(
+        "pcode.agent.create_agent",
+        lambda model, *_a, **_kw: Agent(
+            m_agy if model == "antigravity:gemini-4-neon" else m_claude
+        ),
+    )
+
+    sessions_root = tmp_path / "sessions"
+    saved = SavedSession.create("antigravity:gemini-4-neon", tmp_path, sessions_root)
+    saved.info.rate_limit_fallback_from = "claude:claude-opus-4-6"
+    saved.save_info()
+
+    # Resuming via host startup restores `rate_limit_fallback_from`.
+    app, _ = _make_app("antigravity:gemini-4-neon")
+    plan_startup(app.controller, "antigravity:gemini-4-neon", saved)
+    assert app.controller.rate_limit_fallback_from == "claude:claude-opus-4-6"
+
+    # Switching to another model clears the indicator on controller and disk.
+    app.controller.workspace = tmp_path
+    app.controller.runtime = AgentRuntime(Agent(m_agy), saved)
+    app.controller.startup_pending = False
+    asyncio.run(app.controller.activate_model("claude:claude-opus-4-6"))
+    assert app.controller.model == "claude:claude-opus-4-6"
+    assert app.controller.rate_limit_fallback_from is None
+    assert read_info(saved.directory).rate_limit_fallback_from is None
+
+
+async def _yield_once(text: str):
+    yield text
+
+
+def test_rate_limit_failover_skips_adoption_for_borrowed_non_rate_limit_and_total_failure(
+    tmp_path, monkeypatch
+):
+    from pcode import profiles
+
+    monkeypatch.setenv("PCODE_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setenv("PCODE_PROFILE_ID", profiles.DEFAULT_PROFILE_ID)
+    profiles.save_profiles(
+        profiles.ProfilesConfig(
+            profiles=[
+                profiles.Profile(
+                    id=profiles.DEFAULT_PROFILE_ID,
+                    name="Default",
+                    fallback_models=["openai-codex:gpt-5.4"],
+                )
+            ]
+        )
+    )
+
+    async def fail_429(_messages, _info):
+        raise ModelHTTPError(status_code=429, model_name="primary")
+        yield ""
+
+    async def fail_503(_messages, _info):
+        raise ModelHTTPError(status_code=503, model_name="primary")
+        yield ""
+
+    async def ok_backup(_messages, _info):
+        yield "ok"
+
+    m_429 = FunctionModel(stream_function=fail_429, model_name="primary")
+    m_429._pcode_model_spec = "claude:claude-opus-4-6"  # type: ignore[attr-defined]
+    m_503 = FunctionModel(stream_function=fail_503, model_name="primary")
+    m_ok = FunctionModel(stream_function=ok_backup, model_name="gpt-5.4")
+
+    monkeypatch.setattr(
+        "pcode.agent.resolve_candidate_model",
+        lambda spec, *, side=False: m_ok if spec == "openai-codex:gpt-5.4" else m_429,
+    )
+
+    # 1. Borrowed `$MODEL` turn does NOT trigger failover_activated.
+    activated: list[tuple[str, str]] = []
+    runtime = AgentRuntime(Agent(m_ok))
+    runtime.retry_attempts = 0
+    runtime.failover_activated = lambda src, dst: activated.append((src, dst))
+    borrowed = SideModel("claude:claude-opus-4-6", m_429, None)
+    asyncio.run(_collect(runtime.stream("hi", model=borrowed)))
+    assert activated == []
+
+    # 2. Non-rate-limit (503) failover on explicit chain does NOT trigger failover_activated.
+    fm_503 = FailoverModel.from_models(
+        "chain:work", [("claude:claude-opus-4-6", m_503), ("openai-codex:gpt-5.4", m_ok)]
+    )
+    runtime_503 = AgentRuntime(Agent(fm_503))
+    runtime_503.retry_attempts = 0
+    runtime_503.failover_activated = lambda src, dst: activated.append((src, dst))
+    asyncio.run(_collect(runtime_503.stream("hi")))
+    assert activated == []
+
+    # 3. Rate-limit (429) failover on explicit chain DOES trigger failover_activated.
+    fm_429 = FailoverModel.from_models(
+        "chain:work", [("claude:claude-opus-4-6", m_429), ("openai-codex:gpt-5.4", m_ok)]
+    )
+    runtime_429 = AgentRuntime(Agent(fm_429))
+    runtime_429.retry_attempts = 0
+    runtime_429.failover_activated = lambda src, dst: activated.append((src, dst))
+    asyncio.run(_collect(runtime_429.stream("hi")))
+    assert activated == [("claude:claude-opus-4-6", "openai-codex:gpt-5.4")]
+
+    # 4. Total failure (all backups also fail) does NOT trigger failover_activated.
+    activated.clear()
+    monkeypatch.setattr("pcode.agent.resolve_candidate_model", lambda spec, *, side=False: m_429)
+    runtime_fail = AgentRuntime(Agent(m_429))
+    runtime_fail.retry_attempts = 0
+    runtime_fail.failover_activated = lambda src, dst: activated.append((src, dst))
+    with pytest.raises(ModelHTTPError):
+        asyncio.run(_collect(runtime_fail.stream("hi")))
+    assert activated == []
+
+
+async def _collect(stream):
+    return [event async for event in stream]

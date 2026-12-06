@@ -253,6 +253,11 @@ class PreviewApp:
         # Ctrl+S picks a mode for the next prompt only; the saved default stands.
         self.send_mode_once: str | None = None
         self.model = model
+        self.controller.rate_limit_fallback_from = (
+            saved_session.info.rate_limit_fallback_from
+            if saved_session is not None and saved_session.info.model == model
+            else None
+        )
         self.initial_prompt = initial_prompt
         # Consumed by the first saved session so it shares its ID with the
         # worktree created for it; later `/new` sessions get their own.
@@ -646,6 +651,7 @@ class PreviewApp:
     # The session's state, read and set through the controller that owns it.
     runtime = _controller_attribute("runtime")
     model = _controller_attribute("model")
+    rate_limit_fallback_from = _controller_attribute("rate_limit_fallback_from")
     workspace = _controller_attribute("workspace")
     session_dir = _controller_attribute("session_dir")
     save_sessions = _controller_attribute("save_sessions")
@@ -3520,7 +3526,10 @@ class PreviewApp:
         if unread := self.asides.unread:
             segments.extend([("sep", " · "), ("activity", f"{unread} btw ready")])
         if not native_header or btw_model_override or not self.model:
-            segments.extend([("sep", " · "), ("model", plain(model, limit=None))])
+            fallback_active = bool(self.rate_limit_fallback_from) and not btw_model_override
+            model_role = "model-fallback" if fallback_active else "model"
+            model_text = f"↳ {model}" if fallback_active else model
+            segments.extend([("sep", " · "), (model_role, plain(model_text, limit=None))])
         if not native_header:
             context = self.controller.context_label()
             # Colorize the token counts distinctly from the " · " and "/" around them.

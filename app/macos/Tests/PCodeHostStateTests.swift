@@ -128,11 +128,13 @@ struct PCodeHostStateTests {
         let welcome = PCodeHostSocketClient.decodeWelcome([
             "type": "ready", "id": "h1", "session_id": "s1", "title": "t", "state": "idle",
             "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "effort": "medium",
             "context": "42k/200k",
             "history": [], "calls": [],
         ])
         #expect(welcome.model == "antigravity:gemini-4-neon")
+        #expect(welcome.rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(welcome.effort == "medium")
         #expect(welcome.context == "42k/200k")
 
@@ -141,15 +143,35 @@ struct PCodeHostStateTests {
             "history": [], "calls": [],
         ])
         #expect(legacyWelcome.model == "")
+        #expect(legacyWelcome.rateLimitFallbackFrom == "")
         #expect(legacyWelcome.effort == "")
         #expect(legacyWelcome.context == "")
 
         let event = PCodeHostEventDecoder.decodeRPCCall(
             method: "session_metadata",
-            args: [["model": "anthropic:claude-sonnet", "effort": "high", "context": "~12.5k/200k"]],
+            args: [[
+                "model": "anthropic:claude-sonnet",
+                "effort": "high",
+                "context": "~12.5k/200k",
+                "rate_limit_fallback_from": "openai-codex:gpt-5.4",
+            ]],
             kwargs: [:])
-        #expect(event == .sessionMetadata(model: "anthropic:claude-sonnet", effort: "high", context: "~12.5k/200k"))
+        #expect(event == .sessionMetadata(
+            model: "anthropic:claude-sonnet",
+            effort: "high",
+            context: "~12.5k/200k",
+            rateLimitFallbackFrom: "openai-codex:gpt-5.4"))
         #expect(PCodeHostEventDecoder.decodeRPCCall(method: "session_metadata", args: [], kwargs: [:]) == nil)
+
+        var clientState = PCodeHostClientState()
+        clientState.applySession([
+            "model": "antigravity:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
+        ])
+        #expect(clientState.model == "antigravity:gemini-4-neon")
+        #expect(clientState.rateLimitFallbackFrom == "claude:claude-opus-4-6")
+        clientState.applySession(["model": "claude:claude-opus-4-6"])
+        #expect(clientState.rateLimitFallbackFrom == "")
     }
 
     @Test func formatsModelProviderEffortAndContextRatio() {

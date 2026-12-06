@@ -418,6 +418,7 @@ class Palette:
                 "bottom-toolbar.btw": f"nodim bold {self.agents[1]}",
                 "bottom-toolbar.hint": self.muted,
                 "bottom-toolbar.model": self.accent,
+                "bottom-toolbar.model-fallback": "nodim ansiyellow",
                 "bottom-toolbar.context": self.muted,
                 "bottom-toolbar.context-value": self.accent,
                 "bottom-toolbar.activity": f"{self.task_heading} bold",

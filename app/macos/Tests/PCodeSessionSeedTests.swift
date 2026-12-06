@@ -31,6 +31,7 @@ struct PCodeSessionSeedTests {
             "turns": 2,
         ])
         #expect(legacy.model == nil)
+        #expect(legacy.rateLimitFallbackFrom == nil)
         #expect(legacy.context == nil)
 
         let full = try decodeSessionInfo([
@@ -39,9 +40,11 @@ struct PCodeSessionSeedTests {
             "updated": "2026-12-01T00:00:00Z",
             "turns": 3,
             "model": "anthropic:claude-sonnet-4-6",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "context": "42k/200k",
         ])
         #expect(full.model == "anthropic:claude-sonnet-4-6")
+        #expect(full.rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(full.context == "42k/200k")
     }
 
@@ -57,6 +60,7 @@ struct PCodeSessionSeedTests {
             "updated": "2026-12-01T10:00:00Z",
             "turns": 4,
             "model": "google:gemini-4-neon",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "context": "18k/1m",
         ], to: sessionsRoot.appendingPathComponent("sess-1/session.json"))
 
@@ -65,6 +69,7 @@ struct PCodeSessionSeedTests {
         first.flush()
         #expect(loaded1.count == 1)
         #expect(loaded1[0].model == "google:gemini-4-neon")
+        #expect(loaded1[0].rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(loaded1[0].context == "18k/1m")
 
         // Second cache instance reads from persisted index without re-decoding session.json.
@@ -73,6 +78,7 @@ struct PCodeSessionSeedTests {
         #expect(second.decodes == 0)
         #expect(loaded2.count == 1)
         #expect(loaded2[0].model == "google:gemini-4-neon")
+        #expect(loaded2[0].rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(loaded2[0].context == "18k/1m")
     }
 
@@ -150,6 +156,7 @@ struct PCodeSessionSeedTests {
             "updated": "2026-12-01T00:00:00Z",
             "turns": 2,
             "model": "anthropic:claude-sonnet-4-6",
+            "rate_limit_fallback_from": "claude:claude-opus-4-6",
             "context": " · 24k/200k",
         ])
         let resumed = PCodeSessionSeed.load(
@@ -161,6 +168,7 @@ struct PCodeSessionSeedTests {
             isFolderTrusted: { _ in true }
         )
         #expect(resumed.model == "anthropic:claude-sonnet-4-6")
+        #expect(resumed.rateLimitFallbackFrom == "claude:claude-opus-4-6")
         #expect(resumed.context == "24k/200k")
         #expect(resumed.effort == "xhigh")
 
