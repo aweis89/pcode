@@ -17,10 +17,11 @@ run, from the `after_model_request` hook (`pcode.response_boundary`):
  "tool_calls": 0, "state": "complete", "provider": "anthropic", "model": "…"}
 ```
 
-- `tool_calls` counts the function calls pcode runs next. Calls a provider ran
-  inside its own loop (`claude:`, `antigravity:`) are not counted: they have
-  finished by the time the response ends, so on those providers every
-  `ResponseEnd` is a point where control came back to pcode.
+- `tool_calls` counts the function calls pcode runs next, including the typed
+  calls Pydantic AI narrows them to (`read_file`, `grep`, ...). Calls the
+  provider ran itself (a `NativeToolCallPart`, or a tool inside
+  `antigravity:`'s own loop) are not counted: they have finished by the time
+  the response ends.
 - `finish_reason` is Pydantic AI's normalized value and is `""` where the
   provider reports none. Use `tool_calls` to decide whether the model stopped.
 - `state` is `complete` unless the provider paused or cut the response short.
@@ -31,9 +32,23 @@ else it is `""`.
 
 ## Reading it
 
-The model stopped after a `Message` when the next `ResponseEnd` of the same
-`run_id` has `tool_calls` 0 and no `ToolStarted` or `ToolSummary` sits between
-the two. Anything else is text that led into a tool call.
+Order within a response is `Message`, then `ResponseEnd`, then the
+`ToolStarted`/`ToolSummary` of the calls it asked for: function-tool events
+come from the next graph node. Only provider-run and bridged tool events can
+sit before the boundary. So `tool_calls` carries the decision, not the order.
+
+For a `Message` of the main run (skip side-question runs, which have no
+boundaries):
+
+- **Stopped:** the next `ResponseEnd` of the same `run_id` has `tool_calls` 0,
+  and no tool event without a `parent_call_id` sits between the two. Ignore
+  records with a `parent_call_id`: a background sub-agent's tool events are
+  journaled under the parent run and can land in that gap.
+- **Led into a tool call:** the next `ResponseEnd` has `tool_calls` above 0.
+- **Unknown:** no `ResponseEnd` follows in the same run. The stream failed or
+  was cancelled (`after_model_request` never ran, and a retry gets a new
+  `run_id`), or it is the fallback `Message` built from the run's output
+  after the last boundary. Don't count these either way.
 
 A turn can hold several stops: the model ends a response while a background
 sub-agent is still out, and pcode asks it again when the report arrives.

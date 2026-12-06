@@ -2,12 +2,19 @@ import asyncio
 import json
 
 from pydantic_ai import Agent
-from pydantic_ai.messages import PartEndEvent, TextPart
+from pydantic_ai.messages import (
+    ModelResponse,
+    NativeToolCallPart,
+    PartEndEvent,
+    TextPart,
+    ToolCallPart,
+)
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from pcode.host import OBSERVER_SKIPPED_KINDS
 from pcode.host_protocol import EVENT_TYPES
 from pcode.live import AgentRuntime
+from pcode.response_boundary import ResponseBoundary
 from pcode.runtime import Message, ResponseEnd
 from pcode.sessions import SavedSession
 from pcode.stream_events import EventTranslator
@@ -95,3 +102,32 @@ def test_a_provider_phase_label_is_kept_on_the_message():
     assert messages(labeled) == [Message("Done.", "final_answer")]
     assert messages(plain) == [Message("Looking.")]
     assert messages(odd) == [Message("Hm.")]
+
+
+class TypedCallPart(ToolCallPart):
+    """Stands in for the subclasses Pydantic AI narrows calls to (`read_file`, ...)."""
+
+
+def test_typed_calls_count_and_provider_run_calls_do_not():
+    emitted = []
+
+    class Context:
+        async def emit(self, event):
+            emitted.append(event)
+
+    response = ModelResponse(
+        parts=[
+            TextPart("Checking:"),
+            TypedCallPart("read_file", {"path": "a"}),
+            ToolCallPart("shell", {"command": "ls"}),
+            NativeToolCallPart("web_search", {"query": "x"}),
+        ]
+    )
+
+    async def run():
+        return await ResponseBoundary().after_model_request(
+            Context(), request_context=None, response=response
+        )
+
+    assert asyncio.run(run()) is response
+    assert [event.tool_calls for event in emitted] == [2]

@@ -37,9 +37,11 @@ class ResponseBoundary(AbstractCapability):
         await ctx.emit(
             ResponseEnded(
                 finish_reason=response.finish_reason or "",
-                # Exact type: a provider-executed call is a `NativeToolCallPart`
-                # and has already run by the time its response ends.
-                tool_calls=sum(type(part) is ToolCallPart for part in response.parts),
+                # `isinstance`, not exact type: Pydantic AI narrows calls to
+                # typed subclasses (`read_file`, `grep`, ...). A provider-run
+                # `NativeToolCallPart` is a sibling class, so it stays uncounted:
+                # it has already run by the time its response ends.
+                tool_calls=sum(isinstance(part, ToolCallPart) for part in response.parts),
                 state=response.state,
                 provider=response.provider_name or "",
                 model=response.model_name or "",
