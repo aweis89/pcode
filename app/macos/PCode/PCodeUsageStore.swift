@@ -583,27 +583,49 @@ struct PCodeUsageBaseline: Equatable, Codable {
     static let sameWindowTolerance: Double = 3600
 
     static func synced(percent: Int, resetAt: Double, cost: Double, previous: PCodeUsageBaseline?) -> PCodeUsageBaseline {
+        let sameWindow = previous.map { abs($0.resetAt - resetAt) < sameWindowTolerance } ?? false
+        // Saturated windows (e.g. continuing on extra usage at 100%) grow spend with zero
+        // percent change; keep the learned rate instead of letting overage crush it toward 0.
+        if percent >= 100 {
+            return PCodeUsageBaseline(resetAt: resetAt, percent: percent, cost: cost, rate: previous?.rate)
+        }
         let windowRate = percent >= minimumPercent && cost >= minimumCost ? Double(percent) / cost : nil
         var deltaRate: Double?
-        if let previous, abs(previous.resetAt - resetAt) < sameWindowTolerance {
+        if sameWindow, let previous {
             let deltaPercent = percent - previous.percent
             let deltaCost = cost - previous.cost
-            if deltaCost >= minimumCost && (deltaPercent >= minimumDeltaPercent || deltaCost >= minimumDeltaCost) {
+            if deltaPercent >= 0 && deltaCost >= minimumCost
+                && (deltaPercent >= minimumDeltaPercent || deltaCost >= minimumDeltaCost) {
                 // Half a point stands in for "under one": the percentage is rounded.
                 deltaRate = max(Double(deltaPercent), 0.5) / deltaCost
             }
         }
-        // With nothing to learn from yet (a fresh window), keep the last rate for this window kind.
-        let rate = [windowRate, deltaRate].compactMap { $0 }.min() ?? previous?.rate
+        let rate: Double?
+        if let deltaRate {
+            rate = [windowRate, deltaRate].compactMap { $0 }.min()
+        } else if sameWindow {
+            // An idle or external-only sync has no pcode delta to learn from; never let an
+            // inflated whole-window ratio raise a lower rate already learned in this window.
+            rate = [windowRate, previous?.rate].compactMap { $0 }.min()
+        } else {
+            // Fresh window: use its own ratio once it has enough spend, else carry the last rate.
+            rate = windowRate ?? previous?.rate
+        }
         return PCodeUsageBaseline(resetAt: resetAt, percent: percent, cost: cost, rate: rate)
     }
 
     /// Projected percentage given the window's ledger cost now, or nil when nothing has moved.
     func estimate(cost current: Double) -> Int? {
-        guard let rate, rate.isFinite, rate > 0 else { return nil }
-        let added = Int(((current - cost) * rate).rounded())
+        guard percent < 100,
+              let rate, rate.isFinite, rate > 0,
+              current.isFinite, cost.isFinite
+        else { return nil }
+        let rawAdded = (current - cost) * rate
+        guard rawAdded.isFinite, rawAdded > 0 else { return nil }
+        let headroom = max(0, 100 - percent)
+        let added = Int(min(Double(headroom), rawAdded.rounded()))
         guard added > 0 else { return nil }
-        return min(100, percent + added)
+        return percent + added
     }
 }
 
@@ -683,6 +705,10 @@ final class PCodeUsageStore: ObservableObject {
     private let ledger: PCodeUsageLedger?
     /// Last sync per `profile|provider|group|window`, the starting point for estimates.
     private var baselines: [String: PCodeUsageBaseline] = [:]
+    /// Last `MAX(usage_events.id)` folded into `totalUsage` per profile, to skip idle rescans.
+    private var lastTotalLedgerMaxIDByProfile: [UUID: Int64] = [:]
+    /// Load keys whose `fetcher` call is currently on the stack (distinguishes sync tests from async CLI runs).
+    private var dispatchingSyncKeys: Set<String> = []
 
     /// An estimate at or past this percentage asks for a real sync (after `syncCooldown`).
     static let estimateSyncPercent = 80
@@ -929,12 +955,16 @@ final class PCodeUsageStore: ObservableObject {
     ) {
         switchProfileIfNeeded(forDirectory: directory)
         recordUsage(forModel: model, now: now)
-        guard let provider = Self.provider(forModel: model) else { return }
-        refreshProvider(provider, directory: directory, force: false, now: now)
-        if afterTurn || totalUsage == nil {
-            refreshTotal(directory: directory, force: false, now: now)
+        guard let provider = Self.provider(forModel: model) else {
+            updateEstimates(directory: nil, syncProviders: [], now: now)
+            return
         }
-        updateEstimates(directory: directory, now: now)
+        refreshProvider(provider, directory: directory, force: false, now: now)
+        let connection = ledger?.open()
+        if afterTurn || totalUsage == nil {
+            refreshTotal(directory: directory, force: false, now: now, ledgerConnection: connection)
+        }
+        updateEstimates(directory: directory, syncProviders: [provider], now: now, ledgerConnection: connection)
     }
 
     /// Refresh the active provider and all recently-used providers when missing or stale.
@@ -946,13 +976,15 @@ final class PCodeUsageStore: ObservableObject {
     ) {
         switchProfileIfNeeded(forDirectory: directory)
         recordUsage(forModel: activeModel, now: now)
-        for provider in recentProviders(activeModel: activeModel, now: now) {
+        let recent = recentProviders(activeModel: activeModel, now: now)
+        for provider in recent {
             refreshProvider(provider, directory: directory, force: false, now: now)
         }
+        let connection = ledger?.open()
         if afterTurn || totalUsage == nil {
-            refreshTotal(directory: directory, force: false, now: now)
+            refreshTotal(directory: directory, force: false, now: now, ledgerConnection: connection)
         }
-        updateEstimates(directory: directory, now: now)
+        updateEstimates(directory: directory, syncProviders: Set(recent), now: now, ledgerConnection: connection)
     }
 
     /// Refresh all supported providers and the local all-time API total (used when opening the popover or clicking Refresh).
@@ -961,24 +993,45 @@ final class PCodeUsageStore: ObservableObject {
         for provider in Self.orderedProviders {
             refreshProvider(provider, directory: directory, force: force, now: now)
         }
-        refreshTotal(directory: directory, force: force, now: now)
-        updateEstimates(directory: directory, now: now)
+        let connection = ledger?.open()
+        refreshTotal(directory: directory, force: force, now: now, ledgerConnection: connection)
+        updateEstimates(
+            directory: directory,
+            syncProviders: Set(Self.orderedProviders),
+            now: now,
+            ledgerConnection: connection)
     }
 
-    private func refreshTotal(directory: String, force: Bool, now: Date) {
+    private func refreshTotal(
+        directory: String,
+        force: Bool,
+        now: Date,
+        ledgerConnection: PCodeUsageLedger.Connection? = nil
+    ) {
         let requestProfileID = activeProfileID
         if !usesCustomTotalFetcher,
-           let localTotal = ledger?.open()?.totalCost(profileID: requestProfileID) {
-            let changed = totalUsage != localTotal
-            if changed {
-                totalUsage = localTotal
+           let connection = ledgerConnection ?? ledger?.open() {
+            if !force,
+               let maxID = connection.maxEventID(),
+               totalUsage != nil,
+               lastTotalLedgerMaxIDByProfile[requestProfileID] == maxID {
+                return
             }
-            lastTotalUpdated = now
-            lastTotalAttempt = now
-            if changed && requestProfileID == PCodeProfile.defaultID {
-                saveCache()
+            if let localTotal = connection.totalCost(profileID: requestProfileID) {
+                if let maxID = connection.maxEventID() {
+                    lastTotalLedgerMaxIDByProfile[requestProfileID] = maxID
+                }
+                let changed = totalUsage != localTotal
+                if changed {
+                    totalUsage = localTotal
+                }
+                lastTotalUpdated = now
+                lastTotalAttempt = now
+                if changed && requestProfileID == PCodeProfile.defaultID {
+                    saveCache()
+                }
+                return
             }
-            return
         }
         guard let totalFetcher else { return }
         guard !loadingTotalProfiles.contains(requestProfileID) else { return }
@@ -1050,9 +1103,15 @@ final class PCodeUsageStore: ObservableObject {
         loadingKeys.insert(loadKey)
         loadingProviders.insert(provider)
         lastAttempt[provider] = now
+        let startedAt = Date()
+        dispatchingSyncKeys.insert(loadKey)
+        defer { dispatchingSyncKeys.remove(loadKey) }
         fetcher(provider, directory, requestProfileID) { [weak self] result in
             let apply: @MainActor () -> Void = {
                 guard let self else { return }
+                let completedAt = self.dispatchingSyncKeys.contains(loadKey)
+                    ? now
+                    : now.addingTimeInterval(max(0, Date().timeIntervalSince(startedAt)))
                 self.loadingKeys.remove(loadKey)
                 let isCurrent = self.activeProfileID == requestProfileID
                 if isCurrent {
@@ -1072,21 +1131,21 @@ final class PCodeUsageStore: ObservableObject {
                            existingEmail.caseInsensitiveCompare(email) != .orderedSame {
                             self.clearBaselines(profileID: requestProfileID, provider: provider)
                         }
-                        self.recordBaselines(for: usage, profileID: requestProfileID, now: now)
+                        self.recordBaselines(for: usage, profileID: requestProfileID, now: completedAt)
                         if isCurrent {
                             self.usageByProvider[provider] = usage
                             self.emailByProvider[provider] = email
-                            self.lastUpdatedByProvider[provider] = now
+                            self.lastUpdatedByProvider[provider] = completedAt
                             self.errorByProvider.removeValue(forKey: provider)
                             if requestProfileID == PCodeProfile.defaultID {
                                 self.saveCache()
                             }
-                            self.updateEstimates(directory: nil, now: now)
+                            self.updateEstimates(directory: nil, syncProviders: [], now: completedAt)
                         } else {
                             var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
                             bucket.usageByProvider[provider] = usage
                             bucket.emailByProvider[provider] = email
-                            bucket.lastUpdatedByProvider[provider] = now
+                            bucket.lastUpdatedByProvider[provider] = completedAt
                             bucket.errorByProvider.removeValue(forKey: provider)
                             self.bucketsByProfile[requestProfileID] = bucket
                             if requestProfileID == PCodeProfile.defaultID {
@@ -1208,11 +1267,10 @@ final class PCodeUsageStore: ObservableObject {
         baselines = baselines.filter { !$0.key.hasPrefix(prefix) }
     }
 
-    /// Antigravity's top-level windows repeat its first group's; those are tracked per group,
-    /// since the ledger splits Gemini spend from Claude / GPT spend.
+    /// Antigravity tracks Gemini separately from Claude / GPT in `groups`, matching
+    /// `PCodeProviderUsage.windows(forModel:)` and `pcode.usage.attach_api_equivalents`.
     private static func usesGroups(_ usage: PCodeProviderUsage) -> Bool {
-        guard usage.provider == "antigravity", let first = usage.groups?.first else { return false }
-        return usage.windows.isEmpty || usage.windows == first.windows
+        usage.provider == "antigravity" && !(usage.groups ?? []).isEmpty
     }
 
     /// Remember each window's percentage and ledger cost at this sync.
@@ -1235,10 +1293,15 @@ final class PCodeUsageStore: ObservableObject {
 
     /// Project the active profile's windows from ledger spend since their last sync. When
     /// `directory` is given, an estimate near the limit or far from its sync triggers a real
-    /// sync once `syncCooldown` has passed.
-    private func updateEstimates(directory: String?, now: Date) {
+    /// sync for providers in `syncProviders` once `syncCooldown` has passed.
+    private func updateEstimates(
+        directory: String?,
+        syncProviders: Set<String>,
+        now: Date,
+        ledgerConnection: PCodeUsageLedger.Connection? = nil
+    ) {
         guard let ledger else { return }
-        let connection = ledger.open()
+        let connection = ledgerConnection ?? ledger.open()
         let nowTS = now.timeIntervalSince1970
         let profileID = activeProfileID
         var estimated: [String: PCodeProviderUsage] = [:]
@@ -1296,7 +1359,7 @@ final class PCodeUsageStore: ObservableObject {
             if projected != usage {
                 estimated[provider] = projected
             }
-            if drifted {
+            if drifted && syncProviders.contains(provider) {
                 needsSync.append(provider)
             }
         }

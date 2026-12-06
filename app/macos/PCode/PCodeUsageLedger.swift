@@ -53,6 +53,12 @@ struct PCodeUsageLedger: Sendable {
             PCodeUsageLedger.cost(db: db, profileID: profileID, provider: provider, from: start, to: end, group: group)
         }
 
+        /// Highest `usage_events.id` in the ledger (O(1) via primary-key B-tree), or nil on error.
+        /// Lets the store skip rescanning all-time totals when no new rows have been written.
+        func maxEventID() -> Int64? {
+            PCodeUsageLedger.maxEventID(db: db)
+        }
+
         /// All-time estimated API value across subscription providers for `profileID`, mirroring
         /// `pcode.usage.total_usage_summary`. Returns nil when the one-time full backfill hasn't
         /// run yet (so the caller falls back to Python to perform it) or when the query fails.
@@ -62,6 +68,18 @@ struct PCodeUsageLedger: Sendable {
     }
 
     private static let fullBackfillMetaKey = "backfill_v2_all"
+
+    private static func maxEventID(db: OpaquePointer) -> Int64? {
+        var stmt: OpaquePointer?
+        let sql = "SELECT COALESCE(MAX(id), 0) FROM usage_events"
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            sqlite3_finalize(stmt)
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return sqlite3_column_int64(stmt, 0)
+    }
 
     private static func isFullyBackfilled(db: OpaquePointer) -> Bool {
         var stmt: OpaquePointer?

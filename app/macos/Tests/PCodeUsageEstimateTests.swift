@@ -113,6 +113,26 @@ struct PCodeUsageEstimateTests {
         #expect(fresh.rate == 0.5)
         #expect(fresh.estimate(cost: 4) == 2)
 
+        // Idle or external-usage TTL sync in the same window must not revert to inflated windowRate.
+        let idle = PCodeUsageBaseline.synced(percent: 22, resetAt: 10_000, cost: 14, previous: second)
+        #expect(idle.rate == 0.5)
+        let externalSpend = PCodeUsageBaseline.synced(percent: 50, resetAt: 10_000, cost: 14, previous: second)
+        #expect(externalSpend.rate == 0.5)
+
+        // Negative deltaPercent in the same window must not invent a bogus rate from a dip.
+        let dipped = PCodeUsageBaseline.synced(percent: 20, resetAt: 10_000, cost: 15, previous: second)
+        #expect(dipped.rate == 0.5)
+
+        // Saturated 100% (e.g. extra usage continuing past limit) keeps the learned rate.
+        let saturated = PCodeUsageBaseline.synced(percent: 100, resetAt: 10_000, cost: 200, previous: second)
+        #expect(saturated.rate == 0.5)
+        #expect(saturated.estimate(cost: 250) == nil)
+
+        // Non-finite and huge costs never overflow Int.
+        #expect(first.estimate(cost: .infinity) == nil)
+        #expect(first.estimate(cost: .nan) == nil)
+        #expect(first.estimate(cost: 1e300) == 100)
+
         // No rate yet: no estimate.
         let unknown = PCodeUsageBaseline.synced(percent: 1, resetAt: 10_000, cost: 0.01, previous: nil)
         #expect(unknown.rate == nil)
@@ -292,5 +312,165 @@ struct PCodeUsageEstimateTests {
         store.refreshIfNeeded(forModel: model, directory: "/tmp", now: pastReset)
         #expect(fetches == 4)
         #expect(store.windows(forModel: model).first?.usedPercent == 0)
+    }
+
+    @Test @MainActor func storeSyncsAt80PercentThresholdAndSkipsHiddenProviders() {
+        let scratch = ScratchLedger()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        // Near the end of the 5h window (even pace 90%), so 78% -> 80% stays onTrack and drift is only 2 pts.
+        let reset = t0.timeIntervalSince1970 + 1800
+        let windowStart = reset - 5 * 3600
+        scratch.add(ts: windowStart + 60, cost: 39) // 78% / $39 = 2 pts/$
+
+        var fetchedProviders: [String] = []
+        var claudePercent = 78
+        let store = PCodeUsageStore(
+            ttl: 300,
+            syncCooldown: 60,
+            cacheDefaults: nil,
+            ledger: scratch.ledger
+        ) { provider, _, done in
+            fetchedProviders.append(provider)
+            let pct = provider == "claude" ? claudePercent : 20
+            done(.success(PCodeProviderUsage(
+                provider: provider,
+                windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: pct, resetAt: reset)])))
+        }
+
+        // Seed both claude and openai-codex, then hide openai-codex.
+        store.refreshAll(directory: "/tmp", force: true, now: t0)
+        #expect(fetchedProviders.count == 3)
+        store.toggleHidden("openai-codex")
+        fetchedProviders.removeAll()
+
+        // +$1 pushes claude from 78% -> 80% (only +2 pts drift, still onTrack), hitting estimateSyncPercent.
+        scratch.add(ts: t0.timeIntervalSince1970 + 65, cost: 1)
+        claudePercent = 80
+        store.refreshIfNeeded(forModel: "claude:claude-sonnet", directory: "/tmp", afterTurn: true, now: t0.addingTimeInterval(70))
+        #expect(fetchedProviders == ["claude"])
+
+        // Once reset passes, refreshRecentIfNeeded must NOT sync hidden openai-codex.
+        fetchedProviders.removeAll()
+        let beforeReset = Date(timeIntervalSince1970: reset - 100)
+        store.refreshRecentIfNeeded(activeModel: "claude:claude-sonnet", directory: "/tmp", now: beforeReset)
+        #expect(!fetchedProviders.contains("openai-codex"))
+        fetchedProviders.removeAll()
+        let pastReset = Date(timeIntervalSince1970: reset + 10)
+        store.refreshRecentIfNeeded(activeModel: "claude:claude-sonnet", directory: "/tmp", now: pastReset)
+        #expect(fetchedProviders.contains("claude"))
+        #expect(!fetchedProviders.contains("openai-codex"))
+    }
+
+    @Test @MainActor func storeProjectsAntigravityGroupsIndependently() throws {
+        let scratch = ScratchLedger()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let reset = t0.timeIntervalSince1970 + 3 * 3600
+        let windowStart = reset - 5 * 3600
+        scratch.add(ts: windowStart + 60, cost: 10, provider: "antigravity", model: "antigravity:gemini-3-pro")
+        scratch.add(ts: windowStart + 60, cost: 10, provider: "antigravity", model: "antigravity:claude-opus-4-6")
+
+        let store = PCodeUsageStore(
+            ttl: 300,
+            syncCooldown: 60,
+            cacheDefaults: nil,
+            ledger: scratch.ledger
+        ) { provider, _, done in
+            let gemini = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20, resetAt: reset)
+            let claude = PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 10, resetAt: reset)
+            done(.success(PCodeProviderUsage(
+                provider: provider,
+                windows: [gemini],
+                groups: [
+                    PCodeUsageGroup(name: "Gemini", windows: [gemini]),
+                    PCodeUsageGroup(name: "Claude / GPT", windows: [claude]),
+                ])))
+        }
+
+        store.refreshIfNeeded(forModel: "antigravity:gemini-3-pro", directory: "/tmp", now: t0)
+
+        // Add spend only to Claude/GPT; Gemini must stay synced at 20% while Claude/GPT moves to ~12%.
+        scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 2, provider: "antigravity", model: "antigravity:claude-opus-4-6")
+        store.refreshIfNeeded(
+            forModel: "antigravity:claude-opus-4-6",
+            directory: "/tmp",
+            afterTurn: true,
+            now: t0.addingTimeInterval(30))
+
+        let geminiWin = try #require(store.windows(forModel: "antigravity:gemini-3-pro").first)
+        let claudeWin = try #require(store.windows(forModel: "antigravity:claude-opus-4-6").first)
+        #expect(geminiWin.usedPercent == 20)
+        #expect(geminiWin.isEstimated == false)
+        #expect(claudeWin.usedPercent == 12)
+        #expect(claudeWin.isEstimated == true)
+    }
+
+    @Test @MainActor func storeIsolatesProfilesAndClearsEstimatesOnLogout() throws {
+        let scratch = ScratchLedger()
+        let workProfile = UUID()
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let reset = t0.timeIntervalSince1970 + 3 * 3600
+        let windowStart = reset - 5 * 3600
+        scratch.add(ts: windowStart + 60, cost: 10, profile: PCodeProfile.defaultID)
+        scratch.add(ts: windowStart + 60, cost: 5, profile: workProfile)
+
+        let suite = "PCodeUsageEstimateProfileTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var loggedOut = false
+        let store = PCodeUsageStore(
+            ttl: 300,
+            syncCooldown: 60,
+            cacheDefaults: defaults,
+            cacheKey: "cache",
+            profileResolver: { $0.hasPrefix("/work") ? workProfile : PCodeProfile.defaultID },
+            ledger: scratch.ledger
+        ) { provider, _, done in
+            if loggedOut {
+                done(.success(PCodeProviderUsage(provider: provider, windows: [])))
+            } else {
+                done(.success(PCodeProviderUsage(
+                    provider: provider,
+                    windows: [PCodeUsageWindow(key: "5h", label: "5h", usedPercent: 20, resetAt: reset)])))
+            }
+        }
+        let model = "claude:claude-sonnet"
+
+        // Sync both profiles.
+        store.refreshIfNeeded(forModel: model, directory: "/default", now: t0)
+        store.refreshIfNeeded(forModel: model, directory: "/work", now: t0)
+
+        // Add $1 to default (rate 2 -> 22%) and $1 to work (rate 4 -> 24%).
+        scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 1, profile: PCodeProfile.defaultID)
+        scratch.add(ts: t0.timeIntervalSince1970 + 20, cost: 1, profile: workProfile)
+
+        store.refreshIfNeeded(forModel: model, directory: "/work", afterTurn: true, now: t0.addingTimeInterval(30))
+        #expect(store.windows(forModel: model).first?.usedPercent == 24)
+        // Switching to default on a non-subscription model still recomputes default's estimates.
+        store.refreshIfNeeded(forModel: "anthropic:claude-sonnet", directory: "/default", now: t0.addingTimeInterval(31))
+        #expect(store.windows(forModel: model).first?.usedPercent == 22)
+
+        // Logout / empty limits clears baselines and estimates.
+        loggedOut = true
+        store.refreshAll(directory: "/default", force: true, now: t0.addingTimeInterval(40))
+        #expect(store.windows(forModel: model).isEmpty)
+        #expect(store.estimatedUsageByProvider["claude"] == nil)
+    }
+
+    @Test func ledgerReadsUncheckpointedWALWrites() throws {
+        let scratch = ScratchLedger()
+        var writer: OpaquePointer?
+        #expect(sqlite3_open(scratch.path, &writer) == SQLITE_OK)
+        defer { sqlite3_close(writer) }
+        #expect(sqlite3_exec(writer, "PRAGMA journal_mode=WAL;", nil, nil, nil) == SQLITE_OK)
+        let insertSQL = """
+            INSERT INTO usage_events (ts, profile_id, provider, model, api_cost_usd)
+            VALUES (1000, '\(PCodeProfile.defaultID.uuidString)', 'claude', 'claude-sonnet-4-6', 3.5);
+            """
+        #expect(sqlite3_exec(writer, insertSQL, nil, nil, nil) == SQLITE_OK)
+
+        // Read from a separate read-only connection while writer still holds the WAL open.
+        let reader = try #require(scratch.ledger.open())
+        #expect(reader.cost(profileID: PCodeProfile.defaultID, provider: "claude", from: 0, to: 2000) == 3.5)
     }
 }
