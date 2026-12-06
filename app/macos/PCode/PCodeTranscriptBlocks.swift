@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import QuartzCore
 
 /// Common interface for virtualized block views pooled by `PCodeTranscriptDocumentView`.
 protocol PCodeTranscriptRowHosting: NSView {
@@ -2624,6 +2625,7 @@ final class PCodeRunningSpinnerView: NSView {
     private let trackLayer = CAShapeLayer()
     private let arcLayer = CAShapeLayer()
     private var lastAccentColor: NSColor = .controlAccentColor
+    private var animationController: PCodeRepeatingAnimationController?
     private var isAnimating = false
 
     override var isFlipped: Bool { true }
@@ -2641,11 +2643,45 @@ final class PCodeRunningSpinnerView: NSView {
         spinnerContainer.addSublayer(trackLayer)
         spinnerContainer.addSublayer(arcLayer)
         layer?.addSublayer(spinnerContainer)
+
+        animationController = PCodeRepeatingAnimationController(
+            layer: spinnerContainer,
+            key: Self.animationKey,
+            activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
+            inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
+            respectsReduceMotion: false,
+            makeAnimation: { _ in
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0
+                spin.toValue = Double.pi * 2
+                spin.duration = 0.85
+                spin.repeatCount = .infinity
+                spin.isRemovedOnCompletion = false
+                spin.beginTime = 0
+                spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: 0.85)
+                return spin
+            }
+        )
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        let controller = animationController
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                controller?.detach()
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateBackingScale()
+        animationController?.attach(to: window)
     }
 
     override func layout() {
@@ -2677,21 +2713,13 @@ final class PCodeRunningSpinnerView: NSView {
         lastAccentColor = color
         applyColors()
         updatePaths()
-        guard !isAnimating else { return }
         isAnimating = true
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.fromValue = 0
-        spin.toValue = Double.pi * 2
-        spin.duration = 0.85
-        spin.repeatCount = .infinity
-        spin.isRemovedOnCompletion = false
-        spinnerContainer.add(spin, forKey: Self.animationKey)
+        animationController?.setRequested(true)
     }
 
     func stopAnimating() {
-        guard isAnimating else { return }
         isAnimating = false
-        spinnerContainer.removeAnimation(forKey: Self.animationKey)
+        animationController?.setRequested(false)
     }
 
     private func updatePaths() {
@@ -5030,6 +5058,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     let itemKind: PCodeTranscriptItem.Kind = .thinking
     let textView = PCodeTextKit2BlockView()
     private let rule = NSView()
+    private var pulseController: PCodeRepeatingAnimationController?
     private var lastTheme: PCodeTranscriptTheme?
     private var lastIsStreaming = false
 
@@ -5044,11 +5073,45 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
         rule.wantsLayer = true
         rule.layer?.cornerRadius = 0.75
         addSubview(rule)
+        if let ruleLayer = rule.layer {
+            pulseController = PCodeRepeatingAnimationController(
+                layer: ruleLayer,
+                key: Self.pulseKey,
+                activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 20, preferred: 15),
+                inactiveFrameRate: nil,
+                respectsReduceMotion: true,
+                makeAnimation: { _ in
+                    let pulse = CABasicAnimation(keyPath: "opacity")
+                    pulse.fromValue = 1.0
+                    pulse.toValue = 0.25
+                    pulse.duration = PCodeMotion.scaled(PCodeMotion.pulseDuration)
+                    pulse.autoreverses = true
+                    pulse.repeatCount = .infinity
+                    pulse.isRemovedOnCompletion = false
+                    pulse.timingFunction = PCodeMotion.easeInOut
+                    return pulse
+                }
+            )
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        let controller = pulseController
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                controller?.detach()
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pulseController?.attach(to: window)
     }
 
     func setSelectedRange(_ range: NSRange?) {
@@ -5158,20 +5221,7 @@ final class PCodeThinkingCardView: NSView, PCodeTranscriptRowHosting {
     }
 
     private func setPulsing(_ pulsing: Bool) {
-        guard let layer = rule.layer else { return }
-        let animating = layer.animation(forKey: Self.pulseKey) != nil
-        if pulsing && !animating && !PCodeMotion.appKitReduceMotion {
-            let pulse = CABasicAnimation(keyPath: "opacity")
-            pulse.fromValue = 1.0
-            pulse.toValue = 0.25
-            pulse.duration = PCodeMotion.scaled(PCodeMotion.pulseDuration)
-            pulse.autoreverses = true
-            pulse.repeatCount = .infinity
-            pulse.timingFunction = PCodeMotion.easeInOut
-            layer.add(pulse, forKey: Self.pulseKey)
-        } else if !pulsing && animating {
-            layer.removeAnimation(forKey: Self.pulseKey)
-        }
+        pulseController?.setRequested(pulsing)
     }
 
     private func applyLayerColors() {

@@ -1297,7 +1297,6 @@ private struct PCodeTurnFailureNotice: View {
 /// MCP status) anchored to the right so spinner and elapsed-clock updates never shift them.
 private struct PCodeNativeActivityStrip: View {
     @EnvironmentObject var ghostty: Ghostty.App
-    @Environment(\.pcodeWindowOnScreen) private var onScreen
     let status: PCodeComposerStatus
     let startedAt: Date?
     var tasks: [PCodePlanItem] = []
@@ -1348,13 +1347,22 @@ private struct PCodeNativeActivityStrip: View {
                         phaseStabilized: true
                     )
                     if let startedAt {
-                        if onScreen {
-                            TimelineView(.periodic(from: startedAt, by: 1)) { context in
-                                elapsedLabel(context.date.timeIntervalSince(startedAt))
-                            }
-                        } else {
-                            elapsedLabel(Date().timeIntervalSince(startedAt))
+                        PCodeAppKitElapsedLabel(
+                            startedAt: startedAt,
+                            minWidth: 0,
+                            alignment: .left,
+                            isLightOverride: stripColorScheme == .light
+                        ) { elapsed in
+                            guard elapsed >= 1 else { return nil }
+                            return PCodeElapsedLabelStyle(
+                                text: PCodeComposerStatus.formatElapsed(elapsed),
+                                fontSize: 11,
+                                weight: .regular,
+                                color: .secondaryLabelColor,
+                                alpha: 0.75
+                            )
                         }
+                        .fixedSize()
                     }
                 }
                 .layoutPriority(1)
@@ -1433,16 +1441,6 @@ private struct PCodeNativeActivityStrip: View {
         }
         .frame(height: PCodeDock.statusStripHeight)
         .environment(\.colorScheme, stripColorScheme)
-    }
-
-    @ViewBuilder
-    private func elapsedLabel(_ elapsed: TimeInterval) -> some View {
-        if elapsed >= 1 {
-            Text(PCodeComposerStatus.formatElapsed(elapsed))
-                .font(.system(size: 11, weight: .regular).monospacedDigit())
-                .foregroundStyle(.secondary.opacity(0.75))
-                .fixedSize(horizontal: true, vertical: false)
-        }
     }
 }
 

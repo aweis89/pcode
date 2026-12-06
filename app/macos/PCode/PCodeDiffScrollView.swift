@@ -866,6 +866,7 @@ private protocol PCodeDiffReusableRowView: NSView {
 private final class PCodeDiffPulsingDotLayerView: NSView {
     private let haloLayer = CALayer()
     private let coreLayer = CALayer()
+    private var pulseController: PCodeRepeatingAnimationController?
     private var currentColor: NSColor?
 
     override init(frame frameRect: NSRect) {
@@ -873,10 +874,46 @@ private final class PCodeDiffPulsingDotLayerView: NSView {
         wantsLayer = true
         layer?.addSublayer(haloLayer)
         layer?.addSublayer(coreLayer)
+        pulseController = PCodeRepeatingAnimationController(
+            layer: haloLayer,
+            key: "pulse",
+            activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 24, preferred: 20),
+            inactiveFrameRate: nil,
+            respectsReduceMotion: true,
+            makeAnimation: { _ in
+                let scale = CABasicAnimation(keyPath: "transform.scale")
+                scale.fromValue = 0.75
+                scale.toValue = 1.35
+                let opacity = CABasicAnimation(keyPath: "opacity")
+                opacity.fromValue = 1.0
+                opacity.toValue = 0.0
+                let group = CAAnimationGroup()
+                group.animations = [scale, opacity]
+                group.duration = PCodeMotion.scaled(PCodeMotion.pulseDuration)
+                group.repeatCount = .infinity
+                group.isRemovedOnCompletion = false
+                group.timingFunction = PCodeMotion.easeInOut
+                return group
+            }
+        )
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        let controller = pulseController
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                controller?.detach()
+            }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        pulseController?.attach(to: window)
+    }
 
     override func layout() {
         super.layout()
@@ -893,7 +930,7 @@ private final class PCodeDiffPulsingDotLayerView: NSView {
     func configure(color: NSColor, active: Bool) {
         isHidden = !active
         guard active else {
-            haloLayer.removeAllAnimations()
+            pulseController?.setRequested(false)
             return
         }
         if currentColor != color {
@@ -901,20 +938,7 @@ private final class PCodeDiffPulsingDotLayerView: NSView {
             coreLayer.backgroundColor = color.cgColor
             haloLayer.backgroundColor = color.withAlphaComponent(0.35).cgColor
         }
-        if haloLayer.animation(forKey: "pulse") == nil && !PCodeMotion.appKitReduceMotion {
-            let scale = CABasicAnimation(keyPath: "transform.scale")
-            scale.fromValue = 0.75
-            scale.toValue = 1.35
-            let opacity = CABasicAnimation(keyPath: "opacity")
-            opacity.fromValue = 1.0
-            opacity.toValue = 0.0
-            let group = CAAnimationGroup()
-            group.animations = [scale, opacity]
-            group.duration = PCodeMotion.scaled(PCodeMotion.pulseDuration)
-            group.repeatCount = .infinity
-            group.timingFunction = PCodeMotion.easeInOut
-            haloLayer.add(group, forKey: "pulse")
-        }
+        pulseController?.setRequested(true)
     }
 }
 
@@ -2653,6 +2677,7 @@ final class PCodeDiffScrollView: PCodeVirtualizedScrollView {
         else {
             if !stickyHeaderView.isHidden {
                 stickyHeaderView.isHidden = true
+                stickyHeaderView.prepareForReuse()
                 lastStickyRowIndex = nil
             }
             return

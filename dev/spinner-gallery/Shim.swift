@@ -1,21 +1,10 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
-// Stand-ins for the two things `PCodeActivitySpinner.swift` and
-// `PCodeCanvasSpinners.swift` need from the rest of the app, so the gallery can
-// compile the app's morph engine and spinners without the Ghostty tree.
+// Stand-in for `PCodeGyroSpinner.RGB` so the gallery can compile the app's
+// morph engine and spinners without the Ghostty tree.
 // Keep `RGB` in step with `PCodeGyroSpinner.RGB` in `PCodeStartupOverlay.swift`.
-
-private struct PCodeWindowOnScreenKey: EnvironmentKey {
-    static let defaultValue = true
-}
-
-extension EnvironmentValues {
-    var pcodeWindowOnScreen: Bool {
-        get { self[PCodeWindowOnScreenKey.self] }
-        set { self[PCodeWindowOnScreenKey.self] = newValue }
-    }
-}
 
 enum PCodeGyroSpinner {
     struct RGB {
@@ -66,6 +55,15 @@ enum PCodeGyroSpinner {
 
         func color(opacity: Double = 1.0) -> Color {
             Color(.sRGB, red: r, green: g, blue: b, opacity: opacity)
+        }
+
+        private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+        func cgColor(opacity: Double = 1.0) -> CGColor {
+            CGColor(
+                colorSpace: Self.srgbSpace,
+                components: [CGFloat(r), CGFloat(g), CGFloat(b), CGFloat(max(0.0, min(1.0, opacity)))]
+            ) ?? CGColor(gray: 0.5, alpha: CGFloat(opacity))
         }
     }
 }

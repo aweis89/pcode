@@ -1111,10 +1111,23 @@ extension PCodeInspectorActivityView {
         let prominence = PCodeActivityRowProminence.forCommand(
             status: item.status, elapsedSeconds: item.elapsedSeconds)
         if item.isRunning, let startedAt = item.startedAt {
-            TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                PCodeActivityDurationText(
-                    seconds: max(0, context.date.timeIntervalSince(startedAt)), prominence: prominence)
+            PCodeAppKitElapsedLabel(
+                startedAt: startedAt,
+                minWidth: 30,
+                alignment: .right
+            ) { elapsed in
+                let isSlow = PCodeActivityRowProminence.isSlow(elapsed)
+                let color: NSColor = isSlow
+                    ? .labelColor
+                    : (prominence.isQuiet ? .tertiaryLabelColor : .secondaryLabelColor)
+                return PCodeElapsedLabelStyle(
+                    text: PCodePeekToolCall.formatDuration(elapsed),
+                    fontSize: 10,
+                    weight: isSlow ? .semibold : .regular,
+                    color: color
+                )
             }
+            .fixedSize()
         } else if let elapsed = item.elapsedSeconds, elapsed >= 0.05 {
             PCodeActivityDurationText(seconds: elapsed, prominence: prominence)
         }

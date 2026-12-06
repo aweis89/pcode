@@ -17,7 +17,8 @@ out=${TMPDIR:-/tmp}/pcode-spinner-gallery-$(printf '%s' "$here" | cksum | cut -d
 mkdir -p "$out"
 
 swiftc -O -swift-version 5 -parse-as-library \
-    -framework AppKit -framework SwiftUI \
+    -framework AppKit -framework QuartzCore -framework SwiftUI \
+    "$repo/app/macos/PCode/PCodeAnimationLifecycle.swift" \
     "$repo/app/macos/PCode/PCodeActivitySpinner.swift" \
     "$repo/app/macos/PCode/PCodeCanvasSpinners.swift" \
     "$here"/*.swift \

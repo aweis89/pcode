@@ -2425,7 +2425,10 @@ private struct PCodeConductorWindowView: View {
 final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate {
     private let workspace: PCodeWorkspace
     private let onClose: () -> Void
+    private let windowVisibility = PCodeWindowVisibility()
     private var configSub: AnyCancellable?
+    private weak var windowActivityMonitor: PCodeWindowActivityMonitor?
+    private var windowActivityToken: UUID?
     private var didNotifyClose = false
 
     init(
@@ -2449,9 +2452,12 @@ final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate
         window.isReleasedWhenClosed = false
         window.title = "Conductor"
 
-        let rootView = PCodeConductorWindowView(workspace: workspace)
-            .frame(minWidth: 520, minHeight: 420)
-            .environmentObject(ghostty)
+        let rootView = PCodeWindowVisibilityReader(
+            visibility: windowVisibility,
+            content: PCodeConductorWindowView(workspace: workspace)
+                .frame(minWidth: 520, minHeight: 420)
+                .environmentObject(ghostty)
+        )
         let hosting = NSHostingController(rootView: rootView)
         hosting.sizingOptions = [.minSize]
         window.contentViewController = hosting
@@ -2468,6 +2474,12 @@ final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate
 
         super.init(window: window)
         window.delegate = self
+
+        let activityMonitor = PCodeWindowActivityMonitor.forWindow(window)
+        windowActivityMonitor = activityMonitor
+        windowActivityToken = activityMonitor.addObserver(owner: self) { [weak self] state in
+            self?.windowVisibility.update(activityState: state)
+        }
 
         configSub = ghostty.$config
             .receive(on: DispatchQueue.main)
@@ -2494,6 +2506,12 @@ final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate
 
     func closeProgrammatically() {
         configSub = nil
+        if let monitor = windowActivityMonitor, let token = windowActivityToken {
+            monitor.removeObserver(token)
+        }
+        windowActivityMonitor = nil
+        windowActivityToken = nil
+        windowVisibility.update(activityState: .hidden)
         didNotifyClose = true
         window?.delegate = nil
         window?.contentViewController = nil
@@ -2502,6 +2520,12 @@ final class PCodeConductorWindowController: NSWindowController, NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
         configSub = nil
+        if let monitor = windowActivityMonitor, let token = windowActivityToken {
+            monitor.removeObserver(token)
+        }
+        windowActivityMonitor = nil
+        windowActivityToken = nil
+        windowVisibility.update(activityState: .hidden)
         window?.contentViewController = nil
         guard !didNotifyClose else { return }
         didNotifyClose = true

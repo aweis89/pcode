@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Native 3D gyroscope boot overlay shown over a pcode pane until pcode
@@ -213,152 +214,369 @@ struct PCodeGyroSpinner: View {
         func color(opacity: Double = 1.0) -> Color {
             Color(.sRGB, red: r, green: g, blue: b, opacity: opacity)
         }
+
+        private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+        func cgColor(opacity: Double = 1.0) -> CGColor {
+            CGColor(
+                colorSpace: Self.srgbSpace,
+                components: [CGFloat(r), CGFloat(g), CGFloat(b), CGFloat(max(0.0, min(1.0, opacity)))]
+            ) ?? CGColor(gray: 0.5, alpha: CGFloat(opacity))
+        }
     }
 
-    private enum Primitive {
-        case segment(ax: Double, ay: Double, bx: Double, by: Double, width: Double, color: Color)
-        case disc(x: Double, y: Double, radius: Double, rgb: RGB, alpha: Double, specular: Double, glow: Double)
-    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let c1 = RGB(primary, isLight: isLight)
-        let c2 = RGB(secondary, isLight: isLight)
+        PCodeGyroSpinnerRepresentable(
+            c1: RGB(primary, isLight: isLight),
+            c2: RGB(secondary, isLight: isLight),
+            isLight: isLight,
+            environmentOnScreen: onScreen,
+            reduceMotion: reduceMotion
+        )
+        .accessibilityHidden(true)
+    }
+}
 
+private struct PCodeGyroSpinnerRepresentable: NSViewRepresentable {
+    let c1: PCodeGyroSpinner.RGB
+    let c2: PCodeGyroSpinner.RGB
+    let isLight: Bool
+    let environmentOnScreen: Bool
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> PCodeGyroSpinnerNSView {
+        let view = PCodeGyroSpinnerNSView()
+        view.update(
+            c1: c1,
+            c2: c2,
+            isLight: isLight,
+            environmentOnScreen: environmentOnScreen,
+            reduceMotion: reduceMotion
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: PCodeGyroSpinnerNSView, context: Context) {
+        nsView.update(
+            c1: c1,
+            c2: c2,
+            isLight: isLight,
+            environmentOnScreen: environmentOnScreen,
+            reduceMotion: reduceMotion
+        )
+    }
+
+    static func dismantleNSView(_ nsView: PCodeGyroSpinnerNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+private final class PCodeGyroSpinnerNSView: NSView {
+    private let spinnerLayer = PCodeGyroSpinnerLayer()
+    private weak var monitor: PCodeWindowActivityMonitor?
+    private var monitorToken: UUID?
+    private var clockToken: UUID?
+    private var windowState: PCodeWindowActivityState = .hidden
+    private var environmentOnScreen = true
+    private var reduceMotion = false
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        // Inherits `isFlipped = true` from the view's backing layer so `contentsAreFlipped()`
+        // stays true and `PCodeGyroSpinnerLayer.draw(in:)` receives y-down coordinates.
+        spinnerLayer.isOpaque = false
+        spinnerLayer.needsDisplayOnBoundsChange = true
+        layer?.addSublayer(spinnerLayer)
+        applyBackingScale()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        let m = monitor
+        let mToken = monitorToken
+        let cToken = clockToken
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                if let m, let mToken { m.removeObserver(mToken) }
+                if let cToken { PCodeSharedFrameClock.shared.unsubscribe(cToken) }
+            }
+        }
+    }
+
+    func teardown() {
+        if let monitor, let token = monitorToken {
+            monitor.removeObserver(token)
+        }
+        monitor = nil
+        monitorToken = nil
+        if let token = clockToken {
+            PCodeSharedFrameClock.shared.unsubscribe(token)
+            clockToken = nil
+        }
+    }
+
+    func update(
+        c1: PCodeGyroSpinner.RGB,
+        c2: PCodeGyroSpinner.RGB,
+        isLight: Bool,
+        environmentOnScreen: Bool,
+        reduceMotion: Bool
+    ) {
+        let changed =
+            spinnerLayer.isLight != isLight
+            || spinnerLayer.reduceMotion != reduceMotion
+            || spinnerLayer.c1.r != c1.r || spinnerLayer.c1.g != c1.g || spinnerLayer.c1.b != c1.b
+            || spinnerLayer.c2.r != c2.r || spinnerLayer.c2.g != c2.g || spinnerLayer.c2.b != c2.b
+        spinnerLayer.c1 = c1
+        spinnerLayer.c2 = c2
+        spinnerLayer.isLight = isLight
+        spinnerLayer.reduceMotion = reduceMotion
+        self.environmentOnScreen = environmentOnScreen
+        self.reduceMotion = reduceMotion
+        syncClock()
+        if changed || !spinnerLayer.hasDrawnOnce {
+            spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
+            spinnerLayer.setNeedsDisplay()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spinnerLayer.frame = bounds
+        CATransaction.commit()
+        applyBackingScale()
+        if !spinnerLayer.hasDrawnOnce && bounds.width > 0 && bounds.height > 0 {
+            spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
+            spinnerLayer.setNeedsDisplay()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor, let token = monitorToken {
+            monitor.removeObserver(token)
+        }
+        monitor = nil
+        monitorToken = nil
+        if let window {
+            applyBackingScale()
+            let nextMonitor = PCodeWindowActivityMonitor.forWindow(window)
+            monitor = nextMonitor
+            monitorToken = nextMonitor.addObserver(owner: self) { [weak self] state in
+                guard let self else { return }
+                let wasHidden = !self.windowState.isVisible
+                self.windowState = state
+                self.syncClock()
+                if state.isVisible && wasHidden {
+                    self.spinnerLayer.renderTimestamp = CFAbsoluteTimeGetCurrent()
+                    self.spinnerLayer.setNeedsDisplay()
+                }
+            }
+        } else {
+            windowState = .hidden
+            syncClock()
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        applyBackingScale()
+        spinnerLayer.setNeedsDisplay()
+    }
+
+    private func applyBackingScale() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spinnerLayer.contentsScale = scale
+        CATransaction.commit()
+    }
+
+    private func syncClock() {
+        let tier: PCodeWindowActivityState = (environmentOnScreen && !reduceMotion) ? windowState : .hidden
+        if tier == .hidden {
+            if let token = clockToken {
+                PCodeSharedFrameClock.shared.unsubscribe(token)
+                clockToken = nil
+            }
+        } else if let token = clockToken {
+            PCodeSharedFrameClock.shared.updateTier(tier, for: token)
+        } else {
+            clockToken = PCodeSharedFrameClock.shared.subscribe(owner: self, tier: tier) { [weak self] now in
+                guard let self else { return }
+                self.spinnerLayer.renderTimestamp = now
+                self.spinnerLayer.setNeedsDisplay()
+            }
+        }
+    }
+}
+
+private final class PCodeGyroSpinnerLayer: CALayer {
+    private static let period: Double = 2.8
+    private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    private enum Primitive {
+        case segment(ax: Double, ay: Double, bx: Double, by: Double, width: Double, color: CGColor)
+        case disc(x: Double, y: Double, radius: Double, rgb: PCodeGyroSpinner.RGB, alpha: Double, specular: Double, glow: Double)
+    }
+
+    var c1 = PCodeGyroSpinner.RGB(r: 0.35, g: 0.65, b: 0.95)
+    var c2 = PCodeGyroSpinner.RGB(r: 0.65, g: 0.45, b: 0.95)
+    var isLight: Bool = false
+    var reduceMotion: Bool = false
+    var renderTimestamp: CFTimeInterval = CFAbsoluteTimeGetCurrent()
+    private(set) var hasDrawnOnce = false
+
+    override func draw(in ctx: CGContext) {
+        let size = bounds.size
+        guard size.width > 0.5, size.height > 0.5 else { return }
+        hasDrawnOnce = true
+
+        let t = reduceMotion ? 0.65 : renderTimestamp
+        let ang = (t.truncatingRemainder(dividingBy: Self.period) / Self.period) * (2.0 * .pi)
         let steps = 44
         let ringRadius = 0.78
         let glowScale = 2.2
 
-        // Paused while the window is hidden or covered: nobody sees it.
-        TimelineView(.animation(paused: !onScreen)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let ang = (t.truncatingRemainder(dividingBy: Self.period) / Self.period) * (2.0 * .pi)
+        let scale = Double(min(size.width, size.height)) * 0.5
+        let cx = Double(size.width) * 0.5
+        let cy = Double(size.height) * 0.5
 
-            Canvas { gc, size in
-                let scale = Double(min(size.width, size.height)) * 0.5
-                let cx = Double(size.width) * 0.5
-                let cy = Double(size.height) * 0.5
+        var prims: [(z: Double, prim: Primitive)] = []
+        prims.reserveCapacity(steps * 2 + 3)
 
-                var prims: [(z: Double, prim: Primitive)] = []
-                prims.reserveCapacity(steps * 2 + 3)
+        let pulse = 0.5 + 0.5 * sin(ang * 2.0)
+        let coreRGB = c1.mixed(with: c2, t: 0.5).lit(0.28 + 0.22 * pulse, isLight: isLight)
+        let coreR = (0.165 + 0.045 * pulse) * scale
+        prims.append((
+            0.0,
+            .disc(x: cx, y: cy, radius: coreR, rgb: coreRGB, alpha: 0.88, specular: 0.45, glow: 0.30)
+        ))
 
-                // Pulsing center core.
-                let pulse = 0.5 + 0.5 * sin(ang * 2.0)
-                let coreRGB = c1.mixed(with: c2, t: 0.5).lit(0.28 + 0.22 * pulse, isLight: isLight)
-                let coreBase = 0.165
-                let coreR = (coreBase + 0.045 * pulse) * scale
+        let rings: [(PCodeGyroSpinner.RGB, Double, Double, Double, Double)] = [
+            (c1, ang, 0.92, 0.38, ang * 2.0),
+            (c2, -ang + 0.8, 1.02, -0.58, -ang * 2.0 + 1.5),
+        ]
+
+        let r = ringRadius
+        let strokeBase = 0.040
+        let strokeSpan = 0.042
+        let beadBase = 0.082
+        let beadSpan = 0.064
+        for (col, yaw, tiltX, roll, beadAng) in rings {
+            let cyw = cos(yaw), syw = sin(yaw)
+            let ctxCos = cos(tiltX), stx = sin(tiltX)
+            let crl = cos(roll), srl = sin(roll)
+
+            func project(_ theta: Double) -> (x: Double, y: Double, z: Double) {
+                let x0 = r * cos(theta)
+                let y0 = r * sin(theta)
+                let y1 = y0 * ctxCos
+                let z1 = y0 * stx
+                let x2 = x0 * cyw + z1 * syw
+                let z2 = -x0 * syw + z1 * cyw
+                let x3 = x2 * crl - y1 * srl
+                let y3 = x2 * srl + y1 * crl
+                return (cx + x3 * scale, cy + y3 * scale, z2 / r)
+            }
+
+            var prev = project(0)
+            for i in 1...steps {
+                let next = project((Double(i) / Double(steps)) * 2.0 * .pi)
+                let zm = 0.5 * (prev.z + next.z)
+                let depth = 0.5 + 0.5 * zm
+                let width = (strokeBase + strokeSpan * depth) * scale
+                let alpha = 0.20 + 0.76 * pow(depth, 1.25)
                 prims.append((
-                    0.0,
-                    .disc(x: cx, y: cy, radius: coreR, rgb: coreRGB, alpha: 0.88, specular: 0.45, glow: 0.30)
+                    zm,
+                    .segment(
+                        ax: prev.x, ay: prev.y,
+                        bx: next.x, by: next.y,
+                        width: width,
+                        color: col.cgColor(opacity: alpha)
+                    )
                 ))
+                prev = next
+            }
 
-                let rings: [(RGB, Double, Double, Double, Double)] = [
-                    (c1, ang, 0.92, 0.38, ang * 2.0),
-                    (c2, -ang + 0.8, 1.02, -0.58, -ang * 2.0 + 1.5),
-                ]
+            let bead = project(beadAng)
+            let bdepth = 0.5 + 0.5 * bead.z
+            let bcol = col.lit(0.35 * bdepth, isLight: isLight)
+            let brad = (beadBase + beadSpan * bdepth) * scale
+            prims.append((
+                bead.z + 0.05,
+                .disc(
+                    x: bead.x, y: bead.y,
+                    radius: brad,
+                    rgb: bcol,
+                    alpha: 0.38 + 0.62 * bdepth,
+                    specular: 0.42,
+                    glow: 0.26
+                )
+            ))
+        }
 
-                let r = ringRadius
-                let strokeBase = 0.040
-                let strokeSpan = 0.042
-                let beadBase = 0.082
-                let beadSpan = 0.064
-                for (col, yaw, tiltX, roll, beadAng) in rings {
-                    let cyw = cos(yaw), syw = sin(yaw)
-                    let ctx = cos(tiltX), stx = sin(tiltX)
-                    let crl = cos(roll), srl = sin(roll)
+        prims.sort { $0.z < $1.z }
 
-                    func project(_ theta: Double) -> (x: Double, y: Double, z: Double) {
-                        let x0 = r * cos(theta)
-                        let y0 = r * sin(theta)
-                        let y1 = y0 * ctx
-                        let z1 = y0 * stx
-                        let x2 = x0 * cyw + z1 * syw
-                        let z2 = -x0 * syw + z1 * cyw
-                        let x3 = x2 * crl - y1 * srl
-                        let y3 = x2 * srl + y1 * crl
-                        return (cx + x3 * scale, cy + y3 * scale, z2 / r)
-                    }
+        ctx.setShouldAntialias(true)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setLineCap(.round)
 
-                    var prev = project(0)
-                    for i in 1...steps {
-                        let next = project((Double(i) / Double(steps)) * 2.0 * .pi)
-                        let zm = 0.5 * (prev.z + next.z)
-                        let depth = 0.5 + 0.5 * zm
-                        let width = (strokeBase + strokeSpan * depth) * scale
-                        let alpha = 0.20 + 0.76 * pow(depth, 1.25)
-                        prims.append((
-                            zm,
-                            .segment(
-                                ax: prev.x, ay: prev.y,
-                                bx: next.x, by: next.y,
-                                width: width,
-                                color: col.color(opacity: alpha)
-                            )
-                        ))
-                        prev = next
-                    }
-
-                    let bead = project(beadAng)
-                    let bdepth = 0.5 + 0.5 * bead.z
-                    let bcol = col.lit(0.35 * bdepth, isLight: isLight)
-                    let brad = (beadBase + beadSpan * bdepth) * scale
-                    prims.append((
-                        bead.z + 0.05,
-                        .disc(
-                            x: bead.x, y: bead.y,
-                            radius: brad,
-                            rgb: bcol,
-                            alpha: 0.38 + 0.62 * bdepth,
-                            specular: 0.42,
-                            glow: 0.26
+        for item in prims {
+            switch item.prim {
+            case let .segment(ax, ay, bx, by, width, color):
+                ctx.setLineWidth(width)
+                ctx.setStrokeColor(color)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: ax, y: ay))
+                ctx.addLine(to: CGPoint(x: bx, y: by))
+                ctx.strokePath()
+            case let .disc(x, y, radius, rgb, alpha, specular, glow):
+                if glow > 0 {
+                    let glowR = radius * glowScale
+                    let center = CGPoint(x: x, y: y)
+                    let colors = [
+                        rgb.cgColor(opacity: alpha * glow),
+                        rgb.cgColor(opacity: 0),
+                    ] as CFArray
+                    let locations: [CGFloat] = [0, 1]
+                    if let grad = CGGradient(colorsSpace: Self.srgbSpace, colors: colors, locations: locations) {
+                        ctx.drawRadialGradient(
+                            grad,
+                            startCenter: center,
+                            startRadius: radius * 0.4,
+                            endCenter: center,
+                            endRadius: glowR,
+                            options: []
                         )
-                    ))
+                    }
                 }
 
-                prims.sort { $0.z < $1.z }
+                let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
+                ctx.setFillColor(rgb.cgColor(opacity: alpha))
+                ctx.fillEllipse(in: rect)
 
-                for item in prims {
-                    switch item.prim {
-                    case let .segment(ax, ay, bx, by, width, color):
-                        var path = Path()
-                        path.move(to: CGPoint(x: ax, y: ay))
-                        path.addLine(to: CGPoint(x: bx, y: by))
-                        gc.stroke(
-                            path,
-                            with: .color(color),
-                            style: StrokeStyle(lineWidth: width, lineCap: .round)
-                        )
-                    case let .disc(x, y, radius, rgb, alpha, specular, glow):
-                        if glow > 0 {
-                            let glowR = radius * glowScale
-                            let glowRect = CGRect(x: x - glowR, y: y - glowR, width: glowR * 2, height: glowR * 2)
-                            let grad = Gradient(stops: [
-                                .init(color: rgb.color(opacity: alpha * glow), location: 0),
-                                .init(color: rgb.color(opacity: 0), location: 1),
-                            ])
-                            gc.fill(
-                                Path(ellipseIn: glowRect),
-                                with: .radialGradient(
-                                    grad,
-                                    center: CGPoint(x: x, y: y),
-                                    startRadius: radius * 0.4,
-                                    endRadius: glowR
-                                )
-                            )
-                        }
-
-                        let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)
-                        gc.fill(Path(ellipseIn: rect), with: .color(rgb.color(opacity: alpha)))
-
-                        if specular > 0 && !isLight {
-                            let specR = radius * 0.42
-                            let sx = x - radius * 0.28
-                            let sy = y - radius * 0.28
-                            let specRect = CGRect(x: sx - specR, y: sy - specR, width: specR * 2, height: specR * 2)
-                            gc.fill(
-                                Path(ellipseIn: specRect),
-                                with: .color(Color.white.opacity(alpha * specular))
-                            )
-                        }
+                if specular > 0 && !isLight {
+                    let specR = radius * 0.42
+                    let sx = x - radius * 0.28
+                    let sy = y - radius * 0.28
+                    let specRect = CGRect(x: sx - specR, y: sy - specR, width: specR * 2, height: specR * 2)
+                    if let specColor = CGColor(
+                        colorSpace: Self.srgbSpace,
+                        components: [1, 1, 1, CGFloat(alpha * specular)]
+                    ) {
+                        ctx.setFillColor(specColor)
+                        ctx.fillEllipse(in: specRect)
                     }
                 }
             }
@@ -421,39 +639,177 @@ enum PCodeActivitySpinnerStyle: String, CaseIterable {
 }
 
 /// Clean 12pt tapered arc spinner for pairing with shimmering phase text.
+/// Spun by Core Animation over a cached `CGImage` so no SwiftUI ticks or offscreen masks run.
 struct PCodeMinimalArcSpinner: View {
     let primary: Color
     let secondary: Color
     @Environment(\.pcodeWindowOnScreen) private var onScreen
-
-    private static let period: Double = 1.05
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
-            let angle = Angle.radians(frac * 2.0 * .pi)
-
-            Circle()
-                .trim(from: 0.08, to: 0.82)
-                .stroke(
-                    AngularGradient(
-                        gradient: Gradient(stops: [
-                            .init(color: primary.opacity(0.0), location: 0.08),
-                            .init(color: secondary.opacity(0.55), location: 0.45),
-                            .init(color: primary, location: 0.82),
-                        ]),
-                        center: .center
-                    ),
-                    style: StrokeStyle(lineWidth: 1.6, lineCap: .round)
-                )
-                .padding(1.2)
-                .rotationEffect(angle)
-        }
+        let isLight = colorScheme == .light
+        let p = PCodeGyroSpinner.RGB(primary, isLight: isLight)
+        let s = PCodeGyroSpinner.RGB(secondary, isLight: isLight)
+        PCodeMinimalArcRepresentable(
+            startColor: PCodeTaperedArcImageCache.RGBA(r: p.r, g: p.g, b: p.b, a: 0),
+            midColor: PCodeTaperedArcImageCache.RGBA(r: s.r, g: s.g, b: s.b, a: 0.55),
+            endColor: PCodeTaperedArcImageCache.RGBA(r: p.r, g: p.g, b: p.b, a: 1.0),
+            environmentOnScreen: onScreen
+        )
+        .accessibilityHidden(true)
     }
 }
 
-/// Phase label with an optional sweeping highlight shimmer.
+private struct PCodeMinimalArcRepresentable: NSViewRepresentable {
+    let startColor: PCodeTaperedArcImageCache.RGBA
+    let midColor: PCodeTaperedArcImageCache.RGBA
+    let endColor: PCodeTaperedArcImageCache.RGBA
+    let environmentOnScreen: Bool
+
+    func makeNSView(context: Context) -> PCodeMinimalArcNSView {
+        let view = PCodeMinimalArcNSView()
+        view.update(
+            startColor: startColor,
+            midColor: midColor,
+            endColor: endColor,
+            environmentOnScreen: environmentOnScreen
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: PCodeMinimalArcNSView, context: Context) {
+        nsView.update(
+            startColor: startColor,
+            midColor: midColor,
+            endColor: endColor,
+            environmentOnScreen: environmentOnScreen
+        )
+    }
+
+    static func dismantleNSView(_ nsView: PCodeMinimalArcNSView, coordinator: ()) {
+        nsView.teardown()
+    }
+}
+
+private final class PCodeMinimalArcNSView: NSView {
+    private static let period: CFTimeInterval = 1.05
+    private static let spinKey = "pcode.minimalArc.spin"
+
+    private let spinnerLayer = CALayer()
+    private var animationController: PCodeRepeatingAnimationController?
+    private var startColor = PCodeTaperedArcImageCache.RGBA(r: 0, g: 0, b: 0, a: 0)
+    private var midColor = PCodeTaperedArcImageCache.RGBA(r: 0, g: 0, b: 0, a: 0.55)
+    private var endColor = PCodeTaperedArcImageCache.RGBA(r: 0, g: 0, b: 0, a: 1)
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        spinnerLayer.isGeometryFlipped = true
+        spinnerLayer.contentsGravity = .resizeAspect
+        layer?.addSublayer(spinnerLayer)
+
+        animationController = PCodeRepeatingAnimationController(
+            layer: spinnerLayer,
+            key: Self.spinKey,
+            activeFrameRate: CAFrameRateRange(minimum: 10, maximum: 30, preferred: 30),
+            inactiveFrameRate: CAFrameRateRange(minimum: 5, maximum: 10, preferred: 10),
+            respectsReduceMotion: true,
+            makeAnimation: { _ in
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = 0
+                spin.toValue = 2 * Double.pi
+                spin.duration = Self.period
+                spin.repeatCount = .infinity
+                spin.isRemovedOnCompletion = false
+                spin.beginTime = 0
+                spin.timeOffset = CACurrentMediaTime().truncatingRemainder(dividingBy: Self.period)
+                return spin
+            }
+        )
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        let controller = animationController
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                controller?.detach()
+            }
+        }
+    }
+
+    func teardown() {
+        animationController?.detach()
+    }
+
+    func update(
+        startColor: PCodeTaperedArcImageCache.RGBA,
+        midColor: PCodeTaperedArcImageCache.RGBA,
+        endColor: PCodeTaperedArcImageCache.RGBA,
+        environmentOnScreen: Bool
+    ) {
+        let colorChanged = startColor != self.startColor || midColor != self.midColor || endColor != self.endColor
+        self.startColor = startColor
+        self.midColor = midColor
+        self.endColor = endColor
+        animationController?.setEnvironmentVisible(environmentOnScreen)
+        animationController?.setRequested(true)
+        if colorChanged || spinnerLayer.contents == nil {
+            refreshImage()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let side = min(bounds.width, bounds.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spinnerLayer.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        spinnerLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+        refreshImage()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        animationController?.attach(to: window)
+        refreshImage()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        refreshImage()
+    }
+
+    private func refreshImage() {
+        let side = min(bounds.width, bounds.height)
+        guard side > 1 else { return }
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let img = PCodeTaperedArcImageCache.image(
+            side: side,
+            scale: scale,
+            inset: 1.2,
+            lineWidth: 1.6,
+            startFrac: 0.08,
+            endFrac: 0.82,
+            startColor: startColor,
+            midColor: midColor,
+            endColor: endColor
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        spinnerLayer.contentsScale = scale
+        spinnerLayer.contents = img
+        CATransaction.commit()
+    }
+}
+
+/// Phase label with an optional GPU-composited sweeping highlight shimmer.
 struct PCodePhaseText: View {
     let text: String
     let primary: Color
@@ -463,12 +819,16 @@ struct PCodePhaseText: View {
     @Environment(\.pcodeWindowOnScreen) private var onScreen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let period: Double = 2.1
-
     private var attentionTextColor: Color {
         isLight
             ? Color(.sRGB, red: 0.68, green: 0.35, blue: 0.02, opacity: 1.0)
             : Color.orange
+    }
+
+    private var attentionNSColor: NSColor {
+        isLight
+            ? NSColor(srgbRed: 0.68, green: 0.35, blue: 0.02, alpha: 1.0)
+            : NSColor.systemOrange
     }
 
     private var baseText: some View {
@@ -480,34 +840,44 @@ struct PCodePhaseText: View {
 
     var body: some View {
         if shimmer && !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !onScreen)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let frac = t.truncatingRemainder(dividingBy: Self.period) / Self.period
-                // Sweep endpoints outside [0, 1] so the highlight enters and exits smoothly.
-                let center = -0.35 + frac * 1.7
-                let band = 0.24
-                let baseColor = attention
-                    ? attentionTextColor.opacity(isLight ? 0.80 : 0.70)
-                    : Color.primary.opacity(0.52)
-                let highlightColor = attention
-                    ? (isLight
-                        ? Color(.sRGB, red: 0.48, green: 0.22, blue: 0.0, opacity: 1.0)
-                        : Color(red: 1.0, green: 0.88, blue: 0.56).opacity(0.98))
-                    : (isLight ? primary : Color.white).opacity(0.95)
+            let appearance = NSAppearance(named: isLight ? .aqua : .darkAqua)
+            let resolved: (base: NSColor, highlight: NSColor, steady: NSColor) = {
+                var baseNS: NSColor = .labelColor
+                var highlightNS: NSColor = .white
+                var steadyNS: NSColor = .labelColor
+                let work = {
+                    baseNS = attention
+                        ? attentionNSColor.withAlphaComponent(isLight ? 0.80 : 0.70)
+                        : NSColor.labelColor.withAlphaComponent(0.52)
+                    highlightNS = attention
+                        ? (isLight
+                            ? NSColor(srgbRed: 0.48, green: 0.22, blue: 0.0, alpha: 1.0)
+                            : NSColor(srgbRed: 1.0, green: 0.88, blue: 0.56, alpha: 0.98))
+                        : (isLight ? NSColor(primary) : NSColor.white).withAlphaComponent(0.95)
+                    steadyNS = attention
+                        ? attentionNSColor.withAlphaComponent(0.94)
+                        : NSColor.labelColor.withAlphaComponent(0.82)
+                }
+                if let appearance {
+                    appearance.performAsCurrentDrawingAppearance(work)
+                } else {
+                    work()
+                }
+                return (baseNS, highlightNS, steadyNS)
+            }()
 
-                baseText
-                    .foregroundStyle(
-                        LinearGradient(
-                            stops: [
-                                .init(color: baseColor, location: 0),
-                                .init(color: highlightColor, location: 0.5),
-                                .init(color: baseColor, location: 1),
-                            ],
-                            startPoint: UnitPoint(x: center - band, y: 0.5),
-                            endPoint: UnitPoint(x: center + band, y: 0.5)
-                        )
-                    )
-            }
+            PCodeShimmerTextRepresentable(
+                text: text,
+                fontSize: 11.5,
+                fontWeight: .medium,
+                baseColor: resolved.base,
+                highlightColor: resolved.highlight,
+                steadyColor: resolved.steady,
+                isLight: isLight,
+                shimmerEnabled: true,
+                environmentOnScreen: onScreen
+            )
+            .accessibilityLabel(text)
         } else {
             baseText
                 .foregroundStyle(attention ? attentionTextColor.opacity(0.94) : Color.primary.opacity(0.82))
