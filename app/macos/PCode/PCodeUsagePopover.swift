@@ -235,8 +235,9 @@ enum PCodeUsagePanelLayout {
     /// Minimum visual breathing space between the transcript column's right edge
     /// and the usage panel when docked in the right margin.
     static let columnGap: CGFloat = 14
-    /// Approximate combined height of the panel header and footer outside the scroll body.
-    static let chromeHeight: CGFloat = 74
+    /// Approximate combined height of the panel header, optional all-time total row,
+    /// and status footer outside the scrollable provider list.
+    static let chromeHeight: CGFloat = 122
     static let minBodyHeight: CGFloat = 140
 
     static func resolve(
@@ -455,6 +456,32 @@ struct PCodeUsagePopoverView: View {
                 .fixedSize(horizontal: false, vertical: true)
             } else {
                 list
+            }
+
+            if let total = usageStore.totalUsage, let amount = total.formattedAmount {
+                Rectangle()
+                    .fill(hairlineColor)
+                    .frame(height: 1)
+
+                totalFooter(total, amount: amount)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            } else if usageStore.totalUsage == nil, usageStore.isLoadingTotal {
+                Rectangle()
+                    .fill(hairlineColor)
+                    .frame(height: 1)
+
+                HStack(spacing: 6) {
+                    Text("All-time API value")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 6)
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
 
             Rectangle()
@@ -773,5 +800,36 @@ struct PCodeUsagePopoverView: View {
         .help(window.rowTooltip(now: clock))
         .accessibilityElement(children: .combine)
         .accessibilityHint(window.rowTooltip(now: clock))
+    }
+
+    private func totalFooter(_ total: PCodeUsageTotal, amount: String) -> some View {
+        let tip = total.tooltip()
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("All-time API value")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.84))
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Text(amount)
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.primary.opacity(0.92))
+                    .lineLimit(1)
+            }
+
+            if let subtitle = total.subtitle() {
+                Text(subtitle)
+                    .font(.system(size: 9.5, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.76))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(tip)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(tip)
     }
 }

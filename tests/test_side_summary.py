@@ -14,7 +14,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from rich.console import Console
 
 from pcode.agent import create_coder
-from pcode.antigravity_tools import _excluded_tools
+from pcode.antigravity_tools import _exposed_names
 from pcode.app import PreviewApp
 from pcode.aside import SUMMARY_FRAMING, summary_message
 from pcode.aside_guard import SIDE_SUMMARY_TOOL, AsideGuard
@@ -38,10 +38,24 @@ def test_the_tool_records_a_summary_only_in_a_side_question():
     assert guard.summary == SENT
 
 
-def test_antigravity_offers_the_tool_to_side_sessions_only():
-    assert SIDE_SUMMARY_TOOL in _excluded_tools()
-    assert SIDE_SUMMARY_TOOL in _excluded_tools(worker=True)
-    assert SIDE_SUMMARY_TOOL not in _excluded_tools(side=True)
+def test_antigravity_offers_the_tool_to_side_questions_only():
+    manager = SimpleNamespace(tools={}, get_tool_def=lambda name: object())
+    tool = Capability(
+        tools=[Tool(send_summary_to_conversation, takes_ctx=True, name=SIDE_SUMMARY_TOOL)]
+    )
+    tool.bridge_to_acp = True
+
+    def exposed(*capabilities, side):
+        ctx = SimpleNamespace(
+            tool_manager=manager,
+            capabilities={"summary": tool, **{str(i): c for i, c in enumerate(capabilities)}},
+        )
+        return SIDE_SUMMARY_TOOL in _exposed_names(ctx, side=side, servers=[])
+
+    assert exposed(AsideGuard(), side=True)
+    # A borrowed `$antigravity:` main turn runs on a side model, without a guard.
+    assert not exposed(side=True)
+    assert not exposed(side=False)
 
 
 def scripted(requests: list):
@@ -103,6 +117,34 @@ def test_a_follow_up_asking_to_send_the_thread_steers_the_conversation(tmp_path)
     follow_up = app.asides.items[-1]
     assert (follow_up.answer, follow_up.bridged) == ("Sent it.", "summarized")
     assert "Sent the side thread's summary" in app.transcript.console.file.getvalue()
+
+
+def test_a_fan_out_sends_only_the_first_summary(tmp_path):
+    from pcode.aside import SideTarget
+
+    app = PreviewApp(
+        model="test:local",
+        runtime=runtime_for(tmp_path, []),
+        console=Console(file=StringIO(), width=140),
+    )
+    sent_on = []
+
+    async def run():
+        app.controller.submit = lambda text, mode, **_: sent_on.append(text)
+        app.controller.target_options = _same_model
+        await app.controller.start_aside(
+            "send it to main", [SideTarget("test:a"), SideTarget("test:b")]
+        )
+        await settle(app)
+        await asyncio.gather(*app.controller._summaries)
+
+    asyncio.run(run())
+    assert sent_on == [summary_message(SENT)]
+    assert "was not sent" in app.transcript.console.file.getvalue()
+
+
+async def _same_model(target):
+    return {}
 
 
 def test_the_main_conversation_cannot_use_the_tool(tmp_path):

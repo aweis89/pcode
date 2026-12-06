@@ -30,6 +30,7 @@ extension PCodeComposerSession {
             return showToast("The side chat opens once the session connects.")
         }
         let thread = wanted ?? Self.latestThread(current) ?? Self.newBtwThread
+        let changed = !btwDrawer.isOpen || btwDrawer.thread?.thread != thread
         btwError = nil
         btwDrawer.show(
             host: host,
@@ -37,7 +38,18 @@ extension PCodeComposerSession {
             initialAsides: current.compactMap(PCodeAsideState.init(json:)),
             focusInput: focusInput
         )
+        refreshBtwCompletionCatalog()
+        if changed { btwCompletion.close() }
         if thread != Self.newBtwThread { markThreadRead(thread) }
+    }
+
+    /// Keep the `/btw` side chat's completion catalog synced with the current thread
+    /// state (`newBtwThread` vs an active thread) and the session's model list.
+    func refreshBtwCompletionCatalog() {
+        let hasThread = btwDrawer.thread.map { $0.thread != Self.newBtwThread } ?? false
+        btwCompletion.catalog = PCodeCommandCatalog.btw(
+            hasThread: hasThread,
+            models: completion.catalog.snapshot.models)
     }
 
     /// The side chat's "no thread yet" state: what it sends starts a new `/btw` thread.
@@ -111,7 +123,9 @@ extension PCodeComposerSession {
 
     func closeBtw() {
         btwError = nil
+        btwCompletion.close()
         if btwDrawer.thread != nil { btwDrawer.close() }
+        refreshBtwCompletionCatalog()
     }
 
     /// Ctrl+\: the next older thread (newest first, wrapping), matching `btw_view.next_thread`.
