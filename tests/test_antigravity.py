@@ -5343,6 +5343,26 @@ def test_conductor_mode_bridges_workspace_tools_and_instructions_on_antigravity(
     assert "Active scope: project pcode" in context_prompt_text
 
 
+def test_conductor_antigravity_notes_allow_investigation_but_delegate_coding():
+    from pcode.antigravity_tools import (
+        CONDUCTOR_ANTIGRAVITY_NOTE,
+        CONDUCTOR_WORKER_ANTIGRAVITY_NOTE,
+    )
+
+    note = CONDUCTOR_ANTIGRAVITY_NOTE
+    assert "Use them freely to investigate" in note
+    assert "inspect git and PR state" in note
+    assert "Do NOT use them" in note
+    assert "implement features, commit, or run builds and tests" in note
+    for tool in ("send_to_host", "start_session", "create_project"):
+        assert f"mcp_pcode_{tool}" in note
+    assert "worktrees, board tasks, and per-project isolation" in note
+
+    worker = CONDUCTOR_WORKER_ANTIGRAVITY_NOTE
+    assert "built-in file, search, and shell tools to read code" in worker
+    assert "Never edit or write files, commit, or run builds or tests" in worker
+
+
 def test_conductor_worker_and_side_bridge_read_only_workspace_tools_on_antigravity(
     fake_agy, tmp_path
 ):

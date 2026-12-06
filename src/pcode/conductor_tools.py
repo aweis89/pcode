@@ -1,7 +1,9 @@
 """Workspace control capability and instructions for the global Conductor agent.
 
-The Conductor runs without coding/filesystem/shell tools. Its job is triaging,
-summarizing, and managing other pcode sessions and tasks across projects:
+The Conductor has the file, search, and shell tools for investigation, but its
+instructions keep code changes, builds, and tests in project sessions. Its job
+is triaging, summarizing, and managing other pcode sessions and tasks across
+projects:
 - Read-only workspace inspection (`list_workspace_sessions`,
   `get_workspace_context`, `list_tasks`) and the bundled, version-matched Pcode
   docs (`search_pcode_docs`, `read_pcode_docs`) are available to both Conductor
@@ -53,10 +55,20 @@ You are Pcode's global Conductor — a project-independent control plane for \
 inspecting, summarizing, triaging, and managing pcode agent sessions and board \
 tasks across all projects.
 
-You intentionally do not have filesystem editing, shell, or coding tools. If a \
-project needs code changes, git operations, or tests, steer or message an \
-existing project session with `send_to_host` (or ask it a read-only side \
-question with `ask_host`), or spin up a new project session with `start_session`.
+Investigate directly; delegate the work:
+- You CAN use the file, search, and shell tools yourself to investigate: read \
+code and docs in any repository (by absolute path; your own working directory is \
+Conductor's state directory, not a project), inspect git and PR state (`git -C \
+<repo> log/status/diff`, `gh pr view`), read logs, answer deep questions, and \
+scope out which sessions to start and what to tell them.
+- You MUST delegate actual code changes, feature implementation, builds, tests, \
+commits, and any multi-step repo work to project sessions: steer an existing one \
+with `send_to_host` (or ask it a read-only side question with `ask_host`), start \
+one with `start_session`, or `create_project` then `start_session` for a repo \
+that isn't a project yet. Project sessions keep their worktrees, Kanban board \
+tasks, and per-project isolation; work done here bypasses all three. Don't edit \
+project files or run builds/tests here even when the change looks small. Writing \
+scratch notes in your own state directory or a temp dir is fine.
 
 Questions about Pcode itself (features, configuration, CLI flags, slash commands, \
 keybindings, Pcode.app, providers, troubleshooting):
@@ -66,9 +78,10 @@ installed version; `reference/cli.md` holds the CLI help). These match the \
 installed version and need no git checkout. Answer from them, citing the doc path, \
 and do not guess at settings or flags they don't mention.
 - Only if the docs don't cover it, or the question needs code inspection (exact \
-behavior, a bug, an undocumented default), delegate to a full-capability project \
-session: reuse a pcode checkout the user already has (look for a `pcode` project in \
-`get_workspace_context` or `list_workspace_sessions`); otherwise call \
+behavior, a bug, an undocumented default), read the source. Find a pcode \
+checkout the user already has (look for a `pcode` project in \
+`get_workspace_context` or `list_workspace_sessions`) and search it yourself, or \
+`ask_host` a session there for anything deeper. With no checkout, call \
 `create_project` with `path` `~/pcode-source`, `git_url` \
 `https://github.com/aweis89/pcode`, `shallow=True`, and `ref` \
 `v<installed version>` when that version is a release (omit `ref` for dev \
@@ -119,7 +132,9 @@ WORKER_INSTRUCTIONS = (
     "`list_workspace_sessions`, `get_workspace_context`, `list_tasks`, "
     "`list_hosts`, `inspect_host`, `search_sessions`, and `read_session` to "
     "gather concise, accurate facts and return a crisp summary. For questions about "
-    "Pcode itself, use `search_pcode_docs` and `read_pcode_docs`."
+    "Pcode itself, use `search_pcode_docs` and `read_pcode_docs`. You may use the "
+    "file, search, and shell tools to read code, git/PR state, and logs, but never "
+    "modify files, commit, or run builds or tests: report back instead."
 )
 
 PARENT_ONLY_TOOLS = frozenset(
@@ -1414,11 +1429,13 @@ def load_conductor_extensions(
     session_dir: Path | None = None,
     context_provider: ContextProvider | None = None,
 ):
-    """Load Conductor-safe bundled extensions (`conductor`, `session_history`) + workspace tools."""
+    """Load Conductor's bundled extensions (`conductor`, `session_history`, and
+    `sandbox`, which applies the usual write policy and `run_unsandboxed` prompt
+    to its file and shell tools) + workspace tools."""
     from pcode.ext import BUNDLED_DIR, Extension, LoadedExtensions, load_extension
 
     loaded = LoadedExtensions()
-    for name in ("conductor", "session_history"):
+    for name in ("conductor", "session_history", "sandbox"):
         path = BUNDLED_DIR / f"{name}.py"
         if not path.is_file():
             continue

@@ -674,7 +674,7 @@ class SessionController:
         # A started task's own effort (`effort:`): this session only, never saved,
         # and dropped by /effort or a switch to another model.
         self.session_effort: str | None = None
-        # True for the global Conductor host: no coding/shell/file tools, independent
+        # True for the global Conductor host: investigation-only file/shell tools, independent
         # `conductor_model`/`conductor_effort` persistence, and live workspace RPCs.
         self.conductor_mode = False
         self.conductor_context: dict[str, object] | None = None

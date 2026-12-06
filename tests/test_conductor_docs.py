@@ -105,7 +105,7 @@ async def test_read_pcode_docs_cannot_escape_the_index(docs_index, tmp_path: Pat
 def test_instructions_prefer_docs_then_escalate_to_a_project_session() -> None:
     text = CONDUCTOR_INSTRUCTIONS
     docs_at = text.index("search_pcode_docs")
-    assert docs_at < text.index("create_project") < text.index("start_session` there")
+    assert docs_at < text.index("create_project", docs_at) < text.index("start_session` there")
     assert PCODE_SOURCE_URL in text
     assert "ask_host" in text
     assert "search_pcode_docs" in WORKER_INSTRUCTIONS
@@ -230,6 +230,6 @@ def test_conductor_agent_exposes_docs_and_create_project(tmp_path: Path) -> None
     for toolset in agent.toolsets:
         collect(toolset)
     assert {"search_pcode_docs", "read_pcode_docs", "create_project", "start_session"} <= names
-    assert not {"shell", "read_file"} & names
+    assert {"shell", "read_file"} <= names
     # Conductor gets the eager docs tools, not the coder's deferred loader.
     assert "load_capability" not in names

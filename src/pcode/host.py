@@ -1939,7 +1939,7 @@ def _parser() -> argparse.ArgumentParser:
     # Local task ID claimed by the starter (`pcode --task ID`); bound once the
     # session is created, and released if the host exits before creating one.
     parser.add_argument("--task")
-    # Global Conductor host (no coding/shell/file tools; workspace control RPCs).
+    # Global Conductor host (investigation-only file/shell tools; workspace control RPCs).
     parser.add_argument("--conductor", action="store_true")
     return parser
 

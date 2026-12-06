@@ -65,7 +65,7 @@ def _collect_toolset_names(toolset, out: set[str]) -> None:
         _collect_toolset_names(toolset.wrapped, out)
 
 
-def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_path: Path) -> None:
+def test_conductor_agent_has_investigation_and_control_tools(tmp_path: Path) -> None:
     ui = ExtensionUI(workspace_action=None)
     loaded = load_conductor_extensions(tmp_path, ui, session_dir=tmp_path)
     agent = create_agent(
@@ -77,22 +77,20 @@ def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_pa
     )
     names = _tool_names(agent)
 
-    # Coding, shell, filesystem, and MCP tools must NOT exist in Conductor mode.
-    for forbidden in (
+    # MCP tools and worktree management stay out of Conductor mode.
+    for forbidden in ("mcp_search", "mcp_call", "task_worktree"):
+        assert forbidden not in names
+
+    # Conductor, history, workspace control, read-only delegation, and the
+    # file/search/shell tools (with the sandbox's permission prompt) MUST exist.
+    for required in (
         "read_file",
         "edit_file",
         "write_file",
+        "list_files",
+        "grep",
         "shell",
-        "run_command",
-        "search_files",
-        "mcp_search",
-        "mcp_call",
-        "task_worktree",
-    ):
-        assert forbidden not in names
-
-    # Conductor, history, workspace control, and read-only delegation MUST exist.
-    for required in (
+        "run_unsandboxed",
         "list_hosts",
         "inspect_host",
         "ask_host",
@@ -115,6 +113,35 @@ def test_conductor_agent_excludes_coding_tools_and_includes_control_tools(tmp_pa
         "delegate_task",
     ):
         assert required in names
+
+
+def test_conductor_capabilities_skip_coding_guidance_and_repo_context(tmp_path: Path) -> None:
+    from pcode.agent import create_conductor_capabilities
+    from pcode.repo_context import create_repo_context
+
+    combined = create_conductor_capabilities(tmp_path, delegation=False)
+    ids = {getattr(c, "id", None) for c in combined.capabilities}
+    assert "file_tools" in ids
+    assert "coding_guidance" not in ids
+    repo_context_type = type(create_repo_context(tmp_path))
+    assert not any(isinstance(c, repo_context_type) for c in combined.capabilities)
+
+
+def test_conductor_instructions_define_investigate_vs_delegate_boundary() -> None:
+    from pcode.conductor_tools import CONDUCTOR_INSTRUCTIONS, WORKER_INSTRUCTIONS
+
+    text = " ".join(CONDUCTOR_INSTRUCTIONS.split())
+    assert "You CAN use the file, search, and shell tools" in text
+    assert "inspect git and PR state" in text
+    assert "read logs" in text
+    assert "You MUST delegate actual code changes, feature implementation, builds, tests" in text
+    for tool in ("start_session", "send_to_host", "create_project"):
+        assert f"`{tool}`" in text
+    assert "worktrees, Kanban board tasks, and per-project isolation" in text
+    assert "do not have filesystem editing, shell, or coding tools" not in text
+
+    worker = " ".join(WORKER_INSTRUCTIONS.split())
+    assert "never modify files" in worker
 
 
 @pytest.mark.anyio
