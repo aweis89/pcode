@@ -2207,6 +2207,22 @@ final class PCodeWorkspace: ObservableObject {
         }
     }
     private var badgeSubscription: AnyCancellable?
+    /// Mirror of `peek.target` so sidebar rows (which observe the workspace, not Peek) can
+    /// outline the row being peeked without re-rendering on every Peek load-state change.
+    @Published private(set) var peekedTarget: PCodePeekTarget?
+    private var peekedTargetSubscription: AnyCancellable?
+
+    /// True when Peek is previewing this session's row (never the selected row, which has its own fill).
+    func isPeeked(paneID: UUID?, sessionID: String?) -> Bool {
+        if let paneID, paneID == selected { return false }
+        return peekedTarget?.matches(paneID: paneID, sessionID: sessionID) == true
+    }
+
+    /// True when Peek is previewing this backlog task.
+    func isPeeked(taskID: String, projectPath: String) -> Bool {
+        guard let taskTarget = peekedTarget?.taskTarget else { return false }
+        return taskTarget.task.id == taskID && taskTarget.projectPath == projectPath
+    }
 
     init(ghostty: Ghostty.App) {
         self.ghostty = ghostty
@@ -2238,6 +2254,9 @@ final class PCodeWorkspace: ObservableObject {
         badgeSubscription = objectWillChange
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateDockBadge() }
+        peekedTargetSubscription = peek.$target
+            .removeDuplicates()
+            .sink { [weak self] target in self?.peekedTarget = target }
         peek.onTargetChange = { [weak self] in
             guard let self else { return }
             // A peeked pane was on screen too (stamped as the peek starts and ends).
@@ -9061,6 +9080,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             now: now,
             folderName: folderName,
             isSelected: pane.id == workspace.selected,
+            isPeeked: workspace.isPeeked(paneID: pane.id, sessionID: sessionID),
             isPinned: workspace.isStarred(sessionID),
             forkEntry: forkEntry,
             onSelect: { workspace.select(pane) },
@@ -9091,6 +9111,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: workspace.isPeeked(paneID: nil, sessionID: info.id),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.wake(info.id) },
@@ -9117,6 +9138,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: workspace.isPeeked(paneID: nil, sessionID: hosted.id),
             isPinned: workspace.isStarred(hosted.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(hosted.info) },
@@ -9142,6 +9164,7 @@ private struct PCodeSidebarRowView<RowMenu: View>: View {
             failureHelp: resolution.failureReason,
             unread: workspace.isUnread(row),
             isSelected: false,
+            isPeeked: workspace.isPeeked(paneID: nil, sessionID: info.id),
             isPinned: workspace.isStarred(info.id),
             forkEntry: forkEntry,
             onSelect: { workspace.open(info) },
@@ -10356,6 +10379,7 @@ private struct PCodePaneRow<Actions: View>: View {
     var now: Date = Date()
     var folderName: String? = nil
     var isSelected = false
+    var isPeeked = false
     var isPinned = false
     var forkEntry: PCodeSidebarForkTree.Entry? = nil
     var onSelect: () -> Void
@@ -10372,6 +10396,7 @@ private struct PCodePaneRow<Actions: View>: View {
             PCodeDraftPaneRow(
                 draft: composer.draftTitle,
                 isSelected: isSelected,
+                isPeeked: isPeeked,
                 onSelect: onSelect,
                 onHoverChange: onHoverChange,
                 actions: actions)
@@ -10388,6 +10413,7 @@ private struct PCodePaneRow<Actions: View>: View {
                 failureHelp: failureHelp,
                 unread: pane.unseen,
                 isSelected: isSelected,
+                isPeeked: isPeeked,
                 isPinned: isPinned,
                 forkEntry: forkEntry,
                 browserPane: pane,
@@ -10408,6 +10434,7 @@ private struct PCodePaneRow<Actions: View>: View {
 private struct PCodeDraftPaneRow<Actions: View>: View {
     @ObservedObject var draft: PCodeComposerDraftTitle
     var isSelected: Bool
+    var isPeeked = false
     var onSelect: () -> Void
     var onHoverChange: ((Bool) -> Void)?
     var actions: () -> Actions
@@ -10418,6 +10445,7 @@ private struct PCodeDraftPaneRow<Actions: View>: View {
             subtitle: nil,
             activity: .idle,
             isSelected: isSelected,
+            isPeeked: isPeeked,
             isDraft: true,
             onSelect: onSelect,
             onHoverChange: onHoverChange,
@@ -10475,6 +10503,9 @@ private struct PCodeSessionRow<Actions: View>: View {
     /// A finished response not yet read here.
     var unread = false
     var isSelected = false
+    /// Peek is previewing this row: an accent outline matching the Peek card's border
+    /// (`PCodePeekStyle.outline`), distinct from the selected row's accent fill.
+    var isPeeked = false
     var isPinned = false
     /// A blank pane's draft row: a compose glyph for the dot, and secondary text.
     var isDraft = false
@@ -10527,7 +10558,7 @@ private struct PCodeSessionRow<Actions: View>: View {
         let hasOrphanForkBadge = !isNested && forkEntry?.isFork == true
         let titleColor: Color = {
             if isDraft { return Color.secondary }
-            if unread || isSelected { return Color.primary }
+            if unread || isSelected || isPeeked { return Color.primary }
             if isNested {
                 return Color.primary.opacity(isActive ? 0.84 : 0.65)
             }
@@ -10592,16 +10623,24 @@ private struct PCodeSessionRow<Actions: View>: View {
         .padding(.leading, isNested ? PCodeSidebarForkTree.nestedPillLeadingPadding : PCodeSidebarLayout.rowPadding)
         .padding(.trailing, PCodeSidebarLayout.rowPadding)
         .padding(.vertical, isNested ? 2 : 4)
-        .background(
-            RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
-                .fill(
-                    isSelected
-                        ? Color.accentColor.opacity(0.22)
-                        : (hovering ? Color.primary.opacity(0.06) : Color.clear)
-                )
-                .animation(nil, value: isSelected)
-                .animation(nil, value: hovering)
-        )
+        .background {
+            let pill = RoundedRectangle(cornerRadius: isNested ? 5 : 6, style: .continuous)
+            let showsPeekOutline = isPeeked && !isSelected
+            ZStack {
+                pill
+                    .fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.22)
+                            : (hovering || showsPeekOutline ? Color.primary.opacity(0.06) : Color.clear)
+                    )
+                    .animation(nil, value: isSelected)
+                    .animation(nil, value: hovering)
+                pill
+                    .strokeBorder(PCodePeekStyle.outline, lineWidth: 1.5)
+                    .opacity(showsPeekOutline ? 1 : 0)
+                    .animation(PCodeMotion.micro(reduceMotion: reduceMotion), value: showsPeekOutline)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { onSelect() }
         .onHover { inside in

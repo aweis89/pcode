@@ -51,6 +51,12 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
+/// Peek's identifying colour: the outline on every Peek card and on the sidebar row it previews,
+/// so the two read as one object and never conflate with the selected row's accent fill.
+enum PCodePeekStyle {
+    static let outline = Color.accentColor.opacity(0.75)
+}
+
 /// Inline summary of a sub-agent's nested tool/diff calls, attached during projection so
 /// the sub-agent stays a single fixed-height row instead of mounting a separate nested pill.
 struct PCodeDelegateNestedSummary: Equatable {
@@ -1424,7 +1430,7 @@ struct PCodePeekOverlay: View {
     }
 
     private func taskPeekView(_ taskTarget: PCodeTaskEditTarget) -> some View {
-        floatingCard(border: Color.primary.opacity(transcriptColorScheme == .dark ? 0.16 : 0.12)) {
+        floatingCard {
             PCodeTaskPeekCard(
                 workspace: workspace,
                 projectPath: taskTarget.projectPath,
@@ -1452,17 +1458,14 @@ struct PCodePeekOverlay: View {
     }
 
     /// Floating card beside the sidebar (backdrop is managed separately so it fades edge-to-edge).
-    private func floatingCard<Content: View>(
-        border: Color,
-        @ViewBuilder _ content: () -> Content
-    ) -> some View {
+    private func floatingCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return content()
             .frame(maxWidth: Self.cardMaxWidth, maxHeight: .infinity)
             .clipShape(shape)
             .overlay(
                 shape
-                    .stroke(border, lineWidth: 1)
+                    .stroke(PCodePeekStyle.outline, lineWidth: 1)
                     .allowsHitTesting(false)
             )
             .background(
@@ -1479,7 +1482,7 @@ struct PCodePeekOverlay: View {
     @ViewBuilder
     private func livePeekView(target: PCodePeekTarget, pane: PCodeSessionPane) -> some View {
         if pane.surface == nil {
-            floatingCard(border: Color.accentColor.opacity(0.75)) {
+            floatingCard {
                 livePeekCard(target: target, pane: pane)
             }
         } else {
@@ -1487,7 +1490,7 @@ struct PCodePeekOverlay: View {
             livePeekCard(target: target, pane: pane)
                 .overlay(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .stroke(Color.accentColor.opacity(0.75), lineWidth: 2)
+                        .stroke(PCodePeekStyle.outline, lineWidth: 2)
                         .padding(1)
                         .allowsHitTesting(false)
                 )
@@ -1608,7 +1611,7 @@ struct PCodePeekOverlay: View {
     }
 
     private func transcriptPeekView(target: PCodePeekTarget) -> some View {
-        floatingCard(border: Color.primary.opacity(0.15)) {
+        floatingCard {
             PCodeClosedSessionPeekCard(
                 target: target,
                 state: peek.state,
