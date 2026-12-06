@@ -229,8 +229,8 @@ enum PCodeUsagePanelLayout {
     static let defaultTopInset: CGFloat = 12
     /// Top inset when a right-side panel with its own top header bar (Inspector,
     /// Conductor, `/btw`, Global Browser, Task Board) is visible, keeping its header
-    /// actions uncovered and clickable.
-    static let clearPanelHeaderTopInset: CGFloat = 46
+    /// actions uncovered and clickable (Conductor and `/btw` headers run to y ≈ 51pt).
+    static let clearPanelHeaderTopInset: CGFloat = 58
     static let bottomInset: CGFloat = 14
     /// Minimum visual breathing space between the transcript column's right edge
     /// and the usage panel when docked in the right margin.
@@ -245,18 +245,23 @@ enum PCodeUsagePanelLayout {
         hasRightSidePanel: Bool,
         hasRightPanelHeader: Bool = false
     ) -> Placement {
-        let totalWidth = max(0, detailSize.width)
-        let totalHeight = max(0, detailSize.height)
+        let totalWidth = detailSize.width.isFinite && detailSize.width > 0 ? detailSize.width : 0
+        let totalHeight = detailSize.height.isFinite && detailSize.height > 0 ? detailSize.height : 0
         let topInset = hasRightPanelHeader ? clearPanelHeaderTopInset : defaultTopInset
-        let maxPanelWidth = max(180, totalWidth - trailingInset * 2)
+        let maxPanelWidth = totalWidth > 0 ? max(0, totalWidth - trailingInset * 2) : idealWidth
 
         let width: CGFloat
         let isDockedInMargin: Bool
 
-        if !hasRightSidePanel, let rightPadding = proseRightPadding {
-            let availableMargin = rightPadding - trailingInset - columnGap
-            if availableMargin >= minWidth {
-                width = min(maxPanelWidth, min(maxWidth, max(minWidth, availableMargin)))
+        if !hasRightSidePanel,
+           totalWidth > 0,
+           let rawPadding = proseRightPadding,
+           rawPadding.isFinite
+        {
+            let clampedPadding = min(max(0, rawPadding), totalWidth)
+            let availableMargin = clampedPadding - trailingInset - columnGap
+            if min(maxPanelWidth, availableMargin) >= minWidth {
+                width = min(maxPanelWidth, min(maxWidth, availableMargin))
                 isDockedInMargin = true
             } else {
                 width = min(maxPanelWidth, idealWidth)
@@ -469,11 +474,16 @@ struct PCodeUsagePopoverView: View {
             clock = Date()
             usageStore.refreshAll(directory: directory, force: false)
         }
-        .onReceive(Self.clockTimer) { _ in
-            clock = Date()
-            if windowOnScreen {
+        .onChange(of: windowOnScreen) { onScreen in
+            if onScreen {
+                clock = Date()
                 usageStore.refreshAll(directory: directory, force: false)
             }
+        }
+        .onReceive(Self.clockTimer) { _ in
+            guard windowOnScreen else { return }
+            clock = Date()
+            usageStore.refreshAll(directory: directory, force: false)
         }
     }
 
@@ -487,6 +497,7 @@ struct PCodeUsagePopoverView: View {
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(.primary.opacity(0.92))
                 .lineLimit(1)
+                .layoutPriority(1)
 
             let profile = profileStore.profile(forProject: directory)
             if !profile.isDefault {
@@ -736,15 +747,16 @@ struct PCodeUsagePopoverView: View {
             .frame(height: 5)
 
             if resetText != nil || detailText != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
                     if let resetText {
                         Text(resetText)
                             .font(.system(size: 9.5, weight: .regular).monospacedDigit())
                             .foregroundStyle(.secondary.opacity(0.76))
                             .lineLimit(1)
+                            .layoutPriority(1)
                     }
                     if resetText != nil && detailText != nil {
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 6)
                     }
                     if let detailText {
                         Text(detailText)

@@ -11871,24 +11871,44 @@ private struct PCodeTitleBarLayout: Layout {
 }
 
 /// Mounts the non-modal right-margin Plan Usage panel inside `detailPane`.
-/// Observes the active pane (and its right-hand panel state + typography) so the panel
-/// fits cleanly inside empty right-side padding without stealing focus or blocking hover/clicks
-/// on the sidebar or conversation.
+/// Observes the active pane (and its right-hand panel state + typography) and Peek so the
+/// panel fits cleanly inside empty right-side padding without stealing focus, blocking
+/// hover/clicks on the sidebar or conversation, or colliding with Peek controls.
 private struct PCodeUsageCardHost: View {
     @ObservedObject var workspace: PCodeWorkspace
+    @ObservedObject var peek: PCodePeekController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let pane: PCodeSessionPane?
     let detailSize: CGSize
     let conductorVisible: Bool
+
+    init(
+        workspace: PCodeWorkspace,
+        pane: PCodeSessionPane?,
+        detailSize: CGSize,
+        conductorVisible: Bool
+    ) {
+        self.workspace = workspace
+        self.peek = workspace.peek
+        self.pane = pane
+        self.detailSize = detailSize
+        self.conductorVisible = conductorVisible
+    }
 
     private var showingFullWidthOverlay: Bool {
         workspace.showingBoard
             || (workspace.showingGlobalBrowser && !workspace.isGlobalBrowserPoppedOut)
     }
 
+    /// Yield temporarily while Peek is showing so Peek's header controls and hover tracking
+    /// stay unobstructed, without closing the user's pinned Usage panel.
+    private var visible: Bool {
+        workspace.usagePopoverShown && !peek.isShowing
+    }
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            if workspace.usagePopoverShown {
+            if visible {
                 Group {
                     if let pane {
                         PCodeActivePaneUsageCard(
@@ -11923,10 +11943,10 @@ private struct PCodeUsageCardHost: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .allowsHitTesting(workspace.usagePopoverShown)
+        .allowsHitTesting(visible)
         .animation(
             PCodeMotion.panel(reduceMotion: reduceMotion),
-            value: workspace.usagePopoverShown
+            value: visible
         )
     }
 }
@@ -11951,7 +11971,7 @@ private struct PCodeActivePaneUsageCard: View {
         self.workspace = workspace
         self.pane = pane
         self.inspectorState = pane.inspectorState
-        self.btwDrawer = pane.composer?.btwDrawer ?? PCodeDrawer.empty
+        self.btwDrawer = pane.composer?.btwDrawer ?? pane.surface?.pcodeDrawer ?? PCodeDrawer.empty
         self.detailSize = detailSize
         self.conductorVisible = conductorVisible
         self.showingFullWidthOverlay = showingFullWidthOverlay
@@ -11959,7 +11979,7 @@ private struct PCodeActivePaneUsageCard: View {
 
     private var placement: PCodeUsagePanelLayout.Placement {
         let inspectorOpen = inspectorState.isOpen && !conductorVisible
-        let btwOpen = pane.composer != nil && btwDrawer.isOpen && !conductorVisible
+        let btwOpen = (pane.composer != nil || pane.surface != nil) && btwDrawer.isOpen && !conductorVisible
         let hasRightPanel = conductorVisible || showingFullWidthOverlay || inspectorOpen || btwOpen
         let proseRightPadding: CGFloat?
         if !hasRightPanel && pane.surface == nil {

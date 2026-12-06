@@ -985,6 +985,54 @@ struct PCodeHostStateTests {
             hasRightSidePanel: false
         )
         #expect(short.maxBodyHeight == PCodeUsagePanelLayout.minBodyHeight)
+
+        // Exact docking boundary: availableMargin == minWidth docks; 1pt narrower floats.
+        let exactFit = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 800),
+            proseRightPadding: PCodeUsagePanelLayout.minWidth
+                + PCodeUsagePanelLayout.trailingInset
+                + PCodeUsagePanelLayout.columnGap,
+            hasRightSidePanel: false
+        )
+        #expect(exactFit.isDockedInMargin)
+        #expect(exactFit.width == PCodeUsagePanelLayout.minWidth)
+
+        let onePointShort = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 1212, height: 800),
+            proseRightPadding: PCodeUsagePanelLayout.minWidth
+                + PCodeUsagePanelLayout.trailingInset
+                + PCodeUsagePanelLayout.columnGap - 1,
+            hasRightSidePanel: false
+        )
+        #expect(!onePointShort.isDockedInMargin)
+        #expect(onePointShort.width == PCodeUsagePanelLayout.idealWidth)
+
+        // Degenerate / unmeasured sizes never squish below idealWidth or falsely dock.
+        let zero = PCodeUsagePanelLayout.resolve(
+            detailSize: .zero,
+            proseRightPadding: 300,
+            hasRightSidePanel: false
+        )
+        #expect(!zero.isDockedInMargin)
+        #expect(zero.width == PCodeUsagePanelLayout.idealWidth)
+
+        let negative = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: -100, height: -50),
+            proseRightPadding: 300,
+            hasRightSidePanel: false
+        )
+        #expect(!negative.isDockedInMargin)
+        #expect(negative.width == PCodeUsagePanelLayout.idealWidth)
+
+        // Very narrow window stays inside detailSize width without overflow and never docks
+        // even if proseRightPadding exceeds detailSize.width.
+        let tiny = PCodeUsagePanelLayout.resolve(
+            detailSize: CGSize(width: 200, height: 600),
+            proseRightPadding: 500,
+            hasRightSidePanel: false
+        )
+        #expect(!tiny.isDockedInMargin)
+        #expect(tiny.width == 200 - PCodeUsagePanelLayout.trailingInset * 2)
     }
 
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
