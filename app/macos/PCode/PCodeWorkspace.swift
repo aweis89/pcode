@@ -8171,7 +8171,7 @@ struct PCodeWorkspaceView: View {
                         PCodeUsageCardHost(
                             workspace: workspace,
                             pane: workspace.selectedPane,
-                            maxBodyHeight: max(180, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 90))
+                            maxBodyHeight: max(160, (workspace.detailSize.height > 0 ? workspace.detailSize.height : 600) - 140))
                             .padding(.top, 6)
                             .padding(.trailing, PCodeWindowTitleBar.trailingClearance)
                             .transition(PCodeMotion.popoverTransition(anchor: .topTrailing, upward: false, reduceMotion: reduceMotion))

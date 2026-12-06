@@ -923,6 +923,132 @@ struct PCodeHostStateTests {
         }
     }
 
+    @Test @MainActor func decodesFormatsAndCachesAllTimeUsageTotal() throws {
+        let scratch = PCodeScratchDefaults("usageTotal")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let sep15 = DateComponents(
+            calendar: Calendar(identifier: .gregorian),
+            timeZone: utc,
+            year: 2026,
+            month: 9,
+            day: 15,
+            hour: 12
+        ).date!.timeIntervalSince1970
+
+        let payload = """
+        {"api_equivalent_usd":1622.69,"api_equivalent_partial":true,"since":\(sep15),"by_provider":{"antigravity":557.18,"claude":901.62,"openai-codex":42.5}}
+        """
+        let decoded = try JSONDecoder().decode(PCodeUsageTotal.self, from: Data(payload.utf8))
+        #expect(decoded.hasCost)
+        #expect(decoded.formattedAmount == "~$1,622.69+")
+        #expect(decoded.sinceDescription(timeZone: utc) == "Sep 15, 2026")
+        #expect(decoded.providerBreakdownDescription == "Claude ~$902 · Codex ~$42.50 · AGY ~$557")
+        #expect(decoded.subtitle(timeZone: utc) == "Claude ~$902 · Codex ~$42.50 · AGY ~$557")
+        let tip = decoded.tooltip(timeZone: utc)
+        #expect(tip.contains("since Sep 15, 2026"))
+        #expect(tip.contains("some models unpriced"))
+        #expect(tip.contains("Claude Code ~$901.62"))
+        #expect(tip.contains("Codex ~$42.50"))
+        #expect(tip.contains("Antigravity ~$557.18"))
+
+        // Single-provider total falls back to `Since <date>` subtitle instead of repeating the total.
+        let single = PCodeUsageTotal(
+            apiEquivalentUSD: 12.34,
+            since: sep15,
+            byProvider: ["claude": 12.34]
+        )
+        #expect(single.formattedAmount == "~$12.34")
+        #expect(single.providerBreakdownDescription == nil)
+        #expect(single.subtitle(timeZone: utc) == "Since Sep 15, 2026")
+
+        // Tiny sub-cent and zero/non-finite handling.
+        #expect(PCodeUsageTotal(apiEquivalentUSD: 0.002).formattedAmount == "<$0.01")
+        for bad in [0.0, -1.0, .nan, .infinity] {
+            #expect(PCodeUsageTotal(apiEquivalentUSD: bad).formattedAmount == nil)
+        }
+
+        // Store fetches, cools down, persists, and reloads totalUsage across launches.
+        var totalFetchCount = 0
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let store = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-cache",
+            totalFetcher: { _, _, done in
+                totalFetchCount += 1
+                done(decoded)
+            },
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        store.refreshAll(directory: "/tmp", force: false, now: t0)
+        #expect(totalFetchCount == 1)
+        #expect(store.totalUsage == decoded)
+
+        // Cooldown suppresses immediate re-fetch, force bypasses it.
+        store.refreshAll(directory: "/tmp", force: false, now: t0.addingTimeInterval(5))
+        #expect(totalFetchCount == 1)
+        store.refreshAll(directory: "/tmp", force: true, now: t0.addingTimeInterval(5))
+        #expect(totalFetchCount == 2)
+
+        // Reloading from UserDefaults restores totalUsage immediately.
+        let reloaded = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-cache",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(reloaded.totalUsage == decoded)
+    }
+
+    @Test @MainActor func usageTotalBucketsPerProfileAndHandlesInFlightSwitch() {
+        let scratch = PCodeScratchDefaults("usageTotalProfiles")
+        defer { scratch.remove() }
+        let defaults = scratch.defaults
+        let workID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let defaultTotal = PCodeUsageTotal(apiEquivalentUSD: 250.0, byProvider: ["claude": 250.0])
+        let workTotal = PCodeUsageTotal(apiEquivalentUSD: 40.0, byProvider: ["claude": 40.0])
+
+        var pending: [UUID: @Sendable (PCodeUsageTotal?) -> Void] = [:]
+        let store = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-profiles",
+            profileResolver: { dir in dir.contains("work") ? workID : PCodeProfile.defaultID },
+            totalFetcher: { _, profileID, done in
+                pending[profileID] = done
+            },
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Start fetching Default total, then switch to Work before it finishes.
+        store.refreshAll(directory: "/tmp/personal", force: false, now: t0)
+        #expect(store.isLoadingTotal)
+        store.refreshAll(directory: "/tmp/work", force: false, now: t0)
+        #expect(store.activeProfileID == workID)
+        #expect(store.isLoadingTotal)
+        #expect(store.totalUsage == nil)
+
+        // Default completes while Work is active: must populate Default bucket & persist, not overwrite Work.
+        pending[PCodeProfile.defaultID]?(defaultTotal)
+        #expect(store.totalUsage == nil)
+        #expect(store.isLoadingTotal)
+
+        // Work completes.
+        pending[workID]?(workTotal)
+        #expect(store.totalUsage == workTotal)
+        #expect(!store.isLoadingTotal)
+
+        // Switching back to Default shows Default's total, and reloading cache restores Default (never Work).
+        store.switchProfileIfNeeded(forDirectory: "/tmp/personal")
+        #expect(store.totalUsage == defaultTotal)
+        let reloaded = PCodeUsageStore(
+            cacheDefaults: defaults,
+            cacheKey: "usage-total-profiles",
+            fetcher: { _, _, done in done(.failure("offline")) }
+        )
+        #expect(reloaded.totalUsage == defaultTotal)
+    }
+
     @Test func decodesComposerStatusAPCAndFormatsElapsed() throws {
         let json = """
         {"busy":true,"phase":"Thinking","send_mode":"steering","send_mode_once":true,"starting":false,"steering_pending":1,"queued":2,"jobs":0,"btw_running":0,"btw_ready":1,"cache_note":""}
