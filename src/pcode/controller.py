@@ -732,6 +732,8 @@ class SessionController:
         self._side_records: set[asyncio.Task] = set()
         # Side threads being summarized for the model (`start_summary`).
         self._summaries: set[asyncio.Task] = set()
+        # Fan-outs (`Aside.fanout`) whose summary was already sent by the tool.
+        self._fanouts_summarized: set[str] = set()
         # Titling a session beside its first turn (`session_naming`): the running
         # request, and the sessions asked already while open, so a failure is
         # not retried on every turn. Opening a session (/new, /resume) clears it.
@@ -5651,7 +5653,15 @@ class SessionController:
             self.view.aside_answered(aside)
             # The user asked the thread to send itself (`side_summary` tool).
             if summary := getattr(aside.reply, "summary", ""):
-                self._track_summary(self.send_side_summary(aside, summary))
+                if aside.fanout and aside.fanout in self._fanouts_summarized:
+                    self.view.note(
+                        f"Another model already sent this side question's summary; "
+                        f"{aside.label or 'this one'}'s was not sent."
+                    )
+                else:
+                    if aside.fanout:
+                        self._fanouts_summarized.add(aside.fanout)
+                    self._track_summary(self.send_side_summary(aside, summary))
             return
         if aside.status == "cancelled":
             self.view.note("Side question stopped.")
@@ -5861,6 +5871,7 @@ class SessionController:
         options = [await self.target_options(target) for target in models]
         labels = model_labels(models)
         tree = getattr(self.runtime, "tree", None)
+        fanout = uuid4().hex if len(models) > 1 else ""
         started: list[Aside] = []
         for target, chosen in zip(models, options):
             started.append(
@@ -5872,6 +5883,7 @@ class SessionController:
                     effort=target.effort,
                     conversation=getattr(self.runtime, "conversation_id", ""),
                     base=tree.active if tree is not None else None,
+                    fanout=fanout,
                 )
             )
         return started

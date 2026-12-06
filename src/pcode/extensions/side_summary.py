@@ -3,12 +3,14 @@
 Asking a side thread in plain words ("send main the gist") does what
 `/summarize` does, without the command: the side model writes the summary as
 the tool's argument, and once its answer settles the controller sends it to the
-conversation's model as steering (`Controller.send_side_summary`).
+conversation's model as steering (`Controller.send_side_summary`). A run that
+fails or is stopped after the call sends nothing, as a stopped `/summarize` does.
+Of the questions one `/btw $a $b` fans out, only the first summary is sent.
 
 The tool is declared on every agent, not just side runs, because a side
 question shares the conversation's tool definitions to reuse its prompt cache
 (see `pcode.aside`). Outside a side question it refuses. Antigravity bridges it
-to side sessions only (`pcode.antigravity_tools._excluded_tools`).
+to side questions only (`pcode.antigravity_tools._exposed_names`).
 """
 
 from __future__ import annotations
@@ -46,8 +48,8 @@ async def send_summary_to_conversation(ctx: RunContext, summary: str) -> str:
         raise ModelRetry("Write the summary to send in `summary`.")
     guard.summary = text
     return (
-        "The summary goes to the main conversation when your answer finishes. "
-        "Tell the user briefly; don't repeat it."
+        "The summary will be sent to the main conversation once your answer "
+        "completes. Tell the user briefly; don't repeat it."
     )
 
 

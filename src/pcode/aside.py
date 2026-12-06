@@ -399,6 +399,9 @@ class Aside:
     session_id: str = ""
     # How the thread was brought into the conversation, e.g. "merged".
     bridged: str = ""
+    # Shared by the questions one `/btw $a $b` fanned out, so only the first
+    # summary any of them asks to send reaches the conversation.
+    fanout: str = ""
     # What a follow-up continues from, once answered. Only a thread's newest
     # answer keeps one: each holds a copy of the conversation.
     reply: SideReply | None = field(default=None, repr=False)
@@ -517,6 +520,7 @@ class Asides:
         conversation: str = "",
         base: str | None = None,
         parent: str | None = None,
+        fanout: str = "",
     ) -> Aside:
         """Register a side question and run `work` for it in the background.
 
@@ -534,6 +538,7 @@ class Asides:
             conversation=conversation,
             base=base,
             parent=parent if parent is not None else base,
+            fanout=fanout,
         )
         self.items.append(aside)
         self._trim()
