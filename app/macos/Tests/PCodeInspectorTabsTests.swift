@@ -1679,6 +1679,19 @@ struct PCodeInspectorTabsTests {
         #expect(PCodeInspectorActivityView.statusLabel(for: running) == "Running")
     }
 
+    @Test func agentReportTypographyIsDenseButFollowsZoom() {
+        func snapshot(_ size: Double) -> PCodeTypographySnapshot {
+            PCodeTypographySnapshot(
+                style: .sansAndMono, size: size, weight: .regular, codeFamilyAvailable: true,
+                proseFamily: "Avenir Next")
+        }
+        let dense = PCodeInspectorActivityView.reportTypography(snapshot(15))
+        #expect(dense.size == 12)
+        #expect(dense.proseFamily == "Avenir Next")
+        #expect(PCodeInspectorActivityView.reportTypography(snapshot(20)).size == 16)
+        #expect(PCodeInspectorActivityView.reportTypography(snapshot(11)).size == PCodeTypography.minSize)
+    }
+
     // MARK: - Activity row prominence
 
     @Test

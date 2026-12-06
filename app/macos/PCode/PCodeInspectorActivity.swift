@@ -825,6 +825,8 @@ struct PCodeInspectorActivityView: View {
     let actions: PCodeInspectorActions
     let codeFont: NSFont?
     let foregroundColor: NSColor?
+    /// The inspector's opaque background; sub-agent reports derive their Markdown theme from it.
+    let surfaceBackground: Color?
 
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -867,7 +869,8 @@ struct PCodeInspectorActivityView: View {
         composer: PCodeComposerSession? = nil,
         actions: PCodeInspectorActions = .noop,
         codeFont: NSFont? = nil,
-        foregroundColor: NSColor? = nil
+        foregroundColor: NSColor? = nil,
+        surfaceBackground: Color? = nil
     ) {
         self.state = state
         self.agentsStore = agentsStore
@@ -876,6 +879,7 @@ struct PCodeInspectorActivityView: View {
         self.actions = actions
         self.codeFont = codeFont
         self.foregroundColor = foregroundColor
+        self.surfaceBackground = surfaceBackground
     }
 
     var isDark: Bool { colorScheme == .dark }

@@ -955,7 +955,8 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                 actions: resolvedActions,
                 // The Files tab's dense size, not the transcript's: this sits beside 10-11pt chrome.
                 codeFont: typography.snapshot.diffCodeNSFont(),
-                foregroundColor: NSColor(ghostty.config.foregroundColor)
+                foregroundColor: NSColor(ghostty.config.foregroundColor),
+                surfaceBackground: inspectorBackground
             )
             .id(pane.id)
         case .browser:

@@ -2077,6 +2077,19 @@ extension PCodeInspectorActivityView {
 
     // MARK: - Markdown Report
 
+    /// The transcript typography shrunk to the inspector's dense chrome (about 12pt at the
+    /// default 15pt), still following ⌘+/⌘-.
+    static func reportTypography(_ base: PCodeTypographySnapshot) -> PCodeTypographySnapshot {
+        PCodeTypographySnapshot(
+            style: base.style,
+            size: max(PCodeTypography.minSize, (base.size * 0.8).rounded()),
+            weight: base.weight,
+            codeFamilyAvailable: base.codeFamilyAvailable,
+            proseFamily: base.proseFamily,
+            codeFamily: base.codeFamily
+        )
+    }
+
     func reportSection(agent: PCodeInspectorAgentItem) -> some View {
         let isCopied = copiedReportID == agent.id
         let spill = PCodeAgentReportResolver.parseSpill(agent.reportMarkdown)
@@ -2133,9 +2146,19 @@ extension PCodeInspectorActivityView {
             }
 
             VStack(alignment: .leading, spacing: 0) {
-                PCodeInspectorMarkdownView(
+                // The Files tab's Markdown reader, so links are real AppKit hit targets that
+                // open files in the viewer like the main transcript (SwiftUI `Text` links
+                // didn't respond under `.textSelection`).
+                PCodeMarkdownReaderView(
                     markdown: slice.text,
+                    typography: Self.reportTypography(PCodeTypography.shared.snapshot),
+                    surfaceBackground: surfaceBackground ?? Color(nsColor: .windowBackgroundColor),
+                    foregroundColor: foregroundColor ?? .labelColor,
                     isDark: isDark,
+                    embedInScrollView: false,
+                    maxContentWidth: nil,
+                    contentPadding: EdgeInsets(),
+                    onCopyCode: { code in actions.copyToClipboard(code) },
                     onOpenFileLink: { path, startLine, endLine in
                         actions.openSource(path, startLine, endLine)
                     }
@@ -2215,205 +2238,6 @@ extension PCodeInspectorActivityView {
                 failedSpillHandles.insert(handle)
             }
         }
-    }
-}
-
-// MARK: - Lightweight Markdown Report Renderer
-
-private struct PCodeInspectorMarkdownView: View {
-    let markdown: String
-    let isDark: Bool
-    var onOpenFileLink: ((_ path: String, _ startLine: Int?, _ endLine: Int?) -> Void)? = nil
-
-    private enum Block: Identifiable {
-        case heading(id: Int, level: Int, text: String)
-        case code(id: Int, language: String?, text: String)
-        case bullet(id: Int, text: String)
-        case quote(id: Int, text: String)
-        case paragraph(id: Int, text: String)
-
-        var id: Int {
-            switch self {
-            case .heading(let id, _, _),
-                 .code(let id, _, _),
-                 .bullet(let id, _),
-                 .quote(let id, _),
-                 .paragraph(let id, _):
-                return id
-            }
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(parseBlocks(markdown)) { block in
-                switch block {
-                case .heading(_, let level, let text):
-                    inlineMarkdownText(text)
-                        .font(.system(size: level <= 2 ? 13 : 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .padding(.top, 2)
-                case .code(_, let language, let code):
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let language, !language.isEmpty {
-                            Text(language)
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(.tertiary)
-                        }
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            Text(code)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(.primary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(isDark ? 0.08 : 0.045))
-                    )
-                case .bullet(_, let text):
-                    HStack(alignment: .top, spacing: 6) {
-                        Text("•")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        inlineMarkdownText(text)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.primary)
-                    }
-                case .quote(_, let text):
-                    HStack(alignment: .top, spacing: 8) {
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(Color.secondary.opacity(0.45))
-                            .frame(width: 2)
-                        inlineMarkdownText(text)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                case .paragraph(_, let text):
-                    inlineMarkdownText(text)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.primary)
-                }
-            }
-        }
-        .textSelection(.enabled)
-        .environment(\.openURL, OpenURLAction { url in
-            guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
-                return .discarded
-            }
-            if url.scheme?.lowercased() == "file" {
-                if let onOpenFileLink,
-                   let target = PCodeExternalEditor.inspectorFileTarget(for: url),
-                   PCodeExternalEditor.canOpenInInspectorFiles(atPath: target.path)
-                {
-                    onOpenFileLink(target.path, target.startLine, target.endLine)
-                    return .handled
-                }
-                if !PCodeExternalEditor.open(fileURL: url) {
-                    NSSound.beep()
-                }
-                return .handled
-            }
-            return .systemAction
-        })
-    }
-
-    private func inlineMarkdownText(_ raw: String) -> Text {
-        if var attributed = try? AttributedString(
-            markdown: raw,
-            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        ) {
-            for run in attributed.runs {
-                if let url = run.link, !PCodeTranscriptMarkdown.isAllowedLinkURL(url) {
-                    attributed[run.range].link = nil
-                }
-            }
-            return Text(attributed)
-        }
-        return Text(raw)
-    }
-
-    private func parseBlocks(_ source: String) -> [Block] {
-        let lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var blocks: [Block] = []
-        var nextID = 0
-        var idx = 0
-        var paragraphBuffer: [String] = []
-
-        func flushParagraph() {
-            guard !paragraphBuffer.isEmpty else { return }
-            let joined = paragraphBuffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-            paragraphBuffer.removeAll()
-            guard !joined.isEmpty else { return }
-            blocks.append(.paragraph(id: nextID, text: joined))
-            nextID += 1
-        }
-
-        while idx < lines.count {
-            let line = lines[idx]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.hasPrefix("```") {
-                flushParagraph()
-                let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                idx += 1
-                var codeLines: [String] = []
-                while idx < lines.count && !lines[idx].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-                    codeLines.append(lines[idx])
-                    idx += 1
-                }
-                if idx < lines.count { idx += 1 }
-                blocks.append(.code(id: nextID, language: language.isEmpty ? nil : language, text: codeLines.joined(separator: "\n")))
-                nextID += 1
-                continue
-            }
-
-            if trimmed.isEmpty {
-                flushParagraph()
-                idx += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("#") {
-                let hashes = trimmed.prefix { $0 == "#" }
-                let rest = trimmed.dropFirst(hashes.count)
-                if hashes.count <= 6 && rest.first == " " {
-                    flushParagraph()
-                    blocks.append(.heading(
-                        id: nextID,
-                        level: hashes.count,
-                        text: rest.trimmingCharacters(in: .whitespaces)
-                    ))
-                    nextID += 1
-                    idx += 1
-                    continue
-                }
-            }
-
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                flushParagraph()
-                blocks.append(.bullet(id: nextID, text: String(trimmed.dropFirst(2))))
-                nextID += 1
-                idx += 1
-                continue
-            }
-
-            if trimmed.hasPrefix("> ") {
-                flushParagraph()
-                blocks.append(.quote(id: nextID, text: String(trimmed.dropFirst(2))))
-                nextID += 1
-                idx += 1
-                continue
-            }
-
-            paragraphBuffer.append(line)
-            idx += 1
-        }
-
-        flushParagraph()
-        return blocks
     }
 }
 
