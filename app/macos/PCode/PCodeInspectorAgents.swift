@@ -2158,6 +2158,7 @@ extension PCodeInspectorActivityView {
                     embedInScrollView: false,
                     maxContentWidth: nil,
                     contentPadding: EdgeInsets(),
+                    emptyMessage: "Empty report",
                     onCopyCode: { code in actions.copyToClipboard(code) },
                     onOpenFileLink: { path, startLine, endLine in
                         actions.openSource(path, startLine, endLine)

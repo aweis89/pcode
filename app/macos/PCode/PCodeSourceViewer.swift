@@ -659,7 +659,8 @@ struct PCodeQuickOpenOverlay: View {
 /// TextKit 2 (`PCodeTextKit2BlockView` for inline-code pills, blockquote bars, hanging list
 /// indents, and exact line heights), and `PCodePrismSyntaxHighlighter`.
 ///
-/// Used by both the Inspector Files tab (`.md` Reader view) and the Task Detail sheet.
+/// Used by the Inspector Files tab (`.md` Reader view), the Task Detail sheet, and sub-agent
+/// reports in the Activity tab.
 struct PCodeMarkdownReaderView: View {
     let markdown: String
     let typography: PCodeTypographySnapshot
@@ -675,6 +676,8 @@ struct PCodeMarkdownReaderView: View {
 
     @State private var cachedMarkdown: String = ""
     @State private var cachedBlocks: [PCodeMarkdownBlock] = []
+    /// `blockSpacing` for each of `cachedBlocks`: it parses heading blocks, so keep it out of `body`.
+    @State private var cachedSpacings: [CGFloat] = []
 
     private var theme: PCodeTranscriptTheme {
         PCodeTranscriptTheme.make(
@@ -683,8 +686,28 @@ struct PCodeMarkdownReaderView: View {
         )
     }
 
-    private var blocks: [PCodeMarkdownBlock] {
-        cachedMarkdown == markdown ? cachedBlocks : Self.parseReaderBlocks(markdown)
+    private var blocks: (blocks: [PCodeMarkdownBlock], spacings: [CGFloat]) {
+        if cachedMarkdown == markdown { return (cachedBlocks, cachedSpacings) }
+        let parsed = Self.parseReaderBlocks(markdown)
+        return (parsed, Self.blockSpacings(parsed))
+    }
+
+    static func blockSpacings(_ blocks: [PCodeMarkdownBlock]) -> [CGFloat] {
+        blocks.indices.map { index in
+            blockSpacing(after: blocks[index], before: index + 1 < blocks.count ? blocks[index + 1] : nil)
+        }
+    }
+
+    /// Block gaps are tuned for the default size; scale them so a denser reader (sub-agent
+    /// reports) or a zoomed one keeps the same rhythm relative to its text.
+    private var spacingScale: CGFloat {
+        CGFloat(typography.size / PCodeTypography.defaultSize)
+    }
+
+    private func cacheBlocks(for markdown: String) {
+        cachedMarkdown = markdown
+        cachedBlocks = Self.parseReaderBlocks(markdown)
+        cachedSpacings = Self.blockSpacings(cachedBlocks)
     }
 
     /// Coalesce chunked code blocks back into single cards so long fenced blocks stay contiguous.
@@ -743,10 +766,12 @@ struct PCodeMarkdownReaderView: View {
     }
 
     @ViewBuilder
-    private func blockListView(resolvedBlocks: [PCodeMarkdownBlock], resolvedTheme: PCodeTranscriptTheme) -> some View {
+    private func blockListView(
+        resolvedBlocks: [PCodeMarkdownBlock], spacings: [CGFloat], resolvedTheme: PCodeTranscriptTheme
+    ) -> some View {
+        let scale = spacingScale
         ForEach(Array(resolvedBlocks.enumerated()), id: \.offset) { index, block in
-            let nextBlock: PCodeMarkdownBlock? = index + 1 < resolvedBlocks.count ? resolvedBlocks[index + 1] : nil
-            let spacing = Self.blockSpacing(after: block, before: nextBlock)
+            let spacing = (spacings.indices.contains(index) ? spacings[index] : 0) * scale
             Group {
                 switch block {
                 case .prose(let slice, let refDefs, let indent, _):
@@ -788,7 +813,7 @@ struct PCodeMarkdownReaderView: View {
 
     @ViewBuilder
     private var readerContent: some View {
-        let resolvedBlocks = blocks
+        let (resolvedBlocks, spacings) = blocks
         let resolvedTheme = theme
 
         if resolvedBlocks.isEmpty {
@@ -799,7 +824,7 @@ struct PCodeMarkdownReaderView: View {
                 .padding(contentPadding)
         } else if embedInScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                blockListView(resolvedBlocks: resolvedBlocks, resolvedTheme: resolvedTheme)
+                blockListView(resolvedBlocks: resolvedBlocks, spacings: spacings, resolvedTheme: resolvedTheme)
             }
             .textSelection(.enabled)
             .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
@@ -807,7 +832,7 @@ struct PCodeMarkdownReaderView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                blockListView(resolvedBlocks: resolvedBlocks, resolvedTheme: resolvedTheme)
+                blockListView(resolvedBlocks: resolvedBlocks, spacings: spacings, resolvedTheme: resolvedTheme)
             }
             .textSelection(.enabled)
             .frame(maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
@@ -828,13 +853,11 @@ struct PCodeMarkdownReaderView: View {
         }
         .onAppear {
             if cachedMarkdown != markdown {
-                cachedMarkdown = markdown
-                cachedBlocks = Self.parseReaderBlocks(markdown)
+                cacheBlocks(for: markdown)
             }
         }
         .onChange(of: markdown) { newValue in
-            cachedMarkdown = newValue
-            cachedBlocks = Self.parseReaderBlocks(newValue)
+            cacheBlocks(for: newValue)
         }
         .environment(\.openURL, OpenURLAction { url in
             guard PCodeTranscriptMarkdown.isAllowedLinkURL(url) else {
