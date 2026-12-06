@@ -47,7 +47,8 @@ ASIDE_FRAMING = (
     "over fresh investigation. Your answer appears in a popup beside the conversation "
     "and is not added to it, so do not address the main agent, continue its task, "
     "or promise work. Tools work normally, but the plan and delegation tools are "
-    "unavailable here. "
+    "unavailable here. If the user asks to send this thread, or its gist, to the main "
+    "conversation, call send_summary_to_conversation. "
     # A side agent once quoted the main agent's thinking as a reply the user
     # had been given, and wrote a bug report on that premise.
     "The user may not see thinking, so don't assume they did."
@@ -58,7 +59,8 @@ ASIDE_FRAMING = (
 # so this only has to say the same rules still hold.
 FOLLOW_UP_FRAMING = (
     "[Side question follow-up] The user is following up on their side question above. "
-    "The same rules apply: answer only this, briefly; it is not added to the conversation."
+    "The same rules apply: answer only this, briefly; it is not added to the conversation "
+    "unless the user asks you to send it there with send_summary_to_conversation."
 )
 
 
@@ -116,7 +118,8 @@ class SideReply:
     follow-up re-sends exactly the prefix this run just cached. `agent`,
     `model` and `settings` are what it ran with, opaque here: a follow-up asks
     the same model the same way even after /model or /effort changed the
-    conversation's.
+    conversation's. `summary` is what the run asked to send to the
+    conversation (`pcode.extensions.side_summary`), empty if nothing.
     """
 
     answer: str
@@ -125,6 +128,7 @@ class SideReply:
     agent: object = field(default=None, repr=False)
     model: object = None
     settings: object = None
+    summary: str = ""
 
 
 @dataclass(frozen=True)

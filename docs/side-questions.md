@@ -127,6 +127,11 @@ a single name (`/co`) is enough on its own:
 | `/stop` | Stop running side questions, as Ctrl+K |
 | `/close` | Go back to the conversation, as Escape (drawer thread only) |
 
+You can also just ask in words. A follow-up like "send the gist of this to
+main, mostly the parser decision" has the side model write the summary itself
+and send it once its answer finishes, the same way `/summarize` does. This
+works on every provider, including `claude:` and `antigravity:` models.
+
 A follow-up that starts with a path of more than one part, such as
 `/etc/hosts`, is still sent as a question; one like `/tmp` reads as a command
 name, so put a word before it.

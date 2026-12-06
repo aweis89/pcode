@@ -416,12 +416,16 @@ def _capability_instructions(capability: Any, ctx: RunContext[Any]) -> list[str]
 
 def _excluded_tools(*, side: bool = False, worker: bool = False) -> frozenset[str]:
     """Tool names excluded from the ACP bridge for a side question or worker."""
+    from pcode.aside_guard import REFUSED_TOOLS, SIDE_ONLY_TOOLS
+
     excluded: set[str] = set()
     if side:
-        from pcode.aside_guard import REFUSED_TOOLS
-
         excluded.update(REFUSED_TOOLS)
         excluded.add("ask_parent")
+    else:
+        # Unlike pcode's own runs, `agy` sessions share no cache with side
+        # questions, so a tool that only refuses here is not offered at all.
+        excluded.update(SIDE_ONLY_TOOLS)
     if worker:
         excluded.update(WORKER_EXCLUDED_TOOLS)
     return frozenset(excluded)

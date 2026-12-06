@@ -667,7 +667,8 @@ class AgentRuntime:
         joined = bool(messages) and isinstance(messages[-1], ModelRequest)
         frame = framing or (framed_follow_up if after is not None else framed)
         pending = [frame(question)]
-        capabilities = [AsideGuard(), TokenAccounting(record=self.totals.add)]
+        guard = AsideGuard()
+        capabilities = [guard, TokenAccounting(record=self.totals.add)]
         if joined:
             capabilities.append(Steering(lambda: [pending.pop()] if pending else []))
         conversation_id = self._model_conversation(model, "btw")
@@ -717,6 +718,7 @@ class AgentRuntime:
             agent=agent,
             model=model,
             settings=settings,
+            summary=guard.summary,
         )
 
     def _model_conversation(self, model: SideModel | None, kind: str) -> str:
@@ -921,7 +923,8 @@ class AgentRuntime:
 
         summary = await self.aside(instructions, report=report, after=reply, framing=framed_summary)
         retire_reply(summary, keep=reply)
-        return summary.answer
+        # Asked to summarize, the model may hand it over through the tool instead.
+        return summary.summary or summary.answer
 
     def _open_session(self) -> SavedSession | None:
         """The session to record in, created on first use as a turn creates it."""

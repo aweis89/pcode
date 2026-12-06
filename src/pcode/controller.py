@@ -2810,6 +2810,10 @@ class SessionController:
         self.view.note(
             "Summarizing the side thread; the summary goes to the model when it is ready."
         )
+        self._track_summary(self.summarize_thread(follows, request.instructions))
+
+    def _track_summary(self, work) -> None:
+        """Run `work`, which sends a side thread's summary, reporting how it ended."""
 
         def finished(task):
             self._summaries.discard(task)
@@ -2818,7 +2822,7 @@ class SessionController:
             elif (error := task.exception()) is not None:
                 self.view.error(error_message(error), title="Side thread summary failed")
 
-        task = asyncio.create_task(self.summarize_thread(follows, request.instructions))
+        task = asyncio.create_task(work)
         self._summaries.add(task)
         task.add_done_callback(finished)
 
@@ -5645,6 +5649,9 @@ class SessionController:
         self.record_aside(aside)
         if aside.status == "answered":
             self.view.aside_answered(aside)
+            # The user asked the thread to send itself (`side_summary` tool).
+            if summary := getattr(aside.reply, "summary", ""):
+                self._track_summary(self.send_side_summary(aside, summary))
             return
         if aside.status == "cancelled":
             self.view.note("Side question stopped.")
@@ -6043,8 +6050,12 @@ class SessionController:
             finally:
                 if restored:
                     retire_reply(reply)
-            # Its node may still be on its way to the journal, where the mark goes.
-            await self.side_records_settled()
+        await self.send_side_summary(follows, summary)
+
+    async def send_side_summary(self, follows: Aside, summary: str) -> None:
+        """Send `summary` of `follows`'s thread to the model and mark the thread summarized."""
+        # Its node may still be on its way to the journal, where the mark goes.
+        await self.side_records_settled()
         try:
             # /new or /resume while it was written leaves it nowhere to go.
             self.check_bridge(follows.thread, "summary")

@@ -11,7 +11,13 @@ following, or start a worker billed to a turn that never asked for it.
 The tools stay declared -- dropping them would change the request prefix and
 break the cache -- and a call is answered with a failed result instead, so the
 model reads why and carries on answering.
+
+The guard also carries the one thing a side question may hand the conversation:
+a summary the user asked it to send (`SIDE_SUMMARY_TOOL`, see
+`pcode.extensions.side_summary`), delivered once the answer settles.
 """
+
+from dataclasses import dataclass
 
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ToolFailed
@@ -37,10 +43,22 @@ NOTIFY_TOOLS = frozenset({"notify_user"})
 REFUSED_TOOLS = (
     (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | CONDUCTOR_TOOLS | NOTIFY_TOOLS
 )
+# Sends a side thread's summary to the conversation; meaningless anywhere else.
+SIDE_SUMMARY_TOOL = "send_summary_to_conversation"
+SIDE_ONLY_TOOLS = frozenset({SIDE_SUMMARY_TOOL})
 
 
+@dataclass(init=False)
 class AsideGuard(AbstractCapability):
-    """Per-run capability for side questions; see the module docstring."""
+    """Per-run capability for side questions; see the module docstring.
+
+    `summary` is what the run asked to send to the conversation, if anything.
+    """
+
+    summary: str
+
+    def __init__(self) -> None:
+        self.summary = ""
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         refused = call.tool_name in REFUSED_TOOLS or (
