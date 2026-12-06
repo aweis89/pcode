@@ -1186,6 +1186,12 @@ def leave_worktree(
         if untouched:
             remove(linked)
             delete_branch(linked, force=abandoned_fork)
+            # `git worktree remove` takes a while; a successor may have opened
+            # the session meanwhile, and its directory and session.json are its own now.
+            if _reopened_elsewhere(session):
+                forget()
+                notify(f"worktree: removed untouched {linked.path}; session reopened meanwhile")
+                return False
             deleted = _is_empty_session(session)
             if deleted:
                 session.close()

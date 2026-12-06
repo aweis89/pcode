@@ -233,6 +233,29 @@ def test_a_stopping_host_keeps_a_worktree_its_successor_reopened(repo, tmp_path,
         successor.close()
 
 
+def test_a_session_reopened_during_removal_is_left_to_its_successor(repo, tmp_path):
+    """Neither deleted (empty) nor repointed: its next turn recreates the worktree."""
+    created, session, _ = make(repo, tmp_path)
+    session.close()
+    successors = []
+    real_remove = worktree.remove
+
+    def slow_remove(linked, **kw):
+        result = real_remove(linked, **kw)
+        successors.append(SavedSession.open(session.info.id, tmp_path / "sessions"))
+        return result
+
+    notes = []
+    with patch.object(worktree, "remove", slow_remove):
+        worktree.leave_worktree(created.path, session, ask=None, notify=notes.append)
+    try:
+        assert "reopened meanwhile" in " ".join(notes)
+        assert session.directory.exists()
+        assert successors[0].info.workspace == str(created.path)
+    finally:
+        successors[0].close()
+
+
 def test_hibernating_keeps_a_fork_built_on_its_originals_unmerged_work(repo, tmp_path):
     created, session, _ = make(repo, tmp_path, turns=1)
     commit(created.path, "original.txt")

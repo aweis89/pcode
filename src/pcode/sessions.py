@@ -997,7 +997,9 @@ class SavedSession(SessionJournal):
     def __init__(self, directory: Path, info: SessionInfo) -> None:
         super().__init__(directory, info)
         directory.chmod(0o700)
-        self.lock = FileLock(directory / ".lock", mode=0o600)
+        # Not thread-local: `is_locked` must say this process holds it from any
+        # thread (`worktree._reopened_elsewhere`).
+        self.lock = FileLock(directory / ".lock", mode=0o600, thread_local=False)
         try:
             self.lock.acquire(timeout=0)
         except Timeout:
