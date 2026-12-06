@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Which session or backlog task the Peek overlay is previewing.
@@ -55,6 +56,36 @@ struct PCodePeekTarget: Equatable {
 /// so the two read as one object and never conflate with the selected row's accent fill.
 enum PCodePeekStyle {
     static let outline = Color.accentColor.opacity(0.75)
+    static let outlineNSColor = NSColor.controlAccentColor.withAlphaComponent(0.75)
+}
+
+/// Publishes only `peek.target` changes so sidebar rows can outline the peeked item
+/// without invalidating `PCodeWorkspace` or re-rendering on Peek load-state updates.
+final class PCodePeekTargetMirror: ObservableObject {
+    @Published private(set) var target: PCodePeekTarget?
+    private var subscription: AnyCancellable?
+
+    init(peek: PCodePeekController) {
+        self.target = peek.target
+        self.subscription = peek.$target
+            .removeDuplicates()
+            .dropFirst()
+            .sink { [weak self] target in
+                self?.target = target
+            }
+    }
+
+    /// True when Peek is previewing this session's row (never the selected row, which has its own fill).
+    func isPeeked(paneID: UUID?, sessionID: String?, selectedPaneID: UUID?) -> Bool {
+        if let paneID, paneID == selectedPaneID { return false }
+        return target?.matches(paneID: paneID, sessionID: sessionID) == true
+    }
+
+    /// True when Peek is previewing this backlog task.
+    func isPeeked(taskID: String, projectPath: String) -> Bool {
+        guard let taskTarget = target?.taskTarget else { return false }
+        return taskTarget.task.id == taskID && taskTarget.projectPath == projectPath
+    }
 }
 
 /// Inline summary of a sub-agent's nested tool/diff calls, attached during projection so
@@ -664,6 +695,8 @@ final class PCodePeekController: ObservableObject {
     private var flagsMonitor: Any?
     private var keyMonitor: Any?
     private var scrollMonitor: Any?
+    private var mouseMonitor: Any?
+    private var isMonitoring = false
     private var scrollSettleWork: DispatchWorkItem?
     /// True from a scroll's first event until it has been quiet for `scrollSettleDelay`.
     /// Rows sliding under a still pointer then report hovers the user never made, so they
@@ -695,6 +728,17 @@ final class PCodePeekController: ObservableObject {
     static let freeSwitches = 2
     static let switchWindow: TimeInterval = 0.6
     static let sweepSwitchMaxDelay: TimeInterval = 0.3
+    /// Aim-corridor protection while moving from the sidebar toward the Peek card on its right.
+    /// A rightward trajectory within `atan(1 / aimSlopeRatio)` (~63°) of horizontal holds the
+    /// current Peek open across neighboring rows and gaps instead of swapping or closing early.
+    static let aimTrailWindow: TimeInterval = 0.16
+    static let aimRecentWindow: TimeInterval = 0.06
+    static let aimSampleMinInterval: TimeInterval = 0.004
+    static let aimMinHorizontalTravel: CGFloat = 4
+    static let aimSlopeRatio: CGFloat = 0.5
+    static let aimSwitchMaxDelay: TimeInterval = 0.75
+    static let aimCloseMaxGrace: TimeInterval = 0.65
+    static let aimClosePollInterval: TimeInterval = 0.06
     /// Pointer position in screen points; replaceable for tests.
     var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
     /// Monotonic time source (seconds); replaceable for deterministic tests.
@@ -703,9 +747,14 @@ final class PCodePeekController: ObservableObject {
     var scheduleAfter: (TimeInterval, DispatchWorkItem) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
+    private struct PointerSample {
+        let point: CGPoint
+        let time: TimeInterval
+    }
+    private var pointerTrail: [PointerSample] = []
     private var recentSwitches: [TimeInterval] = []
     static let hoverOpenDelay: TimeInterval = 0.05
-    private static let hoverCloseGrace: TimeInterval = 0.22
+    static let hoverCloseGrace: TimeInterval = 0.22
     /// Quiet time after the last scroll event (momentum included) before hovers count again.
     static let scrollSettleDelay: TimeInterval = 0.2
 
@@ -713,7 +762,9 @@ final class PCodePeekController: ObservableObject {
 
     func startMonitoring() {
         stopMonitoring()
+        isMonitoring = true
         optionPressed = Self.isOptionOnly(NSEvent.modifierFlags)
+        syncMouseMonitor()
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             guard let self else { return event }
             if let window = self.windowProvider?() {
@@ -798,6 +849,7 @@ final class PCodePeekController: ObservableObject {
     }
 
     func stopMonitoring() {
+        isMonitoring = false
         cancelPendingOpen()
         closeWork?.cancel()
         closeWork = nil
@@ -806,6 +858,8 @@ final class PCodePeekController: ObservableObject {
         isScrolling = false
         targetClosedByScroll = nil
         recentSwitches.removeAll()
+        pointerTrail.removeAll()
+        syncMouseMonitor()
         if let scrollMonitor {
             NSEvent.removeMonitor(scrollMonitor)
             self.scrollMonitor = nil
@@ -818,6 +872,30 @@ final class PCodePeekController: ObservableObject {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
         }
+    }
+
+    /// Track pointer movement only while an unpinned Peek is open so diagonal moves from the
+    /// sidebar to the Peek card have a real trajectory with zero overhead otherwise.
+    private func syncMouseMonitor() {
+        let shouldMonitor = isMonitoring && target != nil && !pinned
+        if shouldMonitor {
+            guard mouseMonitor == nil else { return }
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] event in
+                guard let self else { return event }
+                if let window = self.windowProvider?(), event.window !== window { return event }
+                self.notePointerMoved()
+                return event
+            }
+        } else if let mouseMonitor {
+            NSEvent.removeMonitor(mouseMonitor)
+            self.mouseMonitor = nil
+        }
+    }
+
+    /// Record a pointer position sample for aim-corridor detection (also callable in tests).
+    func notePointerMoved() {
+        guard target != nil && !pinned else { return }
+        _ = recordPointerSample()
     }
 
     deinit { stopMonitoring() }
@@ -840,6 +918,10 @@ final class PCodePeekController: ObservableObject {
     }
 
     func rowHoverChanged(_ rowTarget: PCodePeekTarget, hovering: Bool) {
+        let current = now()
+        if target != nil && !pinned {
+            _ = recordPointerSample(at: current)
+        }
         if hovering {
             hoveredRow = rowTarget
             closeWork?.cancel()
@@ -849,12 +931,21 @@ final class PCodePeekController: ObservableObject {
             if isScrolling { return }
 
             if target != nil && !pinned {
-                // Already peeking in hover mode: the first couple of switches are instant;
-                // a longer sweep waits for the pointer to rest on a row.
+                // Already peeking in hover mode: moving rightward toward the Peek card holds
+                // the open card until the pointer settles on the new row; otherwise the first
+                // couple of switches are instant and a longer sweep waits for rest.
                 cancelPendingOpen()
                 guard target != rowTarget else { return }
                 if optionPressed {
                     show(rowTarget, pinned: false)
+                } else if isMovingTowardOverlay(at: current) {
+                    scheduleOpen(
+                        for: rowTarget,
+                        minDelay: 0,
+                        maxDelay: Self.sweepSwitchMaxDelay,
+                        countsAsSwitch: true,
+                        aimProtected: true
+                    )
                 } else if hasFreeSwitch() {
                     recordSwitch()
                     show(rowTarget, pinned: false)
@@ -874,19 +965,23 @@ final class PCodePeekController: ObservableObject {
             if pendingOpenRow == rowTarget {
                 cancelPendingOpen()
             }
-            if target != nil && !pinned && !hoveringOverlay {
-                scheduleClose()
+            if target != nil && !pinned && !hoveringOverlay && hoveredRow == nil {
+                scheduleClose(allowAimExtension: true)
             }
         }
     }
 
     func overlayHoverChanged(_ hovering: Bool) {
+        if target != nil && !pinned {
+            _ = recordPointerSample()
+        }
         hoveringOverlay = hovering
         if hovering {
+            cancelPendingOpen()
             closeWork?.cancel()
             closeWork = nil
         } else if !pinned && hoveredRow == nil {
-            scheduleClose()
+            scheduleClose(allowAimExtension: false)
         }
     }
 
@@ -904,7 +999,11 @@ final class PCodePeekController: ObservableObject {
         cancelPendingOpen()
         closeWork?.cancel()
         closeWork = nil
-        if !pinned { pinned = true }
+        if !pinned {
+            pinned = true
+            pointerTrail.removeAll()
+            syncMouseMonitor()
+        }
     }
 
     /// Seamlessly swap a closed/dormant Peek target to a newly woken live pane in place
@@ -916,6 +1015,8 @@ final class PCodePeekController: ObservableObject {
         loadToken = UUID()
         lastDismissStyle = .fadeOut
         pinned = true
+        pointerTrail.removeAll()
+        syncMouseMonitor()
         state = .idle
         target = liveTarget
         onTargetChange?()
@@ -953,6 +1054,8 @@ final class PCodePeekController: ObservableObject {
         hoveringOverlay = false
         targetClosedByScroll = nil
         recentSwitches.removeAll()
+        pointerTrail.removeAll()
+        syncMouseMonitor()
         onTargetChange?()
         return promotion
     }
@@ -971,6 +1074,8 @@ final class PCodePeekController: ObservableObject {
         hoveringOverlay = false
         targetClosedByScroll = nil
         recentSwitches.removeAll()
+        pointerTrail.removeAll()
+        syncMouseMonitor()
         if hadTarget {
             onTargetChange?()
             if restoreFocus { onRestoreFocus?() }
@@ -1022,7 +1127,7 @@ final class PCodePeekController: ObservableObject {
             cancelPendingOpen()
         }
         if target?.taskTarget?.id == targetID, !pinned, !hoveringOverlay, hoveredRow == nil {
-            scheduleClose()
+            scheduleClose(allowAimExtension: false)
         }
     }
 
@@ -1058,6 +1163,7 @@ final class PCodePeekController: ObservableObject {
         let minDelay: TimeInterval
         let maxDelay: TimeInterval
         let countsAsSwitch: Bool
+        let aimProtected: Bool
         let start: TimeInterval
         var lastPoint: CGPoint
         var stillSamples: Int
@@ -1083,13 +1189,15 @@ final class PCodePeekController: ObservableObject {
 
     /// Open (or switch to) `rowTarget` once the pointer rests on it: `restSamples` samples in
     /// a row moving under `restDistance`, no sooner than `minDelay`, and no later than
-    /// `maxDelay` however it moves. Each tick replaces `openWork`, so `cancelPendingOpen()`
-    /// stops the chain without retaining `self`.
+    /// `maxDelay` however it moves (or `aimSwitchMaxDelay` while `aimProtected` and still
+    /// moving rightward toward the Peek card). Each tick replaces `openWork`, so
+    /// `cancelPendingOpen()` stops the chain without retaining `self`.
     private func scheduleOpen(
         for rowTarget: PCodePeekTarget,
         minDelay: TimeInterval,
         maxDelay: TimeInterval,
-        countsAsSwitch: Bool = false
+        countsAsSwitch: Bool = false,
+        aimProtected: Bool = false
     ) {
         cancelPendingOpen()
         pendingOpenRow = rowTarget
@@ -1098,6 +1206,7 @@ final class PCodePeekController: ObservableObject {
             minDelay: minDelay,
             maxDelay: maxDelay,
             countsAsSwitch: countsAsSwitch,
+            aimProtected: aimProtected,
             start: now(),
             lastPoint: pointerLocation(),
             stillSamples: 0,
@@ -1116,19 +1225,30 @@ final class PCodePeekController: ObservableObject {
                 return
             }
             var next = probe
-            let pos = self.pointerLocation()
+            let current = self.now()
+            let pos = (self.target != nil && !self.pinned)
+                ? self.recordPointerSample(at: current)
+                : self.pointerLocation()
             let moved = hypot(pos.x - next.lastPoint.x, pos.y - next.lastPoint.y)
             next.lastPoint = pos
-            next.stillSamples = moved <= Self.restDistance ? next.stillSamples + 1 : 0
+            let stillAiming = next.aimProtected && self.isMovingTowardOverlay(at: current)
+            if stillAiming && moved > 0.5 {
+                next.stillSamples = 0
+            } else {
+                next.stillSamples = moved <= Self.restDistance ? next.stillSamples + 1 : 0
+            }
             // Slowing down over a closed session: start reading its transcript now, so
-            // the card usually opens with no loading frame.
-            if !next.prefetched, moved <= Self.prefetchDistance,
+            // the card usually opens with no loading frame. Skip while still crossing toward
+            // an open Peek card so diagonal crossings don't warm unrelated transcripts.
+            if !next.prefetched, !stillAiming, moved <= Self.prefetchDistance,
                self.canOpenHoverNow(countsAsSwitch: next.countsAsSwitch) {
                 next.prefetched = true
                 Self.prefetch(next.rowTarget)
             }
-            let elapsed = self.now() - next.start
-            if (elapsed + 1e-6 >= next.minDelay && next.stillSamples >= Self.restSamples) || elapsed + 1e-6 >= next.maxDelay {
+            let elapsed = current - next.start
+            let rested = !stillAiming && elapsed + 1e-6 >= next.minDelay && next.stillSamples >= Self.restSamples
+            let cap = stillAiming ? Self.aimSwitchMaxDelay : next.maxDelay
+            if rested || elapsed + 1e-6 >= cap {
                 self.openIfStillWanted(next.rowTarget, countsAsSwitch: next.countsAsSwitch)
             } else {
                 self.scheduleRestTick(next)
@@ -1144,10 +1264,83 @@ final class PCodePeekController: ObservableObject {
         }
         guard NSEvent.pressedMouseButtons == 0, canOpenOnHover?() != false else { return false }
         if countsAsSwitch {
-            // The open card may have been pinned or closed while we waited.
-            guard target != nil, !pinned else { return false }
+            // The open card may have been pinned, closed, or entered while we waited.
+            guard target != nil, !pinned, !hoveringOverlay else { return false }
         }
         return true
+    }
+
+    @discardableResult
+    private func recordPointerSample(at time: TimeInterval? = nil) -> CGPoint {
+        let current = time ?? now()
+        let pos = pointerLocation()
+        if let last = pointerTrail.last, last.time == current, last.point == pos {
+            return pos
+        }
+        let sample = PointerSample(point: pos, time: current)
+        // Coalesce high-polling-rate bursts (< 4 ms) without overwriting the resting anchor,
+        // so the capped trail always spans at least `aimTrailWindow`.
+        if pointerTrail.count >= 2,
+           current - pointerTrail[pointerTrail.count - 2].time < Self.aimSampleMinInterval {
+            pointerTrail[pointerTrail.count - 1] = sample
+        } else {
+            pointerTrail.append(sample)
+        }
+        let cutoff = current - Self.aimTrailWindow
+        // Keep the latest sample at or before `cutoff` as the pre-motion resting origin,
+        // plus every sample inside the active window.
+        if let lastBeforeCutoff = pointerTrail.lastIndex(where: { $0.time <= cutoff }), lastBeforeCutoff > 0 {
+            pointerTrail.removeFirst(lastBeforeCutoff)
+        }
+        if pointerTrail.count > 64 {
+            pointerTrail.removeFirst(pointerTrail.count - 64)
+        }
+        return pos
+    }
+
+    private func resetPointerTrail(at time: TimeInterval? = nil) {
+        let current = time ?? now()
+        pointerTrail = [PointerSample(point: pointerLocation(), time: current)]
+    }
+
+    private func sampleAtOrBefore(_ targetTime: TimeInterval) -> PointerSample? {
+        guard let idx = pointerTrail.lastIndex(where: { $0.time <= targetTime + 1e-6 }) else { return nil }
+        return pointerTrail[idx]
+    }
+
+    /// True when recent pointer motion is heading rightward toward the Peek card (which sits
+    /// immediately to the right of the sidebar) within the aim cone.
+    private func isMovingTowardOverlay(at current: TimeInterval) -> Bool {
+        guard let first = pointerTrail.first, let latest = pointerTrail.last, pointerTrail.count >= 2 else {
+            return false
+        }
+        if let recentAnchor = sampleAtOrBefore(current - Self.aimRecentWindow) {
+            let spanIsRecent = current - recentAnchor.time <= Self.aimTrailWindow + 1e-6
+            if spanIsRecent {
+                let recentDx = latest.point.x - recentAnchor.point.x
+                let recentDy = latest.point.y - recentAnchor.point.y
+                let recentDist = hypot(recentDx, recentDy)
+                if recentDist < Self.aimMinHorizontalTravel {
+                    // Distinguish a slow steady rightward glide from coming to rest.
+                    if recentDx >= 1.5,
+                       recentDx >= abs(recentDy) * Self.aimSlopeRatio,
+                       Self.isRightwardVector(from: first.point, to: latest.point) {
+                        return true
+                    }
+                    return false
+                }
+                return Self.isRightwardVector(dx: recentDx, dy: recentDy)
+            }
+        }
+        return Self.isRightwardVector(from: first.point, to: latest.point)
+    }
+
+    private static func isRightwardVector(from start: CGPoint, to end: CGPoint) -> Bool {
+        isRightwardVector(dx: end.x - start.x, dy: end.y - start.y)
+    }
+
+    private static func isRightwardVector(dx: CGFloat, dy: CGFloat) -> Bool {
+        dx >= aimMinHorizontalTravel && dx >= abs(dy) * aimSlopeRatio
     }
 
     private func openIfStillWanted(_ rowTarget: PCodePeekTarget, countsAsSwitch: Bool) {
@@ -1185,24 +1378,59 @@ final class PCodePeekController: ObservableObject {
         PCodeJournalCache.shared.load(sessionID: sessionID) { _ in }
     }
 
-    private func scheduleClose() {
+    private func scheduleClose(allowAimExtension: Bool) {
         closeWork?.cancel()
+        let startedAt = now()
+        scheduleCloseCheck(
+            startedAt: startedAt,
+            delay: Self.hoverCloseGrace,
+            allowAimExtension: allowAimExtension
+        )
+    }
+
+    private func scheduleCloseCheck(startedAt: TimeInterval, delay: TimeInterval, allowAimExtension: Bool) {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.pinned, !self.hoveringOverlay, self.hoveredRow == nil else { return }
+            if allowAimExtension {
+                let current = self.now()
+                _ = self.recordPointerSample(at: current)
+                let remaining = Self.aimCloseMaxGrace - (current - startedAt)
+                if remaining > 1e-6,
+                   self.isMovingTowardOverlay(at: current) {
+                    self.scheduleCloseCheck(
+                        startedAt: startedAt,
+                        delay: min(Self.aimClosePollInterval, remaining),
+                        allowAimExtension: true
+                    )
+                    return
+                }
+            }
             self.dismiss()
         }
         closeWork = work
-        scheduleAfter(Self.hoverCloseGrace, work)
+        scheduleAfter(delay, work)
     }
 
     private func show(_ newTarget: PCodePeekTarget, pinned: Bool) {
         self.pinned = pinned
         self.lastDismissStyle = .fadeOut
         if target == newTarget {
+            if pinned {
+                pointerTrail.removeAll()
+            } else if pointerTrail.isEmpty {
+                resetPointerTrail()
+            }
+            syncMouseMonitor()
             if newTarget.isOpen || newTarget.taskTarget != nil { return }
             if case .loaded = state { return }
         }
         target = newTarget
+        if pinned {
+            pointerTrail.removeAll()
+        } else {
+            resetPointerTrail()
+        }
+        syncMouseMonitor()
         loadToken = UUID()
 
         // Open sessions and backlog tasks render directly — no transcript load needed.
@@ -1479,9 +1707,10 @@ struct PCodePeekOverlay: View {
                     .shadow(color: .black.opacity(0.42), radius: 24, y: 10)
             )
             .padding(.leading, 8)
+            .contentShape(Rectangle())
+            .onHover { peek.overlayHoverChanged($0) }
             .padding(.trailing, 16)
             .padding(.vertical, 14)
-            .onHover { peek.overlayHoverChanged($0) }
     }
 
     @ViewBuilder

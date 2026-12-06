@@ -62,7 +62,7 @@ jobs:
         env:
           ZIG_FLAGS: -Dxcframework-target=native
           APP_VERSION: ${{ env.VERSION }}
-        run: app/scripts/build.sh --out pcode-dist/Pcode.app
+        run: app/scripts/build.sh --release --out pcode-dist/Pcode.app
 
       - name: Package Pcode.app
         run: |
