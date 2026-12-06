@@ -2404,14 +2404,17 @@ class TerminalOutput:
             self.transient_pending.append(entry)
         self.changed.set()
 
-    def begin_turn(self, prompt: str) -> None:
+    def begin_turn(self, prompt: str, *, source: str = "") -> None:
         # The live row shows the running tool, not the prompt, so the quote goes
         # to scrollback as soon as the turn starts rather than waiting for output.
-        self.commit_user(prompt)
+        if source:
+            self.commit_user(prompt, source=source)
+        else:
+            self.commit_user(prompt)
 
-    def user(self, prompt: str) -> None:
+    def user(self, prompt: str, *, source: str = "") -> None:
         self.print()
-        self.print(TaskPrompt(prompt))
+        self.print(TaskPrompt(prompt, source=source))
         self.print()
 
     def message(self, source: str) -> None:
@@ -5499,10 +5502,10 @@ class Transcript:
         self.print(CancelledNotice())
 
     @recorded
-    def user(self, text: str) -> None:
+    def user(self, text: str, *, source: str = "") -> None:
         self.settle_orphans()
         self.print()
-        self.print(TaskPrompt(text))
+        self.print(TaskPrompt(text, source=source))
         self.print()
 
     def summary_lines(self, event: ToolSummary, *, indent: int = 0) -> list[Text]:

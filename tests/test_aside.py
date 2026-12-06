@@ -397,7 +397,7 @@ def test_running_side_questions_get_muted_spinner_rows_above_the_editor():
 
 def test_btw_command_requires_a_question_or_an_answer_to_read():
     preview = PreviewApp(console=Console(file=StringIO()))
-    with pytest.raises(ValueError, match="No side questions yet"):
+    with pytest.raises(ValueError, match="No side threads yet"):
         asyncio.run(preview.controller.aside(""))
     with pytest.raises(ValueError, match="local UI preview"):
         asyncio.run(preview.controller.aside("why"))

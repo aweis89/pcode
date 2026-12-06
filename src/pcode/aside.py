@@ -54,9 +54,15 @@ ASIDE_FRAMING = (
 )
 
 ASIDE_SEND_TO_MAIN_HINT = (
-    " If the user asks to send this thread, or its gist, to the main conversation, "
-    "call send_to_host(target='self', prompt=...) with wait=False."
+    " Only when the user asks to message or collaborate with the main conversation: "
+    "call send_to_host(target='self', prompt=..., wait=False) to send a handoff or summary "
+    "after your reply, or wait=True to send immediately and receive the main session's reply "
+    "for a back-and-forth discussion (up to 6 self-round-trips per turn). "
+    "If asked about live main-thread progress, use inspect_host('self'), "
+    "wait_for_hosts(['self']), or ask_host('self', ...)."
 )
+
+ASIDE_READ_SELF_HINT = " You can also call read_session('self') to inspect newer saved main turns."
 
 
 # The first question's framing is already in the history a follow-up re-sends,
@@ -67,24 +73,43 @@ FOLLOW_UP_FRAMING = (
 )
 
 FOLLOW_UP_SEND_TO_MAIN_HINT = (
-    " If the user asks you to send it to the main conversation, call "
-    "send_to_host(target='self', prompt=...) with wait=False."
+    " Your conversation snapshot is from when this side thread started, so the main thread "
+    "may have moved on; if asked about newer main-thread progress, check inspect_host('self'), "
+    "wait_for_hosts(['self']), or ask_host('self', ...). "
+    "When asked to message or go back and forth with main, call "
+    "send_to_host(target='self', prompt=..., wait=False) for a handoff after your reply "
+    "or wait=True for a live round-trip."
+)
+
+FOLLOW_UP_READ_SELF_ONLY_HINT = (
+    " Your conversation snapshot is from when this side thread started, so the main thread "
+    "may have moved on; if asked about newer main-thread turns, call read_session('self')."
 )
 
 
-def framed(question: str, *, allow_send_to_main: bool = False) -> str:
+def framed(
+    question: str, *, allow_send_to_main: bool = False, allow_read_self: bool = False
+) -> str:
     """The user message a side question is sent as."""
-    header = f"{ASIDE_FRAMING}{ASIDE_SEND_TO_MAIN_HINT}" if allow_send_to_main else ASIDE_FRAMING
+    header = ASIDE_FRAMING
+    if allow_send_to_main:
+        header += ASIDE_SEND_TO_MAIN_HINT
+        if allow_read_self:
+            header += ASIDE_READ_SELF_HINT
     return f"{header}\n\nQuestion: {question}"
 
 
-def framed_follow_up(question: str, *, allow_send_to_main: bool = False) -> str:
+def framed_follow_up(
+    question: str, *, allow_send_to_main: bool = False, allow_read_self: bool = False
+) -> str:
     """The user message a follow-up to a side answer is sent as."""
-    header = (
-        f"{FOLLOW_UP_FRAMING}{FOLLOW_UP_SEND_TO_MAIN_HINT}"
-        if allow_send_to_main
-        else FOLLOW_UP_FRAMING
-    )
+    header = FOLLOW_UP_FRAMING
+    if allow_send_to_main:
+        header += FOLLOW_UP_SEND_TO_MAIN_HINT
+        if allow_read_self:
+            header += ASIDE_READ_SELF_HINT
+    elif allow_read_self:
+        header += FOLLOW_UP_READ_SELF_ONLY_HINT
     return f"{header}\n\nQuestion: {question}"
 
 

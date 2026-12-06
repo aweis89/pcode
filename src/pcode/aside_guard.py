@@ -22,10 +22,13 @@ The tools stay declared -- dropping them would change the request prefix and
 break the cache -- and a call is answered with a failed result instead, so the
 model reads why and carries on answering.
 
-In a user-initiated `/btw`, the guard also intercepts
-`send_to_host(target="self", prompt=...)`, storing the summary on the guard and
-delivering it to this conversation once the answer settles without touching a
-host socket.
+In a user-initiated side thread (`/side` or `/btw`), the guard also intercepts
+`send_to_host(target="self", prompt=..., wait=False)`, storing the summary on
+the guard and delivering it to this conversation once the answer settles without
+touching a host socket. When called with `wait=True`, interactive side threads
+pass through to conductor's `send_to_host` (bounded by `MAX_SELF_ROUND_TRIPS`
+per side turn, shared with `ask_host(target="self")`) for two-way discussion
+with the main session.
 """
 
 from dataclasses import dataclass
@@ -56,6 +59,9 @@ CONDUCTOR_TOOLS = (
 HEADLESS_REFUSED_TOOLS = CONDUCTOR_TOOLS
 NOTIFY_TOOLS = frozenset({"notify_user"})
 REFUSED_TOOLS = (PLAN_TOOLS - PLAN_READS) | DELEGATION_TOOLS | ADVISOR_TOOLS | NOTIFY_TOOLS
+# Cap live self-round-trips (`send_to_host(target='self', wait=True)` and
+# `ask_host(target='self')`) per side turn so autonomous two-way discussions stay bounded.
+MAX_SELF_ROUND_TRIPS = 6
 
 
 def _is_self_target(ctx, target: str) -> bool:
@@ -83,16 +89,39 @@ class AsideGuard(AbstractCapability):
     mutations while still intercepting `send_to_host(target="self")` and keeping
     a warm `/btw` thread's Antigravity tool signature unchanged.
     `summary` is what the run asked to send to the conversation, if anything.
+    `self_round_trips` counts live self-targeting calls (`send_to_host` with
+    `wait=True`, or `ask_host`) within this side turn against `max_self_round_trips`.
     """
 
     headless: bool
     allow_conductor: bool
     summary: str
+    max_self_round_trips: int
+    self_round_trips: int
 
-    def __init__(self, *, headless: bool = False, allow_conductor: bool | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        headless: bool = False,
+        allow_conductor: bool | None = None,
+        max_self_round_trips: int = MAX_SELF_ROUND_TRIPS,
+    ) -> None:
         self.headless = headless
         self.allow_conductor = (not headless) if allow_conductor is None else allow_conductor
         self.summary = ""
+        self.max_self_round_trips = max_self_round_trips
+        self.self_round_trips = 0
+
+    def consume_self_round_trip(self) -> tuple[int, int]:
+        """Reserve one live round-trip to the main session, or fail at the cap."""
+        if self.self_round_trips >= self.max_self_round_trips:
+            raise ToolFailed(
+                f"Reached the limit of {self.max_self_round_trips} self-round-trips to the "
+                "main session in this side turn. Summarize where things stand for the user, "
+                "or call send_to_host(target='self', prompt=..., wait=False) for a final handoff."
+            )
+        self.self_round_trips += 1
+        return self.self_round_trips, self.max_self_round_trips
 
     async def wrap_tool_execute(self, ctx, *, call, tool_def, args, handler):
         if self.headless and call.tool_name in HEADLESS_REFUSED_TOOLS:
@@ -105,10 +134,12 @@ class AsideGuard(AbstractCapability):
             ctx, str(args.get("target") or "")
         ):
             if args.get("wait"):
-                raise ModelRetry(
-                    "In a side question, call send_to_host(target='self', prompt=...) with "
-                    "wait=False; the summary is sent once your answer completes."
-                )
+                if not self.allow_conductor:
+                    raise ToolFailed(
+                        "send_to_host(target='self', wait=True) is unavailable while summarizing "
+                        "a side thread; call it with wait=False or answer directly."
+                    )
+                return await handler(args)
             text = str(args.get("prompt") or "").strip()
             if not text:
                 raise ModelRetry("Write the summary to send in `prompt`.")

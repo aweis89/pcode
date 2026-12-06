@@ -754,8 +754,17 @@ class History:
         ], coverage
 
     def resolve(self, session_id: str, scope: Scope) -> SessionInfo:
-        """A session by its full ID or a unique prefix, as people paste them."""
+        """A session by its full ID, unique prefix, or `'self'` for the current session."""
         session_id = session_id.strip()
+        if scope not in SCOPES:
+            raise ValueError("scope must be session, project, workspace, or all")
+        if session_id.lower() == "self":
+            if not self.session_id:
+                raise ValueError("The current session has no saved history yet.")
+            current = self.sessions("session")
+            if not current:
+                raise ValueError("The current session has no saved history yet.")
+            return current[0]
         sessions = self.sessions(scope)
         exact = [s for s in sessions if s.id == session_id]
         if exact:

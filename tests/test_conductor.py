@@ -1164,3 +1164,116 @@ def test_ask_host_headless_aside_refuses_recursive_conductor_calls(tmp_path):
             assert any("headless side question" in text for text in seen_returns)
 
     asyncio.run(run())
+
+
+def test_interactive_side_thread_self_catchup_and_capped_two_way_round_trips(tmp_path, monkeypatch):
+    from pydantic_ai.messages import UserPromptPart
+
+    from pcode.aside_guard import AsideGuard
+
+    loaded, tools = _load_conductor(tmp_path, is_worker=False)
+    mod = _conductor_mod(loaded)
+
+    async def run():
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as raw:
+            directory = Path(raw)
+            monkeypatch.setenv("PCODE_HOST_DIR", str(directory))
+
+            main_turns = 0
+
+            async def model(messages, info):
+                nonlocal main_turns
+                last_text = " ".join(
+                    str(p.content) for p in messages[-1].parts if isinstance(p, UserPromptPart)
+                )
+                if "[Side question]" in last_text:
+                    yield f"latest-state-after-{main_turns}"
+                    return
+                main_turns += 1
+                yield f"main-reply-{main_turns}"
+
+            agent = Agent(FunctionModel(stream_function=model))
+            entry = HostEntry(
+                id="selfhost",
+                pid=os.getpid(),
+                model="test",
+                workspace=str(tmp_path),
+                session_id="sess-self-12345678",
+                state="idle",
+            )
+            host = SessionHost(entry, directory=directory)
+            host.controller.model = "test"
+            host.controller.runtime = AgentRuntime(agent)
+            await host.serve()
+            host.start()
+
+            try:
+                guard = AsideGuard()
+                side_ctx = SimpleNamespace(
+                    conversation_id="sess-self-12345678.btw-11111111",
+                    agent=SimpleNamespace(name="pcode"),
+                    capabilities={"aside": guard},
+                )
+                main_ctx = _ctx("sess-self-12345678")
+
+                # inspect_host('self') works from both main and side.
+                snap = await tools["inspect_host"](side_ctx, "self")
+                assert snap["id"] == "selfhost"
+                assert snap["is_self"] is True
+
+                # wait_for_hosts(['self']) is refused on main, allowed in interactive side thread.
+                with pytest.raises(ModelRetry, match="Cannot wait on the current session"):
+                    await tools["wait_for_hosts"](main_ctx, ["self"])
+                waited = await tools["wait_for_hosts"](side_ctx, ["self"], timeout=5.0)
+                assert waited["timed_out"] is False
+                assert waited["completed"][0]["host_id"] == "selfhost"
+
+                # stop_host('self') is always refused, even in a side thread.
+                with pytest.raises(ModelRetry, match="Cannot stop the current session"):
+                    await tools["stop_host"](side_ctx, "self")
+
+                # ask_host('self') refused on main, allowed in interactive side thread (#1/6).
+                with pytest.raises(ModelRetry, match="Cannot target the current session"):
+                    await tools["ask_host"](main_ctx, "self", "what changed?")
+                asked = await tools["ask_host"](side_ctx, "self", "what changed?")
+                assert asked["is_self"] is True
+                assert asked["self_round_trip"] == 1
+                assert asked["max_self_round_trips"] == 6
+                assert asked["answer"] == "latest-state-after-0"
+
+                # send_to_host('self', wait=True) runs main turns and returns replies (#2..#6).
+                for expected_round in range(2, 7):
+                    res = await tools["send_to_host"](
+                        side_ctx, "self", f"round {expected_round}", wait=True, timeout=10.0
+                    )
+                    assert res["is_self"] is True
+                    assert res["self_round_trip"] == expected_round
+                    assert res["max_self_round_trips"] == 6
+                    assert res["reply"] == f"main-reply-{expected_round - 1}"
+
+                # 7th self-round-trip fails cleanly with ToolFailed (cap = 6).
+                with pytest.raises(ToolFailed, match="limit of 6 self-round-trips"):
+                    await tools["send_to_host"](side_ctx, "self", "one too many", wait=True)
+                with pytest.raises(ToolFailed, match="limit of 6 self-round-trips"):
+                    await tools["ask_host"](side_ctx, "self", "also capped")
+            finally:
+                await host.close()
+
+        # Unhosted session: helpful ModelRetry for inspect_host/ask_host/send_to_host(wait=True)
+        # without consuming a self-round-trip slot.
+        with tempfile.TemporaryDirectory(prefix="pc-", dir="/tmp") as empty_dir:
+            monkeypatch.setenv("PCODE_HOST_DIR", empty_dir)
+            guard2 = AsideGuard()
+            unhosted_side_ctx = SimpleNamespace(
+                conversation_id="sess-unhosted-12345678.btw-22222222",
+                agent=SimpleNamespace(name="pcode"),
+                capabilities={"aside": guard2},
+            )
+            with patch.object(mod, "_current_pid", return_value=-1):
+                with pytest.raises(ModelRetry, match="no running host"):
+                    await tools["inspect_host"](unhosted_side_ctx, "self")
+                with pytest.raises(ModelRetry, match="no running host"):
+                    await tools["send_to_host"](unhosted_side_ctx, "self", "ping", wait=True)
+                assert guard2.self_round_trips == 0
+
+    asyncio.run(run())

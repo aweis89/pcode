@@ -706,8 +706,13 @@ class AgentRuntime:
             framed_question = framing(question)
         else:
             allow_send_to_main = not headless and _agent_has_tool(agent, SEND_TO_HOST_TOOL)
+            allow_read_self = not headless and _agent_has_tool(agent, "read_session")
             frame = framed_follow_up if after is not None else framed
-            framed_question = frame(question, allow_send_to_main=allow_send_to_main)
+            framed_question = frame(
+                question,
+                allow_send_to_main=allow_send_to_main,
+                allow_read_self=allow_read_self,
+            )
         pending = [framed_question]
         guard = AsideGuard(headless=headless, allow_conductor=allow_conductor)
         capabilities = [guard, TokenAccounting(record=self.totals.add)]
@@ -1188,6 +1193,7 @@ class AgentRuntime:
         model: SideModel | None = None,
         settings: dict | None = None,
         provider_continuation: bool = False,
+        source: str = "",
     ) -> AsyncIterator[Event]:
         """Retry only failed provider requests, with one budget per submitted turn.
 
@@ -1360,6 +1366,7 @@ class AgentRuntime:
                                 request,
                                 provider_continuation=provider_continuation,
                                 continue_kind=continue_kind,
+                                source=source,
                             )
                         ) as turn:
                             async for event in turn:
@@ -1649,6 +1656,7 @@ class AgentRuntime:
         *,
         provider_continuation: bool = False,
         continue_kind: str = "",
+        source: str = "",
     ) -> AsyncIterator[Event]:
         """Run one attempt. A `None` prompt continues from history without adding to it.
 
@@ -1670,7 +1678,11 @@ class AgentRuntime:
         context.checkpoint = RequestCheckpoint()
         saved = self._open_session()
         run_id = str(uuid4())
-        extra = {"continue_kind": continue_kind} if continue_kind else {}
+        extra: dict[str, str] = {}
+        if continue_kind:
+            extra["continue_kind"] = continue_kind
+        if source:
+            extra["source"] = source
         if saved:
             saved.append(
                 "turn_started",
@@ -1941,6 +1953,8 @@ class AgentRuntime:
                 # When it was typed, beside the record's own delivery `time`:
                 # the gap is how long the tools ahead of it held it back.
                 sent = {"sent_at": text.sent_at} if hasattr(text, "sent_at") else {}
+                if getattr(text, "source", ""):
+                    sent["source"] = text.source
                 self.session.append("steering", run_id=run_id, prompt=str(text), **sent)
 
     def _run_capabilities(

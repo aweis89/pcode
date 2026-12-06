@@ -231,6 +231,7 @@ async def submit(
     view: HeadlessView,
     on_queued=None,
     mode: str = "queue",
+    source: str = "",
 ) -> None:
     """Queue `text` behind whatever the host is doing, and wait for its turn to end.
 
@@ -238,7 +239,20 @@ async def submit(
     wants to cancel it knows a cancel from then on reaches it. With
     `mode="steering"` it joins a running turn instead, and waits for that one.
     """
-    if mode == "queue":
+    if source:
+        try:
+            await host_call(controller, "send", text, view, mode, source)
+        except RemoteError as error:
+            if not older_send(error):
+                raise
+            # A host older than the source/mode argument: fall back gracefully.
+            try:
+                await host_call(controller, "send", text, view, mode)
+            except RemoteError as inner:
+                if not older_send(inner):
+                    raise
+                await host_call(controller, "send", text, view)
+    elif mode == "queue":
         await host_call(controller, "send", text, view)
     else:
         try:
@@ -463,6 +477,7 @@ async def send(
     base: str | None = None,
     on_queued=None,
     mode: str = "queue",
+    source: str = "",
 ) -> TurnResult:
     """Send `text` as its own turn (queued behind the host's work), or with
     `mode="steering"` into the running one; wait for that turn to end."""
@@ -470,7 +485,7 @@ async def send(
     async with attached(entry, view) as controller:
         if controller.startup_error is not None:
             return TurnResult("", FAILED, [str(controller.startup_error)])
-        await submit(controller, text, view, on_queued, mode)
+        await submit(controller, text, view, on_queued, mode, source=source)
         if view.dropped and controller.startup_error is not None:
             view.notes.append(str(controller.startup_error))
     view.settle()

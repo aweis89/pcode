@@ -26,7 +26,7 @@ nav = [
     { "Manager mode" = "manager.md" },
     { "Email remote control" = "email.md" },
     { "Conversation tree" = "conversation-tree.md" },
-    { "Side questions" = "side-questions.md" },
+    { "Side threads" = "side-questions.md" },
   ] },
   { "Reference" = [
     { "Providers and models" = "providers.md" },

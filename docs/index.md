@@ -139,13 +139,14 @@ Switch models or reasoning effort mid-conversation with Ctrl+L and `/effort`,
 or pair a fast model with a frontier second opinion via
 [`/advisor`](providers.md#advisor). See [providers and models](providers.md).
 
-## Ask while it works: `/btw`
+## Side threads while it works: `/side` (`/btw`)
 
-`/btw why did you pick a recursive descent parser?` asks a side question
-about what the agent is doing without interrupting it. The answer runs in
-parallel against the same context, pops up when it's ready, and never enters
-the main conversation unless you choose to pull it in. See
-[side questions](side-questions.md).
+`/side why did you pick a recursive descent parser?` (alias `/btw`) opens a
+side thread beside the main turn without interrupting it. It runs in parallel
+against the current context, supports follow-ups, second-opinion back-and-forth
+with the main session, and conductor control over other sessions, and stays
+out of the main history unless you send a message over or merge it in. See
+[side threads](side-questions.md).
 
 ## Sessions that outlive the terminal
 

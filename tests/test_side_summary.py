@@ -51,12 +51,22 @@ def test_aside_guard_intercepts_self_and_allows_other_hosts_unless_headless():
     assert handler.await_count == 3
     assert guard.summary == ""
 
-    # wait=True and empty prompt on self request a retry without touching the handler.
+    # wait=True passes through on an interactive side thread (conductor enforces host & cap);
+    # /summarize (allow_conductor=False) refuses wait=True, and empty prompt requests retry.
     handler.reset_mock()
-    with pytest.raises(ModelRetry, match="wait=False"):
-        asyncio.run(invoke(guard, {"target": "self", "prompt": SENT, "wait": True}))
+    assert asyncio.run(invoke(guard, {"target": "self", "prompt": SENT, "wait": True})) == (
+        "sent-to-other"
+    )
+    assert handler.await_count == 1
+    assert guard.summary == ""
+    handler.reset_mock()
+
+    summarize_guard = AsideGuard(headless=False, allow_conductor=False)
+    with pytest.raises(ToolFailed, match="summarizing"):
+        asyncio.run(invoke(summarize_guard, {"target": "self", "prompt": SENT, "wait": True}))
     with pytest.raises(ModelRetry, match="prompt"):
         asyncio.run(invoke(guard, {"target": "self", "prompt": "   "}))
+    handler.assert_not_called()
 
     # target='self' (case-insensitive) stores the summary on the guard.
     reply = asyncio.run(invoke(guard, {"target": "SELF", "prompt": f"  {SENT}\n"}))
@@ -151,7 +161,9 @@ def test_a_follow_up_asking_to_send_the_thread_steers_the_conversation(tmp_path)
         await app.controller.start_aside("Why?")
         await settle(app)
         root = app.asides.items[0]
-        app.controller.submit = lambda text, mode, **_: sent_on.append((text, mode))
+        app.controller.submit = lambda text, mode, **kw: sent_on.append(
+            (text, mode, kw.get("source", ""))
+        )
         # An ordinary answer sends nothing.
         assert sent_on == [] and not root.bridged
         app.controller.follow_up_aside(root.thread, "send it to main please")
@@ -159,10 +171,11 @@ def test_a_follow_up_asking_to_send_the_thread_steers_the_conversation(tmp_path)
         await asyncio.gather(*app.controller._summaries)
 
     asyncio.run(run())
-    assert sent_on == [(summary_message(SENT), "steering")]
+    assert sent_on == [(summary_message(SENT), "steering", "side")]
     follow_up = app.asides.items[-1]
     assert (follow_up.answer, follow_up.bridged) == ("Sent it.", "summarized")
-    assert "Sent the side thread's summary" in app.transcript.console.file.getvalue()
+    # No disconnected floating note before the prompt; provenance lives on the prompt itself.
+    assert "Sent the side thread's summary" not in app.transcript.console.file.getvalue()
 
 
 def test_a_fan_out_sends_only_the_first_summary(tmp_path):
@@ -339,3 +352,109 @@ def test_real_conductor_extension_in_aside_intercepts_self_and_hints_on_own_host
             assert any("send_to_host(target='self'" in r for r in returns)
 
     asyncio.run(run())
+
+
+def test_aside_guard_caps_self_round_trips_at_six():
+    from pcode.aside_guard import MAX_SELF_ROUND_TRIPS
+
+    assert MAX_SELF_ROUND_TRIPS == 6
+    guard = AsideGuard()
+    for expected in range(1, 7):
+        assert guard.consume_self_round_trip() == (expected, 6)
+    with pytest.raises(ToolFailed, match="limit of 6 self-round-trips"):
+        guard.consume_self_round_trip()
+
+
+def test_task_prompt_renders_from_side_thread_header():
+    from pcode.task_prompt import TaskPrompt
+
+    buf = StringIO()
+    console = Console(file=buf, width=80, force_terminal=False)
+    console.print(TaskPrompt("Summary from side", source="side"))
+    rendered = buf.getvalue()
+    assert "From side thread" in rendered
+    assert "Summary from side" in rendered
+
+    plain_buf = StringIO()
+    Console(file=plain_buf, width=80, force_terminal=False).print(TaskPrompt("Regular prompt"))
+    assert "From side thread" not in plain_buf.getvalue()
+
+
+def test_follow_up_framing_notes_frozen_snapshot_and_read_session(tmp_path):
+    requests: list[list] = []
+
+    async def model(messages, info):
+        requests.append(list(messages))
+        yield "ok"
+
+    def read_session(session_id: str) -> str:
+        """Read session."""
+        return session_id
+
+    conductor_tool = Tool(_send_to_host_stub, takes_ctx=False, name=SEND_TO_HOST_TOOL)
+    read_tool = Tool(read_session, takes_ctx=False, name="read_session")
+
+    async def follow_up_prompt(caps, *, headless: bool = False) -> str:
+        requests.clear()
+        agent = Agent(FunctionModel(stream_function=model), capabilities=caps)
+        runtime = AgentRuntime(agent, None)
+        first = await runtime.aside("Initial?", headless=headless)
+        await runtime.aside("What happened next?", after=first, headless=headless)
+        return " ".join(
+            str(p.content) for p in requests[-1][-1].parts if isinstance(p, UserPromptPart)
+        )
+
+    full = asyncio.run(
+        follow_up_prompt(
+            [
+                Capability(id="ext.conductor", tools=[conductor_tool]),
+                Capability(id="ext.session_history", tools=[read_tool]),
+            ]
+        )
+    )
+    assert "inspect_host('self')" in full
+    assert "wait_for_hosts(['self'])" in full
+    assert "ask_host('self'" in full
+    assert "read_session('self')" in full
+    assert "wait=True" in full
+
+    read_only = asyncio.run(
+        follow_up_prompt([Capability(id="ext.session_history", tools=[read_tool])])
+    )
+    assert "read_session('self')" in read_only
+    assert "send_to_host" not in read_only
+
+    headless_prompt = asyncio.run(
+        follow_up_prompt(
+            [
+                Capability(id="ext.conductor", tools=[conductor_tool]),
+                Capability(id="ext.session_history", tools=[read_tool]),
+            ],
+            headless=True,
+        )
+    )
+    assert "inspect_host('self')" not in headless_prompt
+    assert "read_session('self')" not in headless_prompt
+
+
+def test_read_session_self_resolves_current_session(tmp_path):
+    from pcode.history import History
+    from pcode.sessions import SavedSession
+
+    sessions_dir = tmp_path / "sessions"
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    saved = SavedSession.create("test:model", ws, root=sessions_dir)
+    saved.append("turn_started", prompt="First main prompt", run_id="r1", parent_id=None)
+    saved.append("Message", run_id="r1", markdown="Main reply one.")
+    saved.append("turn_completed", run_id="r1")
+
+    history = History(ws, sessions_dir, saved.info.id)
+    overview = history.read("self")
+    assert overview["session_id"] == saved.info.id
+    assert "First main prompt" in overview["turns"][0]["prompt"]
+
+    # Unsaved session fails cleanly.
+    unsaved = History(ws, sessions_dir, None)
+    with pytest.raises(ValueError, match="no saved history"):
+        unsaved.read("self")

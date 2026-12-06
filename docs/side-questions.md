@@ -1,24 +1,27 @@
-# Side questions (`/btw`)
+# Side threads (`/side`, `/btw`)
 
-`/btw QUESTION` (or `/side QUESTION`, the same command) asks about what the
-model is doing **while it is doing it**. The
-question runs as a separate request alongside the turn, against the same
-context. The turn is not interrupted or steered, and the question stays out of
-the conversation unless you choose to keep it.
+`/side MESSAGE` (or `/btw MESSAGE`, the same command) opens a side thread
+beside the main conversation **while it is running**. It starts from a
+snapshot of the current context without interrupting or steering the main
+turn, and stays out of the main history unless you choose to bring it in.
 
-![A /btw side question running in parallel against the conversation's context](assets/screenshots/btw.svg)
+Side threads cover quick one-off questions, multi-turn follow-ups,
+second-opinion back-and-forth with the main session (on the same model or
+another), and cross-session conductor control.
+
+![A side thread running in parallel against the conversation's context](assets/screenshots/btw.svg)
 
 ```text
 ❯ refactor the parser and make the tests pass
   ◜ Running command · uv run pytest
-❯ /btw why did you pick a recursive descent parser?
+❯ /side why did you pick a recursive descent parser?
 ```
 
-The `/btw` drawer (or popup viewer) opens right away on your question and
-streams the answer as it arrives, without adding notices to scrollback. If you
-close it while it is still running, the footer counts running and ready side
-answers, and it opens again when the answer is ready unless `btw_auto_open` is
-off. A bare `/btw` opens your threads at any time.
+The side drawer (or popup viewer) opens right away on your thread and streams
+the reply as it arrives, without adding notices to scrollback. If you close
+it while it is still running, the footer counts running and ready side
+replies, and it opens again when ready unless `btw_auto_open` is off. A bare
+`/side` or `/btw` opens your side threads at any time.
 
 ## The popup
 
@@ -70,7 +73,7 @@ Ctrl+/ browses the current popup's help.
 Experimental. In Pcode.app with a [session host](sessions.md#background-sessions), a thread opens in a drawer
 beside the conversation instead of the popup. The drawer is a terminal of its
 own, so the thread keeps your terminal's font and colors, and you can scroll
-and select it there. The thread is headed ` btw ` and its first question in a
+and select it there. The thread is headed ` side ` and its first prompt in a
 colour of its own. The screen keeps the conversation, so a running turn goes
 on streaming beside it.
 
@@ -245,38 +248,65 @@ send a message instead. A thread asked before `/new` or `/resume` belongs to
 that other conversation and cannot be kept here. The viewer's list marks a kept
 thread `merged` or `summarized`; summarizing it again sends another summary.
 
-## What a side question can and cannot do
+## What a side thread can and cannot do
 
-A side question runs on the **conversation's own agent**: the same model,
+A side thread runs on the **conversation's own agent**: the same model,
 instructions, tools, enabled MCP servers and model settings as the turn beside
 it (unless you [choose another model](#choosing-the-model)). The provider's
-prompt cache therefore covers everything but the question itself, so a side
-question costs little more than the question.
+prompt cache therefore covers everything up to the initial snapshot, so a
+side thread on the conversation's model costs little more than your prompt.
 
 Tools work as they do in a turn. The model can read files, search the web, use
 MCP tools, run shell commands or edit files, and use conductor tools to query,
 steer, stop, or start other sessions (`ask_host`, `send_to_host`,
 `wait_for_hosts`, `stop_host`, `start_session`, plus Conductor's workspace tools
-when inside Conductor) with the usual permission checks. The exceptions are the
-tools that change this conversation's own turn state: the plan (`write_plan`,
-`add_task`, `update_task_statuses` and the rest; `read_plan` is fine),
-delegation (`delegate_task`, and anything but listing in `task_worktree` and
-`manage_worker`), `advisor`, and `notify_user`. Headless side questions started
-by `ask_host` also refuse cross-session conductor controls and workspace
-mutations so they cannot recurse across hosts. A call to a refused tool fails
-and the model carries on answering. If the answer implies work in this
-conversation, send it as a normal message or ask `/btw` to send its summary to
-main.
+when inside Conductor) with the usual permission checks.
 
-Nothing about a side question joins the conversation:
+The exceptions are the tools that change this conversation's own turn state:
+the plan (`write_plan`, `add_task`, `update_task_statuses` and the rest;
+`read_plan` is fine), delegation (`delegate_task`, and anything but listing in
+`task_worktree` and `manage_worker`), `advisor`, and `notify_user`. Headless
+side questions started by `ask_host` or `/rename` also refuse cross-session
+conductor controls and workspace mutations so they cannot recurse across hosts.
+A call to a refused tool fails and the model carries on answering.
+
+### Catching up and talking back and forth with main
+
+A side thread keeps the snapshot from when it opened so follow-ups reuse its
+prompt cache. When the main conversation moves on, a side thread can still
+check on it and collaborate with it directly when you ask:
+
+- `inspect_host("self")` reads the main host's live state (busy/idle, turn
+  count, active status, plan, running jobs, queued prompts).
+- `wait_for_hosts(["self"])` waits for the main turn to finish before the side
+  thread inspects or reviews its work.
+- `read_session("self")` reads newer saved turns from this session's journal
+  (works in unhosted sessions too).
+- `ask_host("self", question)` asks a fresh headless side question against the
+  latest main-thread context without mutating the main conversation.
+- `send_to_host(target="self", prompt=..., wait=False)` delivers a summary or
+  handoff message to the main conversation once the side reply finishes.
+- `send_to_host(target="self", prompt=..., wait=True)` (on hosted sessions)
+  sends a message to the main conversation immediately, waits for the main
+  session's reply, and hands it back to the side thread so the two can go back
+  and forth inside one side turn (for example, a second-opinion model debating
+  a design with the main session).
+
+Live self-round-trips (`send_to_host(target="self", wait=True)` and
+`ask_host("self", ...)`) are capped at 6 per side turn so autonomous
+discussions stay bounded. Messages sent from a side thread to the main
+conversation appear in the main transcript with a `From side thread` header
+and the side-thread accent color so they stay visually distinct from your own
+prompts.
+
+Aside from explicit messages you send or threads you
+[keep](#keeping-a-thread), nothing about a side thread joins the main
+conversation:
 
 - no change to the model's history, so the next real turn is unaffected;
 - no change to where the conversation is: its tree node is a branch beside it
   (see below), and resuming or replaying the session draws the conversation
   without it.
-
-That holds until you [keep the thread](#keeping-a-thread), which is the one
-deliberate way in.
 
 ### Saved with the session
 

@@ -99,7 +99,8 @@ enum PCodeHostEvent: Equatable {
         prompt: String,
         isSide: Bool,
         runID: String,
-        continuation: PCodeContinuationKind? = nil)
+        continuation: PCodeContinuationKind? = nil,
+        source: String = "")
     case textDelta(String)
     case message(markdown: String)
     case thinkingDelta(String)
@@ -151,7 +152,7 @@ enum PCodeHostEvent: Equatable {
     case childText(callID: String, text: String, thinking: Bool, start: Bool)
     case childPlan(callID: String, items: [PCodePlanItem])
     case turnEnded(status: PCodePeekTurn.Status, error: String? = nil)
-    case user(text: String)
+    case user(text: String, source: String = "")
     case shellResult(command: String, output: String, failed: Bool, elapsedSeconds: Double?)
     case dropOutput(callID: String)
     case note(String)
@@ -374,15 +375,18 @@ enum PCodeHostEventDecoder {
             let runID = (record["run_id"] as? String) ?? ""
             let isSide = isAside || hasSidePayload
             let continuation = isSide ? nil : decodeContinuationKind(from: record, prompt: prompt)
+            let source = (record["source"] as? String) ?? ""
             return .turnStarted(
                 prompt: prompt,
                 isSide: isSide,
                 runID: runID,
-                continuation: continuation)
+                continuation: continuation,
+                source: source)
         case "steering":
             // A message the user sent mid-turn, journaled when it was delivered.
             guard let prompt = record["prompt"] as? String, !prompt.isEmpty else { return nil }
-            return .user(text: prompt)
+            let source = (record["source"] as? String) ?? ""
+            return .user(text: prompt, source: source)
         case "turn_completed":
             return .turnEnded(status: .complete)
         case "turn_cancelled":
@@ -438,11 +442,13 @@ enum PCodeHostEventDecoder {
             let prompt = (args.first as? String) ?? (kwargs["prompt"] as? String) ?? ""
             let isSide = (kwargs["side"] as? Bool) == true || (kwargs["aside"] as? Bool) == true
             let continuation = isSide ? nil : decodeContinuationKind(from: kwargs, prompt: prompt)
+            let source = (kwargs["source"] as? String) ?? ""
             return .turnStarted(
                 prompt: prompt,
                 isSide: isSide,
                 runID: "",
-                continuation: continuation)
+                continuation: continuation,
+                source: source)
         case "cancelled":
             return .turnEnded(status: .cancelled)
         case "after_turn":
@@ -463,7 +469,8 @@ enum PCodeHostEventDecoder {
             return decodeRuntimeEvent(kind: kind, fields: fields)
         case "user":
             if let text = args.first as? String, !text.isEmpty {
-                return .user(text: text)
+                let source = (kwargs["source"] as? String) ?? ""
+                return .user(text: text, source: source)
             }
             return nil
         case "shell_result":
@@ -721,7 +728,7 @@ final class PCodeTranscriptEventReducer {
         case .history(let events):
             loadHistory(events)
 
-        case .turnStarted(let prompt, let isSide, let runID, let continuation):
+        case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
             settleRunningItems(failed: false, in: doc)
             settleActiveThinking(in: doc, reveal: reveal)
             activeShellModeCallID = nil
@@ -735,12 +742,15 @@ final class PCodeTranscriptEventReducer {
                     forcePin: false,
                     reveal: reveal)
             } else {
+                let fromSide = !isSide && source == "side"
                 doc.beginStreamingTurn(
                     prompt: prompt,
                     isSide: isSide,
                     turnID: runID.isEmpty ? nil : runID,
                     forcePin: false,
-                    reveal: reveal)
+                    reveal: reveal,
+                    label: fromSide ? "From side thread" : "",
+                    fromSide: fromSide)
             }
 
         case .textDelta(let delta):
@@ -1048,19 +1058,22 @@ final class PCodeTranscriptEventReducer {
             let suppressFailedBadge = status == .failed && emittedErrorNoteInCurrentTurn
             doc.finishStreamingTurn(status: status, reveal: reveal, suppressStatusBadge: suppressFailedBadge)
 
-        case .user(let text):
+        case .user(let text, let source):
             // `!command` shell mode emits `user` outside a model turn; a steering
             // message emits it mid-turn, when it joins the next model request.
             // Either way it is a prompt row, and a running turn carries on below it.
             activeShellModeCallID = nil
             settleActiveThinking(in: doc, reveal: reveal)
             streamedTextInCurrentMessage = false
+            let fromSide = source == "side"
             doc.beginStreamingTurn(
                 prompt: text,
                 isSide: false,
                 forcePin: false,
                 reveal: reveal,
-                isMainTurn: false)
+                isMainTurn: false,
+                label: fromSide ? "From side thread" : "",
+                fromSide: fromSide)
 
         case .shellResult(let command, let output, let failed, let elapsedSeconds):
             let key: String

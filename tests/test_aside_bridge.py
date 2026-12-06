@@ -482,16 +482,18 @@ def test_a_summary_sent_mid_turn_steers_it(tmp_path):
         await app.controller.start_aside("Why?")
         await settle(app)
         root = app.asides.items[0]
-        app.controller.submit = lambda text, mode, **_: sent_on.append((text, mode))
+        app.controller.submit = lambda text, mode, **kw: sent_on.append(
+            (text, mode, kw.get("source", ""))
+        )
         app.activity.busy = True
         app.controller.start_summary(Bridge(root.thread, "summary", ""))
         await asyncio.gather(*app.controller._summaries)
 
     asyncio.run(run())
-    assert sent_on == [(summary_message("Summary: the parser is LL(1)."), "steering")]
+    assert sent_on == [(summary_message("Summary: the parser is LL(1)."), "steering", "side")]
     assert app.asides.items[0].bridged == "summarized"
-    # Only the transcript says where the message came from.
-    assert "Sent the side thread's summary" in app.transcript.console.file.getvalue()
+    # Provenance travels on the submitted prompt (`source="side"`), not as a detached note.
+    assert "Sent the side thread's summary" not in app.transcript.console.file.getvalue()
 
 
 def test_a_summary_that_is_stopped_or_has_lost_its_conversation_sends_nothing(tmp_path):
