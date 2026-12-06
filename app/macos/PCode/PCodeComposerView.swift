@@ -524,6 +524,8 @@ struct PCodeNativeSessionPaneContent: View {
 
     private var showsActivityStrip: Bool {
         let status = session.composerStatus
+        let hasBtw = !session.isConductor
+            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0)
         return status.busy
             || status.starting
             || !session.state.plan.isEmpty
@@ -533,9 +535,7 @@ struct PCodeNativeSessionPaneContent: View {
             || status.queued > 0
             || status.jobs > 0
             || !pane.commandsStore.postTurnFailedJobIDs.isEmpty
-            || status.btwRunning > 0
-            || status.btwReady > 0
-            || session.btwThreadCount > 0
+            || hasBtw
     }
 
     private var activeModel: String {
@@ -1319,7 +1319,8 @@ private struct PCodeNativeActivityStrip: View {
     }
 
     private var showsBtwPill: Bool {
-        status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen
+        !session.isConductor
+            && (status.btwRunning > 0 || status.btwReady > 0 || session.btwThreadCount > 0 || btwDrawer.isOpen)
     }
 
     private var showsJobsPill: Bool {
