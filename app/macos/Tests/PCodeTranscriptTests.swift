@@ -6744,7 +6744,7 @@ struct PCodeTranscriptTests {
         let liveDoc = liveScroll.transcriptDocumentView
         let liveReducer = PCodeTranscriptEventReducer(documentView: liveDoc)
         liveReducer.apply(rpcTurn!, reveal: false)
-        liveDoc.reconcilePromptTurnIDs(activePromptTurnIDs: ["t-live-1"])
+        liveDoc.reconcilePromptTurnIDs(["t-live-1"])
         #expect(liveDoc.items.count == 1)
         #expect(liveDoc.items[0].turnID == "t-live-1")
         #expect(liveDoc.items[0].fromSide == true)
