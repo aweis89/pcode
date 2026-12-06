@@ -138,6 +138,8 @@ class Setting:
     token_count: bool = False
     # Command-line arguments, split as a shell would; empty means none.
     arguments: bool = False
+    # A single directory path, which may contain spaces.
+    directory: bool = False
     # One line shown beside the key in /config completions.
     description: str = ""
 
@@ -150,6 +152,9 @@ class Setting:
         elif self.path_list:
             if value and any(not entry.strip() for entry in value.split(os.pathsep)):
                 raise ValueError(f"{key} must be directories separated by '{os.pathsep}'.")
+        elif self.directory:
+            if not value.strip().startswith(("/", "~")):
+                raise ValueError(f"{key} must be an absolute directory path (or start with ~).")
         elif self.name_list:
             if value and any(
                 not entry.strip() or any(char.isspace() for char in entry.strip())
@@ -964,6 +969,11 @@ SETTINGS = {
         "",
         description="Profile ID for the global Conductor agent; empty uses the default profile",
     ),
+    "default_projects_dir": Setting(
+        "~/Projects",
+        directory=True,
+        description="Where Conductor's create_project clones or creates projects without a path",
+    ),
 }
 
 
@@ -983,6 +993,7 @@ USER_ONLY = frozenset(
         "conductor_model",
         "conductor_effort",
         "conductor_profile",
+        "default_projects_dir",
         *(key for key in SETTINGS if key.startswith("email_")),
     }
 )

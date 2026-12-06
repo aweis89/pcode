@@ -538,6 +538,8 @@ enum PCodeConductorWorkspaceRPC {
             return openHost(params: params, workspace: workspace)
         case "update_task":
             return updateTask(params: params, workspace: workspace)
+        case "add_project":
+            return addProject(params: params, workspace: workspace)
         default:
             return ["ok": false, "error": "Unknown workspace action: \(action)"]
         }
@@ -584,6 +586,25 @@ enum PCodeConductorWorkspaceRPC {
     }
 
     // MARK: Actions
+
+    /// Adds a project folder to the sidebar (`create_project`), like File > Add Project.
+    @MainActor
+    private static func addProject(
+        params: [String: Any],
+        workspace: PCodeWorkspace
+    ) -> [String: Any] {
+        let raw = ((params["path"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.hasPrefix("/") else {
+            return ["ok": false, "error": "add_project needs an absolute directory path."]
+        }
+        let path = PCodeWorkspace.normalizePath(raw)
+        guard workspace.addFolder(path) else {
+            return ["ok": false, "error": "Not a directory: \(path)"]
+        }
+        let name = workspace.conductorProjectGroups.first { $0.path == path }?.name
+            ?? URL(fileURLWithPath: path).lastPathComponent
+        return ["ok": true, "path": path, "name": name]
+    }
 
     @MainActor
     private static func getContext(workspace: PCodeWorkspace) -> [String: Any] {
