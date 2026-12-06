@@ -21,8 +21,7 @@ classifiers = [
 requires-python = ">=3.14"
 dependencies = [
     "filelock>=4,<5",
-    # 0.2.2 is the first to price claude-fable-5-2.
-    "genai-prices>=0.2.2,<0.3",
+    "genai-prices>=0.3.0,<0.4",
     "httpx2>=2.13.1,<3",
     # Exact: pcode relies on prompt_toolkit internals, and point releases
     # change them. Bump on purpose after tests/test_prompt_toolkit_internals.py
@@ -34,11 +33,11 @@ dependencies = [
     # itself is downloaded on first use, not at install.
     # Harness ships from the pydantic-ai repo with every Pydantic AI release and
     # pins pydantic-ai-slim to the same minor; bump both together.
-    "pydantic-ai-harness[exa,coder,codemode,playwright]>=0.77.0,<0.78",
+    "pydantic-ai-harness[exa,coder,codemode,playwright]>=0.79.0,<0.80",
     # duckduckgo and web-fetch back the bundled web_research extension when no
     # provider-native search or Exa key is available.
     # google covers both google and google-cloud providers; bedrock pulls boto3.
-    "pydantic-ai-slim[anthropic,bedrock,duckduckgo,google,groq,mcp,openai,web-fetch,xai]>=2.77.0,<3",
+    "pydantic-ai-slim[anthropic,bedrock,duckduckgo,google,groq,mcp,openai,web-fetch,xai]>=2.79.0,<3",
     # Floors for provider SDKs pydantic-ai-slim leaves loose. anthropic 2.7 is
     # the first to list claude-fable-5-2. Pydantic AI's main branch caps
     # google-genai below 3; follow it until a release says 3.x works.

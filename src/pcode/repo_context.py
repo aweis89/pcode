@@ -6,23 +6,31 @@ from collections.abc import Awaitable, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 from pydantic_ai.capabilities import on_event
-from pydantic_ai.messages import Authority, WorkspaceSource
+from pydantic_ai.messages import Authority
 from pydantic_ai.workspaces import AuthorityWorkspace, LocalWorkspaceBackend, Workspace
+from pydantic_ai_harness._workspace import workspace_path
 from pydantic_ai_harness.file_system import DirectoryListedEvent, FilesSearchedEvent
-from pydantic_ai_harness.repo_context import ContextFilePart, RepoContext
-from pydantic_ai_harness.repo_context._capability import _UNLOADED_NOTE, _walk_up_view
+from pydantic_ai_harness.repo_context import RepoContext
+from pydantic_ai_harness.repo_context._capability import (
+    _UNLOADED_NOTE,
+    _render_instruction_sections,
+    _render_loaded_items,
+    _resolve_symlink_roots,
+)
 
 # Harness exposes no public scanner; reuse its metadata-only scan so the
 # inventory stays consistent with the upstream tool. Covered by integration tests.
 from pydantic_ai_harness.repo_context._inventory import scan_assets
 from pydantic_ai_harness.repo_context._loader import (
     ContextFile,
+    LoadedContextFile,
     context_file_label,
-    context_file_part_content,
-    discover_instruction_files,
-    render_context_files,
+    discover_autoload_files,
+    find_root,
 )
 
 from pcode.context_breakdown import REPO_CONTEXT
@@ -41,24 +49,24 @@ async def discover_every_instruction_file(
     workspace: Workspace,
     working_dir: Path,
     top: Path | None,
+    filenames: Sequence[str],
     *,
     autoload_symlink_roots: Sequence[Path] = (),
     authority_of: Callable[[Path], Awaitable[Authority]] | None = None,
-) -> list[ContextFile]:
-    """Every instruction file present in each directory, not just the first.
+) -> list[LoadedContextFile]:
+    """Every instruction file present in each walk-up directory, not just the first.
 
     Harness 0.67 narrowed discovery to the first of `filenames` per directory,
     which would drop a repo's AGENTS.md beside its CLAUDE.md and every
     `.local.md` override. Discover each name on its own, then order ancestor
     first (all directories lie on one chain, so depth orders them) and by
-    `INSTRUCTION_FILENAMES` within a directory, keeping the first copy of
+    `filenames` within a directory; `dedupe` then keeps the first copy of
     identical content per authority level, as Harness does (a
     `CLAUDE.md -> AGENTS.md` link loads once).
     """
-    found = [
-        file
-        for name in INSTRUCTION_FILENAMES
-        for file in await discover_instruction_files(
+    found: list[LoadedContextFile] = []
+    for name in filenames:
+        files, _ = await discover_autoload_files(
             workspace,
             working_dir,
             top,
@@ -66,16 +74,20 @@ async def discover_every_instruction_file(
             autoload_symlink_roots=autoload_symlink_roots,
             authority_of=authority_of,
         )
-    ]
+        found.extend(files)
+    return sorted(found, key=lambda item: len(item.file.directory.parts))
+
+
+def dedupe(items: Sequence[LoadedContextFile]) -> list[LoadedContextFile]:
+    """Keep the first copy of each content per authority level."""
     seen: set[tuple[Authority, str]] = set()
-    files = []
-    for file in sorted(found, key=lambda file: len(file.directory.parts)):
-        level: Authority = "operator" if authority_of is None else await authority_of(file.path)
-        digest = hashlib.sha256(file.content.encode()).hexdigest()
-        if (level, digest) not in seen:
-            seen.add((level, digest))
-            files.append(file)
-    return files
+    kept = []
+    for item in items:
+        key = (item.authority, hashlib.sha256(item.file.content.encode()).hexdigest())
+        if key not in seen:
+            seen.add(key)
+            kept.append(item)
+    return kept
 
 
 _NATIVE_AGY_FILENAMES = ("AGENTS.md", "GEMINI.md")
@@ -116,6 +128,7 @@ class AutomaticRepoContext(RepoContext):
     outside any agent run.
     """
 
+    filenames: Sequence[str] = INSTRUCTION_FILENAMES
     root: Path = field(default_factory=Path.cwd, kw_only=True)
     # Named `workspace_authority` (not `authority`) so it never shadows
     # `AbstractCapability.authority`, which governs this capability's own voice.
@@ -138,13 +151,10 @@ class AutomaticRepoContext(RepoContext):
         return run
 
     async def before_run(self, ctx) -> None:
-        # Upstream's run setup stays (nested-traversal bookkeeping included);
-        # replace its first-match-per-directory list while preserving authority
-        # demotion for lowered/untrusted workspaces.
+        # Upstream's run setup stays (authority partitioning and nested-traversal
+        # bookkeeping included); `_discover_autoload` swaps in every file per directory.
         await super().before_run(ctx)
-        if self.autoload_instructions:
-            await self._partition_discovered(ctx.workspace)
-            self._remember_labels()
+        self._remember_labels()
         if ctx.workspace.authority == "operator":
             await self._load_inventory(ctx.workspace)
         else:
@@ -152,74 +162,58 @@ class AutomaticRepoContext(RepoContext):
             self._inventory_context = None
 
     def _remember_labels(self) -> None:
-        self._loaded_labels["files"] = [
-            context_file_label(file.path, self._cached_working_dir)
-            for file in self._context_files or []
-        ]
+        # Operator-voice files only, as /status has always listed them.
+        self._loaded_labels["files"] = [item.label for item in self._context_files or []]
 
-    async def _partition_discovered(self, workspace: Workspace) -> None:
-        working_dir = await self._working_dir(workspace)
-        # `home_dir` needs its symlinks resolved to contain the resolved working directory.
-        top = None if self.home_dir is None else Path(await workspace.realpath(str(self.home_dir)))
-        symlink_roots = await self._autoload_symlink_roots(workspace)
-        walk_up = _walk_up_view(workspace, working_dir, top, symlink_roots)
-        levels: dict[Path, Authority] = {}
+    async def _discover_autoload(self, workspace: Workspace, working_dir: Path):
+        # Upstream resolves extra sources and the authority view; keep its
+        # extras and replace its first-match-per-directory walk-up.
+        found, loaded_extra_dirs, view = await super()._discover_autoload(workspace, working_dir)
+        top: Path | None = None
+        if self.home_dir is not None:
+            # `home_dir` needs its symlinks resolved to contain the resolved working directory.
+            top = Path(await workspace.realpath(workspace_path(Path(self.home_dir))))
+        elif self.walk_up == "repo_root":
+            top = await find_root(workspace, working_dir, self.root_markers)
+        elif self.walk_up == "all":
+            top = Path(working_dir.anchor)
 
         async def authority_of(path: Path) -> Authority:
-            if path not in levels:
-                levels[path] = await walk_up.authority_of(path.as_posix())
-            return levels[path]
+            return await view.authority_of(path.as_posix())
 
-        discovered = await discover_every_instruction_file(
+        walk_up = await discover_every_instruction_file(
             workspace,
             working_dir,
             top,
-            autoload_symlink_roots=symlink_roots,
+            self.filenames,
+            autoload_symlink_roots=await _resolve_symlink_roots(
+                workspace, self.autoload_symlink_roots
+            ),
             authority_of=authority_of,
         )
-        self._context_files = []
-        self._unloaded_file = None
-        self._unloaded_files = []
-        self._ancestor_parts = []
-        for context_file in discovered:
-            if await authority_of(context_file.path) == "operator":
-                self._context_files.append(context_file)
-            elif context_file.directory == working_dir:
-                self._lowered = True
-                self._unloaded_files.append(context_file)
-                if self._unloaded_file is None:
-                    self._unloaded_file = context_file
-            else:
-                self._lowered = True
-                self._ancestor_parts.append(
-                    ContextFilePart(
-                        content=context_file_part_content(context_file),
-                        source=await WorkspaceSource.from_workspace(
-                            walk_up, context_file.path.as_posix()
-                        ),
-                        path=context_file_label(context_file.path, working_dir),
-                        # Keyed per file so multiple lowered files in one ancestor don't collide.
-                        directory=str(context_file.path),
-                    )
-                )
+        discovered = dedupe(
+            [item for item in found if item.source == "before"]
+            + walk_up
+            + [item for item in found if item.source == "after"]
+        )
+        # Upstream notes only the last lowered working-directory file; note them all.
+        self._unloaded_files = [
+            item.file
+            for item in discovered
+            if item.authority != "operator"
+            and item.source == "walk_up"
+            and item.file.directory == working_dir
+        ]
+        return discovered, loaded_extra_dirs, view
 
     def _render_instructions(self) -> str | None:
         parts: list[str] = []
         if self._context_files:
+            parts.extend(_render_instruction_sections(self._context_files, lowered=self._lowered))
+        for file in self._unloaded_files:
             assert self._cached_working_dir is not None
-            parts.append(
-                render_context_files(self._context_files, relative_to=self._cached_working_dir)
-            )
-        unloaded = (
-            self._unloaded_files
-            if self._unloaded_files
-            else ([self._unloaded_file] if self._unloaded_file is not None else [])
-        )
-        if unloaded:
-            assert self._cached_working_dir is not None
-            for file in unloaded:
-                label = context_file_label(file.path, self._cached_working_dir)
-                parts.append(_UNLOADED_NOTE.format(label=label))
+            label = context_file_label(file.path, self._cached_working_dir)
+            parts.append(_UNLOADED_NOTE.format(label=label))
         parts.extend(self._static_instructions())
         return "\n\n".join(parts) or None
 
@@ -288,14 +282,14 @@ class AutomaticRepoContext(RepoContext):
         native_dir_set = set(native_dirs)
         native_hashes = _native_agy_rule_hashes(native_dirs)
         extra = [
-            file
-            for file in self._context_files
-            if not (file.directory in native_dir_set and file.path.name == "AGENTS.md")
-            and hashlib.sha256(file.content.encode("utf-8")).hexdigest() not in native_hashes
+            item
+            for item in self._context_files
+            if not (item.file.directory in native_dir_set and item.file.path.name == "AGENTS.md")
+            and hashlib.sha256(item.file.content.encode("utf-8")).hexdigest() not in native_hashes
         ]
         if not extra:
             return None
-        return render_context_files(extra, relative_to=self._cached_working_dir)
+        return _render_loaded_items(extra)
 
     def preload(self) -> "AutomaticRepoContext":
         """Load `root` as `before_run` would, outside a run; returns self.
@@ -311,20 +305,17 @@ class AutomaticRepoContext(RepoContext):
                 if self.workspace_authority != "operator"
                 else base
             )
+            # Reset what `for_run` would, then run the same setup as a run.
             self._cached_working_dir = None
             self._lowered = self.workspace_authority != "operator"
-            if self.autoload_instructions:
-                await self._partition_discovered(workspace)
-            else:
-                self._context_files = []
-                self._unloaded_file = None
-                self._unloaded_files = []
-                self._ancestor_parts = []
-            self._remember_labels()
-            if self.workspace_authority == "operator":
-                await self._load_inventory(workspace)
-            else:
-                self._inventory_context = None
+            self._context_files = []
+            self._unloaded_file = None
+            self._unloaded_files = []
+            self._data_parts = []
+            self._loaded_dirs = set()
+            # `before_run` reads only `workspace` and `messages` off the context.
+            ctx = SimpleNamespace(workspace=workspace, messages=[])
+            await self.before_run(cast(Any, ctx))
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             pool.submit(asyncio.run, load()).result()
