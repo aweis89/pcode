@@ -610,6 +610,9 @@ struct PCodeBtwSideChatCard: View {
             if old == PCodeComposerSession.newBtwThread { draft = "" }
             sentFirstQuestion = nil
         }
+        .onChange(of: inputFocused) { _, focused in
+            if !focused { session.btwCompletion.close() }
+        }
         .onChange(of: filePicker != nil || modelPicker != nil || effortPopoverShown) { _, open in
             session.btwPopoverOpen = open
         }

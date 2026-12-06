@@ -173,6 +173,13 @@ struct PCodeBtwDrawerTests {
         #expect(PCodeBtwInputTextView.action(keyCode: 53, characters: nil, modifiers: [], menuOpen: true) == .menuClose)
         // Enter still routes to submit so a selected row is accepted and an unselected menu sends.
         #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: [], menuOpen: true) == .submit)
+        // Drawer and newline chords stay active while the completion menu is open.
+        #expect(PCodeBtwInputTextView.action(keyCode: 12, characters: "q", modifiers: .control, menuOpen: true) == .close)
+        #expect(PCodeBtwInputTextView.action(keyCode: 13, characters: "w", modifiers: .command, menuOpen: true) == .close)
+        #expect(PCodeBtwInputTextView.action(keyCode: 42, characters: "\\", modifiers: .control, menuOpen: true) == .nextThread)
+        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .shift, menuOpen: true) == .newline)
+        #expect(PCodeBtwInputTextView.action(keyCode: 36, characters: "\r", modifiers: .option, menuOpen: true) == .newline)
+        #expect(PCodeBtwInputTextView.action(keyCode: 38, characters: "j", modifiers: .control, menuOpen: true) == .newline)
     }
 
     // MARK: - Aside → transcript items

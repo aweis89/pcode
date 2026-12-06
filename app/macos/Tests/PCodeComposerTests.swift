@@ -935,8 +935,27 @@ struct PCodeComposerTests {
         session.btwCompletion.update(text: "explain $gpt", caret: 12)
         #expect(session.btwCompletion.rows.map(\.insertion) == ["$openai:gpt-5"])
 
+        // Dismiss suppresses only the current text until reopen, text change, or close/reopen.
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.chosen == nil)
+        #expect(session.btwCompletion.offered?.display == "/merge")
+        session.btwCompletion.move(1)
+        #expect(session.btwCompletion.chosen?.display == "/merge")
+        session.btwCompletion.dismiss()
+        #expect(!session.btwCompletion.isOpen)
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(!session.btwCompletion.isOpen)
+        session.btwCompletion.reopen(text: "/", caret: 1)
+        #expect(session.btwCompletion.isOpen)
+
+        // Closing and reopening `/btw` clears dismissed state so `/` opens again.
+        session.btwCompletion.dismiss()
         session.closeBtw()
         #expect(!session.btwCompletion.isOpen)
+        session.openBtw(thread: "t1", focusInput: false)
+        session.btwCompletion.update(text: "/", caret: 1)
+        #expect(session.btwCompletion.isOpen)
+        session.closeBtw()
     }
 
     // MARK: Blank pane

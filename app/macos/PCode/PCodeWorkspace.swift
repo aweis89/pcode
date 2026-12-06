@@ -2273,7 +2273,7 @@ final class PCodeWorkspace: ObservableObject {
                     return .passThrough
                 }
                 if composer.btwDrawer.isOpen {
-                    composer.btwDrawer.close()
+                    composer.closeBtw()
                     return .consumed
                 }
                 if composer.uiPopoverOpenCount > 0 {

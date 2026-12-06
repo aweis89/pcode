@@ -478,7 +478,7 @@ final class PCodeComposerSession: ObservableObject {
             pendingApproval = nil
             approval.resolve(false)
         }
-        btwDrawer.close()
+        closeBtw()
         client?.close()
         client = nil
         failWaitingRequests(Self.closedMessage)
@@ -1834,6 +1834,10 @@ final class PCodeComposerSession: ObservableObject {
             if !state.plan.isEmpty { onShowPlan?() }
             return true
         case .escape:
+            if btwCompletion.isOpen {
+                btwCompletion.dismiss()
+                return true
+            }
             if btwDrawer.isOpen {
                 closeBtw()
                 return true

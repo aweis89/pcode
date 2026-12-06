@@ -681,8 +681,12 @@ struct PCodeInspectorSplit<MainContent: View>: View {
                     allowInTextView: !btwOpen && isFileListDropdownActive
                 ) {
                     if btwOpen {
-                        btwSession?.closeBtw()
-                        btwSession?.focus()
+                        if btwSession?.btwCompletion.isOpen == true {
+                            btwSession?.btwCompletion.dismiss()
+                        } else {
+                            btwSession?.closeBtw()
+                            btwSession?.focus()
+                        }
                     } else if isQuickOpenActive {
                         inspectorState.isQuickOpenPresented = false
                     } else if isFileListDropdownActive {
