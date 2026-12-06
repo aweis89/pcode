@@ -974,6 +974,58 @@ struct PCodeInspectorTabsTests {
         #expect(split.settled == [.textDelta("a"), .message(markdown: "")])
         #expect(split.open == [.thinkingDelta("t"), .textDelta("b")])
         #expect(PCodeTranscriptEventFeed.splitOpenTail([.textDelta("x")]).settled.isEmpty)
+
+        // An update to a shown row after the deltas doesn't strand them in the settled part.
+        let output = PCodeHostEvent.commandOutput(callID: "c", command: "ls", output: "a")
+        let updated = PCodeTranscriptEventFeed.splitOpenTail([.message(markdown: ""), .textDelta("b"), output])
+        #expect(updated.settled == [.message(markdown: "")])
+        #expect(updated.open == [.textDelta("b"), output])
+        // Nothing streaming: it all loads at once.
+        let quiet = PCodeTranscriptEventFeed.splitOpenTail([.textDelta("a"), .message(markdown: ""), output])
+        #expect(quiet.open.isEmpty)
+    }
+
+    @Test
+    func agentStreamLogKeepsLatestUpdatesSkipsBlankThoughtsAndKnowsWhenToFinish() {
+        var log = PCodeAgentStreamLog()
+        #expect(!log.needsFinish)
+        _ = log.text("  \n", thinking: true, start: true)
+        #expect(log.isEmpty)
+        _ = log.tool(
+            .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "", command: "", purpose: ""),
+            callID: "c1")
+        _ = log.update(.commandOutput(callID: "c1", command: "", output: "1"))
+        _ = log.text("hi", thinking: false, start: true)
+        _ = log.update(.commandOutput(callID: "c1", command: "", output: "1\n2"))
+        // The later snapshot replaces the earlier one where it was; the text stays after it.
+        #expect(log.events == [
+            .toolStarted(callID: "c1", parentCallID: "", name: "shell", detail: "", command: "", purpose: ""),
+            .commandOutput(callID: "c1", command: "", output: "1\n2"),
+            .textDelta("hi"),
+        ])
+        #expect(log.needsFinish)
+        _ = log.finish(.complete)
+        #expect(!log.needsFinish)
+    }
+
+    @Test @MainActor
+    func backgroundWorkerSettledByTheTurnStillFinishesItsLaterStream() {
+        let store = PCodeInspectorAgentsStore()
+        let t0 = Date(timeIntervalSince1970: 15_000)
+        store.apply(
+            .toolStarted(callID: "bg", parentCallID: "", name: "delegate_task", detail: "Bg", command: "", purpose: ""),
+            now: t0)
+        store.apply(.turnEnded(status: .complete), now: t0)
+        // It keeps streaming after the main turn settled it.
+        store.apply(.childText(callID: "bg", text: "Final paragraph", thinking: false, start: true), now: t0)
+        store.apply(
+            .toolSummary(
+                callID: "bg", parentCallID: "", name: "delegate_task", detail: "Bg", command: "", failed: false,
+                elapsedSeconds: 9, error: "", result: "Done", isBackgroundJob: false),
+            now: t0)
+        let events = store.streamEvents(for: "bg")
+        #expect(events.last == .turnEnded(status: .complete))
+        #expect(events.filter { $0 == .turnEnded(status: .complete) }.count == 2)
     }
 
     // MARK: - PCodeInspectorCommandsStore

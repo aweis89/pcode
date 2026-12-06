@@ -5,7 +5,8 @@ import Foundation
 /// `PCodeTranscriptEventReducer` draws it the way a session pane draws a turn.
 ///
 /// Every mutator returns the events to apply live, in order; `events` holds the same
-/// stream for a transcript made later, with consecutive deltas merged.
+/// stream for a transcript made later, with consecutive deltas merged and only each
+/// call's latest update kept.
 struct PCodeAgentStreamLog: Equatable {
     /// Oldest events are dropped past this, a quarter at a time.
     static let maxEvents = 2_000
@@ -17,14 +18,28 @@ struct PCodeAgentStreamLog: Equatable {
     private var openThinking: String?
     /// Calls with a row already, whose updates change it in place.
     private var knownCallIDs: Set<String> = []
+    /// Where each call's latest update of a kind sits in `events`, to replace it in place:
+    /// each is a snapshot, so older ones only crowd the agent's start out of the log.
+    private var updateIndex: [String: Int] = [:]
 
     var isEmpty: Bool { events.isEmpty }
+
+    /// It has events since it last finished: closing it settles what still streams or runs.
+    var needsFinish: Bool {
+        guard let last = events.last else { return false }
+        if case .turnEnded = last { return false }
+        return true
+    }
 
     /// A `ChildText` chunk: `start` begins a new block of its kind.
     mutating func text(_ text: String, thinking: Bool, start: Bool) -> [PCodeHostEvent] {
         guard !text.isEmpty else { return [] }
         var out: [PCodeHostEvent] = []
         if thinking {
+            // A thought of only whitespace would close as an empty block the reducer
+            // never settles (it would pulse forever).
+            let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if blank && (start || openThinking == nil) { return [] }
             if textOpen { out += closeText() }
             if start, openThinking != nil { out += closeThinking() }
             openThinking = (openThinking ?? "") + text
@@ -88,22 +103,35 @@ struct PCodeAgentStreamLog: Equatable {
         return [.thinking(text: text, elapsedSeconds: nil)]
     }
 
+    /// The key an update replaces its predecessor by, or nil for an event that adds.
+    private static func updateKey(_ event: PCodeHostEvent) -> String? {
+        switch event {
+        case .commandOutput(let callID, _, _): return callID.isEmpty ? nil : "out:\(callID)"
+        case .editPreview(let callID, _, _, _): return callID.isEmpty ? nil : "edit:\(callID)"
+        default: return nil
+        }
+    }
+
     private mutating func record(_ new: [PCodeHostEvent]) -> [PCodeHostEvent] {
         for event in new {
+            if let key = Self.updateKey(event), let index = updateIndex[key] {
+                events[index] = event
+                continue
+            }
             switch (events.last, event) {
             case (.textDelta(let before)?, .textDelta(let delta)):
                 events[events.count - 1] = .textDelta(before + delta)
             case (.thinkingDelta(let before)?, .thinkingDelta(let delta)):
                 events[events.count - 1] = .thinkingDelta(before + delta)
-            case (.commandOutput(let lastID, _, _)?, .commandOutput(let callID, _, _)) where lastID == callID:
-                // Each is the whole output so far.
-                events[events.count - 1] = event
             default:
+                if let key = Self.updateKey(event) { updateIndex[key] = events.count }
                 events.append(event)
             }
         }
         if events.count > Self.maxEvents {
-            events.removeFirst(Self.maxEvents / 4)
+            let dropped = Self.maxEvents / 4
+            events.removeFirst(dropped)
+            updateIndex = updateIndex.compactMapValues { $0 >= dropped ? $0 - dropped : nil }
         }
         return new
     }

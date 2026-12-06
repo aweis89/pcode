@@ -853,10 +853,9 @@ struct PCodeInspectorActivityView: View {
     /// rest fold once their subtree settles (`PCodeAgentOutline`).
     @State var subtreeFoldOverrides: [String: Bool] = [:]
     @State var expandedPromptAgentIDs: Set<String> = []
-    /// Settled agents whose activity transcript the user opened.
-    @State var expandedToolListAgentIDs: Set<String> = []
-    /// Running agents whose activity transcript the user folded (it starts open).
-    @State var collapsedLiveActivityAgentIDs: Set<String> = []
+    /// Whether each agent's activity transcript is open, once the user toggled it or it was
+    /// shown while live; otherwise it is open exactly while the agent runs.
+    @State var activityOpenOverrides: [String: Bool] = [:]
     @State var draftMessages: [String: String] = [:]
     @State var copiedReportID: String?
     @State var resolvedSpilledReports: [String: String] = [:]

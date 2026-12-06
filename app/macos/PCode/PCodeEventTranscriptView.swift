@@ -23,17 +23,27 @@ struct PCodeTranscriptEventFeed {
     /// `events` split where the trailing text or thinking still streams. Loading a history
     /// re-lays every row at once and drops the streaming message's unsettled tail, so that
     /// tail is applied after the load, where later deltas extend it.
+    ///
+    /// The open part runs back from the end to the last event that closes a block, so
+    /// updates to rows already shown (live output, a call settling) that came after the
+    /// deltas go with them; applying those again is harmless. With no delta there, nothing
+    /// streams and it all loads at once.
     static func splitOpenTail(_ events: [PCodeHostEvent]) -> (settled: [PCodeHostEvent], open: [PCodeHostEvent]) {
         var start = events.endIndex
-        while start > events.startIndex {
+        var streams = false
+        scan: while start > events.startIndex {
             switch events[events.index(before: start)] {
+            case .message, .thinking, .turnEnded, .turnStarted, .user, .history, .conversationReset:
+                break scan
             case .textDelta, .thinkingDelta:
-                start = events.index(before: start)
+                streams = true
             default:
-                return (Array(events[..<start]), Array(events[start...]))
+                break
             }
+            start = events.index(before: start)
         }
-        return ([], events)
+        guard streams else { return (events, []) }
+        return (Array(events[..<start]), Array(events[start...]))
     }
 }
 
@@ -138,7 +148,7 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
     func makeNSView(context: Context) -> PCodeEventTranscriptHostView {
         let view = PCodeEventTranscriptHostView(
             typography: typography, theme: theme, typographyTransform: typographyTransform)
-        context.coordinator.lastTheme = theme
+        context.coordinator.lastThemeKey = Self.themeKey(theme)
         wire(view)
         view.driver.attach(feed, to: view.scrollView.transcriptDocumentView)
         return view
@@ -146,8 +156,11 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
 
     func updateNSView(_ view: PCodeEventTranscriptHostView, context: Context) {
         wire(view)
-        if context.coordinator.lastTheme != theme {
-            context.coordinator.lastTheme = theme
+        // By components: a theme rebuilt from SwiftUI colors each render needn't compare
+        // equal as NSColors, and every appearance update relays the whole transcript.
+        let key = Self.themeKey(theme)
+        if context.coordinator.lastThemeKey != key {
+            context.coordinator.lastThemeKey = key
             let snapshot = typographyTransform?(typography.snapshot) ?? typography.snapshot
             view.scrollView.transcriptDocumentView.updateAppearance(typography: snapshot, theme: theme)
             view.scrollView.applyTheme(theme)
@@ -174,8 +187,15 @@ struct PCodeEventTranscriptView: NSViewRepresentable {
         }
     }
 
+    static func themeKey(_ theme: PCodeTranscriptTheme) -> [CGFloat] {
+        [theme.background, theme.foreground].flatMap { color -> [CGFloat] in
+            guard let rgb = color.usingColorSpace(.sRGB) else { return [-1] }
+            return [rgb.redComponent, rgb.greenComponent, rgb.blueComponent, rgb.alphaComponent]
+        } + [theme.isDark ? 1 : 0]
+    }
+
     final class Coordinator {
-        var lastTheme: PCodeTranscriptTheme?
+        var lastThemeKey: [CGFloat] = []
     }
 }
 

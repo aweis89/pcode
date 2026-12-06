@@ -157,7 +157,7 @@ final class PCodeInspectorAgentsStore: ObservableObject {
     /// calls in the order they happened, then each new one live.
     func streamFeed(for agentID: String) -> PCodeTranscriptEventFeed {
         PCodeTranscriptEventFeed(
-            id: "agent:\(agentID)",
+            id: "agents-\(ObjectIdentifier(self).hashValue):\(agentID)",
             history: { [weak self] in self?.streamEvents(for: agentID) ?? [] },
             updates: streamSubject
                 .filter { $0.agentID == agentID || $0.agentID.isEmpty }
@@ -898,7 +898,9 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             turnIndex: existing?.turnIndex ?? (currentTurnIndex > 0 ? currentTurnIndex : nil),
             turnTitle: existing?.turnTitle ?? currentTurnTitle
         )
-        if existing.map({ $0.status == .running || $0.status == .waiting }) ?? true {
+        // Judged on the stream, not the status: a background worker the main turn already
+        // settled can keep streaming, and its last paragraph only shows once closed.
+        if streamLogs[callID]?.needsFinish == true {
             appendStream(callID, replayingHistory: replayingHistory) {
                 $0.finish(status == .completed ? .complete : (status == .cancelled ? .cancelled : .failed))
             }
@@ -1543,12 +1545,10 @@ extension PCodeInspectorActivityView {
     }
 
     /// What the agent did, in order (its text, thinking and tool calls), drawn by the
-    /// session pane's transcript so it streams the same way. Open while the agent runs;
-    /// folded to a one-line summary once it settles.
+    /// session pane's transcript so it streams the same way. Open while the agent runs
+    /// (and after, if it was shown then); otherwise folded to a one-line summary.
     func agentActivitySection(_ agent: PCodeInspectorAgentItem) -> some View {
-        let isOpen = agent.isActive
-            ? !collapsedLiveActivityAgentIDs.contains(agent.id)
-            : expandedToolListAgentIDs.contains(agent.id)
+        let isOpen = activityOpenOverrides[agent.id] ?? agent.isActive
         let calls = agent.nestedCalls
         let failedCount = calls.filter(\.failed).count
         let breakdown = Self.toolCallBreakdown(calls)
@@ -1557,11 +1557,7 @@ extension PCodeInspectorActivityView {
         return VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
-                    if agent.isActive {
-                        collapsedLiveActivityAgentIDs.formSymmetricDifference([agent.id])
-                    } else {
-                        expandedToolListAgentIDs.formSymmetricDifference([agent.id])
-                    }
+                    activityOpenOverrides[agent.id] = !isOpen
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -1613,10 +1609,11 @@ extension PCodeInspectorActivityView {
                     .clipShape(shape)
             }
         }
-        .onChange(of: agent.isActive) { isActive in
-            // Finishing doesn't fold a transcript someone is watching.
-            if !isActive && !collapsedLiveActivityAgentIDs.contains(agent.id) {
-                expandedToolListAgentIDs.insert(agent.id)
+        .onAppear {
+            // Shown while live, it stays open when the agent finishes: folding (even for one
+            // frame) would tear down the transcript someone is watching and rebuild it.
+            if agent.isActive && activityOpenOverrides[agent.id] == nil {
+                activityOpenOverrides[agent.id] = true
             }
         }
     }

@@ -356,6 +356,32 @@ struct PCodeBtwDrawerTests {
     }
 
     @MainActor
+    @Test func answerSettlingAndFollowUpInOneUpdateKeepOrder() {
+        let (hostView, window) = streamingDocument()
+        defer { _ = window }
+        let doc = hostView.scrollView.transcriptDocumentView
+        let streamer = PCodeBtwAnswerStreamer()
+
+        var a = Self.aside("a", status: "running", answer: "One.\n\nTwo", activity: "")
+        streamer.sync([a], docked: false, into: doc)
+        // In one update: A settles and the follow-up B starts answering.
+        a.status = "answered"
+        a.answer = "One.\n\nTwo."
+        a.finished = 104
+        let b = Self.aside("b", status: "running", answer: "Bee.\n\nMore", activity: "")
+        streamer.sync([a, b], docked: false, into: doc)
+
+        let ids = doc.rawItems.map(\.id)
+        let bPrompt = try? #require(ids.firstIndex(of: "btw-b-prompt"))
+        let lastA = ids.lastIndex { $0.hasPrefix("btw-stream-a-") }
+        #expect(lastA != nil && bPrompt != nil && lastA! < bPrompt!)
+        // B streams right away, its status below its first block.
+        #expect(streamer.liveID == "b")
+        #expect(ids.contains("btw-stream-b-b0"))
+        #expect(ids.last == "btw-b-status")
+    }
+
+    @MainActor
     @Test func rewrittenAnswerAndNewThreadDrawWholeAnswers() {
         let (hostView, window) = streamingDocument()
         defer { _ = window }

@@ -237,6 +237,16 @@ final class PCodeBtwAnswerStreamer {
             if !stillMatches { abandon(id, in: document) }
         }
 
+        let owned = document.rawItems.filter { !Self.isStreamRow($0.id) }
+        let startsOver = PCodeTranscriptItemSync.plan(
+            from: owned, to: rows(asides, docked: docked, bootDate: bootDate)) == [.reset]
+
+        // The live answer takes its new text (and settles) before the other rows sync:
+        // settled blocks append at the end, so a follow-up's rows must not be there yet.
+        if !startsOver, let id = liveID, let aside = byID[id] {
+            feed(aside, reveal: true, into: document)
+        }
+
         // Only the newest question can be answering: a follow-up waits for it.
         var begins = false
         if liveID == nil, let last = asides.last, last.isRunning, fed[last.id] == nil,
@@ -248,22 +258,30 @@ final class PCodeBtwAnswerStreamer {
         }
 
         var reveal = true
-        var items = rows(asides, docked: docked, bootDate: bootDate)
-        let owned = document.rawItems.filter { !Self.isStreamRow($0.id) }
-        if PCodeTranscriptItemSync.plan(from: owned, to: items) == [.reset] {
+        if startsOver {
             // Starting over (first draw, another thread) drops every streamed row: draw
             // settled answers whole and the running one at once, then follow it live.
             fed = liveID.map { [$0: ""] } ?? [:]
             begins = liveID != nil
             reveal = false
-            items = rows(asides, docked: docked, bootDate: bootDate)
-            document.setItems(items, pinToBottom: true)
+            document.setItems(rows(asides, docked: docked, bootDate: bootDate), pinToBottom: true)
         } else {
-            PCodeTranscriptItemSync.apply(items, to: document, preserving: Self.isStreamRow)
+            PCodeTranscriptItemSync.apply(
+                rows(asides, docked: docked, bootDate: bootDate), to: document, preserving: Self.isStreamRow)
         }
 
-        guard let id = liveID, let aside = byID[id] else { return }
-        if begins { document.beginStreamingMessage(id: Self.messageID(for: id)) }
+        guard begins, let id = liveID, let aside = byID[id] else { return }
+        document.beginStreamingMessage(id: Self.messageID(for: id))
+        feed(aside, reveal: reveal, into: document)
+    }
+
+    /// Hand the live answer its text since the last feed, and settle it once it's done.
+    private func feed(
+        _ aside: PCodeAsideState,
+        reveal: Bool,
+        into document: PCodeTranscriptDocumentView
+    ) {
+        let id = aside.id
         let delta = String(aside.answer.dropFirst(fed[id]?.count ?? 0))
         if !delta.isEmpty { document.appendStreamingDelta(delta, reveal: reveal) }
         fed[id] = aside.answer
@@ -271,8 +289,9 @@ final class PCodeBtwAnswerStreamer {
             // Settles the unfinished tail and puts Copy on the answer like a finished turn.
             document.finishStreamingTurn(status: .complete, reveal: reveal)
             liveID = nil
+            return
         }
-        keepStatusLast(of: id, items: items, in: document)
+        keepStatusAfterAnswer(of: id, in: document)
     }
 
     private func rows(_ asides: [PCodeAsideState], docked: Bool, bootDate: Date) -> [PCodeTranscriptItem] {
@@ -293,15 +312,18 @@ final class PCodeBtwAnswerStreamer {
     }
 
     /// New blocks append at the end, so a running answer's status row (what it is doing,
-    /// and for how long) moves back below them.
-    private func keepStatusLast(of id: String, items: [PCodeTranscriptItem], in document: PCodeTranscriptDocumentView) {
+    /// and for how long) moves back to just below its last streamed block.
+    private func keepStatusAfterAnswer(of id: String, in document: PCodeTranscriptDocumentView) {
         let statusID = "btw-\(id)-status"
-        guard let status = items.first(where: { $0.id == statusID }),
-              let index = document.rawItems.firstIndex(where: { $0.id == statusID }),
-              index < document.rawItems.count - 1
+        let prefix = Self.messageID(for: id) + "-"
+        let raw = document.rawItems
+        guard let statusIndex = raw.firstIndex(where: { $0.id == statusID }),
+              let lastBlock = raw.lastIndex(where: { $0.id.hasPrefix(prefix) }),
+              statusIndex != lastBlock + 1
         else { return }
+        let status = raw[statusIndex]
         document.removeItem(id: statusID)
-        document.upsertItem(status)
+        document.upsertItem(status, insertAt: statusIndex < lastBlock ? lastBlock : lastBlock + 1)
     }
 }
 

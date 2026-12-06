@@ -6229,6 +6229,7 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
     /// gesture it can't scroll any further goes to the outer one instead of stopping here.
     var forwardsEdgeScrollToOuter = false
     private var scrollGestureGoesOuter = false
+    private var scrollGestureDecided = false
 
     var isJumpToBottomVisible: Bool { !jumpToBottomButton.isHidden }
 
@@ -6485,8 +6486,15 @@ final class PCodeTranscriptScrollView: PCodeVirtualizedScrollView {
         }
         // Decide once per gesture (and keep it through momentum) so a flick that reaches
         // the end doesn't hand over to the outer scroll view halfway through.
-        let startsGesture = event.phase == .began || (event.phase == [] && event.momentumPhase == [])
+        let startsGesture = event.phase == .began || event.phase == .mayBegin
+            || (event.phase == [] && event.momentumPhase == [])
         if startsGesture {
+            scrollGestureDecided = false
+            scrollGestureGoesOuter = false
+        }
+        // On the first event that moves: a `.began` can carry no vertical delta yet.
+        if !scrollGestureDecided, abs(event.scrollingDeltaY) > 0.01 {
+            scrollGestureDecided = true
             scrollGestureGoesOuter = !canScrollInner(deltaY: event.scrollingDeltaY)
         }
         if scrollGestureGoesOuter, let outer = superview?.enclosingScrollView {
