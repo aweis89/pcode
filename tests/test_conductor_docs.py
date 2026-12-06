@@ -231,5 +231,18 @@ def test_conductor_agent_exposes_docs_and_create_project(tmp_path: Path) -> None
         collect(toolset)
     assert {"search_pcode_docs", "read_pcode_docs", "create_project", "start_session"} <= names
     assert not {"shell", "read_file"} & names
-    # Conductor gets the eager docs tools, not the coder's deferred loader.
+    # Conductor gets the eager docs tools, not the coder's deferred loader; both
+    # would register `search_pcode_docs`/`read_pcode_docs` and clash at run start.
     assert "load_capability" not in names
+    from pcode.pcode_docs import PcodeDocs
+
+    def walk(capability) -> list:
+        children = getattr(capability, "capabilities", None) or ()
+        wrapped = getattr(capability, "wrapped", None)
+        return [capability, *(c for child in children for c in walk(child))] + (
+            walk(wrapped) if wrapped is not None else []
+        )
+
+    found = [c for root in agent.root_capability.capabilities for c in walk(root)]
+    assert found, "capability walk found nothing; update it for the Agent internals"
+    assert not any(isinstance(c, PcodeDocs) for c in found)

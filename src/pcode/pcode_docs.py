@@ -375,17 +375,20 @@ def _run_help(args: tuple[str, ...]) -> str:
     """Capture `pcode ARGS` output from this interpreter, so it matches the installed code."""
     env = {**os.environ, "COLUMNS": "100", "NO_COLOR": "1", "PYTHON_COLORS": "0"}
     try:
-        # A neutral cwd: `pcode --help` reads the current project's preferences.
-        result = subprocess.run(
-            [sys.executable, "-c", _HELP_SCRIPT, *args],
-            capture_output=True,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            cwd=tempfile.gettempdir(),
-            env=env,
-            timeout=HELP_TIMEOUT,
-            check=False,
-        )
+        # A private empty cwd: `pcode --help` reads the current project's
+        # preferences, and `-P` keeps the cwd off sys.path so a shared temp
+        # directory cannot plant modules.
+        with tempfile.TemporaryDirectory(prefix="pcode-help-") as cwd:
+            result = subprocess.run(
+                [sys.executable, "-P", "-c", _HELP_SCRIPT, *args],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                cwd=cwd,
+                env=env,
+                timeout=HELP_TIMEOUT,
+                check=False,
+            )
     except (OSError, subprocess.TimeoutExpired) as error:
         return f"(unavailable: {error})"
     output = result.stdout.strip()
