@@ -40,7 +40,7 @@ from prompt_toolkit.renderer import Renderer
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import Label
-from rich.cells import cell_len
+from rich.cells import cell_len, chop_cells
 from rich.console import Console
 from rich.markdown import Markdown as RichMarkdown
 from rich.padding import Padding
@@ -846,6 +846,13 @@ def _row_key(call: ToolCall) -> tuple:
     return (*call_parts(call), call.change, call.failed, call.exit_code, call.settled is None)
 
 
+def _row_tail(call: ToolCall, repeats: int) -> str:
+    """What tells lookalike tool rows apart: an edit's counts, a repeat's `×N`."""
+    return "".join(
+        filter(None, (call.change and f" · {call.change}", repeats > 1 and f" ×{repeats}"))
+    )
+
+
 def head_rows(text: str, width: int, rows: int) -> list[str]:
     """`text` wrapped to `width`, keeping its first `rows`; a cut gets a trailing ellipsis."""
     text = plain(text, limit=None)
@@ -1001,6 +1008,9 @@ class Activity:
     # The `tool_linger_seconds` setting: how long a finished call keeps its
     # tool row; 0 keeps it until newer calls push it out.
     tool_linger_seconds: int = TOOL_LINGER_SECONDS
+    # `/expand-command`: the call the status row is on shows its whole command
+    # over several tool rows instead of a one-line preview.
+    expand_command: bool = False
     # Cap on the editor box, the panel in it included, plus any detached task
     # box: whole rows, or a share of the screen below 1 (0.5 is half). None
     # keeps the default layout.
@@ -1531,7 +1541,12 @@ class Activity:
         return line
 
     def tool_rows(
-        self, line: StatusLine, width: int, limit: int | None = None, spinner: str = "·"
+        self,
+        line: StatusLine,
+        width: int,
+        limit: int | None = None,
+        spinner: str = "·",
+        expand_limit: int | None = None,
     ) -> list[list[tuple[str, str]]]:
         """The activity panel's tool rows, above the editor box: `◜ $ ls -la`.
 
@@ -1546,6 +1561,10 @@ class Activity:
         row, so at one row this is that call alone. Back-to-back calls that
         would draw the same row (a retried search, a run of edits with the
         same counts) share one, counted `×2`.
+
+        With `expand_command` on, one command call (the status row's, else
+        the newest shown) spells out its whole command on rows of its own,
+        all the rows together at most `expand_limit` (uncapped when None).
         """
         # Work pcode runs itself (`prompt_kind` system) has no tool rows.
         if not (self.status_shown and self.panel_shown) or self.prompt_kind != "user" or width < 1:
@@ -1583,12 +1602,21 @@ class Activity:
         shown = [g for g in groups if has_current(g) or any(g is k for k in kept)]
         if current is not None and not any(has_current(group) for group in shown):
             shown.append([current])  # A sub-agent's call, newest of all.
-        return [
-            self._tool_row(
-                current if has_current(group) else group[-1], line, width, spinner, len(group)
+        calls = [(current if has_current(g) else g[-1], len(g)) for g in shown]
+        expanded = None
+        if self.expand_command:
+            commands = [call for call, _ in calls if call.event.command]
+            expanded = (
+                current if any(call is current for call in commands) else (commands or [None])[-1]
             )
-            for group in shown
-        ]
+        rows: list[list[tuple[str, str]]] = []
+        for call, repeats in calls:
+            if call is expanded:
+                room = None if expand_limit is None else expand_limit - (len(calls) - 1)
+                rows.extend(self._command_rows(call, line, width, spinner, repeats, room))
+            else:
+                rows.append(self._tool_row(call, line, width, spinner, repeats))
+        return rows
 
     def _tool_row(
         self,
@@ -1616,9 +1644,58 @@ class Activity:
         else:
             text = " · ".join(filter(None, (label, detail)))
         # What tells lookalike rows apart, kept whole when a long path is cut.
-        tail = "".join(
-            filter(None, (call.change and f" · {call.change}", repeats > 1 and f" ×{repeats}"))
-        )
+        tail = _row_tail(call, repeats)
+        mark, pad = self._tool_mark(call, spinner)
+        body = ("class:activity.tool", pad + " " + " ".join(filter(None, (glyph, text))))
+        if not tail:
+            return fit_fragments([mark, body], width)
+        if cell_len(tail) >= width // 2:
+            return fit_fragments([mark, body, ("class:activity.tool", tail)], width)
+        return [*fit_fragments([mark, body], width - cell_len(tail)), ("class:activity.tool", tail)]
+
+    def _command_rows(
+        self,
+        call: ToolCall,
+        line: StatusLine,
+        width: int,
+        spinner: str | tuple[str, str],
+        repeats: int,
+        rows: int | None,
+    ) -> list[list[tuple[str, str]]]:
+        """A command call spelled out whole, for `/expand-command`.
+
+        Its stated purpose, then every line of the command as run, wrapped
+        under the first row's text so the glyph column stays clear. Past
+        `rows`, the last row counts what is left and points at `/tools`;
+        with room for one row only, it is the usual one-line row.
+        """
+        if rows is not None and rows < 2:
+            return [self._tool_row(call, line, width, spinner, repeats)]
+        label, _ = call_parts(call)
+        glyph = _tool_glyph(label, self.tool_glyphs) or f"{label} ·"
+        mark, pad = self._tool_mark(call, spinner)
+        lead = f"{pad} {glyph} "
+        indent = cell_len(mark[1]) + cell_len(lead)
+        room = max(1, width - indent)
+        lines = command_text(call.event.command).strip("\n").splitlines() or [""]
+        if call.event.purpose:
+            lines.insert(0, plain(call.event.purpose, limit=None))
+        lines[0] += _row_tail(call, repeats)
+        texts = [piece for text in lines for piece in (chop_cells(text, room) or [""])]
+        if rows is not None and len(texts) > rows:
+            hidden = len(texts) - rows + 1
+            more = f"… {hidden} more row{'' if hidden == 1 else 's'} · /tools shows all"
+            texts = [*texts[: rows - 1], more]
+        style = "class:activity.tool"
+        first, *rest = texts
+        return [
+            [mark, (style, lead + first)],
+            *([(style, " " * indent + text)] for text in rest),
+        ]
+
+    @staticmethod
+    def _tool_mark(call: ToolCall, spinner: str | tuple[str, str]) -> tuple[tuple[str, str], str]:
+        """A tool row's state mark, and the padding that lines its text up."""
         if call.settled is None:
             mark = spinner if isinstance(spinner, tuple) else ("class:activity.tool", spinner)
         elif call.failed:
@@ -1631,12 +1708,7 @@ class Activity:
         # settled ones'; pad the settled mark's column to its width.
         spinner_width = cell_len(spinner[1] if isinstance(spinner, tuple) else spinner)
         pad = "" if call.settled is None else " " * max(0, spinner_width - 1)
-        body = ("class:activity.tool", pad + " " + " ".join(filter(None, (glyph, text))))
-        if not tail:
-            return fit_fragments([mark, body], width)
-        if cell_len(tail) >= width // 2:
-            return fit_fragments([mark, body, ("class:activity.tool", tail)], width)
-        return [*fit_fragments([mark, body], width - cell_len(tail)), ("class:activity.tool", tail)]
+        return mark, pad
 
     def held_status_line(self, tally: str = "", hold: float = 0.0) -> StatusLine:
         """The status line, keeping what the row said for at least `hold` seconds.
@@ -3330,9 +3402,15 @@ class PromptLayout:
 
         if native_transcript_active():
             return []
-        limit = self.size().rows // 4 - int(bool(self.shown_thought()))
+        thought = int(bool(self.shown_thought()))
+        rows = self.size().rows
         return self.activity.tool_rows(
-            self.status_line(), self.size().columns - 1, limit, self.tool_spinner_mark()
+            self.status_line(),
+            self.size().columns - 1,
+            rows // 4 - thought,
+            self.tool_spinner_mark(),
+            # A command spelled out whole may take up to half the pane.
+            expand_limit=rows // 2 - thought,
         )
 
     def band_width(self) -> int:
