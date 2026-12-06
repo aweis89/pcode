@@ -159,6 +159,20 @@ async def test_workspace_control_hides_mutating_tools_in_workers() -> None:
 
 
 @pytest.mark.anyio
+async def test_conductor_workers_lose_file_editing_but_keep_reading_tools() -> None:
+    cap = WorkspaceControlCapability()
+    names = ("read_file", "list_files", "grep", "shell", "edit_file", "write_file")
+    defs = [ToolDefinition(name=n, description="") for n in names]
+
+    parent_ctx = SimpleNamespace(agent=SimpleNamespace(name="pcode-conductor"))
+    assert {td.name for td in await cap.prepare_tools(parent_ctx, defs)} == set(names)
+
+    worker_ctx = SimpleNamespace(agent=SimpleNamespace(name="worker"))
+    worker_names = {td.name for td in await cap.prepare_tools(worker_ctx, defs)}
+    assert worker_names == {"read_file", "list_files", "grep", "shell"}
+
+
+@pytest.mark.anyio
 async def test_conductor_context_injected_once_per_user_turn() -> None:
     state = {
         "scope": "project",
@@ -435,7 +449,7 @@ def test_app_spawn_conductor_uses_conductor_model_and_skips_worktree(
         assert captured["conductor"] is True
         assert captured["model"] == "antigravity:gemini-4-neon"
         assert captured["no_worktree"] is True
-        assert captured["sandbox"] is False
+        assert captured["sandbox"] is None
 
 
 def test_format_conductor_context_empty() -> None:

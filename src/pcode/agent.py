@@ -1033,8 +1033,8 @@ def _create_conductor_worker(
         retries=tool_retries(),
         description=(
             "Read-only triage worker for inspecting session hosts, saved transcripts, "
-            "workspace/task state, repositories, and logs in parallel without mutating "
-            "any sessions or files"
+            "workspace/task state, repositories, and logs in parallel; it has no "
+            "file-editing tools and must not mutate sessions or files"
         ),
         capabilities=[*capabilities, *extensions],
     )
@@ -1049,9 +1049,10 @@ def create_conductor_capabilities(
     """Compose the global Conductor agent: session/workspace management, read-only
     fan-out workers, and the file/search/shell tools for investigation.
 
-    It gets no coding guidance or repository context: its instructions keep code
-    changes, builds and tests in project sessions, and the bundled sandbox
-    extension keeps writes to its own state directory unless the user grants more.
+    It gets no coding guidance or repository context. Its instructions, not its
+    tools, keep code changes, builds and tests in project sessions; the bundled
+    sandbox extension applies the session's usual write policy and permission
+    prompt when the sandbox is on.
     """
     workspace = workspace.resolve()
     _ensure_bundled_rg()

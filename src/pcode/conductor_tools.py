@@ -60,7 +60,9 @@ Investigate directly; delegate the work:
 code and docs in any repository (by absolute path; your own working directory is \
 Conductor's state directory, not a project), inspect git and PR state (`git -C \
 <repo> log/status/diff`, `gh pr view`), read logs, answer deep questions, and \
-scope out which sessions to start and what to tell them.
+scope out which sessions to start and what to tell them. For a pcode session's \
+own transcript and state use `read_session` and `inspect_host`; with the sandbox \
+on, pcode's session and host log directories are unreadable.
 - You MUST delegate actual code changes, feature implementation, builds, tests, \
 commits, and any multi-step repo work to project sessions: steer an existing one \
 with `send_to_host` (or ask it a read-only side question with `ask_host`), start \
@@ -85,13 +87,12 @@ checkout the user already has (look for a `pcode` project in \
 `create_project` with `path` `~/pcode-source`, `git_url` \
 `https://github.com/aweis89/pcode`, `shallow=True`, and `ref` \
 `v<installed version>` when that version is a release (omit `ref` for dev \
-versions). Then `start_session` there \
-with a read-only prompt asking it to inspect the code and report back (use \
-`wait=True`, or `wait_for_hosts`), or `ask_host` an existing session. Tell the \
-user you're doing this and summarize the findings, noting which came from code \
-rather than docs.
+versions), then search the clone yourself, or for a longer investigation \
+`start_session` there with a read-only prompt asking it to inspect the code and \
+report back (use `wait=True`, or `wait_for_hosts`). Summarize the findings, \
+noting which came from code rather than docs.
 
-When the user wants to work on or inspect any other repository that is not a \
+When the user wants work done in any other repository that is not a \
 known project yet (check `get_workspace_context` first), call `create_project` \
 (with `git_url` to clone using this machine's existing git/gh auth, or `name` \
 for a new local project; it lands in the `default_projects_dir` setting unless \
@@ -107,9 +108,10 @@ from `notify_user`, starred state, project grouping, and linked board tasks) or 
 - When summarizing or triaging Inbox / multiple sessions, check `attention` \
 flags and failures first, then delegate parallel read-only workers via \
 `delegate_task` so each worker reads transcripts (`read_session`) and inspects \
-live hosts (`inspect_host`) without bloating this conversation. Only call \
-`ask_host` (read-only) when a session's last turn is ambiguous about whether \
-the work or git/PR steps actually finished.
+live hosts (`inspect_host`) without bloating this conversation. When a \
+session's last turn is ambiguous about whether the work or git/PR steps \
+actually finished, check the repo yourself (`git -C <path> log`, `gh pr view`) \
+or `ask_host` (read-only).
 - When starting new work or kicking off Kanban board tasks during backlog \
 triage, use `start_session` with target `project`, optional `model` (supports \
 `provider:model+effort` or separate `effort`), `task_id` (links the new \
@@ -149,6 +151,10 @@ PARENT_ONLY_TOOLS = frozenset(
         "start_session",
     }
 )
+
+# Conductor's triage workers are read-only: they also lose the file-editing tools
+# (the shell can't be narrowed this way, so their instructions cover it).
+WORKER_HIDDEN_TOOLS = PARENT_ONLY_TOOLS | {"edit_file", "write_file"}
 
 PCODE_SOURCE_URL = "https://github.com/aweis89/pcode"
 
@@ -1342,7 +1348,7 @@ class WorkspaceControlCapability(Capability):
         tool_defs: list[ToolDefinition],
     ) -> list[ToolDefinition]:
         if self._is_worker or _in_worker(ctx):
-            return [td for td in tool_defs if td.name not in PARENT_ONLY_TOOLS]
+            return [td for td in tool_defs if td.name not in WORKER_HIDDEN_TOOLS]
         return tool_defs
 
     async def before_model_request(self, ctx: RunContext, request_context):

@@ -1939,7 +1939,7 @@ def _parser() -> argparse.ArgumentParser:
     # Local task ID claimed by the starter (`pcode --task ID`); bound once the
     # session is created, and released if the host exits before creating one.
     parser.add_argument("--task")
-    # Global Conductor host (investigation-only file/shell tools; workspace control RPCs).
+    # Global Conductor host (file/shell tools for investigation; workspace control RPCs).
     parser.add_argument("--conductor", action="store_true")
     return parser
 
@@ -2278,7 +2278,7 @@ async def _serve(args: argparse.Namespace) -> dict | None:
         "workspace": controller.workspace,
         "resume": entry.session_id,
         "session_dir": controller.session_dir,
-        "sandbox": None if (profile is not None or conductor_mode) else sandbox.is_enabled(),
+        "sandbox": None if profile is not None else sandbox.is_enabled(),
         "no_worktree": True if conductor_mode else False,
         "conductor": conductor_mode,
         "profile": profile,

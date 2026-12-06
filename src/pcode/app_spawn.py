@@ -172,11 +172,9 @@ def spawn_for_app(args: argparse.Namespace) -> dict:
             "no_save": args.no_save,
             "worktree": worktree_arg,
             "no_worktree": True if conductor else args.no_worktree,
-            "sandbox": (
-                False
-                if conductor
-                else (True if args.sandbox else (False if args.no_sandbox else None))
-            ),
+            # Conductor has file and shell tools too, so it follows the same
+            # sandbox default as any session.
+            "sandbox": True if args.sandbox else (False if args.no_sandbox else None),
             "fork": args.fork,
             "fork_turn": args.fork_turn,
             "fork_keep_turn": getattr(args, "fork_keep_turn", False),
