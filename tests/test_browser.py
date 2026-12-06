@@ -752,6 +752,11 @@ def test_session_shares_the_browsers_default_context(fresh_state):
     assert calls[-3:] == ["page.close", "browser.close", "driver.exit"]
 
 
+class _HashablePage(SimpleNamespace):
+    # Harness keys per-page listeners by the page, as real Playwright pages hash by identity.
+    __hash__ = object.__hash__
+
+
 def test_new_tabs_and_popups_are_marked_and_failures_dropped(fresh_state):
     """Every tab of ours gets the title mark; a page that refuses it still works."""
     fresh_state.open()
@@ -764,7 +769,7 @@ def test_new_tabs_and_popups_are_marked_and_failures_dropped(fresh_state):
                 raise RuntimeError("page gone")
             marked.append(found)
 
-        found = SimpleNamespace(
+        found = _HashablePage(
             url="about:blank", on=lambda *a: None, add_init_script=add_init_script
         )
         found.evaluate = AsyncMock()

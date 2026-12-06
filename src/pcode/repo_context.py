@@ -197,6 +197,8 @@ class AutomaticRepoContext(RepoContext):
             + [item for item in found if item.source == "after"]
         )
         # Upstream notes only the last lowered working-directory file; note them all.
+        # A side effect, but upstream's other caller (`_inventory_loaded_files`)
+        # needs `expose_inventory_tool`, which this class forces off.
         self._unloaded_files = [
             item.file
             for item in discovered
@@ -313,7 +315,8 @@ class AutomaticRepoContext(RepoContext):
             self._unloaded_files = []
             self._data_parts = []
             self._loaded_dirs = set()
-            # `before_run` reads only `workspace` and `messages` off the context.
+            # `before_run` reads only `workspace` and `messages` off the context;
+            # recheck when bumping Harness, since nothing else pins it.
             ctx = SimpleNamespace(workspace=workspace, messages=[])
             await self.before_run(cast(Any, ctx))
 

@@ -24,7 +24,7 @@ from rich.console import Console
 
 from pcode.agent import create_coder
 from pcode.app import PreviewApp
-from pcode.cache_warnings import CacheBustReporting
+from pcode.cache_warnings import CacheBustEvent, CacheBustReporting
 from pcode.delegation import DelegationReporting, stream_child_activity
 from pcode.live import AgentRuntime
 from pcode.runtime import CacheBust, Message, TextDelta, ThinkingDelta
@@ -170,7 +170,12 @@ def test_server_tool_usage_does_not_establish_a_prefix(last, count):
             assert result is response
 
     asyncio.run(run())
-    busts = [call.args[0] for call in ctx.emit.await_args_list]
+    # Harness also emits its own typed event, which pcode's stream ignores.
+    busts = [
+        call.args[0]
+        for call in ctx.emit.await_args_list
+        if isinstance(call.args[0], CacheBustEvent)
+    ]
     assert len(busts) == count
     for bust in busts:
         assert "of ~8,200 previously cached tokens" in bust.text
