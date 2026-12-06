@@ -260,6 +260,26 @@ struct PCodeUsagePopoverView: View {
             } else {
                 list
             }
+
+            if let total = usageStore.totalUsage, let amount = total.formattedAmount {
+                Divider()
+                totalFooter(total, amount: amount)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+            } else if usageStore.isLoadingTotal {
+                Divider()
+                HStack(spacing: 8) {
+                    Text("All-time API value")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
         }
         .frame(width: 320)
         .onAppear {
@@ -509,5 +529,34 @@ struct PCodeUsagePopoverView: View {
         .help(window.rowTooltip(now: clock))
         .accessibilityElement(children: .combine)
         .accessibilityHint(window.rowTooltip(now: clock))
+    }
+
+    private func totalFooter(_ total: PCodeUsageTotal, amount: String) -> some View {
+        let tip = total.tooltip()
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("All-time API value")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.primary.opacity(0.9))
+
+                Spacer(minLength: 8)
+
+                Text(amount)
+                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+
+            if let subtitle = total.subtitle() {
+                Text(subtitle)
+                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(tip)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(tip)
     }
 }

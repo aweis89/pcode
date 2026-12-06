@@ -49,6 +49,11 @@ ANTIGRAVITY_WINDOW_LABELS = {"5h": "5h", "weekly": "Weekly"}
 CLAUDE_BREAKDOWN_HEADING = "What's contributing"
 CODEX_WINDOW_LABELS = {5 * 3600: "Session (5h)", 7 * 86400: "Weekly"}
 USAGE_PROVIDERS = ("claude", "openai-codex", "antigravity")
+_PROVIDER_TITLES = {
+    "claude": "Claude Code",
+    "openai-codex": "Codex",
+    "antigravity": "Antigravity",
+}
 
 
 class UsageUnavailable(Exception):
@@ -87,6 +92,22 @@ def usage_report(provider: str | None = None) -> list[str]:
             body = [str(error)]
         lines.append(title)
         lines.extend(f"  {line}" for line in body)
+    if provider is None or provider == "all":
+        total = total_usage_summary()
+        if (usd := total.get("api_equivalent_usd")) and usd > 0:
+            headline = _format_api_equivalent(
+                float(usd), partial=bool(total.get("api_equivalent_partial"))
+            )
+            by_provider = total.get("by_provider") or {}
+            breakdown_parts = [
+                f"{_PROVIDER_TITLES[key]} {_format_api_amount(float(amount))}"
+                for key in USAGE_PROVIDERS
+                if (amount := by_provider.get(key)) and amount > 0
+            ]
+            if len(breakdown_parts) >= 2:
+                headline += f" ({' · '.join(breakdown_parts)})"
+            lines.append("All-time total")
+            lines.append(f"  {headline}")
     return lines
 
 
@@ -542,12 +563,15 @@ def _parse_claude_text_windows(report: str, now: float | None = None) -> list[di
     return windows
 
 
-def _format_api_equivalent(usd: float, *, partial: bool = False) -> str:
-    if usd < 0.01:
-        amount = "<$0.01+" if partial else "<$0.01"
-        return f"{amount} API value"
+def _format_api_amount(usd: float, *, partial: bool = False) -> str:
     suffix = "+" if partial else ""
-    return f"~{_format_money(usd, 'USD')}{suffix} API value"
+    if usd < 0.01:
+        return f"<$0.01{suffix}"
+    return f"~{_format_money(usd, 'USD')}{suffix}"
+
+
+def _format_api_equivalent(usd: float, *, partial: bool = False) -> str:
+    return f"{_format_api_amount(usd, partial=partial)} API value"
 
 
 def attach_api_equivalents(
@@ -1194,15 +1218,43 @@ def usage_summary(provider: str) -> dict:
     return fetch()
 
 
+def total_usage_summary(
+    *,
+    ledger_path=None,
+    profile_id: str | None = None,
+    backfill: bool = True,
+) -> dict:
+    """All-time estimated API value across subscription providers for the active profile."""
+    from pcode.usage_ledger import query_total_cost
+
+    total = query_total_cost(profile_id=profile_id, path=ledger_path, backfill=backfill)
+    if total is None or not total.has_cost:
+        return {"api_equivalent_usd": 0.0}
+    payload: dict = {"api_equivalent_usd": max(0.0001, round(total.usd, 4))}
+    if total.partial:
+        payload["api_equivalent_partial"] = True
+    if total.since_ts is not None:
+        payload["since"] = round(total.since_ts, 3)
+    by_provider = {
+        provider: max(0.0001, round(amount, 4))
+        for provider in USAGE_PROVIDERS
+        if (amount := total.by_provider.get(provider, 0.0)) > 0.0
+    }
+    if by_provider:
+        payload["by_provider"] = by_provider
+    return payload
+
+
 def print_usage_json(argv: list[str]) -> int:
-    """Fast-path CLI entry for `pcode --usage-json <provider> [--profile <id>]`."""
+    """Fast-path CLI entry for `pcode --usage-json <provider|total> [--profile <id>]`."""
     from pcode.profiles import ProfileNotFoundError, _parse_profile_flag, apply_profile_env
 
     profile_id, rest = _parse_profile_flag(argv)
-    provider = rest[0].strip() if len(rest) == 1 else ""
-    if provider not in USAGE_PROVIDERS:
+    target = rest[0].strip() if len(rest) == 1 else ""
+    allowed = (*USAGE_PROVIDERS, "total")
+    if target not in allowed:
         print(
-            f"Usage: pcode {USAGE_JSON_COMMAND} [{'|'.join(USAGE_PROVIDERS)}] [--profile <id>]",
+            f"Usage: pcode {USAGE_JSON_COMMAND} [{'|'.join(allowed)}] [--profile <id>]",
             file=sys.stderr,
         )
         return 2
@@ -1211,13 +1263,16 @@ def print_usage_json(argv: list[str]) -> int:
     except ProfileNotFoundError as error:
         print(str(error), file=sys.stderr)
         return 2
+    if target == "total":
+        print(json.dumps(total_usage_summary(), separators=(",", ":")))
+        return 0
     try:
-        payload = usage_summary(provider)
+        payload = usage_summary(target)
     except UsageUnavailable as error:
         if error.email:
             print(
                 json.dumps(
-                    {"provider": provider, "windows": [], "email": error.email},
+                    {"provider": target, "windows": [], "email": error.email},
                     separators=(",", ":"),
                 )
             )

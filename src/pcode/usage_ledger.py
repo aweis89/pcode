@@ -24,7 +24,9 @@ import os
 import re
 import sqlite3
 import time
-from dataclasses import dataclass
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -39,12 +41,10 @@ WINDOW_LENGTHS: dict[str, float] = {
     "5h": 5.0 * 3600.0,
     "weekly": 7.0 * 86400.0,
 }
-_BACKFILL_META_KEY = "backfill_v1"
-_DEFAULT_BACKFILL_DAYS = 8
-_RETENTION_DAYS = 90
-_PRUNE_INTERVAL_SECONDS = 86400.0
+_BACKFILL_META_KEY = "backfill_v2_all"
 _SQLITE_TIMEOUT = 5.0
-_last_prune_by_path: dict[Path, float] = {}
+_BACKFILL_LOCK_TIMEOUT = 30.0
+_BACKFILL_WORKERS = 8
 
 _MODEL_SUFFIX_RE = re.compile(r"(?:\[[^\]]*\]|\+[^\s]+)+$")
 _OPENAI_FAMILY_RE = re.compile(r"(?:^|[-_/])(?:gpt|o1|o3|o4|codex)(?:[-_.\d]|$)")
@@ -80,6 +80,25 @@ class WindowCost:
     usd: float
     priced_requests: int
     unpriced_requests: int = 0
+
+    @property
+    def partial(self) -> bool:
+        return self.unpriced_requests > 0
+
+    @property
+    def has_cost(self) -> bool:
+        return self.priced_requests > 0 and self.usd > 0.0
+
+
+@dataclass(frozen=True)
+class LedgerTotal:
+    """All-time estimated retail API cost across subscription providers for one profile."""
+
+    usd: float
+    priced_requests: int
+    unpriced_requests: int = 0
+    since_ts: float | None = None
+    by_provider: dict[str, float] = field(default_factory=dict)
 
     @property
     def partial(self) -> bool:
@@ -345,12 +364,6 @@ def record_usage(
                     cost_usd,
                 ),
             )
-            now_mono = time.monotonic()
-            last_prune = _last_prune_by_path.get(db_path)
-            if last_prune is None or now_mono - last_prune >= _PRUNE_INTERVAL_SECONDS:
-                prune_cutoff = time.time() - _RETENTION_DAYS * 86400.0
-                conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
-                _last_prune_by_path[db_path] = now_mono
             conn.commit()
         finally:
             conn.close()
@@ -389,30 +402,176 @@ def _parse_iso_ts(raw: Any) -> float | None:
         return None
 
 
+def _parse_response_tuple(
+    raw_msg: str,
+    *,
+    source_hash: str,
+    profile_id: str,
+    cutoff: float | None,
+    upper_ts: float | None,
+) -> tuple[float, str, str, str, int, int, int, int, int, str] | None:
+    if '"kind":"response"' not in raw_msg and '"kind": "response"' not in raw_msg:
+        return None
+    try:
+        msg = json.loads(raw_msg)
+    except ValueError:
+        return None
+    if not isinstance(msg, dict) or msg.get("kind") != "response":
+        return None
+    raw_provider = msg.get("provider_name")
+    if not isinstance(raw_provider, str):
+        return None
+    provider = raw_provider.partition("@")[0]
+    if provider not in SUBSCRIPTION_PROVIDERS:
+        return None
+    ts = _parse_iso_ts(msg.get("timestamp"))
+    if ts is None:
+        return None
+    if cutoff is not None and ts < cutoff:
+        return None
+    if upper_ts is not None and ts >= upper_ts:
+        return None
+    norm_model = normalize_model_name(str(msg.get("model_name") or ""))
+    if not norm_model:
+        return None
+    usage = msg.get("usage")
+    if not isinstance(usage, dict):
+        return None
+    in_tok = _non_negative_int(usage.get("input_tokens"))
+    out_tok = _non_negative_int(usage.get("output_tokens"))
+    read_tok = _non_negative_int(usage.get("cache_read_tokens"))
+    write_tok = _non_negative_int(usage.get("cache_write_tokens"))
+    write_1h_tok = min(_non_negative_int(usage.get("cache_write_1h_tokens")), write_tok)
+    in_tok = max(in_tok, read_tok + write_tok)
+    if in_tok == 0 and out_tok == 0:
+        return None
+    return (
+        ts,
+        profile_id,
+        provider,
+        norm_model,
+        in_tok,
+        out_tok,
+        read_tok,
+        write_tok,
+        write_1h_tok,
+        source_hash,
+    )
+
+
+def _decode_legacy_body(body: Any) -> str | None:
+    if isinstance(body, str):
+        return body
+    if not isinstance(body, (bytes, bytearray, memoryview)):
+        return None
+    raw_bytes = bytes(body)
+    try:
+        return zlib.decompress(raw_bytes).decode("utf-8")
+    except zlib.error, UnicodeDecodeError:
+        try:
+            return raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+
+def _scan_session_steps(
+    steps_db: Path,
+    profile_id: str,
+    cutoff: float | None,
+    upper_ts: float | None,
+    existing_hashes: frozenset[str],
+) -> tuple[bool, list[tuple[float, str, str, str, int, int, int, int, int, str]]]:
+    """Read subscription responses from one session's `steps.sqlite3`.
+
+    Supports both modern `snapshot_messages` and legacy compressed `pcode_messages`.
+    Returns `(is_legacy, parsed_tuples)`.
+    """
+    parsed: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+    try:
+        sconn = sqlite3.connect(f"{steps_db.as_uri()}?mode=ro", uri=True, timeout=0.5)
+    except sqlite3.Error:
+        return False, parsed
+    try:
+        tables = {
+            row[0]
+            for row in sconn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN ('snapshot_messages', 'pcode_messages')"
+            )
+        }
+        if "snapshot_messages" in tables:
+            query = (
+                "SELECT sha256, message FROM snapshot_messages "
+                'WHERE instr(message, \'"kind":"response"\') > 0 '
+                'OR instr(message, \'"kind": "response"\') > 0'
+            )
+            for sha256, raw_msg in sconn.execute(query):
+                source_hash = str(sha256)
+                if source_hash in existing_hashes or not isinstance(raw_msg, str):
+                    continue
+                item = _parse_response_tuple(
+                    raw_msg,
+                    source_hash=source_hash,
+                    profile_id=profile_id,
+                    cutoff=cutoff,
+                    upper_ts=upper_ts,
+                )
+                if item is not None:
+                    parsed.append(item)
+            return False, parsed
+
+        if "pcode_messages" in tables:
+            for msg_hash, body in sconn.execute("SELECT hash, body FROM pcode_messages"):
+                source_hash = f"pm:{msg_hash}"
+                if source_hash in existing_hashes:
+                    continue
+                raw_msg = _decode_legacy_body(body)
+                if raw_msg is None:
+                    continue
+                item = _parse_response_tuple(
+                    raw_msg,
+                    source_hash=source_hash,
+                    profile_id=profile_id,
+                    cutoff=cutoff,
+                    upper_ts=upper_ts,
+                )
+                if item is not None:
+                    parsed.append(item)
+            return True, parsed
+    except sqlite3.Error:
+        return False, parsed
+    finally:
+        sconn.close()
+    return False, parsed
+
+
 def backfill_from_sessions(
     *,
     sessions_dir: Path | None = None,
     path: Path | None = None,
-    max_age_days: int = _DEFAULT_BACKFILL_DAYS,
+    max_age_days: int | None = None,
     now: float | None = None,
 ) -> int:
-    """One-time backfill of recent subscription responses from saved `steps.sqlite3` files.
+    """One-time backfill of subscription responses from saved `steps.sqlite3` files.
 
-    Deduplicates on `snapshot_messages.sha256` (`source_hash`) so forked sessions
-    sharing history are never double-counted. Returns the number of inserted rows.
+    When `max_age_days` is `None` (the default), scans all saved history across
+    both modern `snapshot_messages` and legacy `pcode_messages` tables.
+    Deduplicates on `source_hash` so forked sessions sharing history are never
+    double-counted. Returns the number of inserted rows.
     """
     from pcode.profiles import DEFAULT_PROFILE_ID, load_profiles, resolve_profile
     from pcode.sessions import read_info, session_root
 
     root = sessions_dir or session_root()
     now_ts = time.time() if now is None else now
-    cutoff = now_ts - max_age_days * 86400.0
+    cutoff = None if max_age_days is None else now_ts - max_age_days * 86400.0
     db_path = path or ledger_path()
 
-    # Fast pre-scan upper bound: if live recording already wrote rows, skip newer
-    # responses during the scan. The authoritative check also runs inside
+    # Fast pre-scan bounds: skip responses newer than live recording and hashes
+    # already backfilled. The authoritative live cutoff also runs inside
     # BEGIN IMMEDIATE right before inserting so concurrent live turns cannot race.
     upper_ts: float | None = None
+    existing_hashes: set[str] = set()
     if db_path.exists():
         try:
             probe = _connect_readonly(db_path)
@@ -422,19 +581,23 @@ def backfill_from_sessions(
                 ).fetchone()
                 if row and row[0] is not None:
                     upper_ts = float(row[0]) - 2.0
+                for (existing_hash,) in probe.execute(
+                    "SELECT source_hash FROM usage_events WHERE source_hash IS NOT NULL"
+                ):
+                    existing_hashes.add(str(existing_hash))
             finally:
                 probe.close()
         except OSError, sqlite3.Error:
             pass
 
-    rows_to_insert: list[tuple[Any, ...]] = []
+    work_items: list[tuple[Path, str]] = []
     if root.is_dir():
         try:
             profiles_cfg = load_profiles()
         except Exception:
             profiles_cfg = None
 
-        for entry in root.iterdir():
+        for entry in sorted(root.iterdir(), key=lambda p: p.name):
             if not entry.is_dir() or entry.is_symlink():
                 continue
             steps_db = entry / "steps.sqlite3"
@@ -442,14 +605,15 @@ def backfill_from_sessions(
                 latest_mtime = steps_db.stat().st_mtime
             except OSError:
                 continue
-            # Resumed sessions in WAL mode update `steps.sqlite3-wal` before checkpointing.
-            wal_path = entry / "steps.sqlite3-wal"
-            try:
-                latest_mtime = max(latest_mtime, wal_path.stat().st_mtime)
-            except OSError:
-                pass
-            if latest_mtime < cutoff:
-                continue
+            if cutoff is not None:
+                # Resumed sessions in WAL mode update `steps.sqlite3-wal` before checkpointing.
+                wal_path = entry / "steps.sqlite3-wal"
+                try:
+                    latest_mtime = max(latest_mtime, wal_path.stat().st_mtime)
+                except OSError:
+                    pass
+                if latest_mtime < cutoff:
+                    continue
 
             profile_id = DEFAULT_PROFILE_ID
             try:
@@ -461,81 +625,86 @@ def backfill_from_sessions(
             except Exception:
                 pass
 
-            try:
-                sconn = sqlite3.connect(f"{steps_db.as_uri()}?mode=ro", uri=True, timeout=0.5)
-            except sqlite3.Error:
+            work_items.append((steps_db, profile_id))
+
+    frozen_existing = frozenset(existing_hashes)
+    modern_items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+    legacy_items: list[tuple[float, str, str, str, int, int, int, int, int, str]] = []
+    if len(work_items) == 1:
+        is_legacy, batch = _scan_session_steps(
+            work_items[0][0], work_items[0][1], cutoff, upper_ts, frozen_existing
+        )
+        (legacy_items if is_legacy else modern_items).extend(batch)
+    elif len(work_items) > 1:
+        workers = min(_BACKFILL_WORKERS, len(work_items))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for is_legacy, batch in pool.map(
+                lambda item: _scan_session_steps(
+                    item[0], item[1], cutoff, upper_ts, frozen_existing
+                ),
+                work_items,
+            ):
+                (legacy_items if is_legacy else modern_items).extend(batch)
+
+    seen_hashes = set(existing_hashes)
+    seen_modern_keys: set[tuple[float, str, str, int, int, int, int]] = set()
+    rows_to_insert: list[tuple[Any, ...]] = []
+
+    def append_unique(
+        items: list[tuple[float, str, str, str, int, int, int, int, int, str]], *, legacy: bool
+    ) -> None:
+        for item in items:
+            (
+                ts,
+                profile_id,
+                provider,
+                norm_model,
+                in_tok,
+                out_tok,
+                read_tok,
+                write_tok,
+                write_1h_tok,
+                source_hash,
+            ) = item
+            if source_hash in seen_hashes:
                 continue
-            try:
-                has_table = sconn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='snapshot_messages'"
-                ).fetchone()
-                if not has_table:
-                    continue
-                for sha256, raw_msg in sconn.execute(
-                    "SELECT sha256, message FROM snapshot_messages"
-                ):
-                    if '"kind":"response"' not in raw_msg and '"kind": "response"' not in raw_msg:
-                        continue
-                    try:
-                        msg = json.loads(raw_msg)
-                    except ValueError:
-                        continue
-                    if not isinstance(msg, dict) or msg.get("kind") != "response":
-                        continue
-                    provider = msg.get("provider_name")
-                    if provider not in SUBSCRIPTION_PROVIDERS:
-                        continue
-                    ts = _parse_iso_ts(msg.get("timestamp"))
-                    if ts is None or ts < cutoff:
-                        continue
-                    if upper_ts is not None and ts >= upper_ts:
-                        continue
-                    norm_model = normalize_model_name(str(msg.get("model_name") or ""))
-                    if not norm_model:
-                        continue
-                    usage = msg.get("usage")
-                    if not isinstance(usage, dict):
-                        continue
-                    in_tok = _non_negative_int(usage.get("input_tokens"))
-                    out_tok = _non_negative_int(usage.get("output_tokens"))
-                    read_tok = _non_negative_int(usage.get("cache_read_tokens"))
-                    write_tok = _non_negative_int(usage.get("cache_write_tokens"))
-                    write_1h_tok = min(
-                        _non_negative_int(usage.get("cache_write_1h_tokens")), write_tok
-                    )
-                    in_tok = max(in_tok, read_tok + write_tok)
-                    if in_tok == 0 and out_tok == 0:
-                        continue
-                    cost_usd = estimate_api_cost_usd(
-                        provider=provider,
-                        model=norm_model,
-                        input_tokens=in_tok,
-                        output_tokens=out_tok,
-                        cache_read_tokens=read_tok,
-                        cache_write_tokens=write_tok,
-                        cache_write_1h_tokens=write_1h_tok,
-                        timestamp=datetime.fromtimestamp(ts, tz=UTC),
-                        aggregated=(provider == "antigravity"),
-                    )
-                    rows_to_insert.append(
-                        (
-                            ts,
-                            profile_id,
-                            provider,
-                            norm_model,
-                            in_tok,
-                            out_tok,
-                            read_tok,
-                            write_tok,
-                            write_1h_tok,
-                            cost_usd,
-                            str(sha256),
-                        )
-                    )
-            except sqlite3.Error:
+            dedupe_key = (ts, provider, norm_model, in_tok, out_tok, read_tok, write_tok)
+            if legacy and dedupe_key in seen_modern_keys:
                 continue
-            finally:
-                sconn.close()
+            seen_hashes.add(source_hash)
+            if not legacy:
+                seen_modern_keys.add(dedupe_key)
+            cost_usd = estimate_api_cost_usd(
+                provider=provider,
+                model=norm_model,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cache_read_tokens=read_tok,
+                cache_write_tokens=write_tok,
+                cache_write_1h_tokens=write_1h_tok,
+                timestamp=datetime.fromtimestamp(ts, tz=UTC),
+                aggregated=(provider == "antigravity"),
+            )
+            rows_to_insert.append(
+                (
+                    ts,
+                    profile_id,
+                    provider,
+                    norm_model,
+                    in_tok,
+                    out_tok,
+                    read_tok,
+                    write_tok,
+                    write_1h_tok,
+                    cost_usd,
+                    source_hash,
+                )
+            )
+
+    # Process modern `snapshot_messages` first so migrated forks keep their sha256
+    # hash and legacy copies of the same response are skipped.
+    append_unique(modern_items, legacy=False)
+    append_unique(legacy_items, legacy=True)
 
     inserted = 0
     try:
@@ -570,8 +739,6 @@ def backfill_from_sessions(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                     (_BACKFILL_META_KEY, str(int(now_ts))),
                 )
-                prune_cutoff = now_ts - _RETENTION_DAYS * 86400.0
-                conn.execute("DELETE FROM usage_events WHERE ts < ?", (prune_cutoff,))
                 conn.execute("COMMIT")
             except Exception:
                 conn.execute("ROLLBACK")
@@ -603,14 +770,14 @@ def _is_backfilled(db_path: Path) -> bool:
 
 
 def ensure_backfilled(*, path: Path | None = None, sessions_dir: Path | None = None) -> None:
-    """Run the one-time 8-day session backfill if this ledger hasn't run it yet."""
+    """Run the one-time full-history session backfill if this ledger hasn't run it yet."""
     db_path = path or ledger_path()
     try:
         if _is_backfilled(db_path):
             return
         db_path.parent.mkdir(parents=True, exist_ok=True)
         lock = FileLock(db_path.with_suffix(".lock"), mode=0o600)
-        with lock.acquire(timeout=15.0):
+        with lock.acquire(timeout=_BACKFILL_LOCK_TIMEOUT):
             if _is_backfilled(db_path):
                 return
             backfill_from_sessions(sessions_dir=sessions_dir, path=db_path)
@@ -631,6 +798,14 @@ def window_bounds(
         return None
     start = reset_at - length
     return start, max(now, reset_at)
+
+
+def _resolve_profile_id(profile_id: str | None) -> str:
+    if profile_id is None:
+        from pcode.profiles import active_profile_id
+
+        return active_profile_id()
+    return profile_id.strip().upper()
 
 
 def query_window_cost(
@@ -659,12 +834,7 @@ def query_window_cost(
     if not db_path.exists():
         return None
 
-    if profile_id is None:
-        from pcode.profiles import active_profile_id
-
-        resolved_profile = active_profile_id()
-    else:
-        resolved_profile = profile_id.strip().upper()
+    resolved_profile = _resolve_profile_id(profile_id)
 
     try:
         conn = _connect_readonly(db_path)
@@ -698,3 +868,75 @@ def query_window_cost(
     if priced == 0 and unpriced == 0:
         return None
     return WindowCost(usd=total_usd, priced_requests=priced, unpriced_requests=unpriced)
+
+
+def query_total_cost(
+    *,
+    profile_id: str | None = None,
+    path: Path | None = None,
+    backfill: bool = True,
+) -> LedgerTotal | None:
+    """Sum all-time estimated API cost (USD) across subscription providers for one profile."""
+    db_path = path or ledger_path()
+    if backfill:
+        ensure_backfilled(path=db_path)
+    if not db_path.exists():
+        return None
+
+    resolved_profile = _resolve_profile_id(profile_id)
+    providers = tuple(sorted(SUBSCRIPTION_PROVIDERS))
+    placeholders = ",".join("?" for _ in providers)
+
+    try:
+        conn = _connect_readonly(db_path)
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    provider,
+                    COALESCE(
+                        SUM(CASE WHEN api_cost_usd IS NOT NULL THEN api_cost_usd ELSE 0.0 END),
+                        0.0
+                    ),
+                    SUM(CASE WHEN api_cost_usd IS NOT NULL THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN api_cost_usd IS NULL THEN 1 ELSE 0 END),
+                    MIN(ts)
+                FROM usage_events
+                WHERE profile_id = ? AND provider IN ({placeholders})
+                GROUP BY provider
+                """,
+                (resolved_profile, *providers),
+            ).fetchall()
+        finally:
+            conn.close()
+    except OSError, sqlite3.Error:
+        log.warning("Could not query total usage ledger at %s", db_path, exc_info=True)
+        return None
+
+    total_usd = 0.0
+    priced = 0
+    unpriced = 0
+    since_ts: float | None = None
+    by_provider: dict[str, float] = {}
+    for provider, raw_usd, raw_priced, raw_unpriced, raw_min_ts in rows:
+        p_priced = int(raw_priced or 0)
+        p_unpriced = int(raw_unpriced or 0)
+        priced += p_priced
+        unpriced += p_unpriced
+        if isinstance(raw_usd, (int, float)) and math.isfinite(raw_usd) and raw_usd > 0.0:
+            usd_val = float(raw_usd)
+            total_usd += usd_val
+            by_provider[str(provider)] = usd_val
+        if isinstance(raw_min_ts, (int, float)) and math.isfinite(raw_min_ts):
+            ts_val = float(raw_min_ts)
+            since_ts = ts_val if since_ts is None else min(since_ts, ts_val)
+
+    if priced == 0 and unpriced == 0:
+        return None
+    return LedgerTotal(
+        usd=total_usd,
+        priced_requests=priced,
+        unpriced_requests=unpriced,
+        since_ts=since_ts,
+        by_provider=by_provider,
+    )

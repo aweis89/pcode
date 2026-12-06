@@ -423,6 +423,117 @@ struct PCodeProviderUsage: Equatable, Codable {
     }
 }
 
+/// All-time estimated standard API credit value across subscription providers for one profile.
+struct PCodeUsageTotal: Equatable, Codable, Sendable {
+    let apiEquivalentUSD: Double
+    let apiEquivalentPartial: Bool?
+    let since: Double?
+    let byProvider: [String: Double]?
+
+    init(
+        apiEquivalentUSD: Double,
+        apiEquivalentPartial: Bool? = nil,
+        since: Double? = nil,
+        byProvider: [String: Double]? = nil
+    ) {
+        self.apiEquivalentUSD = apiEquivalentUSD
+        self.apiEquivalentPartial = apiEquivalentPartial
+        self.since = since
+        self.byProvider = byProvider
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case apiEquivalentUSD = "api_equivalent_usd"
+        case apiEquivalentPartial = "api_equivalent_partial"
+        case since
+        case byProvider = "by_provider"
+    }
+
+    var hasCost: Bool {
+        apiEquivalentUSD.isFinite && apiEquivalentUSD > 0
+    }
+
+    /// Headline amount shown on the right of the usage card footer (e.g. `~$1,622.69`, `~$1,622.69+`, `<$0.01`).
+    var formattedAmount: String? {
+        guard hasCost else { return nil }
+        let suffix = (apiEquivalentPartial == true) ? "+" : ""
+        if apiEquivalentUSD < 0.01 {
+            return "<$0.01\(suffix)"
+        }
+        return "~\(PCodeUsageWindow.formatMoney(apiEquivalentUSD, currency: "USD"))\(suffix)"
+    }
+
+    /// Compact per-provider summary when 2+ providers contributed (e.g. `Claude ~$902 · AGY ~$557`).
+    var providerBreakdownDescription: String? {
+        guard let byProvider else { return nil }
+        let parts: [String] = PCodeUsageStore.orderedProviders.compactMap { provider in
+            guard let amount = byProvider[provider], amount.isFinite, amount > 0 else { return nil }
+            return "\(PCodeUsageStore.shortName(for: provider)) \(Self.formatCompactUSD(amount))"
+        }
+        return parts.count >= 2 ? parts.joined(separator: " · ") : nil
+    }
+
+    /// Human-readable start date of recorded usage (e.g. `Sep 15, 2026`).
+    func sinceDescription(timeZone: TimeZone = .current) -> String? {
+        guard let since, since.isFinite, since > 0 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let style = Date.FormatStyle(
+            locale: Locale(identifier: "en_US_POSIX"),
+            calendar: calendar,
+            timeZone: timeZone
+        ).month(.abbreviated).day(.defaultDigits).year(.defaultDigits)
+        return Date(timeIntervalSince1970: since).formatted(style)
+    }
+
+    /// Subtitle shown below the footer headline: provider breakdown when multiple providers
+    /// contributed, otherwise `Since <date>`.
+    func subtitle(timeZone: TimeZone = .current) -> String? {
+        if let breakdown = providerBreakdownDescription {
+            return breakdown
+        }
+        if let dateText = sinceDescription(timeZone: timeZone) {
+            return "Since \(dateText)"
+        }
+        return nil
+    }
+
+    /// Hover tooltip with provenance, start date, and exact per-provider amounts.
+    func tooltip(timeZone: TimeZone = .current) -> String {
+        var base = "Estimated standard API cost for all pcode subscription usage"
+        if let dateText = sinceDescription(timeZone: timeZone) {
+            base += " since \(dateText)"
+        }
+        if apiEquivalentPartial == true {
+            base += " (some models unpriced)"
+        }
+        if let byProvider {
+            let detailParts: [String] = PCodeUsageStore.orderedProviders.compactMap { provider in
+                guard let amount = byProvider[provider], amount.isFinite, amount > 0 else { return nil }
+                let formatted = amount < 0.01
+                    ? "<$0.01"
+                    : "~\(PCodeUsageWindow.formatMoney(amount, currency: "USD"))"
+                return "\(PCodeUsageStore.displayName(for: provider)) \(formatted)"
+            }
+            if !detailParts.isEmpty {
+                base += " · " + detailParts.joined(separator: " · ")
+            }
+        }
+        return base
+    }
+
+    private static func formatCompactUSD(_ amount: Double) -> String {
+        if amount < 0.01 { return "<$0.01" }
+        if amount >= 100 {
+            let style = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US"))
+                .precision(.fractionLength(0))
+                .grouping(.automatic)
+            return "~$\(amount.rounded().formatted(style))"
+        }
+        return "~\(PCodeUsageWindow.formatMoney(amount, currency: "USD"))"
+    }
+}
+
 /// App-wide cache of subscription quota percentages (`claude`, `openai-codex`, `antigravity`)
 /// for the native window titlebar and usage popover.
 ///
@@ -443,6 +554,7 @@ final class PCodeUsageStore: ObservableObject {
         var lastUsedByProvider: [String: Date]
         var lastModelByProvider: [String: String]
         var hiddenProviders: Set<String>?
+        var totalUsage: PCodeUsageTotal?
     }
 
     @Published private(set) var usageByProvider: [String: PCodeProviderUsage]
@@ -452,8 +564,10 @@ final class PCodeUsageStore: ObservableObject {
     @Published private(set) var lastUpdatedByProvider: [String: Date]
     @Published private(set) var lastUsedByProvider: [String: Date]
     @Published private(set) var hiddenProviders: Set<String>
+    @Published private(set) var totalUsage: PCodeUsageTotal?
+    @Published private(set) var isLoadingTotal: Bool = false
 
-    static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity"]
+    nonisolated static let orderedProviders: [String] = ["claude", "openai-codex", "antigravity"]
     static let supportedProviders: Set<String> = Set(orderedProviders)
     static let defaultRecentWindowDays: Int = 14
     static let defaultCacheKey = "PCodeUsageStoreCache"
@@ -464,21 +578,29 @@ final class PCodeUsageStore: ObservableObject {
         var lastUpdatedByProvider: [String: Date] = [:]
         var errorByProvider: [String: String] = [:]
         var lastAttempt: [String: Date] = [:]
+        var totalUsage: PCodeUsageTotal?
+        var lastTotalUpdated: Date?
+        var lastTotalAttempt: Date?
     }
 
     @Published private(set) var activeProfileID: UUID = PCodeProfile.defaultID
     private var bucketsByProfile: [UUID: ProfileBucket] = [:]
     private var loadingKeys: Set<String> = []
+    private var loadingTotalProfiles: Set<UUID> = []
 
     private var lastModelByProvider: [String: String]
     private var lastAttempt: [String: Date] = [:]
+    private var lastTotalUpdated: Date?
+    private var lastTotalAttempt: Date?
     private let ttl: TimeInterval
     private let turnRefreshCooldown: TimeInterval
     private let failureBackoff: TimeInterval
+    private let totalCooldown: TimeInterval = 15
     private let recentWindowSeconds: TimeInterval
     private let cacheDefaults: UserDefaults?
     private let cacheKey: String
     private let fetcher: (String, String, UUID, @escaping @Sendable (FetchResult) -> Void) -> Void
+    private let totalFetcher: ((String, UUID, @escaping @Sendable (PCodeUsageTotal?) -> Void) -> Void)?
 
     nonisolated init(
         ttl: TimeInterval = 180,
@@ -487,6 +609,7 @@ final class PCodeUsageStore: ObservableObject {
         recentWindowDays: Int = PCodeUsageStore.defaultRecentWindowDays,
         cacheDefaults: UserDefaults? = .standard,
         cacheKey: String = PCodeUsageStore.defaultCacheKey,
+        totalFetcher: ((String, UUID, @escaping @Sendable (PCodeUsageTotal?) -> Void) -> Void)? = nil,
         fetcher: ((String, String, @escaping @Sendable (FetchResult) -> Void) -> Void)? = nil
     ) {
         self.ttl = ttl
@@ -499,8 +622,10 @@ final class PCodeUsageStore: ObservableObject {
             self.fetcher = { provider, directory, _, completion in
                 fetcher(provider, directory, completion)
             }
+            self.totalFetcher = totalFetcher
         } else {
             self.fetcher = Self.fetchFromCLI
+            self.totalFetcher = totalFetcher ?? Self.fetchTotalFromCLI
         }
         let decoded = Self.loadPersistedCache(defaults: cacheDefaults, key: cacheKey)
         let initialUsage = decoded?.usageByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
@@ -518,6 +643,7 @@ final class PCodeUsageStore: ObservableObject {
         self._lastUsedByProvider = Published(initialValue: decoded?.lastUsedByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:])
         self.lastModelByProvider = decoded?.lastModelByProvider.filter { Self.supportedProviders.contains($0.key) } ?? [:]
         self._hiddenProviders = Published(initialValue: (decoded?.hiddenProviders ?? []).filter { Self.supportedProviders.contains($0) })
+        self._totalUsage = Published(initialValue: decoded?.totalUsage)
     }
 
     static func provider(forModel model: String) -> String? {
@@ -527,7 +653,7 @@ final class PCodeUsageStore: ObservableObject {
         return provider
     }
 
-    static func displayName(for provider: String) -> String {
+    nonisolated static func displayName(for provider: String) -> String {
         switch provider {
         case "claude": return "Claude Code"
         case "openai-codex": return "Codex"
@@ -536,7 +662,7 @@ final class PCodeUsageStore: ObservableObject {
         }
     }
 
-    static func shortName(for provider: String) -> String {
+    nonisolated static func shortName(for provider: String) -> String {
         switch provider {
         case "claude": return "Claude"
         case "openai-codex": return "Codex"
@@ -649,7 +775,7 @@ final class PCodeUsageStore: ObservableObject {
     }
 
     var isRefreshingAny: Bool {
-        !loadingProviders.isEmpty
+        !loadingProviders.isEmpty || isLoadingTotal
     }
 
     /// Switch the displayed usage state to the profile for `directory` if it changed.
@@ -661,7 +787,10 @@ final class PCodeUsageStore: ObservableObject {
             emailByProvider: emailByProvider,
             lastUpdatedByProvider: lastUpdatedByProvider,
             errorByProvider: errorByProvider,
-            lastAttempt: lastAttempt
+            lastAttempt: lastAttempt,
+            totalUsage: totalUsage,
+            lastTotalUpdated: lastTotalUpdated,
+            lastTotalAttempt: lastTotalAttempt
         )
         activeProfileID = targetID
         let bucket = bucketsByProfile[targetID] ?? ProfileBucket()
@@ -670,9 +799,13 @@ final class PCodeUsageStore: ObservableObject {
         lastUpdatedByProvider = bucket.lastUpdatedByProvider
         errorByProvider = bucket.errorByProvider
         lastAttempt = bucket.lastAttempt
+        totalUsage = bucket.totalUsage
+        lastTotalUpdated = bucket.lastTotalUpdated
+        lastTotalAttempt = bucket.lastTotalAttempt
         loadingProviders = Set(
             Self.orderedProviders.filter { loadingKeys.contains("\(targetID.uuidString):\($0)") }
         )
+        isLoadingTotal = loadingTotalProfiles.contains(targetID)
     }
 
     /// Refresh the active model's provider in the background when the cache is missing or stale.
@@ -686,6 +819,9 @@ final class PCodeUsageStore: ObservableObject {
         recordUsage(forModel: model, now: now)
         guard let provider = Self.provider(forModel: model) else { return }
         refreshProvider(provider, directory: directory, afterTurn: afterTurn, force: false, now: now)
+        if afterTurn || totalUsage == nil {
+            refreshTotal(directory: directory, force: false, now: now)
+        }
     }
 
     /// Refresh the active provider and all recently-used providers when missing or stale.
@@ -706,13 +842,66 @@ final class PCodeUsageStore: ObservableObject {
                 force: false,
                 now: now)
         }
+        if afterTurn || totalUsage == nil {
+            refreshTotal(directory: directory, force: false, now: now)
+        }
     }
 
-    /// Refresh all supported providers (used when opening the popover or clicking Refresh).
+    /// Refresh all supported providers and the local all-time API total (used when opening the popover or clicking Refresh).
     func refreshAll(directory: String, force: Bool = false, now: Date = Date()) {
         switchProfileIfNeeded(forDirectory: directory)
         for provider in Self.orderedProviders {
             refreshProvider(provider, directory: directory, afterTurn: false, force: force, now: now)
+        }
+        refreshTotal(directory: directory, force: force, now: now)
+    }
+
+    private func refreshTotal(directory: String, force: Bool, now: Date) {
+        guard let totalFetcher else { return }
+        let requestProfileID = activeProfileID
+        guard !loadingTotalProfiles.contains(requestProfileID) else { return }
+        if !force {
+            if let attempt = lastTotalAttempt,
+               lastTotalUpdated.map({ attempt > $0 }) ?? true {
+                if now.timeIntervalSince(attempt) < failureBackoff { return }
+            } else if let success = lastTotalUpdated {
+                if now.timeIntervalSince(success) < totalCooldown { return }
+            }
+        }
+
+        loadingTotalProfiles.insert(requestProfileID)
+        isLoadingTotal = true
+        lastTotalAttempt = now
+        totalFetcher(directory, requestProfileID) { [weak self] fetched in
+            let apply: @MainActor () -> Void = {
+                guard let self else { return }
+                self.loadingTotalProfiles.remove(requestProfileID)
+                let isCurrent = self.activeProfileID == requestProfileID
+                if isCurrent {
+                    self.isLoadingTotal = false
+                }
+                guard let fetched else { return }
+                if isCurrent {
+                    self.totalUsage = fetched
+                    self.lastTotalUpdated = now
+                    if requestProfileID == PCodeProfile.defaultID {
+                        self.saveCache()
+                    }
+                } else {
+                    var bucket = self.bucketsByProfile[requestProfileID] ?? ProfileBucket()
+                    bucket.totalUsage = fetched
+                    bucket.lastTotalUpdated = now
+                    self.bucketsByProfile[requestProfileID] = bucket
+                    if requestProfileID == PCodeProfile.defaultID {
+                        self.saveCache()
+                    }
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(apply)
+            } else {
+                Task { @MainActor in apply() }
+            }
         }
     }
 
@@ -883,15 +1072,18 @@ final class PCodeUsageStore: ObservableObject {
         let defaultUsage: [String: PCodeProviderUsage]
         let defaultEmails: [String: String]
         let defaultUpdated: [String: Date]
+        let defaultTotal: PCodeUsageTotal?
         if activeProfileID == PCodeProfile.defaultID {
             defaultUsage = usageByProvider
             defaultEmails = emailByProvider
             defaultUpdated = lastUpdatedByProvider
+            defaultTotal = totalUsage
         } else {
             let bucket = bucketsByProfile[PCodeProfile.defaultID]
             defaultUsage = bucket?.usageByProvider ?? [:]
             defaultEmails = bucket?.emailByProvider ?? [:]
             defaultUpdated = bucket?.lastUpdatedByProvider ?? [:]
+            defaultTotal = bucket?.totalUsage
         }
         let payload = PersistedCache(
             usageByProvider: defaultUsage,
@@ -899,7 +1091,8 @@ final class PCodeUsageStore: ObservableObject {
             lastUpdatedByProvider: defaultUpdated,
             lastUsedByProvider: lastUsedByProvider,
             lastModelByProvider: lastModelByProvider,
-            hiddenProviders: hiddenProviders)
+            hiddenProviders: hiddenProviders,
+            totalUsage: defaultTotal)
         if let data = try? JSONEncoder().encode(payload) {
             defaults.set(data, forKey: cacheKey)
         }
@@ -907,11 +1100,19 @@ final class PCodeUsageStore: ObservableObject {
 
     // MARK: - CLI Fetcher
 
-    nonisolated private static func fetchFromCLI(
-        provider: String,
+    private struct CLIProcessResult: Sendable {
+        let exitCode: Int32
+        let stdout: Data
+        let stderr: Data
+        let timedOut: Bool
+        let spawnFailed: Bool
+    }
+
+    nonisolated private static func runUsageJSONProcess(
+        args: [String],
         directory: String,
-        profileID: UUID,
-        completion: @escaping @Sendable (FetchResult) -> Void
+        timeoutSeconds: TimeInterval = 35.0,
+        completion: @escaping @Sendable (CLIProcessResult) -> Void
     ) {
         DispatchQueue.global(qos: .utility).async {
             var isDir: ObjCBool = false
@@ -919,10 +1120,7 @@ final class PCodeUsageStore: ObservableObject {
                 ? directory
                 : NSHomeDirectory()
             PCodeWorkspaceMode.awaitLoginShellCache(timeout: 2.0)
-            let launch = PCodeWorkspaceMode.launchConfig(
-                ["--usage-json", provider, "--profile", profileID.uuidString],
-                directory: dir
-            )
+            let launch = PCodeWorkspaceMode.launchConfig(args, directory: dir)
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/bin/sh")
             proc.arguments = ["-c", "exec \(launch.command)"]
@@ -940,7 +1138,7 @@ final class PCodeUsageStore: ObservableObject {
 
             let lock = NSLock()
             var finished = false
-            let finish: @Sendable (FetchResult) -> Void = { result in
+            let finish: @Sendable (CLIProcessResult) -> Void = { result in
                 lock.lock()
                 let first = !finished
                 finished = true
@@ -958,15 +1156,15 @@ final class PCodeUsageStore: ObservableObject {
                         }
                     }
                 }
-                finish(.failure("Timed out"))
+                finish(CLIProcessResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: true, spawnFailed: false))
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 35.0, execute: timeout)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timeout)
             defer { timeout.cancel() }
 
             do {
                 try proc.run()
             } catch {
-                finish(.failure("Could not run pcode"))
+                finish(CLIProcessResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: false, spawnFailed: true))
                 return
             }
 
@@ -982,18 +1180,66 @@ final class PCodeUsageStore: ObservableObject {
             stderrGroup.wait()
             proc.waitUntilExit()
 
-            if proc.terminationStatus == 0,
-               let decoded = try? JSONDecoder().decode(PCodeProviderUsage.self, from: data) {
-                finish(.success(decoded))
+            finish(CLIProcessResult(
+                exitCode: proc.terminationStatus,
+                stdout: data,
+                stderr: stderrBox.get(),
+                timedOut: false,
+                spawnFailed: false))
+        }
+    }
+
+    nonisolated private static func fetchFromCLI(
+        provider: String,
+        directory: String,
+        profileID: UUID,
+        completion: @escaping @Sendable (FetchResult) -> Void
+    ) {
+        runUsageJSONProcess(
+            args: ["--usage-json", provider, "--profile", profileID.uuidString],
+            directory: directory
+        ) { result in
+            if result.timedOut {
+                completion(.failure("Timed out"))
                 return
             }
-
-            let errText = String(data: stderrBox.get(), encoding: .utf8)?
+            if result.spawnFailed {
+                completion(.failure("Could not run pcode"))
+                return
+            }
+            if result.exitCode == 0,
+               let decoded = try? JSONDecoder().decode(PCodeProviderUsage.self, from: result.stdout) {
+                completion(.success(decoded))
+                return
+            }
+            let errText = String(data: result.stderr, encoding: .utf8)?
                 .split(whereSeparator: \.isNewline)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .first(where: { !$0.isEmpty })
-            let failureEmail = (try? JSONDecoder().decode(PCodeProviderUsage.self, from: data))?.displayEmail
-            finish(.failure(errText, email: failureEmail))
+            let failureEmail = (try? JSONDecoder().decode(PCodeProviderUsage.self, from: result.stdout))?.displayEmail
+            completion(.failure(errText, email: failureEmail))
+        }
+    }
+
+    nonisolated private static func fetchTotalFromCLI(
+        directory: String,
+        profileID: UUID,
+        completion: @escaping @Sendable (PCodeUsageTotal?) -> Void
+    ) {
+        runUsageJSONProcess(
+            args: ["--usage-json", "total", "--profile", profileID.uuidString],
+            directory: directory,
+            timeoutSeconds: 45.0
+        ) { result in
+            guard !result.timedOut,
+                  !result.spawnFailed,
+                  result.exitCode == 0,
+                  let decoded = try? JSONDecoder().decode(PCodeUsageTotal.self, from: result.stdout)
+            else {
+                completion(nil)
+                return
+            }
+            completion(decoded)
         }
     }
 }
