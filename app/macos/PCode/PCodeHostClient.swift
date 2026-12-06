@@ -750,6 +750,8 @@ final class PCodeTranscriptEventReducer {
             loadHistory(events)
 
         case .turnStarted(let prompt, let isSide, let runID, let continuation, let source):
+            doc.flushDeferredSettles()
+            doc.flushHeldOpenToolFolds()
             settleRunningItems(failed: false, in: doc)
             settleActiveThinking(in: doc, reveal: reveal)
             activeShellModeCallID = nil
@@ -1182,6 +1184,8 @@ final class PCodeTranscriptEventReducer {
             settleRunningItems(failed: status != .complete, reveal: reveal, in: doc)
             if turnAlreadyTerminated && status == .complete {
                 // `cancelled` was already emitted right before `after_turn`; don't overwrite with `.complete`.
+                doc.flushDeferredSettles()
+                doc.flushHeldOpenToolFolds()
                 return
             }
             if status != .complete {
@@ -1424,28 +1428,28 @@ final class PCodeTranscriptEventReducer {
         handoffPreviewIDBySuccessor.removeAll()
         for (callID, diff) in diffsByCallID where diff.isPreview {
             let itemID = "call-\(callID)"
-            if callID.hasPrefix("edit-preview:") {
-                diffsByCallID.removeValue(forKey: callID)
+            diffsByCallID.removeValue(forKey: callID)
+            if callID.hasPrefix("edit-preview:") || !failed {
+                // Unapplied preview arguments must never freeze into a settled diff card.
                 doc.removeItem(id: itemID)
                 continue
             }
-            let settled = PCodeDiffPayload(
-                callID: diff.callID,
-                path: diff.path,
-                operation: diff.operation,
-                patch: diff.patch,
-                added: diff.added,
-                removed: diff.removed,
-                isPreview: false,
-                truncated: diff.truncated,
-                depth: diff.depth,
-                toolName: diff.toolName,
-                failed: diff.failed || failed,
-                elapsedSeconds: diff.elapsedSeconds)
-            diffsByCallID[callID] = settled
+            // An adopted edit preview interrupted before `EditCompleted` becomes a plain
+            // failed tool row (mirroring `toolSummary`), rather than showing unapplied diff lines.
+            toolCounter += 1
+            let settled = PCodePeekToolCall(
+                id: toolCounter,
+                name: diff.toolName.isEmpty ? "edit_file" : diff.toolName,
+                detail: diff.path,
+                failed: true,
+                elapsedSeconds: diff.elapsedSeconds,
+                command: "",
+                isRunning: false,
+                startedAt: nil)
+            toolCallsByID[callID] = settled
             let item = PCodeTranscriptItem(
                 id: itemID,
-                payload: .diff(settled, isExpanded: doc.isItemExpanded(id: itemID)),
+                payload: .tool(settled, isExpanded: false),
                 spacingAfter: 5,
                 depth: diff.depth)
             doc.upsertItem(item, reveal: reveal)

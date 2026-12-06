@@ -7115,6 +7115,157 @@ struct PCodeTranscriptTests {
             Issue.record("Expected t1 settled when turn ended")
         }
     }
+
+    @Test @MainActor func adoptedEditPreviewCancelledBecomesFailedToolAndDeferredFailureHoldsRunningLook() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.25
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // 1) Adopted edit preview fails via ToolSummary while minimumRunningLookSeconds > 0:
+        // holds preview look, then morphs from .diff to plain failed .tool.
+        reducer.apply(.turnStarted(prompt: "Try edit", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.editPreview(callID: "edit-preview:0", path: "a.swift", text: "+bad", kind: "edit"), reveal: true)
+        reducer.apply(.editPreview(callID: "edit-preview:0", path: "", text: "", kind: "edit", successor: "e1"), reveal: true)
+        reducer.apply(.toolStarted(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "e1", parentCallID: "", name: "edit_file", detail: "a.swift", command: "", failed: true, elapsedSeconds: 0.02, error: "no match", result: nil, isBackgroundJob: false), reveal: true)
+
+        if case .diff(let payload, _) = doc.items[1].payload {
+            #expect(payload.isPreview == true)
+        } else {
+            Issue.record("Expected adopted preview held during minimumRunningLookSeconds")
+        }
+
+        try await waitForMainCondition {
+            doc.items.count > 1 && doc.items[1].kind == .tool
+        }
+        if case .tool(let call, _) = doc.items[1].payload {
+            #expect(call.failed == true)
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected deferred failure to morph preview into failed .tool row")
+        }
+
+        // 2) Adopted edit preview interrupted by turnEnded(.cancelled) never freezes as a settled .diff.
+        reducer.apply(.editPreview(callID: "edit-preview:1", path: "b.swift", text: "+unapplied", kind: "edit"), reveal: true)
+        reducer.apply(.editPreview(callID: "edit-preview:1", path: "", text: "", kind: "edit", successor: "e2"), reveal: true)
+        reducer.apply(.toolStarted(callID: "e2", parentCallID: "", name: "edit_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.turnEnded(status: .cancelled, error: nil), reveal: true)
+
+        if let rawIdx = doc.indexOfRawItem(id: "call-e2") {
+            let raw = doc.rawItems[rawIdx]
+            #expect(raw.kind == .tool)
+            if case .tool(let call, _) = raw.payload {
+                #expect(call.failed == true)
+                #expect(call.isRunning == false)
+                #expect(call.detail == "b.swift")
+            }
+        } else {
+            Issue.record("Expected cancelled adopted preview to settle as a plain failed tool row")
+        }
+    }
+
+    @Test @MainActor func turnStartedAndNonLiveSettleFlushDeferredSettles() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 5.0
+        doc.minimumLiveCardSeconds = 5.0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        // 1) A non-live settle (`reveal: false`) bypasses an existing deferred settle immediately.
+        reducer.apply(.turnStarted(prompt: "Turn 1", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        if case .tool(let call, _) = doc.items[1].payload { #expect(call.isRunning == true) }
+        reducer.apply(.toolSummary(callID: "t1", parentCallID: "", name: "read_file", detail: "a.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: false)
+        if case .tool(let call, _) = doc.items[1].payload {
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected non-live settle to settle deferred t1 immediately")
+        }
+
+        // 2) Starting a new turn without a prior turnEnded flushes deferred settles above the new prompt.
+        reducer.apply(.toolStarted(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "t2", parentCallID: "", name: "read_file", detail: "b.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.turnStarted(prompt: "Turn 2", isSide: false, runID: "r2"), reveal: true)
+        if let rawIdx = doc.indexOfRawItem(id: "call-t2"), case .tool(let call, _) = doc.rawItems[rawIdx].payload {
+            #expect(call.isRunning == false)
+        } else {
+            Issue.record("Expected turnStarted to flush deferred settle for t2")
+        }
+    }
+
+    @Test @MainActor func nestedWorkflowWindowDwellsAndSkipsIntermediateCalls() async throws {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(
+            contentRect: scrollView.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        defer { window.contentView = nil }
+
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.minimumRunningLookSeconds = 0.25
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+
+        reducer.apply(.turnStarted(prompt: "Run workflow", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(.toolStarted(callID: "wf1", parentCallID: "", name: "run_workflow", detail: "audit", command: "", purpose: "audit"), reveal: true)
+        reducer.apply(.toolStarted(callID: "c1", parentCallID: "wf1", name: "read_file", detail: "one.swift", command: "", purpose: ""), reveal: true)
+
+        func nestedWindowEntryID() -> String? {
+            for item in doc.items {
+                if case .toolGroup(let group) = item.payload, group.windowRows == 1 {
+                    return group.windowEntries.first?.id
+                }
+            }
+            return nil
+        }
+
+        #expect(nestedWindowEntryID() == "call-c1")
+
+        // Rapidly advance to c2 and c3 inside the dwell window: window stays pinned on c1.
+        reducer.apply(.toolSummary(callID: "c1", parentCallID: "wf1", name: "read_file", detail: "one.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolStarted(callID: "c2", parentCallID: "wf1", name: "read_file", detail: "two.swift", command: "", purpose: ""), reveal: true)
+        reducer.apply(.toolSummary(callID: "c2", parentCallID: "wf1", name: "read_file", detail: "two.swift", command: "", failed: false, elapsedSeconds: 0.01, error: "", result: nil, isBackgroundJob: false), reveal: true)
+        reducer.apply(.toolStarted(callID: "c3", parentCallID: "wf1", name: "read_file", detail: "three.swift", command: "", purpose: ""), reveal: true)
+        #expect(nestedWindowEntryID() == "call-c1")
+
+        // Once dwell expires, window jumps straight to call-c3 (skipping call-c2).
+        try await waitForMainCondition {
+            nestedWindowEntryID() == "call-c3"
+        }
+        #expect(nestedWindowEntryID() == "call-c3")
+    }
 }
 
 // MARK: - Nested fenced code splitting helpers

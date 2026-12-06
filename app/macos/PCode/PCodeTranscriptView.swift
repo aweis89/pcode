@@ -1158,6 +1158,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             stopDisplayLink()
             stopLiveRunningTimer()
             cancelResumingDwellTimer()
+            heldFoldToken = 0
+            tickerRefreshToken &+= 1
+            flushDeferredSettles()
             if stickyBottom.mode == .resumingDwell {
                 stickyBottom.didLeavePane()
                 refreshJumpToBottomVisibility()
@@ -1173,6 +1176,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                 ensureDisplayLinkRunning()
             }
             syncLiveRunningTimer()
+            if !heldOpenIDs.isEmpty && heldFoldToken == 0 && minimumLiveCardSeconds > 0 {
+                armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+            }
             // History loaded before joining a window (e.g. a Peek card) never got to schedule.
             scheduleOffscreenMeasuring()
         }
@@ -1921,9 +1927,11 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     /// should be applied now.
     private func deferSettleIfTooSoon(_ item: PCodeTranscriptItem, reveal: Bool) -> Int? {
         let isActive = PCodeToolGrouper.isActive(item)
+        let canDefer = reveal && !isActive && !isReloadingHistory && window != nil && minimumRunningLookSeconds > 0
         if var waiting = deferredSettles[item.id] {
-            if isActive {
-                // Running again: the settle it was waiting to show is void.
+            if !canDefer {
+                // Running again, non-live settle (`reveal: false`), detached view, or hold disabled:
+                // drop the deferred entry and apply `item` immediately.
                 deferredSettles.removeValue(forKey: item.id)
                 return nil
             }
@@ -1933,7 +1941,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             deferredSettles[item.id] = waiting
             return displayIndex(ofRawItemID: item.id)
         }
-        guard reveal, !isActive, !isReloadingHistory, window != nil, minimumRunningLookSeconds > 0,
+        guard canDefer,
               let rawIdx = rawItemIndexByID[item.id],
               PCodeToolGrouper.isActive(rawItems[rawIdx]),
               let shownSince = activeSinceByRawID[item.id]
@@ -2013,26 +2021,55 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// Whether `lhs` and `rhs` belong to the same contiguous run of groupable/nested rows
-    /// (with no prose, prompt, or other boundary between them).
+    /// Whether `rawItems[rawIndex]` is a parent heading nested children (such as a workflow or
+    /// sub-agent), matching `PCodeToolGrouper.memberEnd`.
+    private func rawItemHasNestedChildren(at rawIndex: Int) -> Bool {
+        let parentDepth = rawItems[rawIndex].depth
+        var next = rawIndex + 1
+        while next < rawItems.count {
+            let candidate = rawItems[next]
+            if candidate.kind == .thinking && !showThinking {
+                next += 1
+                continue
+            }
+            return candidate.depth > parentDepth
+        }
+        return false
+    }
+
+    /// Whether `rawItems[idx]` participates in a top-level (`depth == 0`) groupable tool run,
+    /// matching `PCodeToolGrouper.memberEnd`: nested children and parents heading nested children
+    /// split surrounding tool runs rather than joining them.
+    private func isTopLevelGroupRunMember(at idx: Int) -> Bool {
+        let candidate = rawItems[idx]
+        return candidate.depth == 0
+            && PCodeToolGrouper.isGroupable(candidate)
+            && !rawItemHasNestedChildren(at: idx)
+    }
+
+    /// Whether `lhs` and `rhs` belong to the same contiguous top-level groupable tool run.
     private func areInSameToolRun(_ lhs: Int, _ rhs: Int) -> Bool {
         let lo = min(lhs, rhs), hi = max(lhs, rhs)
         guard lo >= 0, hi < rawItems.count else { return false }
         for idx in lo...hi {
             let candidate = rawItems[idx]
             if candidate.kind == .thinking && !showThinking { continue }
-            if candidate.depth > 0 || PCodeToolGrouper.isGroupable(candidate) { continue }
+            if isTopLevelGroupRunMember(at: idx) { continue }
             return false
         }
         return true
     }
 
-    /// Whether another card in the same tool run is still waiting out its `minimumRunningLookSeconds`
-    /// in `deferredSettles` (so a non-tail batch can fold together once the last sibling settles).
+    /// Whether another top-level card in the same tool run is still waiting out its
+    /// `minimumRunningLookSeconds` in `deferredSettles` (so a non-tail batch can fold together
+    /// once the last sibling settles).
     private func hasPendingDeferredSibling(forRawIndex rawIndex: Int) -> Bool {
         guard !deferredSettles.isEmpty else { return false }
         for id in deferredSettles.keys {
-            if let idx = rawItemIndexByID[id], idx != rawIndex, areInSameToolRun(rawIndex, idx) {
+            if let idx = rawItemIndexByID[id], idx != rawIndex,
+               isTopLevelGroupRunMember(at: idx),
+               areInSameToolRun(rawIndex, idx)
+            {
                 return true
             }
         }
@@ -2047,15 +2084,16 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
     }
 
-    /// Whether nothing but the rest of its own tool run follows the row at `rawIndex`. Only
-    /// there can a settled card wait before folding: with anything else below it, folding
-    /// later would pull that up the screen after the reader has moved on to it.
+    /// Whether nothing but the rest of its own top-level tool run follows the row at `rawIndex`.
+    /// Only there can a settled card wait before folding: with anything else (prose, a delegate,
+    /// or a workflow with nested children) below it, folding later would pull that up the screen
+    /// after the reader has moved on to it.
     private func isInTailRun(rawIndex: Int?) -> Bool {
         guard let rawIndex else { return true }
-        for candidate in rawItems[(rawIndex + 1)...] {
+        for idx in (rawIndex + 1)..<rawItems.count {
+            let candidate = rawItems[idx]
             if candidate.kind == .thinking && !showThinking { continue }
-            // A sibling parent's nested calls sit under it, not below this row.
-            if candidate.depth > 0 || PCodeToolGrouper.isGroupable(candidate) { continue }
+            if isTopLevelGroupRunMember(at: idx) { continue }
             return false
         }
         return true
@@ -2115,18 +2153,25 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             // When the group is already expanded, the row stays in place at the same depth so
             // it settles immediately with no hold, ghost, or pulse.
             if settlesLive, groupTools, !settlesInExpandedGroup, minimumLiveCardSeconds > 0 {
-                if isInTailRun(rawIndex: existingRawIdx) || (existingRaw.map(isInUse(rawItem:)) ?? false) {
+                let inUse = existingRaw.map(isInUse(rawItem:)) ?? false
+                if isInTailRun(rawIndex: existingRawIdx) {
                     holdOpen(item.id, now: now)
                     settlesLive = false
                 } else if let rawIdx = existingRawIdx, hasPendingDeferredSibling(forRawIndex: rawIdx) {
                     // Sibling cards in this run are still finishing their running look: hold
                     // briefly so the whole run folds above the prose in one motion.
-                    heldOpenIDs.insert(item.id)
-                    if heldFoldToken == 0 {
-                        armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
+                    if inUse {
+                        holdOpen(item.id, now: now)
+                    } else {
+                        heldOpenIDs.insert(item.id)
+                        if heldFoldToken == 0 {
+                            armHeldFoldTimer(after: max(0.05, minimumRunningLookSeconds))
+                        }
                     }
                     settlesLive = false
                 } else if let rawIdx = existingRawIdx {
+                    // No more deferred siblings in this non-tail run: fold any waiting non-in-use
+                    // siblings immediately (even if this card itself is `inUse` and stays open).
                     for heldID in Array(heldOpenIDs) {
                         guard let heldIdx = rawItemIndexByID[heldID],
                               areInSameToolRun(rawIdx, heldIdx),
@@ -2135,18 +2180,35 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
                         removeHeldOpen(heldID)
                         foldingBatchIDs.append(heldID)
                     }
-                    if !foldingBatchIDs.isEmpty {
+                    if inUse {
+                        holdOpen(item.id, now: now)
+                        settlesLive = false
+                    } else if !foldingBatchIDs.isEmpty {
                         foldingBatchIDs.append(item.id)
+                    }
+                    if !foldingBatchIDs.isEmpty {
                         foldingBatchIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
                     }
+                } else if inUse {
+                    holdOpen(item.id, now: now)
+                    settlesLive = false
                 }
             }
         }
 
-        // Capture a visual snapshot right before a live active tool/diff folds into a collapsed group.
-        let foldSnapshot: FoldSnapshot? = (groupTools && settlesLive && !settlesInExpandedGroup)
-            ? captureFoldSnapshot(forRawItemIDs: foldingBatchIDs.isEmpty ? [item.id] : foldingBatchIDs)
-            : nil
+        // Capture a visual snapshot right before a live active tool/diff (or waiting batch)
+        // folds into a collapsed group.
+        let foldSnapshot: FoldSnapshot? = if groupTools, !settlesInExpandedGroup {
+            if !foldingBatchIDs.isEmpty {
+                captureFoldSnapshot(forRawItemIDs: foldingBatchIDs)
+            } else if settlesLive {
+                captureFoldSnapshot(for: item.id)
+            } else {
+                nil
+            }
+        } else {
+            nil
+        }
 
         // Update canonical `rawItems`.
         let finalRawIdx: Int
@@ -2214,7 +2276,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         let revealIDs: Set<String> = (reveal && existingRawIdx == nil) ? [item.id] : []
         let pulseRawID: String? = (settlesLive && !settlesInExpandedGroup && PCodeToolGrouper.isGroupable(item))
             ? item.id
-            : nil
+            : foldingBatchIDs.last
         let parentSettledWithChildren = reveal && hasRawNestedChildren && wasActiveBefore && !isActiveAfter
         // If a parent settled before its last running nested child, animate the shift when
         // that child settles and collapses the nested group's 1-line preview.
@@ -2223,7 +2285,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
             revealNewIDs: revealIDs,
             foldSnapshot: foldSnapshot,
             pulseForRawItemID: pulseRawID,
-            animateShift: (settlesLive && !settlesInExpandedGroup) || parentSettledWithChildren || nestedSettledLive)
+            animateShift: (settlesLive && !settlesInExpandedGroup) || !foldingBatchIDs.isEmpty || parentSettledWithChildren || nestedSettledLive)
         return itemIndexByID[item.id] ?? (groupIDByRawItemID[item.id].flatMap { itemIndexByID[$0] } ?? max(0, items.count - 1))
     }
 
@@ -2307,10 +2369,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         if heldOpenIDs.isEmpty {
             heldBatchStartedAt = nil
-        } else {
+        } else if minimumLiveCardSeconds > 0 {
             // Cards in use: a new batch of their own, checked again in a while.
             heldBatchStartedAt = CACurrentMediaTime()
-            armHeldFoldTimer(after: min(minimumLiveCardSeconds, Self.foldQuietSeconds))
+            armHeldFoldTimer(after: max(0.05, min(minimumLiveCardSeconds, Self.foldQuietSeconds)))
+        } else {
+            heldOpenIDs.removeAll(keepingCapacity: false)
+            heldBatchStartedAt = nil
         }
         guard !foldingIDs.isEmpty else { return }
         foldingIDs.sort { (rawItemIndexByID[$0] ?? Int.max) < (rawItemIndexByID[$1] ?? Int.max) }
