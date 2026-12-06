@@ -405,6 +405,34 @@ def test_a_path_with_a_space_is_quoted_and_still_found(tmp_path, monkeypatch):
     assert len(pictures(attach(f"look {named} please", tmp_path))) == 1
 
 
+def test_a_vanished_screenshot_thumbnail_is_reported_not_skipped(work):
+    # A missing ordinary path is likely a file to create, so it stays quiet;
+    # macOS's dragged-thumbnail path vanishing is worth telling the user.
+    assert attach("make ./new.png", work).problems == []
+    folder = work / "T" / "TemporaryItems" / "NSIRD_screencaptureui_abc"
+    gone = folder / "Screenshot 2026-12-06 at 10.06.42 AM.png"
+    attached = attach(f'look "{gone}"', work)
+    assert attached.content == f'look "{gone}"'
+    [problem] = attached.problems
+    assert "is gone" in problem and "Ctrl+V" in problem
+
+
+def test_an_unreadable_screenshot_thumbnail_says_why(work, monkeypatch):
+    from pathlib import Path
+
+    folder = work / "TemporaryItems" / "NSIRD_screencaptureui_abc"
+    folder.mkdir(parents=True)
+    shot = folder / "shot.png"
+    shot.write_bytes(PNG)
+
+    def denied(self):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    [problem] = attach(str(shot), work).problems
+    assert "Operation not permitted" in problem and "Ctrl+V" in problem
+
+
 def test_a_directory_named_like_an_image_is_not_read(work):
     (work / "odd.png").mkdir()
     assert attach("./odd.png", work).content == "./odd.png"

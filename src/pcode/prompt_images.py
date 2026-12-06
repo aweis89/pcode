@@ -49,6 +49,15 @@ _WRAPPING = "`<([{*_\"'"
 _TRAILING = "`>)]}.,;:!?*_\"'"
 # A fenced block is pasted output or code, whose file names are not requests.
 _FENCE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
+# Dragging macOS's floating screenshot thumbnail types a path in its own
+# temporary folder, which macOS deletes seconds to minutes later and guards
+# with an ACL that only the app it was dropped on passes. Pcode.app copies it
+# into the pastes folder at drop time; a terminal can't, so say what happened.
+_SCREENSHOT_TEMP = "/TemporaryItems/NSIRD_"
+SCREENSHOT_HINT = (
+    "macOS only keeps a dragged screenshot thumbnail briefly; "
+    "drag the saved file or paste the image with Ctrl+V instead"
+)
 
 
 @dataclass
@@ -146,8 +155,11 @@ def attach(text: str, base: Path) -> Attached:
     for token in _candidates(text):
         path = Path(token).expanduser()
         path = path if path.is_absolute() else base / path
+        temporary = _SCREENSHOT_TEMP in str(path)
         try:
             if not path.is_file():
+                if temporary:
+                    attached.problems.append(f"{token} is gone: {SCREENSHOT_HINT}")
                 continue
             resolved = path.resolve()
             if resolved in seen:
@@ -164,7 +176,9 @@ def attach(text: str, base: Path) -> Attached:
                 continue
             raw = path.read_bytes()
         except OSError as error:
-            attached.problems.append(f"{token} could not be read: {error.strerror or error}")
+            why = error.strerror or error
+            hint = f" ({SCREENSHOT_HINT})" if temporary else ""
+            attached.problems.append(f"{token} could not be read: {why}{hint}")
             continue
         media_type = image_type(raw)
         if media_type is None:

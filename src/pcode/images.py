@@ -113,10 +113,19 @@ def image_support(model: str | Model) -> bool | None:
     kinds = model_metadata.model_inputs(model)
     if kinds:
         return "image" in kinds
-    identity = model if isinstance(model, str) else model.model_id
+    if isinstance(model, str):
+        provider, _, name = model.partition(":")
+    else:
+        provider, name = model.system, model.model_name
     # Claude Code serves only Claude models, which all take images, so an alias
-    # the catalog has no row for (`claude:opus`) still counts.
-    return True if identity.partition(":")[0] == "claude" else None
+    # the catalog has no row for (`claude:opus`) still counts. Antigravity
+    # serves Gemini and Claude models, all of which do too; no catalog lists
+    # Antigravity, and its adapter sends image blocks.
+    if provider == "claude":
+        return True
+    if provider == "antigravity" and name.startswith(("gemini", "claude")):
+        return True
+    return None
 
 
 def accepts_images(model: str | Model) -> bool:
