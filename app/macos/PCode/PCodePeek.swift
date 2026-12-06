@@ -51,6 +51,17 @@ struct PCodePeekTarget: Equatable {
     }
 }
 
+/// Inline summary of a sub-agent's nested tool/diff calls, attached during projection so
+/// the sub-agent stays a single fixed-height row instead of mounting a separate nested pill.
+struct PCodeDelegateNestedSummary: Equatable {
+    let totalCount: Int
+    let failedCount: Int
+    let runningCount: Int
+    /// Single-line ticker for the active (or latest) nested tool while the sub-agent runs,
+    /// e.g. `"read PCodeNarration.swift"` or `"$ pytest"`. Nil once settled.
+    let activeTicker: String?
+}
+
 /// One tool call (running or settled) summarized in a session transcript.
 struct PCodePeekToolCall: Identifiable, Equatable {
     let id: Int
@@ -63,11 +74,16 @@ struct PCodePeekToolCall: Identifiable, Equatable {
     let isRunning: Bool
     let startedAt: Date?
     let isBackgroundJob: Bool
+    /// True for an asynchronous `JobFinished` background-shell completion notice (not a
+    /// tool call invoked by the model). Can land after the turn's final answer.
+    let isJobFinished: Bool
     /// The command's exit status, when its result reported one (`ToolSummary.exit_code`).
     /// `failed` stays the verdict; older transcripts carry no status (nil).
     let exitCode: Int?
     /// Optional human-readable purpose (`ToolStarted.purpose`, e.g. for `wait_for_job`).
     let purpose: String
+    /// Projected summary of a sub-agent's nested calls (populated by `PCodeToolGrouper`).
+    let nestedSummary: PCodeDelegateNestedSummary?
 
     init(
         id: Int,
@@ -80,8 +96,10 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         isRunning: Bool = false,
         startedAt: Date? = nil,
         isBackgroundJob: Bool = false,
+        isJobFinished: Bool = false,
         exitCode: Int? = nil,
-        purpose: String = ""
+        purpose: String = "",
+        nestedSummary: PCodeDelegateNestedSummary? = nil
     ) {
         self.id = id
         self.name = name
@@ -93,8 +111,28 @@ struct PCodePeekToolCall: Identifiable, Equatable {
         self.isRunning = isRunning
         self.startedAt = startedAt
         self.isBackgroundJob = isBackgroundJob
+        self.isJobFinished = isJobFinished
         self.exitCode = exitCode
         self.purpose = purpose
+        self.nestedSummary = nestedSummary
+    }
+
+    func withNestedSummary(_ summary: PCodeDelegateNestedSummary?) -> PCodePeekToolCall {
+        PCodePeekToolCall(
+            id: id,
+            name: name,
+            detail: detail,
+            failed: failed,
+            elapsedSeconds: elapsedSeconds,
+            command: command,
+            output: output,
+            isRunning: isRunning,
+            startedAt: startedAt,
+            isBackgroundJob: isBackgroundJob,
+            isJobFinished: isJobFinished,
+            exitCode: exitCode,
+            purpose: purpose,
+            nestedSummary: summary)
     }
 
     /// Ran and exited non-zero in the ordinary way (grep found nothing, tests failed):
@@ -255,6 +293,7 @@ struct PCodePeekToolCall: Identifiable, Equatable {
 
     var canExpand: Bool {
         if isRunning && isShellLike { return true }
+        if isDelegate && (nestedSummary?.totalCount ?? 0) > 0 { return true }
         let summary = summaryText
         return summary.count > 90 || summary.contains("\n") || !output.isEmpty
     }

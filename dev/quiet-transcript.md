@@ -1,0 +1,107 @@
+# Quiet transcript in Pcode.app
+
+Pcode.app dims mid-turn assistant prose, softens settled tool pills, renders sub-agents as fixed single lines, and updates background shell jobs in place so a long turn reads as prompt, quiet work, and final answer.
+
+## Why the app does not read `ResponseEnd`
+
+[dev/response-boundaries.md](response-boundaries.md) describes the journal-only `ResponseEnd` record (`src/pcode/response_boundary.py`). Pcode.app deliberately does not consume it:
+
+- `ResponseEnd` is journal-only and not sent over the host socket, keeping the wire protocol backward-compatible with older clients.
+- Older saved sessions have no `ResponseEnd` records at all.
+- During a live turn, the app already has the full ordered list of raw transcript rows (`rawItems`).
+
+Instead, the app uses a pure structural projection (`PCodeNarration.project`): an assistant message is intermediary if and only if a tool-like row follows it before the turn ends. That behaves identically across live streaming, disk replay, and pre-boundary journals.
+
+## Projection pipeline and file map
+
+Every display update runs from canonical `rawItems` through a fixed pipeline:
+
+1. Filter `.thinking` rows when `showThinking == false`.
+2. `PCodeNarration.project` (when `demoteNotes == true`) collapses intermediary messages into `.narration` rows and builds `narrationIDByRawItemID`.
+3. `PCodeToolGrouper.project` (when `groupTools == true`) folds consecutive standalone settled tool/edit runs into `.toolGroup` rows, rolls each sub-agent's nested calls into an inline `PCodeDelegateNestedSummary` on the sub-agent's own row, emits nested groups for non-delegate parents (such as workflows), and builds `groupIDByRawItemID`.
+4. `PCodeTranscriptDocumentView.normalizeStackedToolSpacings` removes gaps between adjacent stackable tool/diff/card-group rows at the same depth.
+
+Key files:
+
+- `app/macos/PCode/PCodeNarration.swift`: `PCodeNarrationPayload`, `PCodeNarration.project`, `isToolLike`, `isTurnBoundary`, and stand-in excerpt / full-Markdown builders.
+- `app/macos/PCode/PCodeNarrationRowView.swift`: collapsed 2-line dimmed row with trailing fade mask, and expanded `"Show less"` header.
+- `app/macos/PCode/PCodePeek.swift`: `PCodeDelegateNestedSummary` and `PCodePeekToolCall` (`isJobFinished`, `nestedSummary`, `canExpand`).
+- `app/macos/PCode/PCodeToolGrouping.swift`: `PCodeTranscriptPreferences` (`groupTools`, `demoteNotes`), `PCodeToolGroupPayload`, and `PCodeToolGrouper.project`.
+- `app/macos/PCode/PCodeTranscriptBlocks.swift`: `PCodeToolCardView` (one-line sub-agent + quiet settled background job rendering) and `PCodeToolGroupCardView` (`isQuiet`, `usesQuietHeight`, `iconSpec`).
+- `app/macos/PCode/PCodeHostClient.swift`: `PCodeHostEventDecoder` (`JobFinished`) and `PCodeTranscriptEventReducer` (in-place background shell job tracking and settlement).
+- `app/macos/PCode/PCodeInspectorCommands.swift` and `app/macos/PCode/PCodeComposerView.swift`: post-turn failed background job tracking (`postTurnFailedJobIDs`) and `PCodeJobsStripPill` in the status strip.
+- `app/macos/PCode/PCodeTranscriptView.swift`: `PCodeTranscriptDocumentView` projection wiring, fast-path guards, delegate expansion, `revealItem`, scroll anchoring, unread divider lookup, copy, and live preference subscription.
+- `app/macos/PCode/PCodeTranscriptFindAndAccessibility.swift` and `app/macos/PCode/PCodeTranscriptSelection.swift`: Find highlight clipping, accessibility proxies, and plain-text vs. Markdown selection/copy.
+- `app/macos/PCode/PCodeBtwDrawerView.swift`: opts `/btw` side transcripts out of note demotion.
+- `app/macos/PCode/PCodeSettingsView.swift`: live **Notes** toggle (`Dim and shorten notes between tool calls`, on by default).
+- `app/macos/Tests/PCodeQuietTranscriptTests.swift`: unit and document-level tests for demotion, one-line sub-agents, in-place background jobs, quiet pills, and edge cases.
+
+## Rules and exceptions
+
+### What demotes prose
+
+- Only top-level (`depth == 0`) assistant Markdown rows (`.prose`, `.codeBlock`, `.table`, `.answerActions`) participate. Rows belonging to one message share an ID prefix before the last `-` (`turn-<t>-md-<block>-<n>` on replay, `<msg>-b<n>` while streaming).
+- `PCodeNarration.project` scans `rawItems` backward to compute `toolAfter[i]`. A `.prompt` (including mid-turn steering) or `.continuation` resets the scan.
+- Messages with `toolAfter == true` collapse to one `.narration` row (`narration-<messageID>`, suffixed `#2` etc. if a late delta split the message). Messages with `toolAfter == false` (final answers, tool-less turns, and streaming messages before a tool starts) pass through untouched.
+- A collapsed note shows up to two lines of the opening prose dimmed like thinking, with a trailing fade mask when clamped; if the message opens with code or a table, it renders a one-line stand-in (`lang: \`first line\`` or `Col A · Col B`). Clicking expands it in place as a `"Show less"` header above the message's original rows.
+
+### Rows that do not count as tool calls
+
+`PCodeNarration.isToolLike` returns `false` for two non-invocation `.tool` rows so they never demote the answer above them:
+
+- **Synthetic `/btw` status rows** (`btw-*-status`): emitted by `/btw` threads while running or on error.
+- **Asynchronous `JobFinished` notices** (`call.isJobFinished`): defense-in-depth guard alongside in-place job updates (below) so a `JobFinished` row can never dim an answer above it even if constructed directly.
+
+When the model actually invokes `shell(..., background=true)`, `start_command`, or `delegate_task(run_in_background=true)`, the event carries a real `call_id` (`isJobFinished == false`), so it does demote prose written before it and stays consistent across `ToolStarted` and `ToolSummary`.
+
+### One-line sub-agents
+
+- A sub-agent (`call.isDelegate`) is always its own single line and never merges into an anonymous tool pill (foreground or background, running or settled).
+- Its nested calls do not mount a separate nested group row. Instead, `PCodeToolGrouper.project` computes a `PCodeDelegateNestedSummary` on the sub-agent row itself:
+  - While active (`call.isRunning` or any nested child running): spinner, accent rail and fill, and the active/latest nested call as a trailing ticker (`Sub-agent · <purpose> · read PCodeNarration.swift`).
+  - Once settled: quiet weight matching collapsed tool pills (no fill at rest, hidden rail, muted outline checkmark, label kept) with the nested count inline (`Sub-agent · <purpose> · 42 tools`, plus red `N failed` if any) and duration in the right-aligned column.
+- Clicking the sub-agent expands its report and mounts its nested calls directly underneath at `depth + 1`.
+
+### In-place background shell jobs
+
+- In Pcode.app, a shell launch that returns a still-running job (`[jN · running · ...]`) stays running in place (`isRunning == true`, `isBackgroundJob == true`, strictly one line via `latestOutputLine` excluding background jobs), even across `turnEnded`.
+- When `JobFinished` arrives, `PCodeTranscriptEventReducer` matches the launching row by job ID (or running command fallback) and flips it from running to its settled exit status (`exit 0`, `exit N`, or failed) and quiet weight in place. Nothing is appended beneath the final answer (including for orphan `JobFinished` notices).
+- If a background job exits failed or non-zero after the turn ended, `PCodeInspectorCommandsStore.postTurnFailedJobIDs` surfaces it in the status strip's `PCodeJobsStripPill` (`1 job failed`) until clicked (which opens the command in Activity) or the next turn begins.
+- Terminal sessions still append the `JobFinished` line as before because scrollback there cannot be rewritten in place.
+
+### Quiet vs. card tool pills
+
+- `PCodeToolGroupCardView.isQuiet(payload)` is true when `!isExpanded && runningCount == 0 && windowEntries.isEmpty`. That covers both settled top-level pills and settled nested tool groups under non-delegate parents (e.g. `run_workflow`).
+- Quiet pills draw with no card fill at rest (hover still lights them up), a muted outline icon (`checkmark.circle`, or `xmark.circle` when every entry failed), and lighter regular text. `N failed` always keeps `toolFailureForeground`.
+- `PCodeToolGroupCardView.usesQuietHeight(payload)` is `isQuiet(payload) && !payload.isNestedGroup`. Top-level quiet pills use `quietRowHeight` (22pt); settled nested groups keep `rowHeight` (28pt) so card-to-quiet restyling never changes their single-line height.
+- Quiet pills, delegates, and quiet settled background jobs return `false` from `isStackableTool`, keeping normal gaps instead of fusing flush against adjacent cards.
+
+## Invariants
+
+### Height stability rule
+
+> A row's height may change only while it's the last thing in the transcript, or when you click it.
+
+Removing or shrinking a row that already has content below it pulls later scrollback upward and breaks reading flow. Tool runs absorbing into a pill at the tail are fine; async completions finishing behind later output must never move scrollback.
+
+What enforces this:
+
+- Sub-agents stay a single fixed-height row from launch through every nested call through completion, and never fold into adjacent pills.
+- Background shell jobs stay a single fixed-height row from launch through `JobFinished` in place, and nothing ever appends beneath the final answer.
+- Settled nested tool groups (under workflows) keep `rowHeight` (28pt) when switching from card to quiet styling.
+- Mid-turn steering inserts a `.prompt` boundary, so later tools cannot collapse messages from before the steering prompt.
+
+Known minor remaining cases to keep in mind:
+
+- In a parallel batch of foreground tools, earlier finished calls can still fold into a group above a sibling that is still running.
+- Non-delegate nested groups (workflows) still collapse their 1-row live window when the workflow settles.
+- If a `Thinking` or `Note` row lands between a message and the following tool call, demoting that message shrinks a row above the `Thinking`/`Note` row.
+
+### Other invariants not to break
+
+- **Copy:** Selecting a collapsed `.narration` row copies the full message as rendered plain text (no Markdown code fences); Copy as Markdown copies `payload.markdown`.
+- **Find highlights:** `PCodeTextKit2BlockView` clips match rects to its bounds so hits on clamped lines never paint a sliver outside the 2-line clip.
+- **Unread "New" divider:** Resolves raw row IDs through `narrationIDByRawItemID` and `groupIDByRawItemID` (which maps nested sub-agent calls to their parent sub-agent ID) so the divider stays anchored.
+- **Scroll anchoring on toggle:** `syncProjectedItems` maps between raw row IDs and collapsed narration IDs (`narrationIDByRawItemID` and `oldNarrationMap`) so toggling `demoteNotes` or expanding/collapsing a note keeps the viewport anchored.
+- **Accessibility and links:** Single-line notes that are neither clamped nor `hasMore` are non-expandable; toggling updates accessibility proxy labels/roles; hovering links inside a collapsed note shows the pointing-hand cursor.
+- **`/btw` isolation:** `PCodeBtwTranscriptHostView` sets `demoteNotes = false` so side-question threads never dim or collapse their answers.

@@ -429,7 +429,8 @@ final class PCodeInspectorAgentsStore: ObservableObject {
             let error,
             let result,
             let isBackgroundJob,
-            let exitCode
+            let exitCode,
+            _
         ):
             var changed = false
             let isTrackedAgent = !callID.isEmpty && recordsByID[callID] != nil

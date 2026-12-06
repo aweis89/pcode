@@ -231,81 +231,105 @@ extension PCodeTranscriptTests {
         #expect(doc.items.map(\.id).filter { messageRowIDs.contains($0) } == messageRowIDs)
     }
 
-    @Test func settledDelegateFoldsIntoRunPillAndExpandsWithChildrenInOrder() {
+    @Test @MainActor func subAgentStaysOwnSingleLineWithInlineSummaryAndClickToExpand() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
         let raw: [PCodeTranscriptItem] = [
             Self.prompt("1"),
             Self.tool("t1"),
+            Self.tool("t0"),
             Self.tool("d1", "delegate_task"),
             Self.tool("c1", depth: 1),
             Self.tool("c2", "shell", depth: 1, failed: true),
             Self.tool("t2"),
-            Self.tool("d2", "delegate_task"),
             Self.tool("t3"),
         ]
+        // Sub-agents never merge into surrounding tool pills and never mount a separate
+        // nested group row when collapsed.
         let collapsed = Self.project(raw, demoteNotes: false)
-        #expect(collapsed.items.map(\.kind) == [.prompt, .toolGroup])
-        let groupID = "tool-group-call-t1"
-        #expect(collapsed.items[1].id == groupID)
-        guard case .toolGroup(let payload) = collapsed.items[1].payload else { return }
-        #expect(payload.entries.map(\.id) == ["call-t1", "call-d1", "call-t2", "call-d2", "call-t3"])
-        #expect(PCodeToolGroupCardView.isQuiet(payload))
-        #expect(payload.plainSummaryText == "5 tools · 3 reads · 2 sub-agents")
-        // Partial-failure quiet pills keep the outline checkmark rather than a filled badge.
+        #expect(collapsed.items.map(\.id) == [
+            "turn-1-prompt", "tool-group-call-t1", "call-d1", "tool-group-call-t2",
+        ])
+        guard case .tool(let dCall, let dExpanded) = collapsed.items[2].payload else {
+            Issue.record("Expected delegate tool item")
+            return
+        }
+        #expect(!dExpanded)
+        #expect(dCall.canExpand)
+        #expect(dCall.nestedSummary == PCodeDelegateNestedSummary(totalCount: 2, failedCount: 1, runningCount: 0, activeTicker: nil))
+        #expect(PCodeToolCardView.isQuiet(dCall, isExpanded: false))
+        let settledAttr = PCodeToolCardView.attributedText(for: dCall, isExpanded: false, typography: snap, theme: theme)
+        #expect(settledAttr.string.contains("Sub-agent"))
+        #expect(settledAttr.string.contains("2 tools"))
+        #expect(settledAttr.string.contains("1 failed"))
+        #expect(!settledAttr.string.contains("\n"))
+        // Nested calls map back to their parent sub-agent for reveal/anchoring.
+        #expect(collapsed.groupIDByRawItemID["call-c1"] == "call-d1")
+        #expect(collapsed.groupIDByRawItemID["call-c2"] == "call-d1")
+
+        // Partial-failure quiet tool pills keep the outline checkmark rather than a filled badge.
         let mixedPayload = PCodeToolGroupPayload(
             entries: [
                 PCodeToolGroupEntry(id: "a", content: .tool(Self.call(1, "edit_file")), depth: 0),
                 PCodeToolGroupEntry(id: "b", content: .tool(Self.call(2, "shell", failed: true)), depth: 0),
             ],
             isExpanded: false)
-        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         #expect(PCodeToolGroupCardView.iconSpec(for: mixedPayload, theme: theme).symbol == "checkmark.circle")
-        // Nested calls ride along with their sub-agent, so revealing one opens the pill first.
-        #expect(collapsed.groupIDByRawItemID["call-c1"] == groupID)
-        #expect(collapsed.groupIDByRawItemID["call-c2"] == groupID)
 
-        let expanded = Self.project(raw, demoteNotes: false, expandedGroupIDs: [groupID])
-        #expect(expanded.items.map(\.id) == [
-            "turn-1-prompt", groupID, "call-t1", "call-d1", "tool-group-call-c1", "call-t2", "call-d2", "call-t3",
+        // Clicking/expanding the sub-agent mounts its nested calls directly underneath at depth 1.
+        let doc = PCodeTranscriptDocumentView(typography: snap, theme: theme)
+        doc.groupTools = true
+        doc.demoteNotes = false
+        doc.setItems(raw, pinToBottom: false)
+        #expect(doc.items.map(\.id) == ["turn-1-prompt", "tool-group-call-t1", "call-d1", "tool-group-call-t2"])
+        doc.toggleExpansionForAccessibility(id: "call-d1")
+        #expect(doc.items.map(\.id) == [
+            "turn-1-prompt", "tool-group-call-t1", "call-d1", "call-c1", "call-c2", "tool-group-call-t2",
         ])
-        #expect(expanded.items.map(\.depth) == [0, 0, 1, 1, 2, 1, 1, 1])
-        guard case .toolGroup(let nested) = expanded.items[4].payload else { return }
-        #expect(nested.isNestedGroup)
-        #expect(nested.entries.map(\.id) == ["call-c1", "call-c2"])
-        #expect(nested.failedCount == 1)
+        #expect(doc.items[3].depth == 1)
+        #expect(doc.items[4].depth == 1)
 
-        let both = Self.project(raw, demoteNotes: false, expandedGroupIDs: [groupID, "tool-group-call-c1"])
-        #expect(both.items.map(\.id) == [
-            "turn-1-prompt", groupID, "call-t1", "call-d1", "tool-group-call-c1", "call-c1", "call-c2",
-            "call-t2", "call-d2", "call-t3",
-        ])
-        #expect(both.items[5].depth == 3)
-        #expect(both.items[6].depth == 3)
+        // Collapsing folds them back; revealing a nested call re-expands the sub-agent.
+        doc.toggleExpansionForAccessibility(id: "call-d1")
+        #expect(doc.items.map(\.id) == ["turn-1-prompt", "tool-group-call-t1", "call-d1", "tool-group-call-t2"])
+        #expect(doc.revealItem(callID: "c2"))
+        #expect(doc.indexOfItem(id: "call-c2") != nil)
     }
 
-    @Test func runningDelegateOrRunningChildStaysVisible() {
-        var raw: [PCodeTranscriptItem] = [
+    @Test func runningDelegateShowsInlineTickerAndPreservesTurnEndSpacing() {
+        let lastChild = PCodeTranscriptItem(
+            id: "call-c2",
+            payload: .tool(Self.call(22, "read_file", running: true), isExpanded: false),
+            spacingAfter: 28,
+            depth: 1)
+        let raw: [PCodeTranscriptItem] = [
             Self.prompt("1"),
-            Self.tool("t1"),
-            Self.tool("t0"),
             Self.tool("d1", "delegate_task", running: true),
             Self.tool("c1", depth: 1),
-            Self.tool("t2"),
-            Self.tool("t3"),
+            lastChild,
         ]
         let running = Self.project(raw, demoteNotes: false)
-        #expect(running.items.map(\.id) == [
-            "turn-1-prompt", "tool-group-call-t1", "call-d1", "tool-group-call-c1", "tool-group-call-t2",
-        ])
+        #expect(running.items.map(\.id) == ["turn-1-prompt", "call-d1"])
+        #expect(running.items[1].spacingAfter == 28)
+        guard case .tool(let dCall, _) = running.items[1].payload else {
+            Issue.record("Expected running delegate")
+            return
+        }
+        #expect(dCall.nestedSummary?.activeTicker == "read f22.swift")
+        #expect(dCall.nestedSummary?.runningCount == 1)
+        #expect(PCodeToolCardView.isEffectivelyRunning(dCall))
+        #expect(!PCodeToolCardView.isQuiet(dCall, isExpanded: false))
 
-        // The delegate finished but a nested call is still running: still its own row.
-        raw[3] = Self.tool("d1", "delegate_task")
-        raw[4] = Self.tool("c1", depth: 1, running: true)
-        let childRunning = Self.project(raw, demoteNotes: false)
-        #expect(childRunning.items.map(\.id) == running.items.map(\.id))
-
-        // A lone finished delegate keeps its own row and nested window, as before.
-        let lone = Self.project([Self.prompt("2"), Self.tool("d9", "delegate_task"), Self.tool("c9", depth: 1)], demoteNotes: false)
-        #expect(lone.items.map(\.id) == ["turn-2-prompt", "call-d9", "tool-group-call-c9"])
+        // Non-tool nested children stay visible without duplication.
+        let nonToolChild = PCodeTranscriptItem(id: "note-child", payload: .note(text: "Sub-agent note", tone: .info), spacingAfter: 6, depth: 1)
+        let withNote: [PCodeTranscriptItem] = [
+            Self.prompt("2"),
+            Self.tool("d1", "delegate_task"),
+            Self.tool("c1", depth: 1),
+            nonToolChild,
+        ]
+        let proj = Self.project(withNote, demoteNotes: false)
+        #expect(proj.items.filter { $0.id == "note-child" }.count == 1)
     }
 
     @Test @MainActor func btwStatusDoesNotDemoteAnswerAndRemovingLastToolRestoresProse() {
@@ -340,37 +364,145 @@ extension PCodeTranscriptTests {
         #expect(doc.items.map(\.kind) == [.prompt, .prose])
     }
 
-    @Test func foldedParentPreservesLastChildTurnEndSpacingAndSkipsNonToolChildren() {
-        let lastChild = PCodeTranscriptItem(
-            id: "call-c2",
-            payload: .tool(Self.call(22, "read_file"), isExpanded: false),
-            spacingAfter: 28,
-            depth: 1)
-        let raw: [PCodeTranscriptItem] = [
-            Self.prompt("1"),
-            Self.tool("t1"),
-            Self.tool("d1", "delegate_task"),
-            Self.tool("c1", depth: 1),
-            lastChild,
-        ]
-        let collapsed = Self.project(raw, demoteNotes: false)
-        #expect(collapsed.items.map(\.kind) == [.prompt, .toolGroup])
-        #expect(collapsed.items[1].spacingAfter == 28)
+    @Test @MainActor func backgroundJobUpdatesInPlaceNeverDimsFinalAnswerAndSurfacesPostTurnFailure() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let scrollView = PCodeTranscriptScrollView(typography: .shared, theme: theme)
+        scrollView.frame = CGRect(x: 0, y: 0, width: 720, height: 480)
+        scrollView.layoutSubtreeIfNeeded()
+        let doc = scrollView.transcriptDocumentView
+        doc.groupTools = true
+        doc.demoteNotes = true
+        doc.minimumLiveCardSeconds = 0
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        let commandsStore = PCodeInspectorCommandsStore()
 
-        let expanded = Self.project(raw, demoteNotes: false, expandedGroupIDs: ["tool-group-call-t1"])
-        #expect(expanded.items.last?.spacingAfter == 28)
+        func applyBoth(_ event: PCodeHostEvent) {
+            reducer.apply(event, reveal: false)
+            commandsStore.apply(event)
+        }
 
-        // A parent with a non-tool nested child stays its own row instead of hiding or duplicating it.
-        let nonToolChild = PCodeTranscriptItem(id: "note-child", payload: .note(text: "Sub-agent note", tone: .info), spacingAfter: 6, depth: 1)
-        let withNote: [PCodeTranscriptItem] = [
-            Self.prompt("2"),
-            Self.tool("t1"),
-            Self.tool("d1", "delegate_task"),
-            Self.tool("c1", depth: 1),
-            nonToolChild,
-            Self.tool("t2"),
-        ]
-        let proj = Self.project(withNote, demoteNotes: false, expandedGroupIDs: ["tool-group-call-c1"])
-        #expect(proj.items.filter { $0.id == "note-child" }.count == 1)
+        applyBoth(.turnStarted(prompt: "Start build", isSide: false, runID: "r1"))
+        applyBoth(.message(markdown: "Starting the build in the background."))
+        applyBoth(.toolStarted(callID: "bg1", parentCallID: "", name: "shell", detail: "building app · make build", command: "make build", purpose: "building app"))
+        applyBoth(.toolSummary(
+            callID: "bg1",
+            parentCallID: "",
+            name: "shell",
+            detail: "building app · make build → j13 · still running",
+            command: "make build",
+            failed: false,
+            elapsedSeconds: 0.02,
+            error: "",
+            result: "[j13 · running · pid 100 · 2ms] Started in the background.\nCommand: make build",
+            isBackgroundJob: true))
+        applyBoth(.message(markdown: "The build is running in the background."))
+        applyBoth(.turnEnded(status: .complete))
+        doc.layoutSubtreeIfNeeded()
+
+        // The launching row stays running in place across `turnEnded`, at a fixed single-line height.
+        #expect(doc.items.map(\.kind) == [.prompt, .narration, .tool, .prose])
+        guard case .tool(let runningBg, _) = doc.items[2].payload else {
+            Issue.record("Expected running background shell item")
+            return
+        }
+        #expect(runningBg.isRunning)
+        #expect(runningBg.isBackgroundJob)
+        #expect(PCodeToolCardView.latestOutputLine(for: runningBg) == nil)
+        let bgHeightBefore = doc.layoutEngine.entries[2].height
+        let answerYBefore = doc.layoutEngine.entries[3].yOffset
+
+        // Decoded `JobFinished` arriving after `turn_completed` updates `call-bg1` in place:
+        // nothing appends beneath the final answer, height is unchanged, and the final answer stays prose.
+        guard let decodedFail = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "JobFinished",
+            fields: [
+                "name": "shell",
+                "detail": "building app → j13 · exit 1",
+                "failed": false,
+                "call_id": "",
+                "elapsed_seconds": 42.0,
+                "command": "make build",
+                "result": "build failed\n[j13 · exit 1 · 42s]",
+                "execution": "background",
+                "exit_code": 1,
+            ]
+        ) else {
+            Issue.record("Expected JobFinished record to decode")
+            return
+        }
+        applyBoth(decodedFail)
+        doc.layoutSubtreeIfNeeded()
+
+        #expect(doc.items.map(\.kind) == [.prompt, .narration, .tool, .prose])
+        #expect(doc.items[3].plainText == "The build is running in the background.")
+        guard case .tool(let settledBg, _) = doc.items[2].payload else {
+            Issue.record("Expected settled background shell item")
+            return
+        }
+        #expect(!settledBg.isRunning)
+        #expect(settledBg.exitCode == 1)
+        #expect(settledBg.exitedNonZero)
+        #expect(PCodeToolCardView.isQuiet(settledBg, isExpanded: false))
+        #expect(abs(doc.layoutEngine.entries[2].height - bgHeightBefore) < 0.5)
+        #expect(abs(doc.layoutEngine.entries[3].yOffset - answerYBefore) < 0.5)
+
+        // Post-turn failure surfaces in the commands store & status strip jobs pill.
+        #expect(commandsStore.postTurnFailedJobIDs == ["bg1"])
+        #expect(PCodeJobsStripPill.label(runningCount: 0, failedCount: 1) == "1 job failed")
+        #expect(PCodeJobsStripPill.label(runningCount: 2, failedCount: 1) == "2 jobs · 1 failed")
+
+        // An orphan `JobFinished` with no matching launch row also never appends beneath the answer.
+        reducer.apply(.toolSummary(callID: "", parentCallID: "", name: "shell", detail: "orphan → j99 · exit 0", command: "", failed: false, elapsedSeconds: 5.0, error: "", result: "[j99 · exit 0 · 5s]", isBackgroundJob: true, exitCode: 0, isJobFinished: true), reveal: false)
+        #expect(doc.items.map(\.kind) == [.prompt, .narration, .tool, .prose])
+
+        // Acknowledging or starting the next turn clears the post-turn failure badge.
+        commandsStore.clearPostTurnFailedJobs()
+        #expect(commandsStore.postTurnFailedJobIDs.isEmpty)
+        applyBoth(decodedFail)
+        #expect(commandsStore.postTurnFailedJobIDs == ["bg1"])
+        applyBoth(.turnStarted(prompt: "Next", isSide: false, runID: "r2"))
+        #expect(commandsStore.postTurnFailedJobIDs.isEmpty)
+    }
+
+    @Test @MainActor func settledNestedToolGroupIsQuietWithConstantRowHeight() {
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let snap = PCodeTypography.shared.snapshot
+        let okCall = Self.call(1, "read_file")
+        let failCall = Self.call(2, "shell", failed: true)
+
+        // Active nested group (e.g. under `run_workflow`) with a live 1-row window stays card-styled.
+        let windowed = PCodeToolGroupPayload(
+            entries: [PCodeToolGroupEntry(id: "c1", content: .tool(okCall), depth: 1)],
+            isExpanded: false,
+            windowRows: 1)
+        #expect(!PCodeToolGroupCardView.isQuiet(windowed))
+        #expect(!PCodeToolGroupCardView.usesQuietHeight(windowed))
+
+        // Settled nested group (windowRows == 0, runningCount == 0) uses quiet styling
+        // while keeping `rowHeight` so card-to-quiet restyling never alters its single-line height.
+        let settled = PCodeToolGroupPayload(
+            entries: [
+                PCodeToolGroupEntry(id: "c1", content: .tool(okCall), depth: 1),
+                PCodeToolGroupEntry(id: "c2", content: .tool(failCall), depth: 1),
+            ],
+            isExpanded: false,
+            windowRows: 0)
+        #expect(PCodeToolGroupCardView.isQuiet(settled))
+        #expect(!PCodeToolGroupCardView.usesQuietHeight(settled))
+        #expect(PCodeToolGroupCardView.iconSpec(for: settled, theme: theme).symbol == "checkmark.circle")
+
+        let card = PCodeToolGroupCardView()
+        let attr = PCodeToolGroupCardView.attributedText(for: settled, typography: snap, theme: theme)
+        let height = card.configure(
+            payload: settled,
+            attributedText: attr,
+            width: 500,
+            lineHeight: PCodeToolGroupCardView.lineHeight(snap),
+            theme: theme,
+            selectedRange: nil,
+            onToggle: {})
+        #expect(card.layer?.backgroundColor == nil)
+        #expect(abs(height - PCodeToolGroupCardView.rowHeight) < 1)
     }
 }

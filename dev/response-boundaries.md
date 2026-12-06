@@ -57,7 +57,9 @@ sub-agent is still out, and pcode asks it again when the report arrives.
 
 - It is journal-only. It is not yielded to views or sent to attached clients,
   so a terminal or app running older code never meets an event kind it cannot
-  decode, and a transcript observer's history skips it.
+  decode, and a transcript observer's history skips it. Pcode.app instead
+  projects mid-turn notes structurally from raw transcript rows; see
+  [dev/quiet-transcript.md](quiet-transcript.md).
 - Sub-agents' responses are not recorded; their text is not in the parent
   transcript either.
 - Sessions journaled before this have no boundaries. Don't infer them from

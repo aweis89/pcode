@@ -11,6 +11,9 @@ import SwiftUI
 @MainActor
 final class PCodeInspectorCommandsStore: ObservableObject {
     @Published private(set) var commands: [PCodeInspectorCommandItem] = []
+    /// Background job record IDs that exited failed or non-zero after the last turn ended,
+    /// surfaced in the status strip's jobs badge until acknowledged or a new turn begins.
+    @Published private(set) var postTurnFailedJobIDs: [String] = []
 
     /// Main-session commands (excluding commands executed inside delegated sub-agents).
     var mainSessionCommands: [PCodeInspectorCommandItem] {
@@ -77,6 +80,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     private var currentTurnIndex: Int = 0
     private var currentTurnID: String?
     private var currentTurnTitle: String?
+    private var turnActive: Bool = false
+    private var pendingPostTurnFailedJobIDs: [String] = []
 
     /// Orders this store's records among the session's other activity (the pane hands its
     /// agents and commands stores one sequencer between them).
@@ -95,6 +100,14 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     func reset() {
         resetInternal()
         commands = []
+        postTurnFailedJobIDs = []
+    }
+
+    func clearPostTurnFailedJobs() {
+        pendingPostTurnFailedJobIDs.removeAll()
+        if !postTurnFailedJobIDs.isEmpty {
+            postTurnFailedJobIDs = []
+        }
     }
 
     // MARK: - Event Ingestion
@@ -107,6 +120,11 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         switch event {
         case .turnStarted(let prompt, let isSide, let runID, let continuation, _):
             guard !isSide else { return }
+            turnActive = true
+            pendingPostTurnFailedJobIDs.removeAll()
+            if !replayingHistory && !postTurnFailedJobIDs.isEmpty {
+                postTurnFailedJobIDs = []
+            }
             if continuation != nil, currentTurnIndex > 0 {
                 if !runID.isEmpty { currentTurnID = runID }
                 return
@@ -231,7 +249,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             let error,
             let result,
             let isBackgroundJob,
-            let exitCode
+            let exitCode,
+            let isJobFinished
         ):
             let isTracked = !callID.isEmpty && recordsByID[callID] != nil
             guard isTracked || (!PCodeToolGrouper.isDelegateTool(name) && (Self.isCommandTool(name: name, command: command) || isBackgroundJob)) else {
@@ -334,6 +353,14 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                 turnTitle: existing?.turnTitle ?? currentTurnTitle
             )
 
+            if (isJobFinished || (callID.isEmpty && isBackgroundJob)),
+               !turnActive,
+               (resolvedStatus == .failed || resolvedStatus == .exitedNonZero),
+               !pendingPostTurnFailedJobIDs.contains(key)
+            {
+                pendingPostTurnFailedJobIDs.append(key)
+            }
+
             if !replayingHistory {
                 rebuildCommands()
             }
@@ -399,6 +426,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             }
 
         case .turnEnded(let status, _):
+            turnActive = false
             activeShellModeCallID = nil
             let settled = settleRunningCommands(
                 failed: status != .complete,
@@ -426,6 +454,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         case .conversationReset:
             resetInternal()
             commands = []
+            postTurnFailedJobIDs = []
 
         default:
             break
@@ -442,6 +471,8 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         currentTurnIndex = 0
         currentTurnID = nil
         currentTurnTitle = nil
+        turnActive = false
+        pendingPostTurnFailedJobIDs.removeAll()
     }
 
     private func settleRunningCommands(
@@ -478,6 +509,9 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             return lhs.sequence > rhs.sequence
         }
         commands = sorted.map { $0.makeItem() }
+        if postTurnFailedJobIDs != pendingPostTurnFailedJobIDs {
+            postTurnFailedJobIDs = pendingPostTurnFailedJobIDs
+        }
     }
 
     static func isCommandTool(name: String, command: String) -> Bool {

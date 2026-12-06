@@ -127,7 +127,8 @@ enum PCodeHostEvent: Equatable {
         error: String,
         result: String?,
         isBackgroundJob: Bool,
-        exitCode: Int? = nil)
+        exitCode: Int? = nil,
+        isJobFinished: Bool = false)
     case commandOutput(callID: String, command: String, output: String)
     case editPreview(callID: String, path: String, text: String, kind: String)
     case editCompleted(
@@ -587,7 +588,8 @@ enum PCodeHostEventDecoder {
                 error: (fields["error"] as? String) ?? "",
                 result: fields["result"] as? String,
                 isBackgroundJob: kind == "JobFinished" || (fields["execution"] as? String) == "background",
-                exitCode: PCodePeekToolCall.exitCode(from: fields["exit_code"]))
+                exitCode: PCodePeekToolCall.exitCode(from: fields["exit_code"]),
+                isJobFinished: kind == "JobFinished")
         case "CommandOutput":
             let callID = (fields["call_id"] as? String) ?? ""
             guard !callID.isEmpty else { return nil }
@@ -681,6 +683,12 @@ final class PCodeTranscriptEventReducer {
     private var diffsByCallID: [String: PCodeDiffPayload] = [:]
     private var toolDepthByID: [String: Int] = [:]
     private var pendingChildrenByParent: [String: [PCodeTranscriptItem]] = [:]
+    /// Maps a registry background job ID (e.g. `"j42"`) to the `call_id` that launched it,
+    /// so its later `JobFinished` updates that row in place instead of appending beneath the answer.
+    private var jobCallIDByJobID: [String: String] = [:]
+    /// `call_id`s of background shell jobs still running (kept spinning across `turnEnded`
+    /// until `JobFinished` settles them in place).
+    private var activeBackgroundJobCallIDs: Set<String> = []
 
     init(documentView: PCodeTranscriptDocumentView) {
         self.documentView = documentView
@@ -702,6 +710,8 @@ final class PCodeTranscriptEventReducer {
         diffsByCallID.removeAll()
         toolDepthByID.removeAll()
         pendingChildrenByParent.removeAll()
+        jobCallIDByJobID.removeAll()
+        activeBackgroundJobCallIDs.removeAll()
     }
 
     /// Replace the transcript with settled history and land on its bottom, settling any tools
@@ -713,7 +723,7 @@ final class PCodeTranscriptEventReducer {
             for event in events {
                 apply(event, reveal: false, isLive: false)
             }
-            settleRunningItems(failed: false, in: doc)
+            settleRunningItems(failed: false, includeBackgroundJobs: true, in: doc)
         }
     }
 
@@ -846,7 +856,53 @@ final class PCodeTranscriptEventReducer {
             insertWithParentNesting(item: item, parentCallID: parentCallID, reveal: reveal, in: doc)
             flushOrphans(forParentCallID: callID, reveal: reveal, in: doc)
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, let command, let failed, let elapsed, let error, let result, let isBackgroundJob, let exitCode, let isJobFinished):
+            // A delayed `JobFinished` notice updates the launching shell row in place and never
+            // appends a new row beneath later transcript content or the final answer.
+            if isJobFinished || (callID.isEmpty && isBackgroundJob) {
+                if let matchedCallID = matchingBackgroundJobCallID(result: result, detail: detail, command: command),
+                   let existing = toolCallsByID[matchedCallID]
+                {
+                    activeBackgroundJobCallIDs.remove(matchedCallID)
+                    let resolvedOutput = result ?? existing.output
+                    let resolvedExitCode = exitCode
+                        ?? existing.exitCode
+                        ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
+                    let mergedDetail: String
+                    if !detail.isEmpty {
+                        mergedDetail = detail
+                    } else if !error.isEmpty {
+                        mergedDetail = error
+                    } else {
+                        mergedDetail = existing.detail
+                    }
+                    let updated = PCodePeekToolCall(
+                        id: existing.id,
+                        name: existing.name,
+                        detail: mergedDetail,
+                        failed: failed,
+                        elapsedSeconds: elapsed ?? existing.elapsedSeconds,
+                        command: command.isEmpty ? existing.command : command,
+                        output: resolvedOutput,
+                        isRunning: false,
+                        startedAt: nil,
+                        isBackgroundJob: true,
+                        isJobFinished: false,
+                        exitCode: resolvedExitCode,
+                        purpose: existing.purpose)
+                    toolCallsByID[matchedCallID] = updated
+                    let itemID = "call-\(matchedCallID)"
+                    let depth = toolDepthByID[matchedCallID] ?? 0
+                    let item = PCodeTranscriptItem(
+                        id: itemID,
+                        payload: .tool(updated, isExpanded: updated.canExpand && doc.isItemExpanded(id: itemID)),
+                        spacingAfter: 5,
+                        depth: depth)
+                    doc.upsertItem(item, reveal: false)
+                }
+                return
+            }
+
             if appendsTopLevelRow(callID: callID, parentCallID: parentCallID, in: doc) {
                 finishActiveStreamIfNeeded(in: doc, reveal: reveal)
             }
@@ -896,18 +952,32 @@ final class PCodeTranscriptEventReducer {
             let resolvedExitCode = exitCode
                 ?? existing?.exitCode
                 ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
+            // A shell launch that returned a still-running background job stays running in place
+            // until its `JobFinished` notice updates it with the final exit status and output.
+            let launchesJob = ["shell", "start_command", "run_command"].contains(name.lowercased())
+            let leftRunningJobID = callID.isEmpty || failed || !launchesJob
+                ? nil
+                : PCodeInspectorCommandsStore.runningJobID(in: result)
+            if let jobID = leftRunningJobID {
+                jobCallIDByJobID[jobID] = key
+                activeBackgroundJobCallIDs.insert(key)
+            } else {
+                activeBackgroundJobCallIDs.remove(key)
+            }
+            let stillRunningBackgroundJob = leftRunningJobID != nil
             let call = PCodePeekToolCall(
                 id: existing?.id ?? toolCounter,
                 name: name.isEmpty ? (existing?.name ?? "tool") : name,
                 detail: mergedDetail,
                 failed: failed,
-                elapsedSeconds: elapsed,
+                elapsedSeconds: stillRunningBackgroundJob ? nil : elapsed,
                 command: command.isEmpty ? (existing?.command ?? "") : command,
                 output: resolvedOutput,
-                isRunning: false,
-                startedAt: nil,
-                isBackgroundJob: isBackgroundJob,
-                exitCode: resolvedExitCode,
+                isRunning: stillRunningBackgroundJob,
+                startedAt: stillRunningBackgroundJob ? (existing?.startedAt ?? (liveClock ? Date() : nil)) : nil,
+                isBackgroundJob: isBackgroundJob || stillRunningBackgroundJob,
+                isJobFinished: false,
+                exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
                 purpose: existing?.purpose ?? "")
             toolCallsByID[key] = call
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
@@ -1122,6 +1192,7 @@ final class PCodeTranscriptEventReducer {
                 isRunning: false,
                 startedAt: nil,
                 isBackgroundJob: existing.isBackgroundJob,
+                isJobFinished: existing.isJobFinished,
                 exitCode: existing.exitCode,
                 purpose: existing.purpose)
             toolCallsByID[callID] = settled
@@ -1167,8 +1238,48 @@ final class PCodeTranscriptEventReducer {
         }
     }
 
-    private func settleRunningItems(failed: Bool, in doc: PCodeTranscriptDocumentView) {
+    private static let detailJobIDRegex = try! NSRegularExpression(pattern: #"→\s*(j\d+)\b"#)
+
+    private func matchingBackgroundJobCallID(result: String?, detail: String, command: String) -> String? {
+        if let jobID = PCodeInspectorCommandsStore.lastJobMarker(in: result)?.id,
+           let callID = jobCallIDByJobID[jobID]
+        {
+            return callID
+        }
+        if !detail.isEmpty {
+            let ns = detail as NSString
+            if let match = Self.detailJobIDRegex.firstMatch(in: detail, range: NSRange(location: 0, length: ns.length)),
+               match.numberOfRanges > 1
+            {
+                let jobID = ns.substring(with: match.range(at: 1))
+                if let callID = jobCallIDByJobID[jobID] {
+                    return callID
+                }
+            }
+        }
+        if !command.isEmpty {
+            let matched = activeBackgroundJobCallIDs
+                .compactMap { id -> (String, Int)? in
+                    guard let call = toolCallsByID[id], call.command == command else { return nil }
+                    return (id, call.id)
+                }
+                .max { $0.1 < $1.1 }?
+                .0
+            if let matched { return matched }
+        }
+        return nil
+    }
+
+    private func settleRunningItems(
+        failed: Bool,
+        includeBackgroundJobs: Bool = false,
+        in doc: PCodeTranscriptDocumentView
+    ) {
         for (callID, call) in toolCallsByID where call.isRunning && diffsByCallID[callID] == nil {
+            if !includeBackgroundJobs && activeBackgroundJobCallIDs.contains(callID) {
+                continue
+            }
+            activeBackgroundJobCallIDs.remove(callID)
             let settled = PCodePeekToolCall(
                 id: call.id,
                 name: call.name,
@@ -1180,6 +1291,7 @@ final class PCodeTranscriptEventReducer {
                 isRunning: false,
                 startedAt: nil,
                 isBackgroundJob: call.isBackgroundJob,
+                isJobFinished: call.isJobFinished,
                 exitCode: call.exitCode,
                 purpose: call.purpose)
             toolCallsByID[callID] = settled

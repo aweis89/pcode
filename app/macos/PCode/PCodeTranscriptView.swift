@@ -1891,10 +1891,8 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         // Hidden thinking makes display indices differ from raw ones, so positional inserts re-project.
         // Anything folded into a group (a window's nested delegate, say) re-projects, so the
         // group's summary sees the change even while its own row is shown expanded.
-        // A new tool row can demote the message above it, and a sub-agent call can fold into
-        // its run's pill once it settles, so both always re-project.
-        let needsProjection = (demoteNotes && existingRawIdx == nil && (item.kind == .tool || item.kind == .diff))
-            || (groupTools && PCodeToolGrouper.isFoldableDelegate(item))
+        // A new tool-like row can demote the message above it, so it always re-projects.
+        let needsProjection = demoteNotes && existingRawIdx == nil && PCodeNarration.isToolLike(item)
         if (!groupTools && !demoteNotes && (insertAt == nil || showThinking))
             || (!isGroupableItem && !hasRawNestedChildren && !needsProjection
                 && groupIDByRawItemID[item.id] == nil
@@ -1943,43 +1941,13 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         var firstID = item.id
         var scan = idx - 1
-        var sawChild = false
-        var hadInvalidChild = false
         while scan >= 0 {
             let candidate = rawItems[scan]
             if !showThinking && candidate.kind == .thinking {
                 scan -= 1
                 continue
             }
-            // Skip nested calls of a finished parent folded into the same run, mirroring `memberEnd`.
-            if candidate.depth > runDepth {
-                sawChild = true
-                let isToolOrDiff: Bool = {
-                    switch candidate.payload {
-                    case .tool, .diff: return true
-                    default: return false
-                    }
-                }()
-                if !isToolOrDiff || PCodeToolGrouper.isActive(candidate) {
-                    hadInvalidChild = true
-                }
-                scan -= 1
-                continue
-            }
-            guard candidate.depth == runDepth else { break }
-            if sawChild {
-                guard case .tool(let call, _) = candidate.payload,
-                      !call.isBackgroundJob,
-                      !PCodeToolGrouper.isActive(candidate),
-                      !hadInvalidChild
-                else { break }
-                sawChild = false
-                hadInvalidChild = false
-            } else {
-                let canJoin = PCodeToolGrouper.isGroupable(candidate)
-                    || (PCodeToolGrouper.isFoldableDelegate(candidate) && !PCodeToolGrouper.isActive(candidate))
-                guard canJoin else { break }
-            }
+            guard candidate.depth == runDepth, PCodeToolGrouper.isGroupable(candidate) else { break }
             firstID = candidate.id
             scan -= 1
         }
@@ -2142,6 +2110,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
               lhs.depth == rhs.depth,
               abs(lhs.spacingAfter - rhs.spacingAfter) < 0.001
         else { return false }
+        if case .tool(let aCall, let aExp) = lhs.payload, case .tool(let bCall, let bExp) = rhs.payload {
+            return aExp == bExp && aCall == bCall
+        }
         if case .toolGroup(let a) = lhs.payload, case .toolGroup(let b) = rhs.payload {
             return a == b
         }
@@ -3421,18 +3392,33 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         newDividerScrollPending = false
         newDividerWantsScroll = false
 
-        // A call inside a finished sub-agent folded into a pill sits two levels down: the
-        // pill opens onto the sub-agent's own nested group, which opens onto the call.
+        // Expand owning tool groups or parent sub-agent rows until the target is mounted.
         var expansions = 0
         while itemIndexByID[targetID] == nil,
               expansions < 3,
               rawItemIndexByID[targetID] != nil,
-              let groupID = groupIDByRawItemID[targetID],
-              !expandedGroupIDs.contains(groupID)
+              let ownerID = groupIDByRawItemID[targetID]
         {
-            expandedGroupIDs.insert(groupID)
-            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
-            expansions += 1
+            if let rawOwnerIdx = rawItemIndexByID[ownerID],
+               rawItems.indices.contains(rawOwnerIdx),
+               case .tool(let ownerCall, let ownerExpanded) = rawItems[rawOwnerIdx].payload,
+               !ownerExpanded
+            {
+                rawItems[rawOwnerIdx] = PCodeTranscriptItem(
+                    id: ownerID,
+                    payload: .tool(ownerCall, isExpanded: true),
+                    spacingAfter: rawItems[rawOwnerIdx].spacingAfter,
+                    revision: rawItems[rawOwnerIdx].revision &+ 1,
+                    depth: rawItems[rawOwnerIdx].depth)
+                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+                expansions += 1
+            } else if !expandedGroupIDs.contains(ownerID) {
+                expandedGroupIDs.insert(ownerID)
+                syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: false)
+                expansions += 1
+            } else {
+                break
+            }
         }
 
         guard let index = itemIndexByID[targetID] else { return false }
@@ -4226,9 +4212,9 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
     private static func isStackableTool(_ item: PCodeTranscriptItem) -> Bool {
         switch item.payload {
         case .tool(let call, let isExpanded):
-            // Sub-agent cards stand on their own rounded silhouette instead of fusing
-            // flat against neighboring regular tool pills.
-            return !isExpanded && !call.isDelegate
+            // Sub-agent cards and quiet settled background jobs keep their own standalone
+            // silhouette instead of fusing flush against neighboring regular tool pills.
+            return !isExpanded && !call.isDelegate && !PCodeToolCardView.isQuiet(call, isExpanded: false)
         case .diff(_, let isExpanded):
             return !isExpanded
         case .toolGroup(let payload):
@@ -4648,13 +4634,21 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         }
         notifySearchContentWillChange()
         removeAttributedCache(for: id)
+        var rawHasNestedChildren = false
         if let rawIdx = rawItemIndexByID[id], rawItems.indices.contains(rawIdx) {
+            let parentDepth = rawItems[rawIdx].depth
+            rawHasNestedChildren = (rawIdx + 1) < rawItems.count && rawItems[rawIdx + 1].depth > parentDepth
             rawItems[rawIdx] = PCodeTranscriptItem(
                 id: id,
-                payload: .tool(call, isExpanded: !isExpanded),
+                payload: .tool(call.withNestedSummary(nil), isExpanded: !isExpanded),
                 spacingAfter: rawItems[rawIdx].spacingAfter,
                 revision: rawItems[rawIdx].revision &+ 1,
-                depth: rawItems[rawIdx].depth)
+                depth: parentDepth)
+        }
+        if groupTools && call.isDelegate && rawHasNestedChildren {
+            syncProjectedItems(revealNewIDs: [], foldSnapshot: nil, animateShift: true)
+            NSAccessibility.post(element: self, notification: .layoutChanged)
+            return
         }
         items[index] = PCodeTranscriptItem(
             id: id,
@@ -5863,7 +5857,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .toolGroup(let payload):
             let rows = payload.windowEntries.count
             guard rows > 0 else {
-                return PCodeToolGroupCardView.isQuiet(payload)
+                return PCodeToolGroupCardView.usesQuietHeight(payload)
                     ? PCodeToolGroupCardView.quietRowHeight
                     : PCodeToolGroupCardView.rowHeight
             }

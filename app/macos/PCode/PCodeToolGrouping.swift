@@ -419,13 +419,28 @@ enum PCodeToolGrouper {
         }
     }
 
-    /// A sub-agent delegate call (not a background job): never groupable on its own, but
-    /// folds into its run's pill once it and every nested call under it have finished.
-    static func isFoldableDelegate(_ item: PCodeTranscriptItem) -> Bool {
-        if case .tool(let call, _) = item.payload {
-            return isDelegateTool(call.name) && !call.isBackgroundJob
+    /// Concise single-line ticker for a nested tool/diff call shown inline on its
+    /// parent sub-agent's row while running (e.g. `"read PCodeNarration.swift"`, `"$ pytest"`).
+    static func nestedTicker(for item: PCodeTranscriptItem) -> String {
+        let name: String
+        var detail: String
+        switch item.payload {
+        case .tool(let call, _):
+            name = call.displayName
+            detail = call.summaryText
+        case .diff(let diff, _):
+            name = diff.displayToolName
+            detail = PCodeDiffCardView.summaryLine(for: diff)
+            if detail.hasPrefix(name) { detail = String(detail.dropFirst(name.count)) }
+        default:
+            return ""
         }
-        return false
+        let oneLine = detail
+            .split(whereSeparator: \.isNewline)
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        let combined = oneLine.isEmpty ? name : "\(name) \(oneLine)"
+        return combined.count > 100 ? String(combined.prefix(100)) + "…" : combined
     }
 
     static func isActive(_ item: PCodeTranscriptItem) -> Bool {
@@ -528,31 +543,77 @@ enum PCodeToolGrouper {
             return end
         }
 
-        func isNestedToolOrDiff(_ item: PCodeTranscriptItem) -> Bool {
-            switch item.payload {
-            case .tool, .diff: return true
-            default: return false
-            }
-        }
-
         /// One past the run member starting at `index`, or nil when it can't join a run.
-        /// A member is a groupable call or edit with no nested children, or a finished parent
-        /// (a sub-agent, a workflow) together with all its finished nested tool/diff calls.
-        /// A parent that is running, has a running child, or has non-tool nested children
-        /// stays its own row with its live window.
+        /// Only standalone groupable tools and edits join runs; sub-agents and parents with
+        /// nested children stay their own rows so scrollback height never shifts behind them.
         func memberEnd(at index: Int) -> Int? {
             let candidate = rawItems[index]
             let end = blockEnd(index)
-            if end == index + 1 {
-                if isGroupable(candidate) { return end }
-                return (isFoldableDelegate(candidate) && !isActive(candidate)) ? end : nil
-            }
-            guard case .tool(let call, _) = candidate.payload,
-                  !call.isBackgroundJob,
-                  !isActive(candidate),
-                  rawItems[(index + 1)..<end].allSatisfy({ isNestedToolOrDiff($0) && !isActive($0) })
-            else { return nil }
+            guard end == index + 1, isGroupable(candidate) else { return nil }
             return end
+        }
+
+        /// Emit a sub-agent as a single fixed-height row carrying its nested call count and
+        /// live ticker inline (no separate nested group row). Expanding the sub-agent mounts
+        /// its nested calls directly underneath at `depth + 1`.
+        func appendDelegateBlock(_ range: Range<Int>) {
+            let parent = rawItems[range.lowerBound]
+            guard case .tool(let call, let isExpanded) = parent.payload else {
+                out.append(parent)
+                return
+            }
+            let children = rawItems[(range.lowerBound + 1)..<range.upperBound]
+            var toolChildren: [PCodeTranscriptItem] = []
+            var others: [PCodeTranscriptItem] = []
+            var failedCount = 0
+            var runningCount = 0
+            for child in children {
+                switch child.payload {
+                case .tool(let childCall, _):
+                    toolChildren.append(child)
+                    if childCall.failed { failedCount += 1 }
+                    if childCall.isRunning { runningCount += 1 }
+                    groupMap[child.id] = parent.id
+                case .diff(let diff, _):
+                    toolChildren.append(child)
+                    if diff.failed { failedCount += 1 }
+                    if diff.isPreview { runningCount += 1 }
+                    groupMap[child.id] = parent.id
+                default:
+                    others.append(child)
+                }
+            }
+
+            let nestedSummary: PCodeDelegateNestedSummary?
+            if toolChildren.isEmpty {
+                nestedSummary = nil
+            } else {
+                let active = call.isRunning || runningCount > 0
+                let tickerItem = active ? (toolChildren.last(where: isActive) ?? toolChildren.last) : nil
+                let ticker = tickerItem.map(Self.nestedTicker(for:))
+                nestedSummary = PCodeDelegateNestedSummary(
+                    totalCount: toolChildren.count,
+                    failedCount: failedCount,
+                    runningCount: runningCount,
+                    activeTicker: (ticker?.isEmpty == false) ? ticker : nil)
+            }
+
+            let trailingSpacing = children.last.map { max($0.spacingAfter, parent.spacingAfter) } ?? parent.spacingAfter
+            let parentSpacing: CGFloat = (isExpanded && !toolChildren.isEmpty) ? 4 : trailingSpacing
+            out.append(PCodeTranscriptItem(
+                id: parent.id,
+                payload: .tool(call.withNestedSummary(nestedSummary), isExpanded: isExpanded),
+                spacingAfter: parentSpacing,
+                revision: parent.revision,
+                depth: parent.depth))
+
+            if isExpanded {
+                for (idx, child) in toolChildren.enumerated() {
+                    let isLast = (idx == toolChildren.count - 1) && others.isEmpty
+                    out.append(child.withSpacingAfter(isLast ? trailingSpacing : 4))
+                }
+            }
+            out.append(contentsOf: others)
         }
 
         /// A parent row and its nested window, as a parent shows outside any group,
@@ -597,11 +658,13 @@ enum PCodeToolGrouper {
             let item = rawItems[i]
             guard memberEnd(at: i) != nil else {
                 let end = blockEnd(i)
-                if end > i + 1 {
-                    // A parent's nested calls (a sub-agent's, a workflow's) stream into one
-                    // indented group below it: 1 steady active line while working so rows
-                    // underneath never bounce per tool, collapsing to a single summary pill
-                    // once the parent settles.
+                if case .tool(let call, _) = item.payload, call.isDelegate {
+                    appendDelegateBlock(i..<end)
+                    i = end
+                } else if end > i + 1 {
+                    // A non-delegate parent's nested calls (e.g. a workflow) stream into one
+                    // indented group below it: 1 steady active line while working, collapsing
+                    // to a single summary pill once the parent settles.
                     appendParentBlock(i..<end, depthShift: 0)
                     i = end
                 } else {

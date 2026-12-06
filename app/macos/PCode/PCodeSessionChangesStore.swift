@@ -213,7 +213,7 @@ final class PCodeSessionChangesStore: ObservableObject {
             resetSessionState()
             rebuildSessionFiles()
 
-        case .toolSummary(let callID, let parentCallID, let name, let detail, _, let failed, _, _, let result, _, _):
+        case .toolSummary(let callID, let parentCallID, let name, let detail, _, let failed, _, _, let result, _, _, _):
             if !callID.isEmpty,
                let pending = pendingToolEditsByCallID.removeValue(forKey: callID),
                !failed,
