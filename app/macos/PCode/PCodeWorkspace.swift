@@ -7126,14 +7126,15 @@ final class PCodeWorkspace: ObservableObject {
 
     /// Turn the sidebar into session search (`/resume`, ⌘⇧O, the sidebar's magnifier),
     /// scoped to the selected session's project. Again while open, it just refocuses the field.
+    /// A folder header's magnifier passes `projectPath` to search that folder instead.
     @MainActor
-    func beginSessionSearch() {
+    func beginSessionSearch(projectPath: String? = nil) {
         if sidebarAutoHide {
             cancelSidebarHide()
             sidebarRevealed = true
         }
         guard !sessionSearchActive else { return sessionSearch.focus() }
-        sessionSearch.begin(projectPath: selectedPane.map { Self.normalizePath($0.projectPath) })
+        sessionSearch.begin(projectPath: (projectPath ?? selectedPane?.projectPath).map(Self.normalizePath))
         sessionSearchActive = true
     }
 
@@ -9171,7 +9172,8 @@ private struct PCodeFolderSectionView<FolderMenu: View, RowMenu: View>: View {
                 unreadCount: group.unreadCount(workspace.unseenIDs),
                 onToggle: { workspace.toggleCollapsed(group.path) },
                 onOpenConductor: { workspace.openConductor(forProject: group.path) },
-                onNewSession: { workspace.newSession(directory: group.path) }
+                onNewSession: { workspace.newSession(directory: group.path) },
+                onSearch: { workspace.beginSessionSearch(projectPath: group.path) }
             )
             .padding(.horizontal, 4)
             .opacity(folderDrag.dragging?.path == group.path ? 0.45 : 1)
@@ -10092,9 +10094,10 @@ private struct PCodeFolderHeader: View {
     let onToggle: () -> Void
     let onOpenConductor: () -> Void
     let onNewSession: () -> Void
+    let onSearch: () -> Void
     @State private var hovering = false
-    @State private var conductorHovered = false
-    @State private var newSessionHovered = false
+    /// The SF Symbol of the hover button under the pointer.
+    @State private var hoveredButton: String?
 
     private var nonDefaultProfileName: String? {
         guard !compact else { return nil }
@@ -10173,41 +10176,15 @@ private struct PCodeFolderHeader: View {
                 .opacity(hovering ? 0 : 1)
                 .frame(minWidth: 18, alignment: .trailing)
         }
-        // Keep both hover buttons mounted in a trailing overlay so hovering never shifts
-        // the header layout and VoiceOver can always discover both actions.
+        // Keep the hover buttons mounted in a trailing overlay so hovering never shifts
+        // the header layout and VoiceOver can always discover their actions.
         .overlay(alignment: .trailing) {
             HStack(spacing: 2) {
-                Button(action: onOpenConductor) {
-                    Image(systemName: "point.3.connected.trianglepath.dotted")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(conductorHovered ? Color.primary.opacity(0.95) : Color.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.primary.opacity(conductorHovered ? 0.12 : 0))
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { conductorHovered = $0 }
-                .help("Open Conductor for \(group.name)")
-                .accessibilityLabel("Open Conductor for \(group.name)")
-
-                Button(action: onNewSession) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(newSessionHovered ? Color.primary.opacity(0.95) : Color.secondary)
-                        .frame(width: 18, height: 18)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(Color.primary.opacity(newSessionHovered ? 0.12 : 0))
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { newSessionHovered = $0 }
-                .help("New session in \(group.name)")
-                .accessibilityLabel("New session in \(group.name)")
+                hoverButton("magnifyingglass", size: 10.5, help: "Search sessions in \(group.name)", action: onSearch)
+                hoverButton(
+                    "point.3.connected.trianglepath.dotted", size: 10.5,
+                    help: "Open Conductor for \(group.name)", action: onOpenConductor)
+                hoverButton("plus", size: 11, help: "New session in \(group.name)", action: onNewSession)
             }
             .opacity(hovering ? 1 : 0)
             .allowsHitTesting(hovering)
@@ -10217,11 +10194,31 @@ private struct PCodeFolderHeader: View {
         .contentShape(Rectangle())
         .onHover { inside in
             hovering = inside
-            if !inside {
-                conductorHovered = false
-                newSessionHovered = false
-            }
+            if !inside { hoveredButton = nil }
         }
+    }
+
+    private func hoverButton(
+        _ symbol: String, size: CGFloat, help: String, action: @escaping () -> Void
+    ) -> some View {
+        let hovered = hoveredButton == symbol
+        return Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(hovered ? Color.primary.opacity(0.95) : Color.secondary)
+                .frame(width: 18, height: 18)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(Color.primary.opacity(hovered ? 0.12 : 0))
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            if inside { hoveredButton = symbol } else if hoveredButton == symbol { hoveredButton = nil }
+        }
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
