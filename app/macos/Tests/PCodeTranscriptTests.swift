@@ -6856,7 +6856,7 @@ struct PCodeTranscriptTests {
         #expect(promptAttr.attribute(.link, at: pathRange.location, effectiveRange: nil) != nil)
     }
 
-    @Test func humanPromptHighlightsOnlyBalancedSingleLineBackticks() {
+    @Test @MainActor func humanPromptHighlightsOnlyBalancedSingleLineBackticks() {
         let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
         let typography = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .regular, codeFamilyAvailable: false)
         let input = "Look at `src/pcode/ui.py` and ``a`b`` — keep **bold**, ```fence```, and `   ` literal.\nunclosed `tick on its own line\nopen `line1\nline2` close"
@@ -6884,6 +6884,65 @@ struct PCodeTranscriptTests {
         let boldRange = (attr.string as NSString).range(of: "**bold**")
         #expect(boldRange.location != NSNotFound)
         #expect(attr.attribute(.pcodeInlineCodeFill, at: boldRange.location, effectiveRange: nil) == nil)
+
+        // CRLF lines never bridge backticks across lines, nor kern onto `\r\n`.
+        let crlfInput = "open `here\r\nclose` there\r\n`code` after crlf"
+        let crlfAttr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: crlfInput,
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+        #expect(crlfAttr.string.contains("open `here\r\nclose` there"))
+        let crlfCodeRange = (crlfAttr.string as NSString).range(of: "code")
+        #expect(crlfCodeRange.location != NSNotFound)
+        #expect(crlfAttr.attribute(.pcodeInlineCodeFill, at: crlfCodeRange.location, effectiveRange: nil) != nil)
+        #expect(crlfAttr.attribute(.kern, at: crlfCodeRange.location - 1, effectiveRange: nil) == nil)
+
+        // Surrogate-pair emoji kerning and CommonMark single-space trimming.
+        let emojiAttr = PCodeTranscriptMarkdown.attributedString(
+            forHumanPrompt: "🚀`code`🎉 and `🚀` and ` spaced ` and `` ` ``",
+            typography: typography,
+            theme: theme,
+            baseWeight: .regular)
+        #expect(emojiAttr.string == "🚀code🎉 and 🚀 and spaced and `")
+
+        // Bold contrast stays stronger than prose even when `.band`/`.bar` bumps weight at `.semibold`.
+        let semiboldTypo = PCodeTypographySnapshot(style: .sansAndMono, size: 14, weight: .semibold, codeFamilyAvailable: false)
+        let bumpedWeight = PCodePromptStyle.band.bodyWeight(base: semiboldTypo.weight)
+        let contrastAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "plain **bold**",
+            typography: semiboldTypo,
+            theme: theme,
+            baseWeight: bumpedWeight)
+        let plainFont = contrastAttr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        let boldWordRange = (contrastAttr.string as NSString).range(of: "bold")
+        let boldFont = contrastAttr.attribute(.font, at: boldWordRange.location, effectiveRange: nil) as? NSFont
+        let plainWeight = NSFontManager.shared.weight(of: plainFont!)
+        let boldWeight = NSFontManager.shared.weight(of: boldFont!)
+        #expect(boldWeight > plainWeight)
+
+        // `.rightPill` accounts for fenced code block negative tailIndent so short lines don't char-wrap.
+        let codePromptAttr = PCodeTranscriptMarkdown.attributedString(
+            forPromptMarkdown: "```\nabcdefghijklmnopqrstuvwx\n```",
+            typography: typography,
+            theme: theme)
+        let pillRow = PCodePromptRowView()
+        _ = pillRow.configure(
+            attributedText: codePromptAttr,
+            isSidePrompt: false,
+            style: .rightPill,
+            width: 720,
+            theme: theme,
+            selectedRange: nil)
+        let wideRow = PCodePromptRowView()
+        _ = wideRow.configure(
+            attributedText: codePromptAttr,
+            isSidePrompt: false,
+            style: .band,
+            width: 720,
+            theme: theme,
+            selectedRange: nil)
+        #expect(abs(pillRow.textView.frame.height - wideRow.textView.frame.height) < 1.0)
     }
 }
 

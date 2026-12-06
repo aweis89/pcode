@@ -338,11 +338,12 @@ enum PCodeTranscriptMarkdown {
         let outset = PCodeTextLayoutFragment.inlineCodePillOutset
 
         let result = NSMutableAttributedString()
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        for (lineIdx, rawLine) in lines.enumerated() {
-            if lineIdx > 0 {
-                result.append(NSAttributedString(string: "\n", attributes: bodyAttrs))
-            }
+        // Walk explicit line slices delimited by any newline character (`\n`, `\r\n`, `\r`, etc.)
+        // so Swift's CRLF grapheme cluster never bridges backticks across separate lines.
+        var lineStart = text.startIndex
+        while lineStart <= text.endIndex {
+            let lineEnd = text[lineStart...].firstIndex(where: \.isNewline) ?? text.endIndex
+            let rawLine = text[lineStart..<lineEnd]
             let chars = Array(rawLine)
             let count = chars.count
             var i = 0
@@ -404,7 +405,7 @@ enum PCodeTranscriptMarkdown {
                 if result.length > 0 {
                     let before = (result.string as NSString).rangeOfComposedCharacterSequence(at: result.length - 1)
                     let prev = (result.string as NSString).character(at: before.location)
-                    if ![0x0A, 0x09, 0x2028].contains(prev),
+                    if ![0x0A, 0x0D, 0x09, 0x2028, 0x2029].contains(prev),
                        result.attribute(.pcodeInlineCodeFill, at: before.location, effectiveRange: nil) == nil
                     {
                         let kern = (result.attribute(.kern, at: before.location, effectiveRange: nil) as? CGFloat) ?? 0
@@ -430,6 +431,13 @@ enum PCodeTranscriptMarkdown {
                 literalStart = i
             }
             flushLiteral(upTo: count)
+
+            if lineEnd == text.endIndex {
+                break
+            }
+            let nextStart = text.index(after: lineEnd)
+            result.append(NSAttributedString(string: String(text[lineEnd..<nextStart]), attributes: bodyAttrs))
+            lineStart = nextStart
         }
         return result
     }
@@ -1301,7 +1309,13 @@ private struct ProseAttributedRenderer: MarkupWalker {
 
     private var effectiveWeight: NSFont.Weight {
         if boldDepth > 0 || inHeading {
-            return typography.weight.nsEmphasisWeight
+            let emphasis = typography.weight.nsEmphasisWeight
+            guard let base = baseWeightOverride, base >= emphasis else {
+                return emphasis
+            }
+            if base < .bold { return .bold }
+            if base < .heavy { return .heavy }
+            return .black
         }
         return baseWeightOverride ?? typography.weight.nsFontWeight
     }

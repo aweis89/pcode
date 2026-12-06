@@ -101,6 +101,28 @@ def test_conductor_and_side_prompts_render_compact_markdown():
     assert "**Decision:**" not in side_rendered
 
 
+def test_conductor_markdown_preserves_blank_lines_inside_fenced_code_blocks():
+    from rich.segment import Segment
+
+    console = Console(file=StringIO(), width=60, color_system="truecolor")
+    transcript = Transcript(console, theme="dark")
+    with console.use_theme(transcript.rich_theme):
+        lines = list(
+            Segment.split_lines(
+                console.render(
+                    TaskPrompt("```python\na = 1\n\n\nb = 2\n```", source="conductor"),
+                )
+            )
+        )
+    # Find the code lines between `a = 1` and `b = 2`; both blank lines inside the
+    # code fence must remain present and keep the code block's background color.
+    idx_a = next(i for i, ln in enumerate(lines) if "a = 1" in "".join(s.text for s in ln))
+    idx_b = next(i for i, ln in enumerate(lines) if "b = 2" in "".join(s.text for s in ln))
+    assert idx_b - idx_a == 3
+    for blank in lines[idx_a + 1 : idx_b]:
+        assert any(s.style is not None and s.style.bgcolor is not None for s in blank)
+
+
 def test_prompt_rail_repeats_on_wrapped_lines():
     stream = StringIO()
     transcript = Transcript(Console(file=stream, width=8, color_system=None))

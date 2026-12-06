@@ -626,6 +626,23 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         CATransaction.commit()
     }
 
+    /// `NSAttributedString.boundingRect` ignores negative `tailIndent` (such as code block
+    /// right padding), so shrink-wrapped prompt styles add it back before clamping.
+    private static func trailingIndentPadding(in attributedText: NSAttributedString) -> CGFloat {
+        guard attributedText.length > 0 else { return 0 }
+        var extra: CGFloat = 0
+        attributedText.enumerateAttribute(
+            .paragraphStyle,
+            in: NSRange(location: 0, length: attributedText.length),
+            options: []
+        ) { value, _, _ in
+            if let style = value as? NSParagraphStyle, style.tailIndent < 0 {
+                extra = max(extra, -style.tailIndent)
+            }
+        }
+        return extra
+    }
+
     func configure(
         attributedText: NSAttributedString,
         isSidePrompt: Bool,
@@ -652,6 +669,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
         var contentMinX: CGFloat = 0
         var contentMaxX: CGFloat = width
 
+        let trailingIndent = Self.trailingIndentPadding(in: attributedText)
         switch style {
         case .rightPill:
             let padX: CGFloat = min(15, floor(width * 0.25))
@@ -660,7 +678,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             let maxTextWidth = max(1, maxPillWidth - padX * 2)
             let naturalWidth = ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]).width) + 4
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).width + trailingIndent) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let pillWidth = min(width, textWidth + padX * 2)
             let pillX = max(0, width - pillWidth)
@@ -680,7 +698,7 @@ final class PCodePromptRowView: NSView, PCodeTranscriptRowHosting {
             let maxTextWidth = max(1, width - padX * 2)
             let naturalWidth = ceil(attributedText.boundingRect(
                 with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]).width) + 4
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).width + trailingIndent) + 4
             let textWidth = max(1, min(maxTextWidth, naturalWidth))
             let pillWidth = min(width, textWidth + padX * 2)
             let textHeight = textView.configure(attributedText: attributedText, width: textWidth)

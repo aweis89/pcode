@@ -118,7 +118,10 @@ def _render_prompt_markdown(
     lines: list[list[Segment]] = []
     pending_blank = False
     for line in raw_lines:
-        if not any(segment.text.strip() for segment in line):
+        if not any(
+            segment.text.strip() or (segment.style and segment.style.bgcolor is not None)
+            for segment in line
+        ):
             pending_blank = bool(lines)
             continue
         if pending_blank:

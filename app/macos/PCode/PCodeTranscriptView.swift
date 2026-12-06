@@ -5910,7 +5910,7 @@ final class PCodeTranscriptDocumentView: NSView, NSUserInterfaceValidations, PCo
         case .answerActions: return PCodeAnswerActionsRowView.rowHeight
         case .narration(let note): return PCodeNarrationRowView.estimatedHeight(for: note, typography: typography)
         case .prompt(let label, let text, let isSide):
-            let newlineLines = text.split(separator: "\n", omittingEmptySubsequences: false).count
+            let newlineLines = text.reduce(1) { $0 + ($1.isNewline ? 1 : 0) }
             let wrappedLines = text.count / 68 + 1
             let lines = max(1, min(28, max(newlineLines, wrappedLines)))
             let siblingExtra: CGFloat = (!isSide && item.turnID.flatMap({ treeSnapshot.siblingInfoByTurnID[$0] }) != nil)
