@@ -81,6 +81,7 @@ struct PCodeSettingsView: View {
     @ObservedObject var typography: PCodeTypography = .shared
     @ObservedObject var transcriptPrefs: PCodeTranscriptPreferences = .shared
     @ObservedObject var modelAccess: PCodeModelAccess = .shared
+    @ObservedObject var keepAwake: PCodeKeepAwake = .shared
 
     @State private var monoFamilies: [String] = []
     @State private var allFamilies: [String] = []
@@ -279,6 +280,30 @@ struct PCodeSettingsView: View {
                     }
                 }
 
+                settingRow("Keep Awake") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("", selection: $keepAwake.mode) {
+                            ForEach(PCodeKeepAwake.Mode.allCases) { option in
+                                Text(option.label).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+
+                        Toggle("Only while plugged in", isOn: $keepAwake.onlyOnACPower)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(keepAwake.mode == .off)
+                            .opacity(keepAwake.mode == .off ? 0.5 : 1)
+
+                        Text(keepAwake.statusCaption)
+                            .font(.caption)
+                            .foregroundStyle(keepAwake.problem == nil ? Color.secondary : Color.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 Divider()
                     .padding(.vertical, 2)
 
@@ -409,6 +434,8 @@ struct PCodeSettingsView: View {
         .padding(20)
         .frame(width: 480)
         .onAppear {
+            keepAwake.start()
+            keepAwake.refreshPowerSource()
             sandboxDefaultOn = PCodeSandboxState.fromPreferences().defaultEnabled
             conductorModel = PCodeConductor.loadModel()
             conductorEffort = PCodeConductor.loadEffort()
