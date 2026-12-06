@@ -31,8 +31,9 @@ look at it with `read_file`, then drive the interaction that broke.
 
 ```sh
 # From the pcode repo (any worktree). A separate bundle ID keeps the user's
-# Pcode.app untouched. Add GHOSTTY_SRC=<checkout> to try patch work in
-# progress (make app-patches-checkout).
+# Pcode.app untouched. Uses a fast incremental Debug build by default locally
+# (pass --release for ReleaseLocal, or --clean for a full reset). Add
+# GHOSTTY_SRC=<checkout> to try patch work in progress (make app-patches-checkout).
 APP_NAME=PcodeMytest BUNDLE_ID=com.pcode.terminal.mytest app/scripts/build.sh --out /tmp/mytest/PcodeMytest.app
 
 # Replaces whatever app was on the socket, waits for a terminal.
@@ -133,8 +134,12 @@ launch. `--json` prints the raw reply.
   `snap -w 0` takes them; a plain `snap` shows only the main window.
 - **Synthetic ⌘V doesn't paste** (not even text): test image paste with
   `/paste-image`, which takes the same save-and-insert path.
-- **`make app-test` runs the last build's copy of the tests.** After editing
-  `app/macos/Tests`, rebuild (`app/scripts/build.sh --no-install`) first.
+- **`make app-test` syncs `app/macos` automatically.** It waits on
+  `tmp/ghostty.building` (and reclaims stale locks automatically), checks the
+  upstream lock/patch stamp, syncs `app/macos/{PCode,Tests,Deps}` incrementally,
+  and shares the `Debug` DerivedData cache with `app/scripts/build.sh --no-install`
+  and local `--out` builds (pass `ONLY=PCodeFooTests` to run a single test
+  class). You no longer need to run `build.sh --no-install` before `make app-test`.
 - **The preview model never plans, runs jobs or answers `/btw`.** Drive the
   task strip with `PCODE_DEBUG_PLAN_FILE=<json file>`, and the inspector's
   Activity tab with `PCODE_DEBUG_ACTIVITY_FILE=<json file>`: a list of
