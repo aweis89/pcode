@@ -1050,7 +1050,10 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func openAgent(callID: String? = nil) {
-        if let callID { focusedAgentID = callID }
+        if let callID {
+            focusedAgentID = callID
+            focusedCommandID = nil
+        }
         if activityFilter == .commands { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity
@@ -1058,7 +1061,10 @@ final class PCodeInspectorState: ObservableObject {
     }
 
     func openCommand(callID: String? = nil) {
-        if let callID { focusedCommandID = callID }
+        if let callID {
+            focusedCommandID = callID
+            focusedAgentID = nil
+        }
         if activityFilter == .agents { activityFilter = .all }
         activityRevealToken &+= 1
         activeTab = .activity

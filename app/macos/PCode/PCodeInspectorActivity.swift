@@ -1091,6 +1091,7 @@ struct PCodeInspectorActivityView: View {
                     withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                         if state.activityFilter != .commands {
                             state.activityFilter = .commands
+                            state.activityToolFilter = .all
                             includeWorkerCommands = true
                         } else {
                             includeWorkerCommands.toggle()
@@ -1455,12 +1456,12 @@ struct PCodeInspectorActivityView: View {
                 Button("Show in Transcript") { actions.revealInTranscript(item.id) }
                 if item.isShell {
                     Button("Copy Command") { actions.copyToClipboard(Self.fullCommand(item)) }
-                } else if !item.arguments.isEmpty {
-                    Button("Copy Arguments") {
-                        let formatted = PCodeInspectorCommandsStore.formattedArguments(
-                            item.arguments, unwrapMCPCall: item.isMCPProxyCall
-                        )
-                        actions.copyToClipboard(formatted.isEmpty ? item.arguments : formatted)
+                } else {
+                    let formattedArgs = PCodeInspectorCommandsStore.formattedArguments(
+                        item.arguments, unwrapMCPCall: item.isMCPProxyCall
+                    )
+                    if !formattedArgs.isEmpty {
+                        Button("Copy Arguments") { actions.copyToClipboard(formattedArgs) }
                     }
                 }
                 let outputText = resolvedSpilledCommandOutputs[item.id] ?? item.output
@@ -1501,6 +1502,9 @@ struct PCodeInspectorActivityView: View {
         }
         if state.focusedCommandID != item.id {
             state.focusedCommandID = item.id
+        }
+        if state.focusedAgentID != nil {
+            state.focusedAgentID = nil
         }
     }
 
@@ -1545,7 +1549,7 @@ struct PCodeInspectorActivityView: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 250)
-            if canResetFilter && !commandsStore.commands.isEmpty {
+            if canResetFilter && (!commandsStore.mainSessionCommands.isEmpty || (includeWorkerCommands && !commandsStore.commands.isEmpty)) {
                 Button("Show All Tools") {
                     withAnimation(PCodeMotion.disclosure(reduceMotion: reduceMotion)) {
                         state.activityToolFilter = .all

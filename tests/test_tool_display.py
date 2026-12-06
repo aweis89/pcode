@@ -1116,3 +1116,49 @@ def test_target_unwraps_antigravity_pcode_bridge_prefix():
     assert target("mcp_pcode_mcp_search", {"server": "github", "query": "issues"}) == (
         "github: issues"
     )
+
+
+def test_event_translator_classify_uses_mcp_enabled_fallback():
+    from types import SimpleNamespace
+
+    from pcode.stream_events import EventTranslator
+
+    runtime = SimpleNamespace(mcp=SimpleNamespace(enabled={"google_calendar": object()}))
+    translator = EventTranslator(
+        runtime,
+        SimpleNamespace(run_id="r1", history=[]),
+        [],
+        plan_preview=None,
+        edit_preview=None,
+        extension_tools=frozenset({"deploy_preview"}),
+    )
+    assert translator._classify_tool("mcp_google_calendar_list_events", {}) == (
+        "mcp",
+        "google_calendar",
+        "list_events",
+    )
+    assert translator._classify_tool("deploy_preview", {}) == ("other", "", "")
+
+
+def test_extension_capabilities_keeps_for_workspace_and_user_tool_names(tmp_path):
+    from pcode.ext import (
+        Extension,
+        ExtensionCapabilities,
+        ExtensionUI,
+        load_extension,
+        user_extension_tool_names,
+    )
+
+    ext_file = tmp_path / "custom_deploy.py"
+    ext_file.write_text(
+        "def setup(pcode):\n"
+        "    @pcode.tool\n"
+        "    def deploy_preview(env: str) -> str:\n"
+        "        return env\n"
+    )
+    ext = Extension("custom_deploy", ext_file, "project")
+    load_extension(ext, tmp_path, ExtensionUI(notify=lambda *_: None))
+    assert ext.error is None
+    caps = ExtensionCapabilities([ext])
+    assert hasattr(caps, "for_workspace")
+    assert "deploy_preview" in user_extension_tool_names(caps)

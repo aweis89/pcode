@@ -1463,6 +1463,9 @@ extension PCodeInspectorActivityView {
                     if state.focusedAgentID != agent.id {
                         state.focusedAgentID = agent.id
                     }
+                    if state.focusedCommandID != nil {
+                        state.focusedCommandID = nil
+                    }
                     if expandedAgentIDs.contains(agent.id) {
                         expandedAgentIDs.remove(agent.id)
                     } else {

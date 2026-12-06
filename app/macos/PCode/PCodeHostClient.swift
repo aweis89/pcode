@@ -568,13 +568,12 @@ enum PCodeHostEventDecoder {
             let name = (fields["name"] as? String) ?? ""
             let command = (fields["command"] as? String) ?? ""
             let toolKind = (fields["tool_kind"] as? String) ?? ""
+            let rawArguments = (fields["arguments"] as? String) ?? ""
             let keepArguments = PCodeSessionChangesStore.isSynthesizableEditTool(name)
                 || PCodeToolGrouper.isDelegateTool(name)
                 || PCodeInspectorCommandsStore.wantsToolArguments(
-                    name: name, command: command, toolKind: toolKind)
-            let arguments: String = keepArguments
-                ? ((fields["arguments"] as? String) ?? "")
-                : ""
+                    name: name, command: command, toolKind: toolKind, arguments: rawArguments)
+            let arguments: String = keepArguments ? rawArguments : ""
             return .toolStarted(
                 callID: callID,
                 parentCallID: (fields["parent_call_id"] as? String) ?? "",
@@ -914,7 +913,8 @@ final class PCodeTranscriptEventReducer {
                         isBackgroundJob: true,
                         isJobFinished: false,
                         exitCode: resolvedExitCode,
-                        purpose: existing.purpose)
+                        purpose: existing.purpose,
+                        toolKind: existing.toolKind.isEmpty ? "shell" : existing.toolKind)
                     toolCallsByID[matchedCallID] = updated
                     let itemID = "call-\(matchedCallID)"
                     let depth = toolDepthByID[matchedCallID] ?? 0
@@ -974,9 +974,16 @@ final class PCodeTranscriptEventReducer {
                 mergedDetail = existing?.detail ?? ""
             }
             let resolvedOutput = result ?? existing?.output ?? ""
-            let resolvedExitCode = exitCode
-                ?? existing?.exitCode
-                ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput)
+            let resolvedToolKind = toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind
+            let isShellTool = PCodeInspectorCommandsStore.classifyActivityTool(
+                name: name.isEmpty ? (existing?.name ?? "") : name,
+                command: command.isEmpty ? (existing?.command ?? "") : command,
+                toolKind: resolvedToolKind,
+                isBackgroundJob: isBackgroundJob || (existing?.isBackgroundJob ?? false)
+            ) == .shell
+            let resolvedExitCode: Int? = isShellTool
+                ? (exitCode ?? existing?.exitCode ?? PCodePeekToolCall.inferredExitCode(fromOutput: resolvedOutput))
+                : nil
             // A main-session shell launch that returned a still-running background job stays
             // running in place until its `JobFinished` notice updates it. Sub-agents have their
             // own `j1..` job registry and do not emit parent-level `JobFinished`, so nested calls
@@ -1006,7 +1013,7 @@ final class PCodeTranscriptEventReducer {
                 isJobFinished: false,
                 exitCode: stillRunningBackgroundJob ? nil : resolvedExitCode,
                 purpose: existing?.purpose ?? "",
-                toolKind: toolKind.isEmpty ? (existing?.toolKind ?? "") : toolKind)
+                toolKind: resolvedToolKind)
             toolCallsByID[key] = call
             let depth = toolDepthByID[key] ?? (parentCallID.isEmpty ? 0 : 1)
             let item = PCodeTranscriptItem(
@@ -1242,7 +1249,8 @@ final class PCodeTranscriptEventReducer {
                 isBackgroundJob: existing.isBackgroundJob,
                 isJobFinished: existing.isJobFinished,
                 exitCode: existing.exitCode,
-                purpose: existing.purpose)
+                purpose: existing.purpose,
+                toolKind: existing.toolKind)
             toolCallsByID[callID] = settled
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(
@@ -1341,7 +1349,8 @@ final class PCodeTranscriptEventReducer {
                 isBackgroundJob: call.isBackgroundJob,
                 isJobFinished: call.isJobFinished,
                 exitCode: call.exitCode,
-                purpose: call.purpose)
+                purpose: call.purpose,
+                toolKind: call.toolKind)
             toolCallsByID[callID] = settled
             let itemID = "call-\(callID)"
             let item = PCodeTranscriptItem(

@@ -207,6 +207,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
                       name: name,
                       command: command,
                       toolKind: rawToolKind,
+                      arguments: arguments,
                       isBackgroundJob: isBackgroundJob
                   )
             else { return }
@@ -698,6 +699,7 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         name: String,
         command: String,
         toolKind: String = "",
+        arguments: String = "",
         isBackgroundJob: Bool = false
     ) -> PCodeActivityToolKind? {
         let inner = unwrapAntigravityBridgeName(name)
@@ -719,10 +721,25 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         if lower == "mcp_call" || lower == "mcp_search" || (lower.hasPrefix("mcp_") && inner.count > 4) {
             return .mcp
         }
+        if lower == "read_resource" || lower == "list_resources" {
+            let server = Self.mcpResourceServerName(in: arguments)
+            return !server.isEmpty && server.lowercased() != "pcode" ? .mcp : nil
+        }
         if fallbackOtherToolNames.contains(lower) {
             return .other
         }
         return nil
+    }
+
+    nonisolated private static func mcpResourceServerName(in arguments: String) -> String {
+        guard !arguments.isEmpty,
+              let data = arguments.data(using: .utf8),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else {
+            return ""
+        }
+        let raw = (dict["serverName"] as? String) ?? (dict["ServerName"] as? String) ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     nonisolated static func isActivityTool(
@@ -743,9 +760,15 @@ final class PCodeInspectorCommandsStore: ObservableObject {
     nonisolated static func wantsToolArguments(
         name: String,
         command: String,
-        toolKind: String = ""
+        toolKind: String = "",
+        arguments: String = ""
     ) -> Bool {
-        guard let kind = classifyActivityTool(name: name, command: command, toolKind: toolKind) else {
+        guard let kind = classifyActivityTool(
+            name: name,
+            command: command,
+            toolKind: toolKind,
+            arguments: arguments
+        ) else {
             return false
         }
         return kind != .shell
@@ -797,6 +820,16 @@ final class PCodeInspectorCommandsStore: ObservableObject {
             return (server, lower == "mcp_search" ? "" : tool)
         }
 
+        if lower == "read_resource" || lower == "list_resources" {
+            if server.isEmpty {
+                server = Self.mcpResourceServerName(in: arguments)
+            }
+            if tool.isEmpty {
+                tool = lower
+            }
+            return (server, tool)
+        }
+
         if server.isEmpty && tool.isEmpty, lower.hasPrefix("mcp_"), unwrapped.count > 4 {
             let rest = String(unwrapped.dropFirst(4))
             if let idx = rest.firstIndex(of: "_") {
@@ -825,8 +858,10 @@ final class PCodeInspectorCommandsStore: ObservableObject {
         else {
             return trimmed
         }
-        if unwrapMCPCall, let dict = json as? [String: Any], let inner = dict["arguments"] {
-            if inner is NSNull { return "" }
+        if unwrapMCPCall, let dict = json as? [String: Any] {
+            guard let inner = dict["arguments"], !(inner is NSNull) else {
+                return ""
+            }
             json = inner
         }
         if let dict = json as? [String: Any], dict.isEmpty {

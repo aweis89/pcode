@@ -3702,6 +3702,20 @@ def test_observer_history_caps_activity_tool_arguments_and_drops_internal_tools(
             "command": "pytest",
             "arguments": '{"command":"pytest"}',
         },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "legacy-resource-ext",
+            "name": "read_resource",
+            "arguments": '{"ServerName":"github","Uri":"repo://x"}',
+        },
+        {
+            "version": 1,
+            "kind": "ToolStarted",
+            "call_id": "legacy-resource-pcode",
+            "name": "list_resources",
+            "arguments": '{"ServerName":"pcode"}',
+        },
     ]
     (tmp_path / "transcript.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
     journal = SimpleNamespace(directory=tmp_path, tree=SimpleNamespace(nodes={}))
@@ -3717,6 +3731,9 @@ def test_observer_history_caps_activity_tool_arguments_and_drops_internal_tools(
     assert "arguments" not in by_id["agy-internal"]
     assert "arguments" not in by_id["agy-schedule"]
     assert "arguments" not in by_id["shell-cmd"]
+    # Legacy external MCP resource reads keep arguments; internal pcode resource lists drop them.
+    assert by_id["legacy-resource-ext"]["arguments"] == '{"ServerName":"github","Uri":"repo://x"}'
+    assert "arguments" not in by_id["legacy-resource-pcode"]
 
 
 def test_host_buffer_coalesces_child_text():

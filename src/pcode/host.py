@@ -167,10 +167,23 @@ def _observer_argument_mode(obj: dict) -> str:
     if isinstance(tool_kind, str) and tool_kind:
         return "capped" if tool_kind in OBSERVER_ACTIVITY_ARGUMENT_KINDS else "drop"
     # Legacy journal without `tool_kind`: derive from the single Python allowlist.
-    from pcode.tool_display import classify_activity_tool
+    from pcode.tool_display import classify_activity_tool, unwrap_antigravity_bridge_name
 
     command = obj.get("command") if isinstance(obj.get("command"), str) else ""
-    inferred_kind, _, _ = classify_activity_tool(name, command=command)
+    parsed_args = None
+    inner, _ = unwrap_antigravity_bridge_name(name)
+    if inner.lower() in {"read_resource", "list_resources"}:
+        raw_args = obj.get("arguments")
+        if isinstance(raw_args, dict):
+            parsed_args = raw_args
+        elif isinstance(raw_args, str) and raw_args.strip():
+            try:
+                candidate = json.loads(raw_args)
+                if isinstance(candidate, dict):
+                    parsed_args = candidate
+            except ValueError:
+                pass
+    inferred_kind, _, _ = classify_activity_tool(name, parsed_args, command=command)
     return "capped" if inferred_kind in OBSERVER_ACTIVITY_ARGUMENT_KINDS else "drop"
 
 

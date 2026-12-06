@@ -2196,5 +2196,102 @@ struct PCodeInspectorTabsTests {
             return
         }
         #expect(internalArgs.isEmpty)
+
+        // `mcp_call` without optional `arguments` key does not leak the proxy wrapper.
+        #expect(
+            PCodeInspectorCommandsStore.formattedArguments(
+                #"{"server":"github","tool":"list_repos","toolSummary":"List repos"}"#,
+                unwrapMCPCall: true
+            ).isEmpty
+        )
+
+        // Legacy `read_resource` keeps external server arguments and drops internal `pcode`.
+        let extResEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ToolStarted",
+            fields: [
+                "call_id": "r1",
+                "name": "read_resource",
+                "arguments": #"{"ServerName":"github","Uri":"repo://a"}"#,
+            ]
+        )
+        guard case .toolStarted(_, _, _, _, _, _, let extResArgs, _, _, _, _, _, _, _)? = extResEvent else {
+            Issue.record("Expected external resource toolStarted")
+            return
+        }
+        #expect(!extResArgs.isEmpty)
+
+        let pcodeResEvent = PCodeHostEventDecoder.decodeRuntimeEvent(
+            kind: "ToolStarted",
+            fields: [
+                "call_id": "r2",
+                "name": "list_resources",
+                "arguments": #"{"ServerName":"pcode"}"#,
+            ]
+        )
+        guard case .toolStarted(_, _, _, _, _, _, let pcodeResArgs, _, _, _, _, _, _, _)? = pcodeResEvent else {
+            Issue.record("Expected pcode resource toolStarted")
+            return
+        }
+        #expect(pcodeResArgs.isEmpty)
+    }
+
+    @Test @MainActor
+    func openAgentAndOpenCommandClearOppositeFocusAndReducerPreservesToolKind() {
+        let state = PCodeInspectorState()
+        state.openCommand(callID: "cmd-1")
+        #expect(state.focusedCommandID == "cmd-1")
+        #expect(state.focusedAgentID == nil)
+
+        state.openAgent(callID: "ag-1")
+        #expect(state.focusedAgentID == "ag-1")
+        #expect(state.focusedCommandID == nil)
+
+        state.openCommand(callID: "cmd-2")
+        #expect(state.focusedCommandID == "cmd-2")
+        #expect(state.focusedAgentID == nil)
+
+        // Transcript reducer preserves `toolKind` when settling interrupted extension tools
+        // and does not infer `exitCode` from MCP tool output.
+        let doc = PCodeTranscriptDocumentView(frame: .zero)
+        let reducer = PCodeTranscriptEventReducer(documentView: doc)
+        reducer.apply(.turnStarted(prompt: "test", isSide: false, runID: "r1"), reveal: false)
+        reducer.apply(
+            .toolStarted(
+                callID: "ext-1", parentCallID: "", name: "deploy_preview",
+                detail: "staging", command: "", purpose: "", toolKind: "other"
+            ),
+            reveal: false
+        )
+        reducer.apply(
+            .toolStarted(
+                callID: "mcp-1", parentCallID: "", name: "mcp_github_get_issue",
+                detail: "", command: "", purpose: "", toolKind: "mcp",
+                mcpServer: "github", mcpTool: "get_issue"
+            ),
+            reveal: false
+        )
+        reducer.apply(
+            .toolSummary(
+                callID: "mcp-1", parentCallID: "", name: "mcp_github_get_issue",
+                detail: "", command: "", failed: false, elapsedSeconds: 0.2, error: "",
+                result: "Command exited with code 1.", isBackgroundJob: false,
+                toolKind: "mcp", mcpServer: "github", mcpTool: "get_issue"
+            ),
+            reveal: false
+        )
+        reducer.apply(.turnEnded(status: .cancelled), reveal: false)
+
+        var extCall: PCodePeekToolCall?
+        var mcpCall: PCodePeekToolCall?
+        for item in doc.items {
+            if case .tool(let call, _) = item.payload {
+                if item.id == "call-ext-1" { extCall = call }
+                if item.id == "call-mcp-1" { mcpCall = call }
+            }
+        }
+        #expect(extCall?.toolKind == "other")
+        #expect(extCall?.isRunning == false)
+        #expect(mcpCall?.exitCode == nil)
+        #expect(mcpCall?.exitedNonZero == false)
     }
 }

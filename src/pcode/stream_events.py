@@ -200,7 +200,7 @@ class EventTranslator:
         servers = enabled_server_names()
         if not servers:
             mcp_state = getattr(self.runtime, "mcp", None)
-            raw_servers = getattr(mcp_state, "servers", None)
+            raw_servers = getattr(mcp_state, "enabled", None)
             if isinstance(raw_servers, dict):
                 servers = list(raw_servers)
         return classify_activity_tool(

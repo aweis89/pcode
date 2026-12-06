@@ -404,6 +404,15 @@ async def stream_child_activity(_ctx, events):
     detached: dict[str, tuple[str, dict, float]] = {}
     settled_detached: set[str] = set()
     phase = ""
+    from pcode.ext import user_extension_tool_names
+
+    def _cap_list(ctx_obj):
+        caps = getattr(ctx_obj, "capabilities", None)
+        if isinstance(caps, dict):
+            return list(caps.values())
+        return list(caps) if caps else []
+
+    extension_tools = user_extension_tool_names(_cap_list(_ctx) + _cap_list(parent))
     async for event in events:
         if parent is None:
             continue
@@ -575,6 +584,7 @@ async def stream_child_activity(_ctx, events):
                 args,
                 command=command,
                 enabled_mcp_servers=enabled_server_names(),
+                extension_tools=extension_tools,
                 is_background_job=execution == "background",
             )
             child = ToolStarted(
@@ -622,6 +632,7 @@ async def stream_child_activity(_ctx, events):
                 args,
                 command=summary_command,
                 enabled_mcp_servers=enabled_server_names(),
+                extension_tools=extension_tools,
             )
             child = ToolSummary(
                 name,
@@ -666,6 +677,7 @@ async def stream_child_activity(_ctx, events):
                 args,
                 command=child_command,
                 enabled_mcp_servers=enabled_server_names(),
+                extension_tools=extension_tools,
                 is_background_job=child_execution == "background",
             )
             child = ToolStarted(
@@ -702,6 +714,7 @@ async def stream_child_activity(_ctx, events):
                 args,
                 command=child_command,
                 enabled_mcp_servers=enabled_server_names(),
+                extension_tools=extension_tools,
             )
             child = ToolSummary(
                 name,
