@@ -307,4 +307,70 @@ extension PCodeTranscriptTests {
         let lone = Self.project([Self.prompt("2"), Self.tool("d9", "delegate_task"), Self.tool("c9", depth: 1)], demoteNotes: false)
         #expect(lone.items.map(\.id) == ["turn-2-prompt", "call-d9", "tool-group-call-c9"])
     }
+
+    @Test @MainActor func btwStatusDoesNotDemoteAnswerAndRemovingLastToolRestoresProse() {
+        // Synthetic `/btw` status rows are never treated as tool calls by `PCodeNarration`.
+        let btwRaw: [PCodeTranscriptItem] = [
+            PCodeTranscriptItem(id: "btw-a1-prompt", payload: .prompt(label: "", text: "Quick?", isSide: true), spacingAfter: 10),
+            Self.prose("btw-a1-md-0-0", "Streaming answer so far..."),
+            PCodeTranscriptItem(
+                id: "btw-a1-status",
+                payload: .tool(Self.call(99, "thinking", running: true), isExpanded: false),
+                spacingAfter: 18),
+        ]
+        let projected = Self.project(btwRaw, groupTools: false, demoteNotes: true)
+        #expect(projected.items.map(\.kind) == [.prompt, .prose, .tool])
+
+        let theme = PCodeTranscriptTheme.make(background: .black, foreground: .white)
+        let btwHost = PCodeBtwTranscriptHostView(typography: .shared, theme: theme)
+        #expect(btwHost.scrollView.transcriptDocumentView.demoteNotes == false)
+
+        // Removing the trailing tool when `groupTools == false` and `demoteNotes == true`
+        // must re-project and restore the preceding message as normal prose.
+        let doc = PCodeTranscriptDocumentView(typography: PCodeTypography.shared.snapshot, theme: theme)
+        doc.groupTools = false
+        doc.demoteNotes = true
+        doc.setItems([
+            Self.prompt("1"),
+            Self.prose("turn-1-md-a-0", "Checking:"),
+            Self.tool("t1"),
+        ], pinToBottom: false)
+        #expect(doc.items.map(\.kind) == [.prompt, .narration, .tool])
+        doc.removeItem(id: "call-t1")
+        #expect(doc.items.map(\.kind) == [.prompt, .prose])
+    }
+
+    @Test func foldedParentPreservesLastChildTurnEndSpacingAndSkipsNonToolChildren() {
+        let lastChild = PCodeTranscriptItem(
+            id: "call-c2",
+            payload: .tool(Self.call(22, "read_file"), isExpanded: false),
+            spacingAfter: 28,
+            depth: 1)
+        let raw: [PCodeTranscriptItem] = [
+            Self.prompt("1"),
+            Self.tool("t1"),
+            Self.tool("d1", "delegate_task"),
+            Self.tool("c1", depth: 1),
+            lastChild,
+        ]
+        let collapsed = Self.project(raw, demoteNotes: false)
+        #expect(collapsed.items.map(\.kind) == [.prompt, .toolGroup])
+        #expect(collapsed.items[1].spacingAfter == 28)
+
+        let expanded = Self.project(raw, demoteNotes: false, expandedGroupIDs: ["tool-group-call-t1"])
+        #expect(expanded.items.last?.spacingAfter == 28)
+
+        // A parent with a non-tool nested child stays its own row instead of hiding or duplicating it.
+        let nonToolChild = PCodeTranscriptItem(id: "note-child", payload: .note(text: "Sub-agent note", tone: .info), spacingAfter: 6, depth: 1)
+        let withNote: [PCodeTranscriptItem] = [
+            Self.prompt("2"),
+            Self.tool("t1"),
+            Self.tool("d1", "delegate_task"),
+            Self.tool("c1", depth: 1),
+            nonToolChild,
+            Self.tool("t2"),
+        ]
+        let proj = Self.project(withNote, demoteNotes: false, expandedGroupIDs: ["tool-group-call-c1"])
+        #expect(proj.items.filter { $0.id == "note-child" }.count == 1)
+    }
 }

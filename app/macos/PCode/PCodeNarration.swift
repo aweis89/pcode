@@ -64,7 +64,12 @@ enum PCodeNarration {
 
     static func isToolLike(_ item: PCodeTranscriptItem) -> Bool {
         switch item.kind {
-        case .tool, .diff, .toolGroup: return true
+        case .tool:
+            // `/btw` threads append a synthetic `.tool` row for running/error status;
+            // it is not a tool call and must never demote the `/btw` answer above it.
+            if item.id.hasPrefix("btw-") && item.id.hasSuffix("-status") { return false }
+            return true
+        case .diff, .toolGroup: return true
         default: return false
         }
     }

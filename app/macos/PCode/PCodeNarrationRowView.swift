@@ -207,7 +207,8 @@ final class PCodeNarrationRowView: NSView, PCodeTranscriptRowHosting {
         }
         let bounds = textView.bounds
         let fadeEnd = min(bounds.width, lastLine.maxX)
-        let fadeStart = max(0, fadeEnd - Self.fadeWidth)
+        let fadeW = min(Self.fadeWidth, max(0, lastLine.width * 0.5))
+        let fadeStart = max(0, fadeEnd - fadeW)
         let mask = CALayer()
         mask.frame = bounds
         let solidAbove = CALayer()

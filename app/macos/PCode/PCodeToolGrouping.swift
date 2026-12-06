@@ -528,10 +528,18 @@ enum PCodeToolGrouper {
             return end
         }
 
+        func isNestedToolOrDiff(_ item: PCodeTranscriptItem) -> Bool {
+            switch item.payload {
+            case .tool, .diff: return true
+            default: return false
+            }
+        }
+
         /// One past the run member starting at `index`, or nil when it can't join a run.
         /// A member is a groupable call or edit with no nested children, or a finished parent
-        /// (a sub-agent, a workflow) together with all its finished nested calls. A parent
-        /// that is running, or has a running child, stays its own row with its live window.
+        /// (a sub-agent, a workflow) together with all its finished nested tool/diff calls.
+        /// A parent that is running, has a running child, or has non-tool nested children
+        /// stays its own row with its live window.
         func memberEnd(at index: Int) -> Int? {
             let candidate = rawItems[index]
             let end = blockEnd(index)
@@ -542,7 +550,7 @@ enum PCodeToolGrouper {
             guard case .tool(let call, _) = candidate.payload,
                   !call.isBackgroundJob,
                   !isActive(candidate),
-                  !rawItems[(index + 1)..<end].contains(where: isActive)
+                  rawItems[(index + 1)..<end].allSatisfy({ isNestedToolOrDiff($0) && !isActive($0) })
             else { return nil }
             return end
         }
@@ -609,7 +617,7 @@ enum PCodeToolGrouper {
                 members.append(i..<end)
                 i = end
             }
-            let trailingSpacing = rawItems[members[members.count - 1].lowerBound].spacingAfter
+            let trailingSpacing = rawItems[members[members.count - 1].upperBound - 1].spacingAfter
             let groupID = "tool-group-\(rawItems[members[0].lowerBound].id)"
             let isExpanded = expandedGroupIDs.contains(groupID)
 
@@ -748,7 +756,7 @@ enum PCodeToolGrouper {
         }
         if isExpanded {
             let lastID = entries.last?.id
-            for child in children where groupMap[child.id] != nil {
+            for child in children where groupMap[child.id] == groupID {
                 out.append(PCodeTranscriptItem(
                     id: child.id,
                     payload: child.payload,
