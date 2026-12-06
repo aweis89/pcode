@@ -415,6 +415,8 @@ def test_a_vanished_screenshot_thumbnail_is_reported_not_skipped(work):
     assert attached.content == f'look "{gone}"'
     [problem] = attached.problems
     assert "is gone" in problem and "Ctrl+V" in problem
+    # Named twice, reported once.
+    assert len(attach(f'"{gone}" vs "{gone}"', work).problems) == 1
 
 
 def test_an_unreadable_screenshot_thumbnail_says_why(work, monkeypatch):

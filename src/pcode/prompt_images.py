@@ -158,7 +158,8 @@ def attach(text: str, base: Path) -> Attached:
         temporary = _SCREENSHOT_TEMP in str(path)
         try:
             if not path.is_file():
-                if temporary:
+                if temporary and path not in seen:
+                    seen.add(path)
                     attached.problems.append(f"{token} is gone: {SCREENSHOT_HINT}")
                 continue
             resolved = path.resolve()

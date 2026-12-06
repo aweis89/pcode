@@ -90,6 +90,8 @@ def test_antigravity_gemini_and_claude_models_see_images(monkeypatch):
     assert images.image_support("antigravity:claude-opus-5-5") is True
     assert images.image_support(AntigravityModel("gemini-4-neon")) is True
     assert images.image_support("antigravity:mystery") is None
+    assert images.image_support("antigravity@work:gemini-4-neon") is True
+    assert images.image_support("claude@work:opus") is True
 
 
 @pytest.mark.parametrize(

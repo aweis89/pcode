@@ -114,7 +114,9 @@ def image_support(model: str | Model) -> bool | None:
     if kinds:
         return "image" in kinds
     if isinstance(model, str):
-        provider, _, name = model.partition(":")
+        from pcode.accounts import strip_profile
+
+        provider, _, name = strip_profile(model).partition(":")
     else:
         provider, name = model.system, model.model_name
     # Claude Code serves only Claude models, which all take images, so an alias
